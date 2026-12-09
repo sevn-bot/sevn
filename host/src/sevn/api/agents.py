@@ -7,6 +7,7 @@ from sevn.contracts.methods import (
     AgentsGetParams,
     AgentsListParams,
     AgentsListResult,
+    AgentSwitchRuntimeParams,
 )
 from sevn.domain.agents import AgentRecord, AgentService
 from sevn.domain.errors import DomainError
@@ -28,3 +29,27 @@ async def agents_get(_ctx: Ctx, params: AgentsGetParams) -> AgentRecord:
         return await AgentService().get(params.agent_id)
     except DomainError as exc:
         raise_protocol(exc)
+
+
+@method(
+    "agents.switch_runtime",
+    params=AgentSwitchRuntimeParams,
+    result=AgentRecord,
+    mutating=True,
+    scope="owner",
+)
+async def agents_switch_runtime(ctx: Ctx, params: AgentSwitchRuntimeParams) -> AgentRecord:
+    try:
+        agent = await AgentService().switch_runtime(params.agent_id, params.runtime)
+    except DomainError as exc:
+        raise_protocol(exc)
+    await ctx.hub.emit(
+        "agent.updated",
+        agent.id,
+        {
+            "agent_id": agent.id,
+            "thread_id": agent.thread_id,
+            "runtime": agent.runtime,
+        },
+    )
+    return agent

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
@@ -41,6 +43,8 @@ class BotRecord(BaseModel):
     avatar: str
     runtime: RuntimeName
     model: str
+    backup_runtime: RuntimeName | None = None
+    backup_model: str | None = None
     effort: str | None
     access: AccessName
     approval_policy: ApprovalPolicy
@@ -50,6 +54,9 @@ class BotRecord(BaseModel):
     paused: bool
     can_create_bots: bool
     created_by: str
+    created_by_agent_id: str | None = None
+    created_from_message_id: str | None = None
+    creation_depth: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -74,7 +81,9 @@ class BotService:
         paused: bool = False,
         can_create_bots: bool = True,
         created_by: str = "user",
+        network: NetworkFlag = "off",
         hub: Hub | None = None,
+        prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> BotRecord:
         bot_id = new_id("bot_")
         workspace = _workspace(bot_id)
@@ -99,14 +108,18 @@ class BotService:
             created_by=created_by,
             created_at=now,
             updated_at=now,
-            network="off",
+            network=network,
         )
-        record = _record(row)
-        event = None
+        event: Event | None = None
         await asyncio.to_thread(_make_workspace, workspace)
         try:
             async with open_session() as session:
+                if prepare is not None:
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                    await prepare(session, row)
                 session.add(row)
+                await session.flush()
+                record = _record(row)
                 if hub is not None:
                     event = Event(
                         type="bot.updated",
@@ -162,9 +175,14 @@ class BotService:
         paused: bool | None = None,
         can_create_bots: bool | None = None,
         network: NetworkFlag | None = None,
+        backup_runtime: RuntimeName | None = None,
+        backup_model: str | None = None,
         fields: set[str],
+        prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> tuple[BotRecord, dict[str, object]]:
         async with open_session() as session:
+            if prepare is not None:
+                await session.execute(text("BEGIN IMMEDIATE"))
             row = await session.get(BotRow, bot_id)
             if row is None:
                 raise DomainError("not_found", "bot not found")
@@ -185,8 +203,12 @@ class BotService:
                 paused=paused,
                 can_create_bots=can_create_bots,
                 network=network,
+                backup_runtime=backup_runtime,
+                backup_model=backup_model,
             )
-            if applied:
+            if prepare is not None:
+                await prepare(session, row)
+            if applied or prepare is not None:
                 row.updated_at = utcnow()
                 await session.commit()
             return _record(row), applied
@@ -228,6 +250,8 @@ def _apply(
     paused: bool | None,
     can_create_bots: bool | None,
     network: NetworkFlag | None,
+    backup_runtime: RuntimeName | None,
+    backup_model: str | None,
 ) -> dict[str, object]:
     applied: dict[str, object] = {}
     if "name" in fields and name is not None:
@@ -272,6 +296,14 @@ def _apply(
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
+    if "backup_runtime" in fields:
+        row.backup_runtime = backup_runtime
+        applied["backup_runtime"] = backup_runtime
+    if "backup_model" in fields:
+        row.backup_model = backup_model
+        applied["backup_model"] = backup_model
+    if (row.backup_runtime is None) != (row.backup_model is None):
+        raise DomainError("invalid_params", "Backup runtime and model must be set together")
     return applied
 
 
@@ -284,6 +316,8 @@ def _record(row: BotRow) -> BotRecord:
         instructions=row.instructions,
         avatar=row.avatar,
         runtime=_runtime(row.runtime),
+        backup_runtime=_runtime(row.backup_runtime) if row.backup_runtime else None,
+        backup_model=row.backup_model,
         model=row.model,
         effort=row.effort,
         access=_access(row.access),
@@ -294,13 +328,16 @@ def _record(row: BotRow) -> BotRecord:
         paused=row.paused,
         can_create_bots=row.can_create_bots,
         created_by=row.created_by,
+        created_by_agent_id=row.created_by_agent_id,
+        created_from_message_id=row.created_from_message_id,
+        creation_depth=row.creation_depth,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
 
 
 def _runtime(value: str) -> RuntimeName:
-    if value == "pydantic_ai" or value == "claude":
+    if value in {"pydantic_ai", "claude", "codex", "opencode"} or value.startswith("acp:"):
         return value
     raise DomainError("invalid_params", "unknown runtime")
 
