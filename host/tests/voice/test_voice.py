@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from support.canary import canary, model_request_payloads
 from support.chat import fetch_all, ok
 from support.routines import open_rpc, rpc
 
@@ -46,6 +47,50 @@ def test_transcribe_stream_to_message(tmp_path: Path, monkeypatch: pytest.Monkey
         transcribe.assert_awaited_once()
         (row,) = fetch_all(tmp_path, "SELECT text FROM jobs WHERE id=?", (result["job_id"],))
         assert row["text"] == "Voice check passed."
+
+
+@pytest.mark.xfail(
+    strict=False, reason="green after WV F2: redact voice transcript before dispatch"
+)
+def test_transcript_redacts_registered_secret_before_delivery_and_reply(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fakes.models import function_model
+    from sevn.runtime.models import use_model
+    from support.http_app import running_app
+
+    voice = import_module("sevn.voice.chains")
+    monkeypatch.setenv("SEVN_VOICE__ENABLED", "true")
+    use_model(function_model([[{"kind": "text", "text": "Processed dictation."}]]))
+    try:
+        with (
+            running_app(tmp_path, monkeypatch) as (_, token, client),
+            canary() as capture,
+            client.websocket_connect("/ws") as ws,
+        ):
+            monkeypatch.setattr(
+                voice, "transcribe", AsyncMock(return_value=f"Please process {capture.value}.")
+            )
+            open_rpc(ws, token)
+            bot = ok(rpc(ws, "bots.create", name="Voice canary"))
+            result = ok(rpc(ws, "voice.transcribe", bot_id=bot["id"], stream_id=send_audio(ws)))
+            if capture.value in result["text"]:
+                pytest.fail("the voice response returned the registered secret")
+            assert "Please process" in result["text"]
+            for _ in range(40):
+                frame = ws.receive_json()
+                if frame.get("k") == "job.done" and frame["d"].get("job_id") == result["job_id"]:
+                    assert frame["d"]["status"] == "done"
+                    break
+            else:
+                pytest.fail("the dispatched voice job did not finish")
+            messages = ok(rpc(ws, "messages.list", mutating=False, bot_id=bot["id"]))
+            assert any(item["role"] == "user" for item in messages["messages"])
+            assert any("Please process" in repr(item) for item in model_request_payloads())
+            capture.assert_absent(capture.value)
+    finally:
+        use_model(None)
 
 
 async def test_speak_streams_opus() -> None:

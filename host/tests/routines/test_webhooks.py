@@ -183,6 +183,8 @@ def test_receipt_and_job_atomic(webhook: tuple, tmp_path: Path) -> None:
 
 
 def test_secret_shown_once(host_app: tuple) -> None:
+    from sevn.decisions.base import redact_text
+
     _, token, client = host_app
     with canary() as capture, client.websocket_connect("/ws") as ws:
         open_rpc(ws, token)
@@ -196,6 +198,8 @@ def test_secret_shown_once(host_app: tuple) -> None:
         )
         reveal = ok(rpc(ws, "routines.create", mutating=False, **params))
         secret = reveal["secret"]
+        if secret in redact_text(f"Dictated webhook key: {secret}"):
+            pytest.fail("the running host did not register the signing key for redaction")
         replay = rpc(ws, "routines.create", mutating=False, **params)
         listing = ok(rpc(ws, "routines.list", mutating=False, bot_id=bot["id"]))
         assert secret not in json.dumps(replay)
