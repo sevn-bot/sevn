@@ -121,7 +121,8 @@ _REGISTERED = (
 _SHARE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 CSP = (
-    "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; media-src 'self' blob:"
 )
 _FORBIDDEN_ORIGIN = "forbidden origin"
 _FORBIDDEN_HOST = "forbidden host"
