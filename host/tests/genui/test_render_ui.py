@@ -212,7 +212,6 @@ async def test_upgrade_from_previous_head(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("runtime_name", ["claude", "codex", "opencode"])
-@pytest.mark.xfail(reason="green after W2: requires the 0030 runtime bridge", strict=False)
 async def test_render_ui_available_to_cli_via_bridge(tmp_path, monkeypatch, runtime_name):
     from sevn.domain.agents import AgentService
     from sevn.domain.bots import BotService

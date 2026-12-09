@@ -18,6 +18,8 @@ from sevn.runtime.turn_store import message_event
 from sevn.store.db import utcnow
 from sevn.store.models import Agent, Event, Message, Turn, UiSurface
 
+BOT_REVIEW_PREFIX = "bot-review-"
+
 
 @dataclass(frozen=True, slots=True)
 class SurfaceVersion:
@@ -33,6 +35,8 @@ async def render_surface(
     messages: list[JsonObject],
     hub: Hub | None,
 ) -> SurfaceVersion:
+    if surface_id.startswith(BOT_REVIEW_PREFIX):
+        raise SurfaceError("forbidden", "bot review surface IDs are reserved")
     async with open_session() as session:
         await session.execute(text("BEGIN IMMEDIATE"))
         result, events = await stage_surface(

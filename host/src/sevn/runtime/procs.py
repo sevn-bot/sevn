@@ -16,6 +16,7 @@ from sevn.log import redact_string
 from sevn.mcp.registry import resolve_refs
 from sevn.observability.propagate import child_env
 from sevn.runtime.installs import resolve
+from sevn.secrets.inject import resolve_env
 
 _ALLOWED = frozenset(
     {
@@ -47,6 +48,19 @@ def runtime_env(name: str, additions: Mapping[str, str] | None = None) -> dict[s
     return {**base, **(additions or {}), **child_env(name, trace.get_current_span())}
 
 
+async def configured_runtime_env(
+    name: str,
+    additions: Mapping[str, str] | None = None,
+    *,
+    bot_id: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, str]:
+    settings = await asyncio.to_thread(Settings.load)
+    configured = settings.runtimes.for_runtime(name).env
+    values = await resolve_env(configured, bot_id=bot_id, agent_id=agent_id)
+    return runtime_env(name, {**values, **(additions or {})})
+
+
 async def command_for(name: str, *args: str) -> tuple[str, ...] | None:
     available = await asyncio.to_thread(resolve, name)
     return (str(available.path), *args) if available is not None else None
@@ -62,9 +76,15 @@ async def acp_command(name: str) -> tuple[str, ...] | None:
     return (path, *spec.args) if path is not None else None
 
 
-async def acp_agent_env(name: str) -> dict[str, str]:
+async def acp_agent_env(
+    name: str, *, bot_id: str | None = None, agent_id: str | None = None
+) -> dict[str, str]:
     spec = Settings.load().runtimes.acp.agents.get(name.removeprefix("acp:"))
-    return await resolve_refs(spec.env_refs) if spec is not None and name.startswith("acp:") else {}
+    return (
+        await resolve_refs(spec.env_refs, bot_id=bot_id, agent_id=agent_id)
+        if spec is not None and name.startswith("acp:")
+        else {}
+    )
 
 
 async def stop_process(process: asyncio.subprocess.Process) -> None:

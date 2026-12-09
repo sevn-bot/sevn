@@ -4,7 +4,6 @@ import asyncio
 import secrets
 from pathlib import Path
 
-import pytest
 from support.canary import canary
 from support.chat import connected, fetch_all, mint_id, ok, poll_rows, request
 from support.genui import (
@@ -59,7 +58,6 @@ async def test_tool_output_redacted_before_model(tmp_path, monkeypatch):
         assert_absent(value, receipt, results)
 
 
-@pytest.mark.xfail(reason="green after W4: requires the 0030 ACP runtime", strict=False)
 async def test_env_injection_at_spawn(tmp_path, monkeypatch):
     import hashlib
     import json
@@ -104,7 +102,16 @@ async def test_env_injection_at_spawn(tmp_path, monkeypatch):
                 (job_id,),
                 lambda rows: rows[0]["status"] == "done",
             )
-            bot = await BotService().create("Fixture for ACP", runtime="opencode")
+            bot = await BotService().create("Fixture for ACP", runtime="opencode", access="full")
+            ok(
+                (
+                    await request(
+                        client,
+                        "bots.update",
+                        {"bot_id": bot.id, "network": "on", "op_id": mint_id("op_")},
+                    )
+                )[0]
+            )
             agent = await AgentService().spawn(bot.id)
             runtime = AcpRuntime(
                 hub=host.hub,

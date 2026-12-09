@@ -110,8 +110,20 @@ function ChatView({
   const agents = agentsQuery.data?.agents ?? [];
   const laneAgents = lanesFor(agents, aheadByAgent(events));
   const agentIds = new Set(agents.map((agent) => agent.id));
-  const pending = (pendingQuery.data?.pending ?? []).filter((item) =>
-    agentIds.has(item.agent_id),
+  const reviewSurfaces = new Set(
+    messages.flatMap((message) =>
+      message.parts
+        .filter((part) => part.type === "ui_surface")
+        .map((part) => part.surface_id),
+    ),
+  );
+  const pending = (pendingQuery.data?.pending ?? []).filter(
+    (item) =>
+      agentIds.has(item.agent_id) &&
+      !(
+        item.name === "bot.create" &&
+        reviewSurfaces.has(`bot-review-${item.id}`)
+      ),
   );
   const focused = agents.find((agent) => agent.id === agentId);
   const botName = botQuery.data?.name ?? "";

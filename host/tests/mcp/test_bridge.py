@@ -256,6 +256,12 @@ async def test_bridge_payloads_canary(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_migrations_single_head() -> None:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(Config(str(repo_root() / "host" / "alembic.ini")))
+    history = {revision.revision for revision in scripts.walk_revisions(head=script_head())}
+    assert revision_ending(MCP_SUFFIX) in history
     assert down_revision_of(revision_ending("_host_control")) == revision_ending(MCP_SUFFIX)
     assert script_head()
 

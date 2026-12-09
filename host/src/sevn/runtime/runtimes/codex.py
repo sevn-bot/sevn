@@ -20,7 +20,7 @@ from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext, requested_
 from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.live_approvals import live_approval, release_live_approval
-from sevn.runtime.procs import command_for, runtime_env, stop_process
+from sevn.runtime.procs import command_for, configured_runtime_env, stop_process
 from sevn.skills.install import install_skills
 from sevn.store.models import Agent
 from sevn.tools.registry import TurnDeps
@@ -151,7 +151,7 @@ class CodexRuntime:
                 raise TurnError("Codex CLI is not installed")
             child = await asyncio.create_subprocess_exec(
                 *command,
-                env=runtime_env("codex"),
+                env=await configured_runtime_env("codex"),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sevn.api.errors import raise_protocol
+from sevn.contracts.errors import ProtocolError
 from sevn.contracts.methods import (
     PendingAnswerParams,
     PendingAnswerResult,
@@ -12,12 +13,13 @@ from sevn.contracts.methods import (
 from sevn.domain.errors import DomainError
 from sevn.domain.pending import PendingService
 from sevn.domain.routing import answer_question
+from sevn.genui.bot_review import decide_review
+from sevn.genui.errors import SurfaceError
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.base import ToolDecision
 from sevn.runtime.live_approvals import release_live_approval
 from sevn.runtime.runtimes.claude import release_permission
 from sevn.runtime.worker import current
-from sevn.tools.bot_profiles import answer_creation
 
 
 @method("pending.list", params=PendingListParams, result=PendingListResult, mutating=False)
@@ -45,17 +47,17 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
         raise_protocol(DomainError("invalid_params", "an approval takes approve or deny"))
     decision = params.answer
     try:
-        if await answer_creation(params.pending_id, decision):
-            await ctx.hub.emit(
-                "pending.resolved",
-                params.pending_id,
-                {
-                    "pending_id": params.pending_id,
-                    "status": "resolved",
-                },
+        result = PendingAnswerResult(id=params.pending_id, status="resolved")
+        if (
+            await decide_review(
+                ctx, params.pending_id, decision, lambda _: result.model_dump(mode="json")
             )
-            return PendingAnswerResult(id=params.pending_id, status="resolved")
+            is not None
+        ):
+            return result
         record = await PendingService().resolve(params.pending_id, decision)
+    except SurfaceError as exc:
+        raise ProtocolError(exc.code, exc.message) from None
     except DomainError as exc:
         raise_protocol(exc)
     live = release_live_approval(record.id, decision) or await release_permission(

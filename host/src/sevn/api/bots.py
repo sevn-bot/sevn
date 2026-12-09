@@ -25,7 +25,7 @@ from sevn.runtime.procs import acp_command, command_for
 
 @method("bots.create", params=BotsCreateParams, result=BotRecord, mutating=True, scope="owner")
 async def bots_create(ctx: Ctx, params: BotsCreateParams) -> BotRecord:
-    _reject_unknown_model(params.model)
+    validate_model(params.model)
     try:
         bot = await BotService().create(
             params.name,
@@ -61,10 +61,10 @@ async def bots_get(_ctx: Ctx, params: BotsGetParams) -> BotRecord:
 
 @method("bots.update", params=BotsUpdateParams, result=BotRecord, mutating=True, scope="owner")
 async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
-    _reject_unknown_model(params.model)
+    validate_model(params.model)
     backup = await _backup_runtime(params.backup_runtime)
     if backup is not None:
-        _reject_unknown_model(params.backup_model)
+        validate_model(params.backup_model)
     try:
         bot, changed = await BotService().update(
             params.bot_id,
@@ -110,7 +110,7 @@ async def bots_delete(ctx: Ctx, params: BotsDeleteParams) -> BotsDeleteResult:
     return BotsDeleteResult(id=bot_id)
 
 
-def _reject_unknown_model(model: str | None) -> None:
+def validate_model(model: str | None) -> None:
     cli, separator, identifier = (model or "").partition(":")
     if (
         model is None
