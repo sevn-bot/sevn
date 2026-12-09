@@ -316,6 +316,20 @@ def test_default_csp_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert response.headers["content-security-policy"] == CSP
 
 
+@pytest.mark.xfail(strict=False, reason="green after WV F1: authenticated audio blob playback")
+def test_csp_allows_local_blob_audio_without_expanding_script_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_app(_config(tmp_path), monkeypatch) as (_app, _token, client):
+        response = client.get("/")
+    policy = _directives(response.headers["content-security-policy"])
+    assert policy["media-src"] == ["'self'", "blob:"]
+    assert policy["default-src"] == ["'self'"]
+    assert policy["connect-src"] == ["'self'"]
+    assert "blob:" not in policy.get("script-src", [])
+
+
 def test_csp_connect_src_lists_allowed_hosts_and_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
