@@ -8,7 +8,9 @@ from pathlib import Path
 
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.methods import SandboxModeParams, SandboxModeResult
+from sevn.control import audit
 from sevn.domain.errors import DomainError
+from sevn.domain.session import open_session
 from sevn.log import logger
 from sevn.paths import Paths
 from sevn.protocol.registry import Ctx, method
@@ -95,6 +97,9 @@ async def set_sandbox_mode(ctx: Ctx, params: SandboxModeParams) -> SandboxModeRe
     if params.confirm != _CONFIRM:
         raise ProtocolError("confirm_required", 'confirm with "I understand"')
     await asyncio.to_thread(_write_mode, params.mode)
+    async with open_session() as session:
+        audit.append(session, "sandbox.mode", device_id=ctx.device_id, detail={"mode": params.mode})
+        await session.commit()
     await ctx.hub.emit("audit", "host", {"mode": params.mode, "setting": "sandbox.mode"})
     logger.info("sandbox mode set to {}", params.mode)
     return SandboxModeResult(mode=params.mode)

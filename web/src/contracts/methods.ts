@@ -11,6 +11,11 @@ export const methods = {
     params: "AgentsListParams",
     result: "AgentsListResult",
   },
+  "audit.list": {
+    mutating: false,
+    params: "AuditListParams",
+    result: "AuditPage",
+  },
   "bots.create": {
     mutating: true,
     params: "BotsCreateParams",
@@ -35,6 +40,21 @@ export const methods = {
     mutating: true,
     params: "BotsUpdateParams",
     result: "BotRecord",
+  },
+  "control.confirm": {
+    mutating: true,
+    params: "ControlConfirmParams",
+    result: "ControlConfirmResult",
+  },
+  "control.get": {
+    mutating: false,
+    params: "SystemInfoParams",
+    result: "ProfileResult",
+  },
+  "control.set": {
+    mutating: true,
+    params: "ControlSetParams",
+    result: "ProfileResult",
   },
   "devices.list": {
     mutating: false,

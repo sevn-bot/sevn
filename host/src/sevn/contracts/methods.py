@@ -8,6 +8,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from sevn.contracts.host_control import (
+    AuditListParams,
+    AuditPage,
+    ControlConfirmParams,
+    ControlConfirmResult,
+    ControlSetParams,
+    ProfileResult,
+)
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
@@ -520,6 +528,10 @@ def _spec(
 METHODS: dict[str, MethodSpec] = {
     spec.name: spec
     for spec in (
+        _spec("control.confirm", ControlConfirmParams, ControlConfirmResult, mutating=True),
+        _spec("control.get", SystemInfoParams, ProfileResult, mutating=False),
+        _spec("control.set", ControlSetParams, ProfileResult, mutating=True),
+        _spec("audit.list", AuditListParams, AuditPage, mutating=False),
         _spec("system.info", SystemInfoParams, SystemInfoResult, mutating=False),
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),

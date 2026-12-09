@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add owner-managed host permission profiles and a durable audit log.
+
 - Run the CI workflow only on pushes to `main`.
 
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.

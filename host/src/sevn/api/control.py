@@ -1,0 +1,105 @@
+"""Owner controls and durable permission audits."""
+
+import asyncio
+
+from sevn.api.errors import raise_protocol
+from sevn.config import HostControlSettings, Settings
+from sevn.contracts.errors import ProtocolError
+from sevn.contracts.host_control import (
+    AuditListParams,
+    AuditPage,
+    ControlConfirmParams,
+    ControlConfirmResult,
+    ControlSetParams,
+    ProfileResult,
+)
+from sevn.contracts.methods import SystemInfoParams
+from sevn.control import audit, confirmation, profile
+from sevn.domain.errors import DomainError
+from sevn.domain.session import open_session
+from sevn.paths import Paths
+from sevn.protocol.registry import Ctx, method
+
+_UPDATE = asyncio.Lock()
+
+
+@method("control.get", params=SystemInfoParams, result=ProfileResult, mutating=False)
+async def control_get(_ctx: Ctx, _params: SystemInfoParams) -> ProfileResult:
+    try:
+        return await asyncio.to_thread(profile.effective)
+    except DomainError as exc:
+        raise_protocol(exc)
+
+
+@method(
+    "control.confirm",
+    params=ControlConfirmParams,
+    result=ControlConfirmResult,
+    mutating=True,
+    scope="owner",
+)
+async def control_confirm(ctx: Ctx, params: ControlConfirmParams) -> ControlConfirmResult:
+    if not ctx.loopback:
+        raise ProtocolError("forbidden", "confirm the requested change on the host")
+    confirmation.confirm(ctx.hub, params.code)
+    return ControlConfirmResult(confirmed=True)
+
+
+@method("control.set", params=ControlSetParams, result=ProfileResult, mutating=True, scope="owner")
+async def control_set(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
+    async with _UPDATE:
+        try:
+            return await _apply(ctx, params)
+        except DomainError as exc:
+            raise_protocol(exc)
+
+
+async def _apply(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
+    home = Paths.from_env().home
+    path = home / "control.toml"
+
+    def prepare() -> tuple[HostControlSettings, ProfileResult, ProfileResult]:
+        base = Settings.load().host.control
+        override = profile.overrides(path)
+        before = profile.resolve(base, override, home)
+        merged = override.model_dump(exclude_unset=True, exclude_none=True)
+        for field, value in params.patch.model_dump(exclude_unset=True).items():
+            if value is None:
+                merged.pop(field, None)
+            else:
+                merged[field] = value
+        replacement = HostControlSettings.model_validate(merged)
+        return replacement, before, profile.resolve(base, replacement, home)
+
+    replacement, before, after = await asyncio.to_thread(prepare)
+    if not ctx.loopback and profile.widens(before.profile, after.profile):
+        confirmation.require(
+            ctx.hub, ctx.device_id, before.profile, after.profile, params.confirmation
+        )
+    async with open_session() as session:
+        row = audit.append(
+            session,
+            "control.set",
+            device_id=ctx.device_id,
+            detail={
+                "fields": ",".join(sorted(params.patch.model_fields_set)),
+                "level": after.profile.level,
+            },
+            outcome="pending",
+        )
+        await session.commit()
+        try:
+            await asyncio.to_thread(profile.write_overrides, path, replacement)
+        except OSError:
+            row.outcome = "failed"
+            await session.commit()
+            raise ProtocolError("internal", "could not write host control settings") from None
+        row.outcome = "ok"
+        await session.commit()
+    await ctx.hub.emit("audit", "host", {"action": "control.set", "level": after.profile.level})
+    return after
+
+
+@method("audit.list", params=AuditListParams, result=AuditPage, mutating=False, scope="owner")
+async def audit_list(_ctx: Ctx, params: AuditListParams) -> AuditPage:
+    return await audit.page(params.after, params.limit)
