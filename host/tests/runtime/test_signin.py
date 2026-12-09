@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from sevn.runtime.installs import Resolved
+from sevn.secrets.registry import register
 from support.chat import connected, drain, fetch_all, mint_id, ok, request
 from support.genui import assert_absent, caps_session
 
@@ -53,30 +54,34 @@ async def test_device_signin_keeps_the_code_out_of_history(tmp_path, monkeypatch
         assert_absent(code, snapshot, rows, replay, await drain(viewer))
 
 
-@pytest.mark.parametrize("extra", [False, True])
-async def test_cursor_link_keeps_challenge_out_of_history(tmp_path, monkeypatch, extra):
+@pytest.mark.parametrize("problem", [None, "extra query", "registered secret"])
+async def test_cursor_link_keeps_challenge_out_of_history(tmp_path, monkeypatch, problem):
     challenge = secrets.token_urlsafe(32)
     url = (
         f"https://cursor.com/loginDeepControl?challenge={challenge}&uuid={uuid4()}"
         "&mode=login&redirectTarget=cli&supportsSelectedTeamLogin=true"
     )
-    if extra:
+    if problem == "extra query":
         url += f"&verifier={secrets.token_urlsafe(32)}"
     fake = tmp_path / "fake-cursor-cli"
     fake.write_text(
         "#!/bin/sh\n"
         '[ "$*" = login ] && [ "$NO_OPEN_BROWSER" = 1 ] || exit 1\n'
+        '[ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 1\n'
         f"printf 'Open a browser and navigate to this link: {url}\\n'\n",
         encoding="utf-8",
     )
     fake.chmod(0o700)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", secrets.token_urlsafe(32))
     monkeypatch.setattr("sevn.runtime.signin.resolve", lambda _name: Resolved(fake, "system"))
     async with connected(tmp_path, monkeypatch) as (host, sender):
         viewer = await caps_session(host, [])
         params = {"runtime": "cursor-agent", "op_id": mint_id("op_")}
+        if problem == "registered secret":
+            register("signin canary", challenge)
         result = (await request(sender, "runtime.signin", params))[0]
         rows = [tuple(row) for row in fetch_all(tmp_path, "SELECT * FROM op_log")]
-        if extra:
+        if problem:
             assert result["e"]["message"] == "runtime did not supply a sign-in prompt"
             assert_absent(challenge, result, rows, await drain(viewer))
             return
