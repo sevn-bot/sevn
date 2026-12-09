@@ -48,6 +48,7 @@ from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
 from sevn.domain.routines import run_due
 from sevn.domain.shares import shared_snapshot
+from sevn.genui.mcp_apps import APP_HEADERS, app_attachment
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
 from sevn.mcp import oauth as mcp_oauth
@@ -235,6 +236,19 @@ def create_app(settings: Settings) -> ASGIApp:
         except DomainError:
             return JSONResponse({"error": "not found"}, status_code=404, headers=_SHARE_HEADERS)
         return JSONResponse(snapshot.model_dump(mode="json"), headers=_SHARE_HEADERS)
+
+    @app.get("/apps/{attachment_id}")
+    async def serve_app(attachment_id: str, request: Request) -> Response:
+        # The transfer follows the loopback cookie policy before reading any stored HTML.
+        cookie = request.cookies.get("sevn_session", "")
+        if not _loopback_request(
+            request.scope, request.headers, state.runtime.port
+        ) or not check_credentials(cookie, state.token):
+            return PlainTextResponse("unauthorized", status_code=401, headers=APP_HEADERS)
+        attachment = await app_attachment(attachment_id)
+        if attachment is None:
+            return PlainTextResponse("not found", status_code=404, headers=APP_HEADERS)
+        return Response(attachment.html, media_type="text/html", headers=APP_HEADERS)
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:

@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Connect scoped credentials, agent-generated forms and MCP App attachments to the Codex, Claude and OpenCode runtime adapters.
+
 - Add a host-managed MCP server registry, per-bot allowlists, OAuth sign-in, and a shared runtime tool bridge that redacts registered secrets.
+- Render agent-generated A2UI forms and cards in chat, route interactions back to the owning agent, and negotiate AG-UI turn events with compatible clients. Accept credentials through masked forms, manage scoped references in Settings → Secrets, and render authorized MCP App attachments in a sandboxed frame.
 
 - Run the CI workflow only on pushes to `main`.
 

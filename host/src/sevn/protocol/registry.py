@@ -12,10 +12,11 @@ from pydantic import BaseModel, ValidationError
 from sevn.contracts.errors import ErrorBody, JsonObject, JsonValue, ProtocolError
 from sevn.contracts.frames import Req, Res
 from sevn.contracts.methods import MethodSpec
-from sevn.log import logger
+from sevn.log import logger, redact_string
 from sevn.protocol.errors import Scope, scope_allows
 from sevn.protocol.hub import Hub
 from sevn.secrets.errors import SecretsBackendError
+from sevn.secrets.registry import scoped_secret
 
 type Handler = Callable[["Ctx", BaseModel], Awaitable[BaseModel]]
 
@@ -45,6 +46,7 @@ class BoundMethod:
     handler: Handler
     scope: Scope | None
     stored: StoredResult | None
+    sensitive: bool
 
     def __init__(
         self,
@@ -52,11 +54,13 @@ class BoundMethod:
         handler: Handler,
         scope: Scope | None,
         stored: StoredResult | None = None,
+        sensitive: bool = False,
     ) -> None:
         self.spec = spec
         self.handler = handler
         self.scope = scope
         self.stored = stored
+        self.sensitive = sensitive
 
 
 _registry: dict[str, BoundMethod] = {}
@@ -70,6 +74,7 @@ def method[P: BaseModel, R: BaseModel](
     mutating: bool,
     scope: Scope | None = None,
     stored: StoredResult | None = None,
+    sensitive: bool = False,
 ) -> Callable[[Callable[[Ctx, P], Awaitable[R]]], Callable[[Ctx, P], Awaitable[R]]]:
     """Register ``fn`` as the handler for ``name``.
 
@@ -83,6 +88,7 @@ def method[P: BaseModel, R: BaseModel](
             cast(Handler, fn),
             scope,
             stored,
+            sensitive,
         )
         return fn
 
@@ -93,20 +99,46 @@ async def dispatch(ctx: Ctx, req: Req) -> Res:
     bound = _registry.get(req.m)
     if bound is None:
         return error_res(req.id, ProtocolError("method_not_found", f"method not found: {req.m}"))
-    if not scope_allows(ctx.scope, bound.scope):
+    if not scope_allows(ctx.scope, bound.scope) or (
+        bound.sensitive and bound.scope == "owner" and ctx.scope != "owner"
+    ):
         return error_res(req.id, ProtocolError("forbidden", "forbidden"))
+    if bound.sensitive:
+        raw = req.p.get("value")
+        with scoped_secret("sensitive", raw if isinstance(raw, str) else ""):
+            return await _dispatch_bound(ctx, req, bound)
+    return await _dispatch_bound(ctx, req, bound)
+
+
+async def _dispatch_bound(ctx: Ctx, req: Req, bound: BoundMethod) -> Res:
     try:
         params = bound.spec.params.model_validate(req.p)
     except ValidationError as exc:
         return error_res(
             req.id,
-            ProtocolError("invalid_params", "invalid params", _invalid_params(exc)),
+            ProtocolError(
+                "invalid_params",
+                "invalid params",
+                None if bound.sensitive else _invalid_params(exc),
+            ),
         )
     try:
         if bound.spec.mutating:
             op_id = _op_id(params)
             if op_id is None:
                 return error_res(req.id, ProtocolError("op_id_required", "op_id required"))
+            if bound.sensitive:
+                if redact_string(op_id) != op_id:
+                    return error_res(req.id, ProtocolError("invalid_params", "invalid op id"))
+                body = await ctx.hub.claim_op(
+                    op_id,
+                    bound.spec.name,
+                    "",
+                    lambda: _invoke(bound, ctx, params),
+                    stored=lambda _result: {},
+                    replay=lambda: _invoke(bound, ctx, params),
+                )
+                return Res(t="res", id=req.id, r=_object(body))
             body = await ctx.hub.claim_op(
                 op_id,
                 bound.spec.name,
@@ -117,13 +149,21 @@ async def dispatch(ctx: Ctx, req: Req) -> Res:
             return Res(t="res", id=req.id, r=_object(body))
         return Res(t="res", id=req.id, r=await _invoke(bound, ctx, params))
     except ProtocolError as exc:
+        if bound.sensitive:
+            exc = ProtocolError(exc.code, redact_string(exc.message))
         return error_res(req.id, exc)
     except SecretsBackendError as exc:
         # The secret store went locked or away after startup: a typed answer, never `internal`.
         logger.warning("method {} failed: {}", bound.spec.name, exc.code)
-        return error_res(req.id, ProtocolError(exc.code, exc.message))
+        return error_res(
+            req.id,
+            ProtocolError(exc.code, redact_string(exc.message) if bound.sensitive else exc.message),
+        )
     except Exception:  # noqa: BLE001 — unknown failures become `internal` on the wire
-        logger.exception("method dispatch failed: {}", bound.spec.name)
+        if bound.sensitive:
+            logger.error("sensitive method dispatch failed: {}", bound.spec.name)
+        else:
+            logger.exception("method dispatch failed: {}", bound.spec.name)
         return error_res(req.id, ProtocolError("internal", "internal error"))
 
 
@@ -137,8 +177,20 @@ def error_res(req_id: str, exc: ProtocolError) -> Res:
 
 async def _invoke(bound: BoundMethod, ctx: Ctx, params: BaseModel) -> JsonObject:
     produced = await bound.handler(ctx, params)
-    dumped = produced.model_dump(mode="json")
-    return _object(dumped)
+    dumped = _object(produced.model_dump(mode="json"))
+    if bound.sensitive and _contains_secret(dumped):
+        raise ProtocolError("internal", "sensitive result was rejected")
+    return dumped
+
+
+def _contains_secret(value: JsonValue) -> bool:
+    if isinstance(value, str):
+        return redact_string(value) != value
+    if isinstance(value, list):
+        return any(_contains_secret(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_secret(key) or _contains_secret(item) for key, item in value.items())
+    return False
 
 
 def _params_hash(params: BaseModel) -> str:

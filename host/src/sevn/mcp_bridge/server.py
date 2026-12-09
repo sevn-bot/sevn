@@ -79,7 +79,7 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
         names = {tool.name for tool in local}
         offered: dict[str, RemoteTool] = {}
         for entry in (await McpRegistry().cli_config(bot.id)).values():
-            for item in await discover_tools(bot.id, entry):
+            for item in await discover_tools(bot.id, entry, agent_id=current().agent_id):
                 if item.exposed.name not in names:
                     offered.setdefault(item.exposed.name, item)
         remote.clear()
@@ -95,7 +95,9 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
             if remote_tool is None:
                 return _result("Unknown sevn tool", error=True)
             try:
-                return await call_remote(bot.id, remote_tool, params.arguments or {})
+                return await call_remote(
+                    bot.id, remote_tool, params.arguments or {}, deps=current()
+                )
             except Exception:  # noqa: BLE001 — no upstream credential data crosses the bridge
                 return _result("MCP tool is not available", error=True)
         try:

@@ -25,6 +25,7 @@ from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.paths import Paths
 from sevn.secrets.backends import open_backend
+from sevn.secrets.inject import resolve_ref
 from sevn.secrets.registry import register
 from sevn.store.db import utcnow
 from sevn.store.models import Bot, BotMcpServer, McpServer
@@ -70,11 +71,21 @@ def valid_endpoint(url: str) -> None:
         raise ProtocolError("invalid_params", "MCP endpoints require HTTPS or local HTTP")
 
 
-async def resolve_refs(refs: Mapping[str, str]) -> dict[str, str]:
+async def resolve_refs(
+    refs: Mapping[str, str], *, bot_id: str | None = None, agent_id: str | None = None
+) -> dict[str, str]:
+    scoped = {
+        key: ref
+        for key, ref in refs.items()
+        if ref.startswith(("secret://host/", "secret://bot/", "secret://agent/"))
+    }
+
     def load() -> dict[str, str]:
         backend = open_backend(Settings.load(), Paths.from_env())
         values: dict[str, str] = {}
         for key, ref in refs.items():
+            if key in scoped:
+                continue
             name = ref.removeprefix("secret://")
             value = backend.get(name)
             register(name, value)
@@ -83,7 +94,10 @@ async def resolve_refs(refs: Mapping[str, str]) -> dict[str, str]:
 
     if not refs:
         return {}
-    return await asyncio.to_thread(load)
+    legacy = await asyncio.to_thread(load)
+    return legacy | {
+        key: await resolve_ref(ref, bot_id=bot_id, agent_id=agent_id) for key, ref in scoped.items()
+    }
 
 
 def oauth_http_client() -> httpx.AsyncClient:
@@ -191,8 +205,10 @@ class McpRegistry:
         """Return permitted upstreams for the host bridge, without resolving credentials."""
         return {server.name: server for server in await self.allowed(bot_id)}
 
-    async def _http_headers(self, server: ServerRecord) -> dict[str, str]:
-        headers = await resolve_refs(server.header_refs)
+    async def _http_headers(
+        self, server: ServerRecord, *, bot_id: str | None = None, agent_id: str | None = None
+    ) -> dict[str, str]:
+        headers = await resolve_refs(server.header_refs, bot_id=bot_id, agent_id=agent_id)
         if server.auth == "oauth":
             from sevn.mcp.oauth import access_token
 
@@ -200,23 +216,27 @@ class McpRegistry:
         return headers
 
     @asynccontextmanager
-    async def open(self, bot_id: str | None, server_id: str) -> AsyncGenerator[ClientSession]:
+    async def open(
+        self, bot_id: str | None, server_id: str, *, agent_id: str | None = None
+    ) -> AsyncGenerator[ClientSession]:
         if bot_id is None:
             server = await self.get(server_id)
         else:
             server = next((row for row in await self.allowed(bot_id) if row.id == server_id), None)
         if server is None or not server.enabled:
             raise ProtocolError("forbidden", "MCP server is unavailable")
-        async with self.connect(server) as session:
+        async with self.connect(server, bot_id=bot_id, agent_id=agent_id) as session:
             yield session
 
     @asynccontextmanager
-    async def connect(self, server: ServerRecord) -> AsyncGenerator[ClientSession]:
+    async def connect(
+        self, server: ServerRecord, *, bot_id: str | None = None, agent_id: str | None = None
+    ) -> AsyncGenerator[ClientSession]:
         if server.command is not None:
             params = StdioServerParameters(
                 command=server.command,
                 args=server.args,
-                env=await resolve_refs(server.env_refs),
+                env=await resolve_refs(server.env_refs, bot_id=bot_id, agent_id=agent_id),
             )
             with await asyncio.to_thread(open, os.devnull, "w", encoding="utf-8") as devnull:
                 async with stdio_client(params, errlog=devnull) as (read, write):
@@ -226,7 +246,7 @@ class McpRegistry:
             return
         if server.url is None:
             raise ProtocolError("invalid_params", "MCP server has no endpoint")
-        headers = await self._http_headers(server)
+        headers = await self._http_headers(server, bot_id=bot_id, agent_id=agent_id)
         async with (
             httpx2.AsyncClient(headers=headers, trust_env=False) as http,
             streamable_http_client(server.url, http_client=http) as (read, write),

@@ -38,6 +38,7 @@ from claude_agent_sdk.types import (
 )
 from opentelemetry import trace
 
+from sevn.config import Settings
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotService
 from sevn.domain.ids import new_id
@@ -53,6 +54,7 @@ from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.runtimes.pydantic_ai import build_instructions
 from sevn.runtime.usage import usage_record
+from sevn.secrets.inject import resolve_env
 from sevn.skills.install import install_skills
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
@@ -252,6 +254,10 @@ class ClaudeRuntime:
             if turn_profile.get().siblings == "include"
             else ""
         )
+        settings = await asyncio.to_thread(Settings.load)
+        runtime_env = await resolve_env(
+            settings.runtimes.claude.env, bot_id=bot.id, agent_id=agent.id
+        )
         await client.connect(
             cwd=bot.workspace_path,
             resume=agent.runtime_session_ref,
@@ -260,7 +266,7 @@ class ClaudeRuntime:
             model=_claude_model(requested_model.get() or bot.model),
             mcp_servers={"sevn": sdk_bridge(bot, deps)},
             # The turn span is current here, so Claude Code nests under it (plan 0015 D6).
-            env={**blanked_env(), **child_env("claude", trace.get_current_span())},
+            env={**blanked_env(), **runtime_env, **child_env("claude", trace.get_current_span())},
         )
         return SessionRef(agent_id=agent.id, session_ref=agent.runtime_session_ref)
 

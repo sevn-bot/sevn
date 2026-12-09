@@ -126,7 +126,11 @@ class PydanticAIRuntime:
                 turn_id=_turn_id(turn),
                 approved=turn.approvals is not None,
             ),
-            toolsets=[] if turn.ephemeral else await toolsets_for_bot(bot.id),
+            toolsets=[]
+            if turn.ephemeral
+            else await toolsets_for_bot(
+                bot.id, TurnDeps(bot_id=bot.id, agent_id=turn.agent.id, turn_id=_turn_id(turn))
+            ),
             deps_type=None,
         )
         instrumentation = _instrumentation()

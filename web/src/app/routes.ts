@@ -50,6 +50,7 @@ export function isBriefPath(path: string): boolean {
 
 /** Settings → Devices on the serving host (plan 0055 D9). */
 export const devicesPath = "/settings/devices";
+export const secretsPath = "/settings/secrets";
 
 /** Pair this browser with another host (plan 0055 D9). */
 export const pairingPath = "/pairing";

@@ -49,7 +49,7 @@ from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext, requested_
 from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.live_approvals import live_approval, release_live_approval
-from sevn.runtime.procs import acp_agent_env, acp_command, runtime_env
+from sevn.runtime.procs import acp_agent_env, acp_command, configured_runtime_env
 from sevn.skills.install import install_skills
 from sevn.store.models import Agent
 from sevn.tools.registry import TurnDeps
@@ -169,7 +169,7 @@ class AcpRuntime:
                     headers=[HttpHeader(name="Authorization", value=f"Bearer {bridge.bearer}")],
                 )
             ]
-            env = await self._environment(agent.runtime, bot, stack)
+            env = await self._environment(agent.runtime, bot, agent.id, stack)
             connection, _ = await stack.enter_async_context(
                 spawn_agent_process(
                     cast("Client", client),
@@ -219,9 +219,9 @@ class AcpRuntime:
         return SessionRef(agent.id, client.session)
 
     async def _environment(
-        self, name: str, bot: BotRecord, stack: AsyncExitStack
+        self, name: str, bot: BotRecord, agent_id: str, stack: AsyncExitStack
     ) -> dict[str, str]:
-        additions = await acp_agent_env(name)
+        additions = await acp_agent_env(name, bot_id=bot.id, agent_id=agent_id)
         if name == "opencode":
             config = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="sevn-acp-"))
             stack.push_async_callback(asyncio.to_thread, shutil.rmtree, config, ignore_errors=True)
@@ -244,7 +244,7 @@ class AcpRuntime:
                     "OPENCODE_CONFIG_DIR": str(config),
                 }
             )
-        return runtime_env(name, additions)
+        return await configured_runtime_env(name, additions, bot_id=bot.id, agent_id=agent_id)
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
         session = self._sessions.get(turn.agent.id)

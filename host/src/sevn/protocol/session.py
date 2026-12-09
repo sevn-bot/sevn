@@ -22,6 +22,7 @@ from typing import Self, cast
 from urllib.parse import urlsplit
 
 from sevn.contracts.errors import ProtocolError
+from sevn.contracts.events import AGUI_CAP
 from sevn.contracts.frames import (
     AuthDevice,
     AuthToken,
@@ -37,6 +38,7 @@ from sevn.contracts.frames import (
 from sevn.identity import devices, handshake, pairing
 from sevn.log import logger
 from sevn.protocol import HOST_CAPS, PROTOCOL_VERSION
+from sevn.protocol.agui import event_for_session
 from sevn.protocol.errors import (
     CLOSE_SLOW,
     CLOSE_UNAUTHORIZED,
@@ -114,6 +116,7 @@ class Session:
                 self._cookie_rejected = True
         self._pending: deque[str] = deque()
         self._deferred: list[str] = []
+        self._agui = False
         self._held: list[str] = []
         self._hold_live = False
         self._replaying = False
@@ -186,10 +189,13 @@ class Session:
         if self._hold_live and not self._replaying:
             self._held.append(frame)
             return
-        if self._in_request:
-            self._deferred.append(frame)
+        presented = event_for_session(frame, agui=self._agui)
+        if presented is None:
             return
-        self.enqueue(frame)
+        if self._in_request:
+            self._deferred.append(presented)
+            return
+        self.enqueue(presented)
 
     def hold_live(self) -> None:
         self._hold_live = True
@@ -271,6 +277,7 @@ class Session:
         if not _compatible(hello.proto):
             await self.close(CLOSE_VERSION, REASON_VERSION)
             return
+        self._agui = AGUI_CAP in hello.caps
         if not self.loopback:
             await self._challenge(hello)
             return

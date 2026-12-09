@@ -206,6 +206,36 @@ export const methods = {
     params: "RoutinesUpdateParams",
     result: "RoutineRecord",
   },
+  "runtime.signin": {
+    mutating: true,
+    params: "RuntimeSigninParams",
+    result: "RuntimeSigninResult",
+  },
+  "runtime.signin.status": {
+    mutating: false,
+    params: "RuntimeSigninStatusParams",
+    result: "RuntimeSigninResult",
+  },
+  "secret.submit": {
+    mutating: true,
+    params: "SecretSubmitParams",
+    result: "Receipt",
+  },
+  "secrets.list": {
+    mutating: false,
+    params: "SecretsListParams",
+    result: "SecretsListResult",
+  },
+  "secrets.remove": {
+    mutating: true,
+    params: "SecretNameParams",
+    result: "SecretRemoveResult",
+  },
+  "secrets.rotate": {
+    mutating: true,
+    params: "SecretNameParams",
+    result: "Receipt",
+  },
   "shares.create": {
     mutating: true,
     params: "SharesCreateParams",
@@ -245,5 +275,10 @@ export const methods = {
     mutating: false,
     params: "TurnsSnapshotParams",
     result: "TurnsSnapshotResult",
+  },
+  "ui.action": {
+    mutating: true,
+    params: "UiActionParams",
+    result: "UiActionResult",
   },
 } as const;

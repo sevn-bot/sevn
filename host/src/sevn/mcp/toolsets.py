@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import cast
 
-from mcp import types
+from mcp import ClientSession, types
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
@@ -15,9 +15,11 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
 from sevn.contracts.mcp import ServerRecord
+from sevn.genui.mcp_apps import MCP_APP_MIME, McpAppError, resource_uri, store_ui_resource
 from sevn.log import redact_string
 from sevn.mcp.registry import McpRegistry
 from sevn.secrets.redact_tools import redact_tool_result
+from sevn.tools.registry import TurnDeps
 
 _ARGUMENTS = SchemaValidator(core_schema.dict_schema(core_schema.str_schema()))
 _TOOL_NAME = re.compile(r"[^a-zA-Z0-9_-]+")
@@ -30,10 +32,15 @@ class RemoteTool:
     exposed: types.Tool
 
 
-async def discover_tools(bot_id: str, server: ServerRecord) -> list[RemoteTool]:
+async def discover_tools(
+    bot_id: str, server: ServerRecord, *, agent_id: str | None = None
+) -> list[RemoteTool]:
     found: list[RemoteTool] = []
     try:
-        async with asyncio.timeout(10), McpRegistry().open(bot_id, server.id) as session:
+        async with (
+            asyncio.timeout(10),
+            McpRegistry().open(bot_id, server.id, agent_id=agent_id) as session,
+        ):
             cursor = None
             cursors: set[str] = set()
             while True:
@@ -58,16 +65,55 @@ async def discover_tools(bot_id: str, server: ServerRecord) -> list[RemoteTool]:
 
 
 async def call_remote(
-    bot_id: str, tool: RemoteTool, args: dict[str, object]
+    bot_id: str,
+    tool: RemoteTool,
+    args: dict[str, object],
+    *,
+    deps: TurnDeps | None = None,
 ) -> types.CallToolResult:
-    async with asyncio.timeout(60), McpRegistry().open(bot_id, tool.server_id) as session:
+    async with (
+        asyncio.timeout(60),
+        McpRegistry().open(
+            bot_id,
+            tool.server_id,
+            agent_id=deps.agent_id if deps is not None else None,
+        ) as session,
+    ):
         result = await session.call_tool(tool.name, args)
+        uri = resource_uri(result.meta) or resource_uri(tool.exposed.meta)
+        if uri is not None and deps is not None and deps.turn_id and not result.is_error:
+            from sevn.runtime.worker import current
+
+            async def read_resource(target: str) -> str:
+                return await read_app(session, target)
+
+            worker = current()
+            await store_ui_resource(
+                uri=uri,
+                agent_id=deps.agent_id,
+                turn_id=deps.turn_id,
+                read_resource=read_resource,
+                hub=worker.hub if worker is not None else None,
+            )
         return types.CallToolResult.model_validate(redact_tool_result(result))
 
 
+async def read_app(session: ClientSession, uri: str) -> str:
+    result = await session.read_resource(uri)
+    for item in result.contents:
+        if (
+            isinstance(item, types.TextResourceContents)
+            and str(item.uri) == uri
+            and item.mime_type in (MCP_APP_MIME, "text/html")
+        ):
+            return item.text
+    raise McpAppError("app_invalid", "MCP App resource has no matching HTML content")
+
+
 class RegistryToolset(AbstractToolset[None]):
-    def __init__(self, bot_id: str, server: ServerRecord) -> None:
+    def __init__(self, bot_id: str, server: ServerRecord, deps: TurnDeps | None) -> None:
         self.bot_id = bot_id
+        self.deps = deps
         self.server = server
         self._catalog: dict[str, RemoteTool] | None = None
 
@@ -79,7 +125,9 @@ class RegistryToolset(AbstractToolset[None]):
         if self._catalog is None:
             self._catalog = {
                 entry.exposed.name: entry
-                for entry in await discover_tools(self.bot_id, self.server)
+                for entry in await discover_tools(
+                    self.bot_id, self.server, agent_id=self.deps.agent_id if self.deps else None
+                )
             }
         return {
             name: ToolsetTool(
@@ -106,7 +154,7 @@ class RegistryToolset(AbstractToolset[None]):
         if self._catalog is None or name not in self._catalog:
             raise ModelRetry("MCP tool is not available")
         try:
-            result = await call_remote(self.bot_id, self._catalog[name], tool_args)
+            result = await call_remote(self.bot_id, self._catalog[name], tool_args, deps=self.deps)
         except Exception:  # noqa: BLE001 — do not send transport errors or credential data
             raise ModelRetry("MCP tool is not available") from None
         if result.is_error:
@@ -121,5 +169,7 @@ class RegistryToolset(AbstractToolset[None]):
         ]
 
 
-async def toolsets_for_bot(bot_id: str) -> list[AbstractToolset[None]]:
-    return [RegistryToolset(bot_id, server) for server in await McpRegistry().allowed(bot_id)]
+async def toolsets_for_bot(
+    bot_id: str, deps: TurnDeps | None = None
+) -> list[AbstractToolset[None]]:
+    return [RegistryToolset(bot_id, server, deps) for server in await McpRegistry().allowed(bot_id)]

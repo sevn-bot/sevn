@@ -3646,6 +3646,30 @@
       ],
       "type": "string"
     },
+    "Receipt": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "name",
+        "status"
+      ],
+      "title": "Receipt",
+      "type": "object"
+    },
     "Req": {
       "properties": {
         "id": {
@@ -4022,6 +4046,103 @@
         }
       ]
     },
+    "RuntimeSigninParams": {
+      "additionalProperties": false,
+      "properties": {
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "runtime": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Runtime",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime"
+      ],
+      "title": "RuntimeSigninParams",
+      "type": "object"
+    },
+    "RuntimeSigninResult": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "runtime": {
+          "title": "Runtime",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "complete",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "request_id",
+        "runtime",
+        "status"
+      ],
+      "title": "RuntimeSigninResult",
+      "type": "object"
+    },
+    "RuntimeSigninStatusParams": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "title": "RuntimeSigninStatusParams",
+      "type": "object"
+    },
     "SandboxModeParams": {
       "additionalProperties": false,
       "description": "Owner confirm phrase for ``host.set_sandbox_mode`` (D14).",
@@ -4083,6 +4204,199 @@
         "read_only"
       ],
       "type": "string"
+    },
+    "SecretMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "api_key",
+            "token",
+            "password",
+            "otp",
+            "oauth"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_used_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Used At"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "owner_id": {
+          "title": "Owner Id",
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "host",
+            "bot",
+            "agent"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "used_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Used By",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "owner_id",
+        "kind",
+        "used_by",
+        "last_used_at"
+      ],
+      "title": "SecretMetadata",
+      "type": "object"
+    },
+    "SecretNameParams": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 180,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "owner_id": {
+          "anyOf": [
+            {
+              "maxLength": 160,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner Id"
+        },
+        "scope": {
+          "default": "host",
+          "enum": [
+            "host",
+            "bot",
+            "agent"
+          ],
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecretNameParams",
+      "type": "object"
+    },
+    "SecretRemoveResult": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "const": "removed",
+          "default": "removed",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecretRemoveResult",
+      "type": "object"
+    },
+    "SecretSubmitParams": {
+      "additionalProperties": false,
+      "properties": {
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "request_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "value": {
+          "format": "password",
+          "maxLength": 65536,
+          "minLength": 1,
+          "title": "Value",
+          "type": "string",
+          "writeOnly": true
+        }
+      },
+      "required": [
+        "request_id",
+        "value"
+      ],
+      "title": "SecretSubmitParams",
+      "type": "object"
+    },
+    "SecretsListParams": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "SecretsListParams",
+      "type": "object"
+    },
+    "SecretsListResult": {
+      "additionalProperties": false,
+      "properties": {
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretMetadata"
+          },
+          "title": "Secrets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "secrets"
+      ],
+      "title": "SecretsListResult",
+      "type": "object"
     },
     "ServerRecord": {
       "additionalProperties": false,
@@ -4635,6 +4949,77 @@
       "title": "TurnsSnapshotResult",
       "type": "object"
     },
+    "UiActionParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:/-]+$",
+          "title": "Action",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "surface_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Surface Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "surface_id",
+        "action",
+        "data"
+      ],
+      "title": "UiActionParams",
+      "type": "object"
+    },
+    "UiActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Job Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "surface_id": {
+          "title": "Surface Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "surface_id",
+        "job_id",
+        "seq"
+      ],
+      "title": "UiActionResult",
+      "type": "object"
+    },
     "Welcome": {
       "properties": {
         "caps": {
@@ -4670,6 +5055,39 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "events": {
+    "CUSTOM": {
+      "durable": true
+    },
+    "RUN_FINISHED": {
+      "durable": true
+    },
+    "RUN_STARTED": {
+      "durable": true
+    },
+    "STATE_DELTA": {
+      "durable": true
+    },
+    "STATE_SNAPSHOT": {
+      "durable": true
+    },
+    "TEXT_MESSAGE_CONTENT": {
+      "durable": false
+    },
+    "TEXT_MESSAGE_END": {
+      "durable": false
+    },
+    "TEXT_MESSAGE_START": {
+      "durable": false
+    },
+    "TOOL_CALL_ARGS": {
+      "durable": false
+    },
+    "TOOL_CALL_END": {
+      "durable": false
+    },
+    "TOOL_CALL_START": {
+      "durable": false
+    },
     "agent.updated": {
       "durable": true
     },
@@ -4710,6 +5128,9 @@
       "durable": true
     },
     "routine.updated": {
+      "durable": true
+    },
+    "secret.saved": {
       "durable": true
     },
     "system.ping": {
@@ -4943,6 +5364,36 @@
       "params": "RoutinesUpdateParams",
       "result": "RoutineRecord"
     },
+    "runtime.signin": {
+      "mutating": true,
+      "params": "RuntimeSigninParams",
+      "result": "RuntimeSigninResult"
+    },
+    "runtime.signin.status": {
+      "mutating": false,
+      "params": "RuntimeSigninStatusParams",
+      "result": "RuntimeSigninResult"
+    },
+    "secret.submit": {
+      "mutating": true,
+      "params": "SecretSubmitParams",
+      "result": "Receipt"
+    },
+    "secrets.list": {
+      "mutating": false,
+      "params": "SecretsListParams",
+      "result": "SecretsListResult"
+    },
+    "secrets.remove": {
+      "mutating": true,
+      "params": "SecretNameParams",
+      "result": "SecretRemoveResult"
+    },
+    "secrets.rotate": {
+      "mutating": true,
+      "params": "SecretNameParams",
+      "result": "Receipt"
+    },
     "shares.create": {
       "mutating": true,
       "params": "SharesCreateParams",
@@ -4982,6 +5433,11 @@
       "mutating": false,
       "params": "TurnsSnapshotParams",
       "result": "TurnsSnapshotResult"
+    },
+    "ui.action": {
+      "mutating": true,
+      "params": "UiActionParams",
+      "result": "UiActionResult"
     }
   },
   "oneOf": [

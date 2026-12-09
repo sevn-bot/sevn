@@ -44,6 +44,18 @@ New agents start with isolation `shared`, so file tools and the shell use the bo
 
 `sevn runtimes install <name>|--all` downloads pinned, SHA-256-verified copies of the Claude, OpenCode, Codex and Cursor CLIs into `$SEVN_HOME/runtimes/<name>/<version>/`; `sevn runtimes list` shows which copy the host uses and `sevn runtimes remove` deletes one. The host runs the managed copy first, then the one on `PATH` unless `[runtimes.<name>] use_system = false`, then, for Claude, the CLI bundled with the SDK. Logins stay with each CLI; sevn never reads them.
 
+## Agent-generated UI
+
+A bot can call `render_ui` to create or update an A2UI v0.9.1 surface in the conversation. The host validates the catalog and stores a versioned copy with the message. Buttons and forms send `ui.action` to the owning agent or to a waiting tool. Compatible clients negotiate AG-UI turn events over the same protocol and can replay them from the same sequence.
+
+MCP App attachments from the serving host open in a sandboxed iframe with a restricted message bridge. The host bounds the supplied HTML and serves it to an authenticated loopback browser with a content security policy that blocks external resources and communication. The frame can resize, request the theme, suggest a link for the user to open, or route a tool action through the host.
+
+## Secrets
+
+When a bot asks for a credential, enter it in the password field and select **Save securely**. The browser sends the value directly to the host secret backend. The bot receives a scoped handle, and chat and Settings → Secrets show metadata. A value pasted into the composer triggers a prompt to move it to a secret field. Use Settings → Secrets to replace or remove stored credentials.
+
+Use a trusted runtime's `env` configuration to inject a scoped reference, for example `secret://host/provider/api_key`. An agent-scoped reference is removed when its agent closes. Settings → Secrets can also start Codex device-code sign-in. Complete the provider step in your browser and leave the CLI to manage its own login.
+
 ## Routing
 
 Every incoming message is routed, and the choice is written to the decision log. Rules run first, and the first match wins: a reply to an agent's message, an explicit agent, a message that is `/new` or starts with `/new `, a `/continue` prefix that matches exactly one open title, or a user reply within ten minutes of the only pending question. Plugins can add earlier rules for a source.
