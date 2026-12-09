@@ -4,7 +4,7 @@ import pytest
 from support.memory import memory_host
 
 
-@pytest.mark.parametrize("runtime", ["claude", "codex", "opencode", "cursor"])
+@pytest.mark.parametrize("runtime", ["claude", "codex", "opencode", "acp:cursor"])
 async def test_restricted_profile_blocks_native_start(tmp_path, monkeypatch, runtime):
     from fakes.fake_claude import FakeClaudeClient
     from sevn.domain.agents import AgentService
