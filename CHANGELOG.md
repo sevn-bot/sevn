@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep older chat messages reachable when a live refresh moves the page boundary.
+- Require clients with an expired replay cursor to resync after all retained events have been pruned.
+
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.
 - When the OpenCode Go review fails without a verdict, the pull request is reviewed again through mergeCraft's OpenAI Agents SDK integration with GPT Terra, if the repository has an `OPENAI_API_KEY` secret.
 

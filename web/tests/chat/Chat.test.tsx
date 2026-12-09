@@ -155,6 +155,43 @@ test("loads older messages on scroll", async () => {
   }
 });
 
+test("can scroll back when a live update pushes a message onto a new page", async () => {
+  const oldest = textMessage("msg_0", "original first message");
+  let page = Array.from({ length: 50 }, (_, index) =>
+    textMessage(
+      `msg_${49 - index}`,
+      index === 49 ? "original first message" : `message ${49 - index}`,
+    ),
+  );
+  let cursor: string | null = null;
+  const harness = await startHarness({
+    "agents.list": { agents: [] },
+    "pending.list": { pending: [] },
+    "messages.list": (params) =>
+      params.cursor === "msg_1"
+        ? { messages: [oldest], next_cursor: null }
+        : { messages: page, next_cursor: cursor },
+  });
+  const testing = await import("@testing-library/react");
+  try {
+    const Chat = await loadChat();
+    testing.render(createElement(Chat, { botId }));
+    await testing.screen.findByText("original first message");
+    page = [textMessage("msg_50", "new arrival"), ...page.slice(0, -1)];
+    cursor = "msg_1";
+    harness.event("message.created", { bot_id: botId, message_id: "msg_50" });
+    await testing.screen.findByText("new arrival");
+    const log = await testing.screen.findByRole("log");
+    log.scrollTop = 0;
+    testing.fireEvent.scroll(log);
+    await testing.screen.findByText("original first message");
+    expect(logTexts(log)).toHaveLength(51);
+  } finally {
+    testing.cleanup();
+    harness.stop();
+  }
+});
+
 test("shows newest-first pages oldest-first and prepends older pages", async () => {
   const harness = await startHarness({
     "agents.list": { agents: [] },
