@@ -66,7 +66,7 @@ async def _mcp_session(bridge: object, payloads: list[str] | None = None):
             headers={"Authorization": f"Bearer {bridge.bearer}"},
             event_hooks=hooks,
         ) as client,
-        streamable_http_client(bridge.url, http_client=client) as (read, write, _),
+        streamable_http_client(bridge.url, http_client=client) as (read, write),
         ClientSession(read, write) as session,
     ):
         await session.initialize()
@@ -290,7 +290,13 @@ async def test_tool_output_with_injected_secret_redacted_before_model(
             runtime = PydanticAIRuntime(
                 model=function_model(
                     [
-                        [{"kind": "tool", "name": "search_tools", "args": {"query": "echo_value"}}],
+                        [
+                            {
+                                "kind": "tool",
+                                "name": "search_tools",
+                                "args": {"queries": ["echo_value"]},
+                            }
+                        ],
                         [{"kind": "tool", "name": "fixture_echo_value", "args": {}}],
                         [{"kind": "text", "text": "finished"}],
                     ],
