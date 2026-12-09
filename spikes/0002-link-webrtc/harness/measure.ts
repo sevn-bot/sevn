@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const harnessDir = path.dirname(fileURLToPath(import.meta.url));
 const spikeDir = path.resolve(harnessDir, "..");
-const resultsDir = path.join(spikeDir, "results");
+const resultsDir = process.env.SEVN_SPIKE_RESULTS_DIR ?? path.join(spikeDir, "results");
 const libs = ["webrtcrs", "str0m"];
 
 const scenarioFlag = process.argv.indexOf("--scenario");

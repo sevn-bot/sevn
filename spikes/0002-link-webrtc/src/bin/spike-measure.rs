@@ -471,7 +471,9 @@ fn num(value: f64) -> String {
 }
 
 fn results_path(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("results");
+    let dir = env::var_os("SEVN_SPIKE_RESULTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("results"));
     fs::create_dir_all(&dir).expect("results dir");
     dir.join(name)
 }

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { harnessDir, LIBS, spikeDir } from "./support/session.ts";
+import { harnessDir, LIBS } from "./support/session.ts";
 
 const FIELDS = [
   "connect_p50_ms",
@@ -16,13 +17,10 @@ const FIELDS = [
   "cpu_pct",
 ] as const;
 
-test("s-lan results have twenty runs and the D5 fields", async () => {
-  const resultsDir = path.join(spikeDir, "results");
-  for (const lib of LIBS) {
-    await rm(path.join(resultsDir, `s-lan-${lib}.json`), { force: true });
-  }
-
-  await runMeasure();
+test("s-lan results have twenty runs and the D5 fields", async (t) => {
+  const resultsDir = await mkdtemp(path.join(tmpdir(), "sevn-spike-lan-"));
+  t.after(() => rm(resultsDir, { recursive: true, force: true }));
+  await runMeasure(resultsDir);
 
   for (const lib of LIBS) {
     const file = path.join(resultsDir, `s-lan-${lib}.json`);
@@ -47,10 +45,11 @@ test("s-lan results have twenty runs and the D5 fields", async () => {
   }
 });
 
-function runMeasure(): Promise<void> {
+function runMeasure(resultsDir: string): Promise<void> {
   const script = path.join(harnessDir, "measure.ts");
   const child = spawn(process.execPath, [script, "--scenario", "s-lan"], {
     cwd: harnessDir,
+    env: { ...process.env, SEVN_SPIKE_RESULTS_DIR: resultsDir },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";
