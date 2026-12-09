@@ -82,3 +82,69 @@ async def test_apps_resource_fetch_timeout_and_size_limit(tmp_path, monkeypatch,
             )
         assert caught.value.code == ("app_timeout" if problem == "timeout" else "app_too_large")
         assert problem in str(caught.value).lower() or "large" in str(caught.value).lower()
+
+
+async def test_registry_tool_result_attaches_real_mcp_resource(tmp_path, monkeypatch):
+    import sys
+
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.mcp.toolsets import call_remote, discover_tools
+    from sevn.tools.registry import TurnDeps
+    from support.chat import connected, fetch_all, insert_job, insert_turn, mint_id, ok, request
+    from support.repo import repo_root
+
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        import sevn.api.mcp as mcp_api
+
+        assert mcp_api
+        bot = await BotService().create("Fixture with MCP App")
+        agent = await AgentService().spawn(bot.id)
+        job = await insert_job(
+            tmp_path, bot_id=bot.id, agent_id=agent.id, text="open app", status="started"
+        )
+        turn = await insert_turn(
+            tmp_path, agent_id=agent.id, thread_id=agent.thread_id, job_id=job, status="running"
+        )
+        server = ok(
+            (
+                await request(
+                    client,
+                    "mcp.add",
+                    {
+                        "name": "fixture",
+                        "transport": "stdio",
+                        "command": sys.executable,
+                        "args": [str(repo_root() / "host/tests/fakes/fake_mcp_app.py")],
+                        "op_id": mint_id("op_"),
+                    },
+                )
+            )[0]
+        )
+        ok(
+            (
+                await request(
+                    client,
+                    "mcp.allow",
+                    {
+                        "bot_id": bot.id,
+                        "server_id": server["id"],
+                        "op_id": mint_id("op_"),
+                    },
+                )
+            )[0]
+        )
+        from sevn.mcp.registry import McpRegistry
+
+        [allowed] = await McpRegistry().allowed(bot.id)
+        tools = await discover_tools(bot.id, allowed, agent_id=agent.id)
+        panel = next(tool for tool in tools if tool.name == "panel")
+        result = await call_remote(
+            bot.id, panel, {}, deps=TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id=turn)
+        )
+        assert "Opened the fixture panel" in result.model_dump_json()
+        assert HTML not in result.model_dump_json()
+        [entry] = fetch_all(tmp_path, "SELECT id, html FROM mcp_app_attachments")
+        assert entry["html"] == HTML
+        [message] = fetch_all(tmp_path, "SELECT parts FROM messages WHERE turn_id=?", (turn,))
+        assert entry["id"] in message["parts"]

@@ -238,7 +238,12 @@ async def test_bridge_payloads_canary(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_migrations_single_head() -> None:
-    assert script_head() == revision_ending(MCP_SUFFIX)
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(Config(str(repo_root() / "host" / "alembic.ini")))
+    history = {revision.revision for revision in scripts.walk_revisions(head=script_head())}
+    assert revision_ending(MCP_SUFFIX) in history
 
 
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:
