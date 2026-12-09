@@ -46,6 +46,7 @@ class AgentRecord(BaseModel):
     status: AgentStatus
     runtime: RuntimeName
     runtime_session_ref: str | None
+    runtime_transfer_pending: bool = False
     origin_job_id: str | None
     isolation: str
     created_at: datetime
@@ -106,6 +107,23 @@ class AgentService:
             row = await session.get(AgentRow, agent_id)
             if row is None:
                 raise DomainError("not_found", "agent not found")
+            return _record(row)
+
+    async def switch_runtime(self, agent_id: str, runtime: RuntimeName) -> AgentRecord:
+        async with open_session() as session:
+            row = await session.get(AgentRow, agent_id)
+            if row is None:
+                raise DomainError("not_found", "agent not found")
+            if row.runtime == runtime:
+                return _record(row)
+            if row.status in {"running", "waiting"}:
+                raise DomainError(
+                    "invalid_params", "Finish the active turn before switching runtime"
+                )
+            row.runtime = runtime
+            row.runtime_session_ref = None
+            row.runtime_transfer_pending = True
+            await session.commit()
             return _record(row)
 
     async def list(self, bot_id: str) -> list[AgentRecord]:
@@ -258,6 +276,7 @@ def _record(row: AgentRow) -> AgentRecord:
         status=_status(row.status),
         runtime=_runtime(row.runtime),
         runtime_session_ref=row.runtime_session_ref,
+        runtime_transfer_pending=row.runtime_transfer_pending,
         origin_job_id=row.origin_job_id,
         isolation=row.isolation,
         created_at=row.created_at,
@@ -278,6 +297,6 @@ def _status(value: str) -> AgentStatus:
 
 
 def _runtime(value: str) -> RuntimeName:
-    if value == "pydantic_ai" or value == "claude":
+    if value == "pydantic_ai" or value == "claude" or value == "codex":
         return value
     raise DomainError("invalid_params", "unknown runtime")

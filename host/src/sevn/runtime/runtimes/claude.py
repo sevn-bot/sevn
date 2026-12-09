@@ -47,7 +47,7 @@ from sevn.mcp_bridge.server import sdk_bridge
 from sevn.observability.propagate import child_env
 from sevn.protocol.hub import Hub
 from sevn.runtime import installs
-from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext
+from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext, requested_model
 from sevn.runtime.context_selection import turn_profile
 from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
@@ -255,7 +255,7 @@ class ClaudeRuntime:
             resume=agent.runtime_session_ref,
             can_use_tool=_can_use_tool,
             system_prompt=build_instructions(bot, siblings=siblings),
-            model=_claude_model(bot.model),
+            model=_claude_model(requested_model.get() or bot.model),
             mcp_servers={"sevn": sdk_bridge(bot, deps)},
             # The turn span is current here, so Claude Code nests under it (plan 0015 D6).
             env={**blanked_env(), **child_env("claude", trace.get_current_span())},
@@ -394,7 +394,7 @@ def _keep_env(key: str) -> bool:
 
 
 def _claude_model(model: str) -> str | None:
-    prefix = "anthropic:"
+    prefix = "claude:" if model.startswith("claude:") else "anthropic:"
     if not model.startswith(prefix):
         return None
     name = model[len(prefix) :]
@@ -754,7 +754,7 @@ def _json_object(value: object) -> dict[str, object]:
 async def _save_session_ref(agent_id: str, session_ref: str) -> None:
     async with open_session() as session:
         row = await session.get(AgentRow, agent_id)
-        if row is None:
+        if row is None or row.runtime != "claude":
             return
         row.runtime_session_ref = session_ref
         await session.commit()

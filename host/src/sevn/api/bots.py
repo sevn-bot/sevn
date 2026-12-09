@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pydantic import TypeAdapter, ValidationError
+
 from sevn.api.errors import raise_protocol
 from sevn.contracts.errors import JsonObject, JsonValue, ProtocolError
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, RuntimeName
@@ -18,6 +20,7 @@ from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.models import model_allowed
+from sevn.runtime.procs import command_for
 
 
 @method("bots.create", params=BotsCreateParams, result=BotRecord, mutating=True, scope="owner")
@@ -59,6 +62,9 @@ async def bots_get(_ctx: Ctx, params: BotsGetParams) -> BotRecord:
 @method("bots.update", params=BotsUpdateParams, result=BotRecord, mutating=True, scope="owner")
 async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
     _reject_unknown_model(params.model)
+    backup = await _backup_runtime(params.backup_runtime)
+    if backup is not None:
+        _reject_unknown_model(params.backup_model)
     try:
         bot, changed = await BotService().update(
             params.bot_id,
@@ -77,6 +83,8 @@ async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
             can_create_bots=params.can_create_bots,
             network=params.network,
             fields=params.model_fields_set,
+            backup_runtime=backup,
+            backup_model=params.backup_model,
         )
     except DomainError as exc:
         raise_protocol(exc)
@@ -103,7 +111,17 @@ async def bots_delete(ctx: Ctx, params: BotsDeleteParams) -> BotsDeleteResult:
 
 
 def _reject_unknown_model(model: str | None) -> None:
-    if model is None or (model != "" and model_allowed(model)):
+    cli, separator, identifier = (model or "").partition(":")
+    if (
+        model is None
+        or (model != "" and model_allowed(model))
+        or (
+            cli in {"codex", "claude"}
+            and separator
+            and identifier
+            and not any(char.isspace() for char in identifier)
+        )
+    ):
         return
     loc: list[JsonValue] = ["model"]
     message = "empty model" if model == "" else "unknown model"
@@ -111,6 +129,25 @@ def _reject_unknown_model(model: str | None) -> None:
     errors: list[JsonValue] = [error]
     data: JsonObject = {"errors": errors}
     raise ProtocolError("invalid_params", "invalid params", data)
+
+
+_RUNTIME = TypeAdapter(RuntimeName)
+
+
+async def _backup_runtime(name: str | None) -> RuntimeName | None:
+    if name is None:
+        return None
+    try:
+        runtime = _RUNTIME.validate_python(name)
+    except ValidationError:
+        runtime = None
+    if runtime is not None and (runtime == "pydantic_ai" or await command_for(runtime) is not None):
+        return runtime
+    raise ProtocolError(
+        "invalid_params",
+        "invalid params",
+        {"errors": [{"loc": ["backup_runtime"], "msg": "unknown or unavailable runtime"}]},
+    )
 
 
 def _text(value: str | None) -> str:

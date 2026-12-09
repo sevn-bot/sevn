@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-type RuntimeName = Literal["pydantic_ai", "claude"]
+type RuntimeName = Literal["pydantic_ai", "claude", "codex"]
 type AccessName = Literal["workspace", "full", "isolated"]
 type ApprovalPolicy = Literal["ask", "auto", "allow_all"]
 type NetworkFlag = Literal["on", "off"]

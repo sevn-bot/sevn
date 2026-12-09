@@ -120,13 +120,15 @@ def sdk_bridge(bot: BotRecord, current: Callable[[], TurnDeps]) -> McpSdkServerC
 
 
 @asynccontextmanager
-async def open_bridge(deps: TurnDeps) -> AsyncGenerator[BoundBridge]:
+async def open_bridge(
+    deps: TurnDeps, *, current: Callable[[], TurnDeps] | None = None
+) -> AsyncGenerator[BoundBridge]:
     agent = await AgentService().get(deps.agent_id)
     if agent.bot_id != deps.bot_id:
         raise ProtocolError("forbidden", "MCP bridge requires the calling bot and agent")
     bot = await BotService().get(deps.bot_id)
     bearer = SessionBearer()
-    app = server_for(bot, lambda: deps).streamable_http_app(
+    app = server_for(bot, current if current is not None else lambda: deps).streamable_http_app(
         host="127.0.0.1", json_response=True, stateless_http=True
     )
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

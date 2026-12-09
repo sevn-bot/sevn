@@ -17,7 +17,7 @@ const EVENT_BUFFER_CAP = 500;
 
 export type MethodName = keyof typeof methods;
 
-type RuntimeName = "pydantic_ai" | "claude";
+type RuntimeName = "pydantic_ai" | "claude" | "codex";
 type AccessName = "workspace" | "full" | "isolated";
 type ApprovalPolicy = "ask" | "auto" | "allow_all";
 type NetworkFlag = "on" | "off";
@@ -31,6 +31,8 @@ type Bot = {
   instructions: string;
   avatar: string;
   runtime: RuntimeName;
+  backup_runtime?: RuntimeName | null;
+  backup_model?: string | null;
   model: string;
   effort: string | null;
   access: AccessName;
@@ -403,6 +405,8 @@ export type MethodParams = {
     avatar?: string;
     runtime?: RuntimeName;
     model?: string;
+    backup_runtime?: RuntimeName | null;
+    backup_model?: string | null;
     effort?: string;
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
@@ -415,7 +419,12 @@ export type MethodParams = {
   "bots.delete": { bot_id: string; purge?: boolean; op_id?: string };
   "agents.list": { bot_id: string };
   "agents.get": { agent_id: string };
-  "models.list": Record<string, never>;
+  "agents.switch_runtime": {
+    agent_id: string;
+    runtime: RuntimeName;
+    op_id?: string;
+  };
+  "models.list": { include_cli?: boolean };
   "mcp.list": { bot_id?: string };
   "mcp.add": McpConfig & { op_id?: string };
   "mcp.update": Partial<McpConfig> & McpServerOperation;
@@ -526,6 +535,7 @@ export type MethodResult = {
   "bots.delete": { id: string };
   "agents.list": { agents: Agent[] };
   "agents.get": Agent;
+  "agents.switch_runtime": Agent;
   "models.list": { models: ModelInfo[] };
   "mcp.list": { servers: McpServer[] };
   "mcp.add": McpServer;

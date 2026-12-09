@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol
 
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.runtime.events import RuntimeEvent
+
+requested_model: ContextVar[str | None] = ContextVar("requested_runtime_model", default=None)
 
 
 @dataclass(frozen=True, slots=True)

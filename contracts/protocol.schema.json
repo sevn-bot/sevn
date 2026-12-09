@@ -59,6 +59,11 @@
           ],
           "title": "Runtime Session Ref"
         },
+        "runtime_transfer_pending": {
+          "default": false,
+          "title": "Runtime Transfer Pending",
+          "type": "boolean"
+        },
         "status": {
           "$ref": "#/$defs/AgentStatus"
         },
@@ -101,6 +106,36 @@
         "archived"
       ],
       "type": "string"
+    },
+    "AgentSwitchRuntimeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeName"
+        }
+      },
+      "required": [
+        "agent_id",
+        "runtime"
+      ],
+      "title": "AgentSwitchRuntimeParams",
+      "type": "object"
     },
     "AgentsGetParams": {
       "additionalProperties": false,
@@ -214,6 +249,29 @@
         "avatar": {
           "title": "Avatar",
           "type": "string"
+        },
+        "backup_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backup Model"
+        },
+        "backup_runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "can_create_bots": {
           "title": "Can Create Bots",
@@ -579,6 +637,30 @@
           ],
           "default": null,
           "title": "Avatar"
+        },
+        "backup_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backup Model"
+        },
+        "backup_runtime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backup Runtime"
         },
         "bot_id": {
           "title": "Bot Id",
@@ -2949,7 +3031,13 @@
     },
     "ModelsListParams": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "include_cli": {
+          "default": false,
+          "title": "Include Cli",
+          "type": "boolean"
+        }
+      },
       "title": "ModelsListParams",
       "type": "object"
     },
@@ -3920,7 +4008,8 @@
     "RuntimeName": {
       "enum": [
         "pydantic_ai",
-        "claude"
+        "claude",
+        "codex"
       ],
       "type": "string"
     },
@@ -4620,6 +4709,9 @@
     "turn.delta": {
       "durable": false
     },
+    "turn.failover": {
+      "durable": true
+    },
     "turn.finished": {
       "durable": true
     },
@@ -4646,6 +4738,11 @@
       "mutating": false,
       "params": "AgentsListParams",
       "result": "AgentsListResult"
+    },
+    "agents.switch_runtime": {
+      "mutating": true,
+      "params": "AgentSwitchRuntimeParams",
+      "result": "AgentRecord"
     },
     "bots.create": {
       "mutating": true,

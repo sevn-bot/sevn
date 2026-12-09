@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -65,6 +67,15 @@ class RuntimeSettings(BaseModel):
     """Host-wide runtime caps (D7). Absent config keeps the defaults."""
 
     max_running_turns: int = 3
+    failover_cooldown: timedelta = timedelta(hours=1)
+
+    @field_validator("failover_cooldown", mode="before")
+    @classmethod
+    def _parse_cooldown(cls, value: object) -> object:
+        if isinstance(value, str) and (matched := re.fullmatch(r"([0-9]+)([smhd])", value)):
+            scale = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+            return timedelta(seconds=int(matched[1]) * scale[matched[2]])
+        return value
 
 
 class BotsSettings(BaseModel):
@@ -114,6 +125,10 @@ class RuntimeInstallSettings(BaseModel):
     use_system: bool = True
 
 
+class CodexRuntimeSettings(RuntimeInstallSettings):
+    processes: Literal[1] = 1
+
+
 class RuntimesSettings(BaseModel):
     """Managed CLI runtime installs (plan 0025 D6).
 
@@ -126,7 +141,7 @@ class RuntimesSettings(BaseModel):
     dir: Path | None = None
     claude: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
     opencode: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
-    codex: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
+    codex: CodexRuntimeSettings = Field(default_factory=CodexRuntimeSettings)
     cursor_agent: RuntimeInstallSettings = Field(
         default_factory=RuntimeInstallSettings, alias="cursor-agent"
     )

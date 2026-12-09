@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import UTC
+from typing import cast
 
 from sqlalchemy import select
 
 from sevn.config import Settings
+from sevn.contracts.kinds import RuntimeName
 from sevn.domain.agents import AgentService, occupying, queued_agent_ids
+from sevn.domain.bots import BotService
 from sevn.domain.errors import DomainError
 from sevn.domain.jobs import job_lock, park_job
 from sevn.domain.session import open_session
@@ -17,8 +21,9 @@ from sevn.observability.spans import detached_context
 from sevn.protocol.hub import Hub
 from sevn.runtime.base import Runtime, ToolDecision
 from sevn.runtime.runtimes.claude import ClaudeRuntime, installed_client
+from sevn.runtime.runtimes.codex import CodexRuntime
 from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
-from sevn.runtime.turn import TurnRunner
+from sevn.runtime.turn import RuntimeSelection, TurnRunner
 from sevn.runtime.turn_end import (
     cancel_persisted_waiting,
     persist_queued_cancel,
@@ -80,6 +85,8 @@ class Worker:
         self._override = runtime
         self._pydantic = PydanticAIRuntime()
         self._claude = ClaudeRuntime(client=installed_client(), hub=hub)
+        self._codex = CodexRuntime(hub=hub)
+        self._active_runtime: dict[str, Runtime] = {}
         self._slots = asyncio.Semaphore(_max_running_turns())
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -96,12 +103,17 @@ class Worker:
     def closed(self) -> bool:
         return self._closed
 
+    async def cli_models(self) -> list[tuple[str, str, str]]:
+        return [(identifier, "codex", name) for identifier, name in await self._codex.list_models()]
+
     async def steer(self, agent_id: str, text: str) -> bool:
         """Inject ``text`` into a running pydantic turn. Claude queues instead."""
         if self._override is not None:
             return False
-        agent = await AgentService().get(agent_id)
-        if agent.runtime != "pydantic_ai":
+        runtime = await self._choose(agent_id)
+        if runtime is self._codex:
+            return await self._codex.steer(agent_id, text)
+        if runtime is not self._pydantic:
             logger.info("steer queued; this runtime has no live enqueue")
             return False
         return self._pydantic.enqueue(agent_id, text)
@@ -174,6 +186,7 @@ class Worker:
                 await task
         self._tasks.clear()
         self._resumes.clear()
+        await self._codex.aclose()
 
     async def resume(
         self,
@@ -181,21 +194,35 @@ class Worker:
         turn_id: str,
         decisions: tuple[ToolDecision, ...],
     ) -> None:
-        runtime = await self._choose(agent_id)
         try:
             async with self._lock(agent_id):
                 if self._closed or agent_id in self._cancelling_agents:
                     return
-                await self._slots.acquire()
-                try:
-                    runner = TurnRunner(self.hub, runtime, watch=self._board)
+                async with self._slots:
+                    runtime = await self._choose(agent_id)
+                    selection = None
+                    if self._override is None:
+                        async with open_session() as session:
+                            stored = await session.get(TurnRow, turn_id)
+                        if stored is not None and stored.runtime in {
+                            "pydantic_ai",
+                            "claude",
+                            "codex",
+                        }:
+                            name = cast("RuntimeName", stored.runtime)
+                            runtime = self._for_runtime(name)
+                            selection = RuntimeSelection(
+                                name, stored.model, runtime, transfer=False
+                            )
+                    self._active_runtime[agent_id] = runtime
+                    runner = TurnRunner(self.hub, runtime, watch=self._board, selection=selection)
                     try:
                         await runner.resume(turn_id, decisions)
                     except Exception as exc:  # noqa: BLE001 — record the failure, then continue
                         logger.exception("turn failed")
                         await record_turn_failure(self.hub, exc, turn_id=turn_id)
-                finally:
-                    self._slots.release()
+                    finally:
+                        self._active_runtime.pop(agent_id, None)
         finally:
             await self._release(agent_id)
 
@@ -368,15 +395,75 @@ class Worker:
 
     async def _run(self, job_id: str, agent_id: str) -> bool:
         """Run one job. True means it is still queued and must not be retried in a loop."""
-        runtime = await self._choose(agent_id)
-        runner = TurnRunner(self.hub, runtime, watch=self._board)
         try:
+            selection, backup = await self._select_runtime(agent_id)
+            runtime = self._override or selection.adapter
+            self._active_runtime[agent_id] = runtime
+
+            def use_runtime(runtime: Runtime) -> None:
+                self._active_runtime[agent_id] = runtime
+
+            runner = TurnRunner(
+                self.hub,
+                runtime,
+                watch=self._board,
+                selection=None if self._override is not None else selection,
+                backup=None if self._override is not None else backup,
+                on_runtime=use_runtime,
+            )
             await runner.run(job_id, agent_id=agent_id)
         except Exception as exc:  # noqa: BLE001 — one failed turn must not stop the agent pump
             logger.exception("turn failed")
             await record_turn_failure(self.hub, exc, job_id=job_id)
             return await _job_queued(job_id)
+        finally:
+            self._active_runtime.pop(agent_id, None)
         return False
+
+    async def _select_runtime(
+        self, agent_id: str
+    ) -> tuple[RuntimeSelection, RuntimeSelection | None]:
+        agent = await AgentService().get(agent_id)
+        bot = await BotService().get(agent.bot_id)
+        async with open_session() as session:
+            previous = await session.scalar(
+                select(TurnRow.runtime)
+                .where(TurnRow.agent_id == agent_id, TurnRow.finished_at.is_not(None))
+                .order_by(TurnRow.started_at.desc())
+                .limit(1)
+            )
+            failed_over = await session.scalar(
+                select(TurnRow.finished_at)
+                .where(
+                    TurnRow.agent_id == agent_id,
+                    TurnRow.failover_from == agent.runtime,
+                    TurnRow.finished_at.is_not(None),
+                )
+                .order_by(TurnRow.started_at.desc())
+                .limit(1)
+            )
+        main = RuntimeSelection(
+            agent.runtime,
+            bot.model,
+            self._for_runtime(agent.runtime),
+            transfer=previous is not None and previous != agent.runtime,
+        )
+        if (
+            bot.backup_runtime is None
+            or bot.backup_model is None
+            or bot.backup_runtime == agent.runtime
+        ):
+            return main, None
+        fallback = RuntimeSelection(
+            bot.backup_runtime, bot.backup_model, self._for_runtime(bot.backup_runtime)
+        )
+        if failed_over is not None:
+            ended = (
+                failed_over if failed_over.tzinfo is not None else failed_over.replace(tzinfo=UTC)
+            )
+            if utcnow() < ended + Settings.load().runtime.failover_cooldown:
+                return fallback, None
+        return main, fallback
 
     async def _open_slots(self, agent_id: str) -> None:
         """Start queued agents when a finished turn frees a per-bot slot."""
@@ -400,9 +487,17 @@ class Worker:
             return self._override
         if agent_id is None:
             return self._pydantic
+        active = self._active_runtime.get(agent_id)
+        if active is not None:
+            return active
         agent = await AgentService().get(agent_id)
-        if agent.runtime == "claude":
+        return self._for_runtime(agent.runtime)
+
+    def _for_runtime(self, name: RuntimeName) -> Runtime:
+        if name == "claude":
             return self._claude
+        if name == "codex":
+            return self._codex
         return self._pydantic
 
 

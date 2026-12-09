@@ -155,6 +155,8 @@ class BotsUpdateParams(BaseModel):
     avatar: str | None = None
     runtime: RuntimeName | None = None
     model: str | None = None
+    backup_runtime: str | None = None
+    backup_model: str | None = None
     effort: str | None = None
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
@@ -191,6 +193,14 @@ class AgentsListResult(BaseModel):
     agents: list[AgentRecord]
 
 
+class AgentSwitchRuntimeParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    runtime: RuntimeName
+    op_id: str | None = None
+
+
 class AgentsGetParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -207,6 +217,8 @@ class ModelInfo(BaseModel):
 
 class ModelsListParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    include_cli: bool = False
 
 
 class ModelsListResult(BaseModel):
@@ -546,6 +558,7 @@ METHODS: dict[str, MethodSpec] = {
         _spec("bots.delete", BotsDeleteParams, BotsDeleteResult, mutating=True),
         _spec("agents.list", AgentsListParams, AgentsListResult, mutating=False),
         _spec("agents.get", AgentsGetParams, AgentRecord, mutating=False),
+        _spec("agents.switch_runtime", AgentSwitchRuntimeParams, AgentRecord, mutating=True),
         _spec("models.list", ModelsListParams, ModelsListResult, mutating=False),
         _spec("mcp.list", McpListParams, McpListResult, mutating=False),
         _spec("mcp.add", McpAddParams, ServerRecord, mutating=True),

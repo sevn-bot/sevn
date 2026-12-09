@@ -84,6 +84,7 @@ _REGISTERED = (
     bot_api.bots_delete,
     agent_api.agents_list,
     agent_api.agents_get,
+    agent_api.agents_switch_runtime,
     model_api.models_list,
     message_api.messages_send,
     message_api.messages_reroute,

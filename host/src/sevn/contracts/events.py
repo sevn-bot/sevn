@@ -12,6 +12,7 @@ _DURABLE = (
     "job.started",
     "job.done",
     "turn.started",
+    "turn.failover",
     "turn.step",
     "turn.waiting",
     "turn.finished",

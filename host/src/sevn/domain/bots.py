@@ -39,6 +39,8 @@ class BotRecord(BaseModel):
     avatar: str
     runtime: RuntimeName
     model: str
+    backup_runtime: RuntimeName | None = None
+    backup_model: str | None = None
     effort: str | None
     access: AccessName
     approval_policy: ApprovalPolicy
@@ -138,6 +140,8 @@ class BotService:
         paused: bool | None = None,
         can_create_bots: bool | None = None,
         network: NetworkFlag | None = None,
+        backup_runtime: RuntimeName | None = None,
+        backup_model: str | None = None,
         fields: set[str],
     ) -> tuple[BotRecord, dict[str, object]]:
         async with open_session() as session:
@@ -161,6 +165,8 @@ class BotService:
                 paused=paused,
                 can_create_bots=can_create_bots,
                 network=network,
+                backup_runtime=backup_runtime,
+                backup_model=backup_model,
             )
             if applied:
                 row.updated_at = utcnow()
@@ -204,6 +210,8 @@ def _apply(
     paused: bool | None,
     can_create_bots: bool | None,
     network: NetworkFlag | None,
+    backup_runtime: RuntimeName | None,
+    backup_model: str | None,
 ) -> dict[str, object]:
     applied: dict[str, object] = {}
     if "name" in fields and name is not None:
@@ -248,6 +256,14 @@ def _apply(
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
+    if "backup_runtime" in fields:
+        row.backup_runtime = backup_runtime
+        applied["backup_runtime"] = backup_runtime
+    if "backup_model" in fields:
+        row.backup_model = backup_model
+        applied["backup_model"] = backup_model
+    if (row.backup_runtime is None) != (row.backup_model is None):
+        raise DomainError("invalid_params", "Backup runtime and model must be set together")
     return applied
 
 
@@ -260,6 +276,8 @@ def _record(row: BotRow) -> BotRecord:
         instructions=row.instructions,
         avatar=row.avatar,
         runtime=_runtime(row.runtime),
+        backup_runtime=_runtime(row.backup_runtime) if row.backup_runtime else None,
+        backup_model=row.backup_model,
         model=row.model,
         effort=row.effort,
         access=_access(row.access),
@@ -276,7 +294,7 @@ def _record(row: BotRow) -> BotRecord:
 
 
 def _runtime(value: str) -> RuntimeName:
-    if value == "pydantic_ai" or value == "claude":
+    if value == "pydantic_ai" or value == "claude" or value == "codex":
         return value
     raise DomainError("invalid_params", "unknown runtime")
 

@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
+    false,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -93,6 +94,8 @@ class Bot(Base):
     instructions: Mapped[str] = mapped_column(String, nullable=False)
     avatar: Mapped[str] = mapped_column(String, nullable=False)
     runtime: Mapped[str] = mapped_column(String, nullable=False)
+    backup_runtime: Mapped[str | None] = mapped_column(String)
+    backup_model: Mapped[str | None] = mapped_column(String)
     model: Mapped[str] = mapped_column(String, nullable=False)
     effort: Mapped[str | None] = mapped_column(String, nullable=True)
     access: Mapped[str] = mapped_column(String, nullable=False)
@@ -128,6 +131,9 @@ class Agent(Base):
     summary: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     runtime: Mapped[str] = mapped_column(String, nullable=False)
+    runtime_transfer_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
     runtime_session_ref: Mapped[str | None] = mapped_column(String, nullable=True)
     origin_job_id: Mapped[str | None] = mapped_column(String, nullable=True)
     isolation: Mapped[str] = mapped_column(String, nullable=False)
@@ -172,6 +178,9 @@ class Turn(Base):
     )
     job_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
+    runtime: Mapped[str | None] = mapped_column(String)
+    failover_from: Mapped[str | None] = mapped_column(String)
+    failover_reason: Mapped[str | None] = mapped_column(String)
     model: Mapped[str] = mapped_column(String, nullable=False)
     usage: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
     model_messages: Mapped[list[object] | None] = mapped_column(JSON, nullable=True)

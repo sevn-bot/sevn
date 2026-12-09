@@ -12,6 +12,17 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column("bots", sa.Column("backup_runtime", sa.String(), nullable=True))
+    op.add_column("bots", sa.Column("backup_model", sa.String(), nullable=True))
+    op.add_column(
+        "agents",
+        sa.Column(
+            "runtime_transfer_pending", sa.Boolean(), nullable=False, server_default=sa.false()
+        ),
+    )
+    op.add_column("turns", sa.Column("runtime", sa.String(), nullable=True))
+    op.add_column("turns", sa.Column("failover_from", sa.String(), nullable=True))
+    op.add_column("turns", sa.Column("failover_reason", sa.String(), nullable=True))
     op.create_table(
         "mcp_servers",
         sa.Column("id", sa.String(), primary_key=True),
@@ -45,3 +56,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table("bot_mcp_servers")
     op.drop_table("mcp_servers")
+    op.drop_column("turns", "failover_reason")
+    op.drop_column("turns", "failover_from")
+    op.drop_column("turns", "runtime")
+    op.drop_column("agents", "runtime_transfer_pending")
+    op.drop_column("bots", "backup_model")
+    op.drop_column("bots", "backup_runtime")
