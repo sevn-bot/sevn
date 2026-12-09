@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Add owner-managed host permission profiles and a durable audit log.
+- Add owner-managed host permission profiles, remote confirmation, audited named system operations, and host control settings in the web app.
 
 - Run the CI workflow only on pushes to `main`.
 
