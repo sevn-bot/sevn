@@ -33,7 +33,7 @@ _HOME_READABLE = (
 
 
 def argv(
-    command: str,
+    command: str | list[str],
     *,
     workspace: Path,
     shared: Path,
@@ -123,7 +123,7 @@ def argv(
     ):
         args.extend(["--ro-bind", str(resolver), str(resolver)])
     args.extend(["--chdir", str(workspace)])
-    args.extend([_SHELL, "-c", command])
+    args.extend([_SHELL, "-c", command] if isinstance(command, str) else command)
     return args
 
 

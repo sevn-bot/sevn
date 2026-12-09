@@ -106,7 +106,7 @@ async def execute(
         if sys.platform == "darwin":
             shims = await asyncio.to_thread(install_shims, tmp.parent / ".bin")
             env["PATH"] = f"{shims}{os.pathsep}{env.get('PATH', '')}"
-    ran = await _run(argv, target.root, env)
+    ran = await run_process(argv, target.root, env)
     return ShellResult(
         executed=True,
         risk=risk,
@@ -239,7 +239,7 @@ async def _ask(agent_id: str, command: str, risk: Risk) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _Ran:
+class ProcessResult:
     returncode: int
     stdout: str
     stderr: str
@@ -247,7 +247,7 @@ class _Ran:
     truncated: bool
 
 
-async def _run(argv: list[str], cwd: Path, env: dict[str, str]) -> _Ran:
+async def run_process(argv: list[str], cwd: Path, env: dict[str, str]) -> ProcessResult:
     """Run ``argv`` in its own session so a timeout or cancel stops every child."""
     process = await asyncio.create_subprocess_exec(
         *argv,
@@ -276,7 +276,7 @@ async def _run(argv: list[str], cwd: Path, env: dict[str, str]) -> _Ran:
         await asyncio.shield(_stop(process))
         raise
     code = 1 if process.returncode is None else process.returncode
-    return _Ran(
+    return ProcessResult(
         returncode=code,
         stdout=_text(out),
         stderr=_text(err),

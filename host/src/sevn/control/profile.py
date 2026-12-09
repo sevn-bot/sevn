@@ -7,14 +7,17 @@ import os
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import ValidationError
 
-from sevn.config import HostControlSettings, Permission, Settings
+from sevn.config import HostControlSettings, HostLevel, Permission, Settings
 from sevn.contracts.host_control import EffectiveProfile, ProfileResult, Source
+from sevn.contracts.kinds import ApprovalPolicy
 from sevn.control.defaults import default_level
 from sevn.domain.errors import DomainError
 from sevn.paths import Paths
+from sevn.sandbox.risk import Risk
 
 
 def canonical_roots(roots: list[Path], home: Path, *, persisted: bool = False) -> list[Path]:
@@ -125,3 +128,13 @@ def write_overrides(path: Path, fields: HostControlSettings) -> None:
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def action_decision(
+    *, level: HostLevel, permission: Permission, risk: Risk, bot_policy: ApprovalPolicy
+) -> Literal["deny", "ask", "allow"]:
+    if level == "restricted" or permission == "never":
+        return "deny"
+    if permission == "ask" or bot_policy == "ask" or (bot_policy == "auto" and risk != "low"):
+        return "ask"
+    return "allow"

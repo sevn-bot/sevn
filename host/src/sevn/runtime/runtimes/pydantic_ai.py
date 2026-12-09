@@ -241,7 +241,7 @@ def _tools(
                 Tool(
                     fn,
                     name=name,
-                    takes_ctx=False,
+                    takes_ctx=None,
                     requires_approval=needs_approval,
                     defer_loading=name in registered.deferred and not visible_shell,
                 )
@@ -513,6 +513,7 @@ def _register_feature_tools() -> None:
         "sevn.tools.shell",
         "sevn.tools.routine",
         "sevn.tools.metric",
+        "sevn.tools.system",
     ):
         importlib.import_module(module)
     from sevn.tools.shell import shell_toolset

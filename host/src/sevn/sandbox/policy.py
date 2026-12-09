@@ -47,7 +47,7 @@ def shared_dir() -> Path:
 
 
 def workspace_argv(
-    command: str, *, root: Path, network: bool, git_metadata: Path | None = None
+    command: str | list[str], *, root: Path, network: bool, git_metadata: Path | None = None
 ) -> list[str]:
     """Seatbelt on macOS, bubblewrap on Linux. Other platforms do not run the command."""
     workspace = root.absolute()

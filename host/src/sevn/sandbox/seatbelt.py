@@ -43,7 +43,7 @@ exec "$real" $flags "${TMPDIR%/}/$prefix.XXXXXXXXXX"
 
 
 def argv(
-    command: str,
+    command: str | list[str],
     *,
     workspace: Path,
     shared: Path,
@@ -87,9 +87,7 @@ def argv(
         f"SEVN_HOME={paths.home.expanduser().resolve()}",
         "-D",
         f"SEVN_WORKSPACES={paths.workspaces.expanduser().resolve()}",
-        _SHELL,
-        "-c",
-        command,
+        *([_SHELL, "-c", command] if isinstance(command, str) else command),
     ]
 
 

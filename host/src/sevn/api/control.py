@@ -20,13 +20,13 @@ from sevn.contracts.host_control import (
     ProfileResult,
 )
 from sevn.contracts.methods import SystemInfoParams
-from sevn.control import audit, confirmation, grants, profile
+from sevn.control import audit, confirmation, grants, operations, profile
 from sevn.domain.errors import DomainError
 from sevn.domain.session import open_session
 from sevn.paths import Paths
 from sevn.protocol.registry import Ctx, method
 
-_UPDATE = asyncio.Lock()
+_UPDATE = operations.lock
 
 
 @method("control.get", params=SystemInfoParams, result=ProfileResult, mutating=False)
@@ -107,6 +107,7 @@ async def _apply(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
             row.outcome = "failed"
             await session.commit()
             raise ProtocolError("internal", "could not write host control settings") from None
+        await operations.stop_disallowed(after.profile)
         row.outcome = "ok"
         await session.commit()
     await ctx.hub.emit("audit", "host", {"action": "control.set", "level": after.profile.level})

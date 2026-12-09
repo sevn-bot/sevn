@@ -14,6 +14,8 @@ type DomainCode = Literal[
     "path_outside_workspace",
     "path_locked",
     "over_ceiling",
+    "sudo_disabled",
+    "sudo_unavailable",
 ]
 
 
