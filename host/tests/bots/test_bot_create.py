@@ -196,3 +196,48 @@ async def test_owner_approval_creates_one_bot(tmp_path: Path, monkeypatch: pytes
         assert len(rows) == 1
         jobs = fetch_all(tmp_path, "SELECT text FROM jobs WHERE to_bot_id = ?", (rows[0]["id"],))
         assert [row["text"] for row in jobs] == ["Build a draft"]
+
+
+@pytest.mark.xfail(reason="green after W7", strict=False)
+async def test_child_setup_commits_with_first_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from sevn.domain.routines import RoutineService
+    from sevn.memory.store import MemoryStore
+    from sevn.skills.library import SkillLibrary
+    from sevn.tools.bot_profiles import SeedRoutine
+    from sevn.tools.bots import bot_create
+
+    async with _owner(tmp_path, monkeypatch) as (_, _, deps):
+        child = await bot_create(
+            deps,
+            name="Child with setup",
+            skills=["pdf"],
+            routines=[SeedRoutine(name="Brief", schedule="0 * * * *", text="Write brief")],
+            seed_memories=["Prefer concise drafts"],
+            first_task="Build a draft",
+        )
+        assert next(
+            item for item in await SkillLibrary().entries(child) if item.spec.name == "pdf"
+        ).enabled
+        assert [routine.name for routine in await RoutineService().list(child.id)] == ["Brief"]
+        assert [record.text for record in await MemoryStore().search(child.id, "concise")] == [
+            "Prefer concise drafts"
+        ]
+        assert fetch_all(tmp_path, "SELECT id FROM jobs WHERE to_bot_id = ?", (child.id,))
+
+
+@pytest.mark.xfail(reason="green after W7", strict=False)
+async def test_invalid_child_setup_leaves_no_bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from sevn.domain.errors import DomainError
+    from sevn.tools.bot_profiles import SeedRoutine
+    from sevn.tools.bots import bot_create
+
+    async with _owner(tmp_path, monkeypatch) as (_, _, deps):
+        with pytest.raises(DomainError, match="schedule") as caught:
+            await bot_create(
+                deps,
+                name="Invalid setup",
+                routines=[SeedRoutine(name="Brief", schedule="invalid", text="Write brief")],
+                first_task="Build a draft",
+            )
+        assert caught.value.code == "invalid_params"
+        assert not fetch_all(tmp_path, "SELECT id FROM bots WHERE name = 'Invalid setup'")
