@@ -59,6 +59,7 @@ from sevn.runtime.usage import (
 )
 from sevn.sandbox.policy import allow_all_enabled
 from sevn.secrets.redact_tools import RedactToolResults
+from sevn.skills.capabilities import skill_capabilities
 from sevn.tools.registry import TurnDeps, register_feature_tools, tool_functions, toolsets_for
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -113,6 +114,7 @@ class PydanticAIRuntime:
                 _thinking(bot.effort),
                 Compaction(),
                 RedactToolResults(),
+                *([] if turn.ephemeral else await skill_capabilities(bot)),
             ],
             tools=[]
             if turn.ephemeral

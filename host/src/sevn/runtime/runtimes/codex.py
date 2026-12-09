@@ -20,6 +20,7 @@ from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.live_approvals import live_approval, release_live_approval
 from sevn.runtime.procs import command_for, runtime_env, stop_process
+from sevn.skills.install import install_skills
 from sevn.store.models import Agent
 from sevn.tools.registry import TurnDeps
 
@@ -199,6 +200,7 @@ class CodexRuntime:
         if lane is not None:
             return SessionRef(agent.id, lane.thread_id)
         bot = await BotService().get(agent.bot_id)
+        await install_skills(bot, "codex")
         process = await self._running()
         async with AsyncExitStack() as stack:
             deps = TurnDeps(bot_id=agent.bot_id, agent_id=agent.id)

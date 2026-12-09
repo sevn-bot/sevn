@@ -53,6 +53,7 @@ from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.runtimes.pydantic_ai import build_instructions
 from sevn.runtime.usage import usage_record
+from sevn.skills.install import install_skills
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import PendingRequest as PendingRow
@@ -234,6 +235,7 @@ class ClaudeRuntime:
                 "Claude requires full access and network on; "
                 "use Pydantic AI for workspace, isolated, or network-off execution"
             )
+        await install_skills(bot, "claude")
         client = self._client_for(agent.id)
 
         async def _can_use_tool(tool: str, args: object, request_id: object) -> str:

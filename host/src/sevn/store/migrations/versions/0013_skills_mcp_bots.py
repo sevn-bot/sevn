@@ -52,8 +52,35 @@ def upgrade() -> None:
         sa.Column("enabled", sa.Boolean(), nullable=False),
     )
 
+    op.create_table(
+        "skills",
+        sa.Column("name", sa.String(), primary_key=True),
+        sa.Column("current_revision", sa.String(), nullable=False),
+    )
+    op.create_table(
+        "skill_revisions",
+        sa.Column(
+            "name", sa.String(), sa.ForeignKey("skills.name", ondelete="CASCADE"), primary_key=True
+        ),
+        sa.Column("revision", sa.String(), primary_key=True),
+        sa.Column("sha256", sa.String(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_table(
+        "bot_skills",
+        sa.Column(
+            "bot_id", sa.String(), sa.ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True
+        ),
+        sa.Column("name", sa.String(), primary_key=True),
+        sa.Column("pinned_revision", sa.String(), nullable=True),
+        sa.Column("enabled", sa.Boolean(), nullable=False),
+    )
+
 
 def downgrade() -> None:
+    op.drop_table("bot_skills")
+    op.drop_table("skill_revisions")
+    op.drop_table("skills")
     op.drop_table("bot_mcp_servers")
     op.drop_table("mcp_servers")
     op.drop_column("turns", "failover_reason")

@@ -22,6 +22,7 @@ dependencies = [
     "pydantic-ai-slim[anthropic,openai,google]==2.57.0",
     "pydantic-settings>=2.16.0",
     "pyrage>=1.4.0",
+    "pyyaml==6.0.3",
     "segno>=1.6.6",
     "sqlalchemy[asyncio]>=2.0",
     "typer>=0.27.3",
@@ -49,3 +50,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sevn"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../skills" = "sevn/_skills"

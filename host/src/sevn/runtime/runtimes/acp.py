@@ -50,6 +50,7 @@ from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.live_approvals import live_approval, release_live_approval
 from sevn.runtime.procs import acp_agent_env, acp_command, runtime_env
+from sevn.skills.install import install_skills
 from sevn.store.models import Agent
 from sevn.tools.registry import TurnDeps
 
@@ -150,6 +151,7 @@ class AcpRuntime:
             raise TurnError(
                 "ACP requires full access and network on; use Pydantic AI for restricted execution"
             )
+        await install_skills(bot, agent.runtime)
         command = self._command or await acp_command(agent.runtime)
         if not command:
             raise TurnError("ACP agent executable is unavailable")

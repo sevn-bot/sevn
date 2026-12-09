@@ -600,3 +600,30 @@ class BotMcpServer(Base):
         ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    current_revision: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class SkillRevision(Base):
+    __tablename__ = "skill_revisions"
+
+    name: Mapped[str] = mapped_column(
+        ForeignKey("skills.name", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[str] = mapped_column(String, primary_key=True)
+    sha256: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BotSkill(Base):
+    __tablename__ = "bot_skills"
+
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    pinned_revision: Mapped[str | None] = mapped_column(String)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
