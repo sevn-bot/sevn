@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add offline macOS packaging, hardened signing, and an operator notarization workflow for the embedded Python and Rust helper spike.
+
 - Run the CI workflow only on pushes to `main`.
 
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.
