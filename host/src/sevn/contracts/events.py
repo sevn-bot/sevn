@@ -13,6 +13,7 @@ _DURABLE = (
     "job.done",
     "turn.started",
     "turn.step",
+    "turn.context",
     "turn.waiting",
     "turn.finished",
     "message.created",

@@ -8,6 +8,7 @@ export type Route = {
 const home: Route = { hostId: null, botId: null, agentId: null };
 
 export function routeFromPath(path: string): Route {
+  if (path === newBotPath) return home;
   const match =
     /^(?:\/hosts\/([^/]+))?\/bots\/([^/]+)(?:\/agents\/([^/]+))?$/.exec(path);
   const bot = match?.[2];
@@ -68,4 +69,24 @@ export function shareFromPath(path: string): ShareRoute | null {
     return null;
   }
   return { shareId, secret };
+}
+
+export const newBotPath = "/bots/new";
+
+export function channelPath(id: string): string {
+  return `/channels/${encodeURIComponent(id)}`;
+}
+
+export function channelFromPath(path: string): string | null {
+  const part = /^\/channels\/([^/]+)$/.exec(path)?.[1];
+  if (!part) return null;
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
+  }
+}
+
+export function isShellPath(path: string): boolean {
+  return !isBriefPath(path) && !path.startsWith("/share/");
 }

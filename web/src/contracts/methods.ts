@@ -56,6 +56,16 @@ export const methods = {
     params: "DevicesSelfParams",
     result: "DeviceRecord",
   },
+  "files.list": {
+    mutating: false,
+    params: "WorkspacePath",
+    result: "FilesList",
+  },
+  "files.read": {
+    mutating: false,
+    params: "WorkspacePath",
+    result: "FilePreview",
+  },
   "fleet.brief": {
     mutating: false,
     params: "FleetBriefParams",
@@ -65,6 +75,11 @@ export const methods = {
     mutating: false,
     params: "FleetOverviewParams",
     result: "FleetOverview",
+  },
+  "history.read": {
+    mutating: false,
+    params: "HistoryParams",
+    result: "HistoryResult",
   },
   "host.set_sandbox_mode": {
     mutating: true,

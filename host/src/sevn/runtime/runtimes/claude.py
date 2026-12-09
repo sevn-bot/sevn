@@ -45,6 +45,7 @@ from sevn.log import logger
 from sevn.observability.propagate import child_env
 from sevn.protocol.hub import Hub
 from sevn.runtime import installs
+from sevn.runtime.activity import safe_output
 from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext
 from sevn.runtime.context_selection import turn_profile
 from sevn.runtime.errors import TurnError
@@ -261,6 +262,18 @@ class ClaudeRuntime:
                 logger.info("claude turn started")
             await client.query(turn.text, session_id=session_id)
             async for native in client.receive_response():
+                if native.get("type") == "context_sample":
+                    if turn.report_context:
+                        usage = _json_object(native.get("usage"))
+                        keys = (
+                            "input_tokens",
+                            "output_tokens",
+                            "cache_read_input_tokens",
+                            "cache_creation_input_tokens",
+                        )
+                        used = sum(_count(usage.get(key)) for key in keys)
+                        await turn.report_context(used or None, None, False)
+                    continue
                 event = map_claude_event(native)
                 if event.kind == "session_bound" and event.session_ref is not None:
                     await _save_session_ref(agent_id, event.session_ref)
@@ -482,6 +495,8 @@ def _content_natives(
     if isinstance(message, AssistantMessage):
         natives = [_block_native(block, tool_names) for block in message.content]
         found = [native for native in natives if native is not None]
+        if message.usage:
+            found.append({"type": "context_sample", "usage": _json_object(message.usage)})
         if message.error is not None:
             found.append({"type": "error", "code": message.error, "message": message.error})
         return found
@@ -523,7 +538,13 @@ def _block_native(block: ContentBlock, tool_names: dict[str, str]) -> dict[str, 
     is_error = isinstance(block, ToolResultBlock) and bool(block.is_error)
     return {
         "type": "user",
-        "block": {"type": "tool_result", "name": name, "is_error": is_error},
+        "block": {
+            "type": "tool_result",
+            "id": block.tool_use_id,
+            "name": name,
+            "is_error": is_error,
+            "output": block.content if isinstance(block, ToolResultBlock) else None,
+        },
     }
 
 
@@ -591,12 +612,17 @@ def _map_block(block: object) -> RuntimeEvent:
                 kind="tool_call_started",
                 name=name,
                 args=_json_object(body.get("input")),
+                request_id=_mapping_str(body, "id"),
             )
     if block_type == "tool_result":
         name = body.get("name")
         if isinstance(name, str) and name != "":
+            output, code = safe_output(body.get("output"))
             return RuntimeEvent(
                 kind="tool_call_finished",
+                request_id=_mapping_str(body, "id"),
+                text=output,
+                exit_code=code,
                 name=name,
                 ok=body.get("is_error") is not True,
             )

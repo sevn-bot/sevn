@@ -870,6 +870,56 @@
       "title": "Challenge",
       "type": "object"
     },
+    "ContextUsage": {
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "compactions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Compactions",
+          "type": "array"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        },
+        "used_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Used Tokens"
+        },
+        "window_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Window Tokens"
+        }
+      },
+      "required": [
+        "agent_id",
+        "turn_id",
+        "used_tokens",
+        "window_tokens",
+        "compactions"
+      ],
+      "title": "ContextUsage",
+      "type": "object"
+    },
     "DeviceRecord": {
       "additionalProperties": false,
       "description": "A paired device as the owner sees it. Keys are not part of the record.",
@@ -1079,6 +1129,62 @@
         "d"
       ],
       "title": "Evt",
+      "type": "object"
+    },
+    "FileEntry": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "file",
+            "directory"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "size"
+      ],
+      "title": "FileEntry",
+      "type": "object"
+    },
+    "FilePreview": {
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "FilePreview",
+      "type": "object"
+    },
+    "FilesList": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          },
+          "title": "Entries",
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "title": "FilesList",
       "type": "object"
     },
     "FleetBot": {
@@ -2001,6 +2107,66 @@
         "caps"
       ],
       "title": "Hello",
+      "type": "object"
+    },
+    "HistoryParams": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Id"
+        },
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "HistoryParams",
+      "type": "object"
+    },
+    "HistoryResult": {
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ToolAction"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "title": "HistoryResult",
       "type": "object"
     },
     "IssueKind": {
@@ -4373,6 +4539,13 @@
         "allow_all": {
           "title": "Allow All",
           "type": "boolean"
+        },
+        "panel_methods": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Panel Methods",
+          "type": "array"
         }
       },
       "required": [
@@ -4404,6 +4577,16 @@
         "proto": {
           "title": "Proto",
           "type": "integer"
+        },
+        "session_scope": {
+          "default": "read_only",
+          "enum": [
+            "owner",
+            "member",
+            "read_only"
+          ],
+          "title": "Session Scope",
+          "type": "string"
         },
         "version": {
           "title": "Version",
@@ -4490,6 +4673,56 @@
         "recall"
       ],
       "type": "string"
+    },
+    "ToolAction": {
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Code"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "output": {
+          "default": "",
+          "title": "Output",
+          "type": "string"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "turn_id",
+        "agent_id",
+        "kind",
+        "name"
+      ],
+      "title": "ToolAction",
+      "type": "object"
     },
     "TriggerKind": {
       "enum": [
@@ -4727,6 +4960,26 @@
       ],
       "title": "Welcome",
       "type": "object"
+    },
+    "WorkspacePath": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "maxLength": 4096,
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "WorkspacePath",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4774,6 +5027,9 @@
       "durable": true
     },
     "system.ping": {
+      "durable": true
+    },
+    "turn.context": {
       "durable": true
     },
     "turn.delta": {
@@ -4851,6 +5107,16 @@
       "params": "DevicesSelfParams",
       "result": "DeviceRecord"
     },
+    "files.list": {
+      "mutating": false,
+      "params": "WorkspacePath",
+      "result": "FilesList"
+    },
+    "files.read": {
+      "mutating": false,
+      "params": "WorkspacePath",
+      "result": "FilePreview"
+    },
     "fleet.brief": {
       "mutating": false,
       "params": "FleetBriefParams",
@@ -4860,6 +5126,11 @@
       "mutating": false,
       "params": "FleetOverviewParams",
       "result": "FleetOverview"
+    },
+    "history.read": {
+      "mutating": false,
+      "params": "HistoryParams",
+      "result": "HistoryResult"
     },
     "host.set_sandbox_mode": {
       "mutating": true,

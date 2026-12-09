@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -47,6 +47,7 @@ class TurnContext:
     approvals: tuple[ToolDecision, ...] | None = None
     ephemeral: bool = False
     routine_silence: bool = False
+    report_context: Callable[[int | None, int | None, bool], Awaitable[None]] | None = None
 
 
 class Runtime(Protocol):

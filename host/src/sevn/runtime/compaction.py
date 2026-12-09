@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +41,8 @@ class Compaction(AbstractCapability[Any]):
     _: KW_ONLY
 
     id: str | None = "compaction"
+    report: Callable[[int | None, int | None, bool], Awaitable[None]] | None = None
+    compacted: bool = False
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -65,8 +67,20 @@ class Compaction(AbstractCapability[Any]):
         except (ModelError, ModelAPIError, HTTPError, OSError):
             logger.warning("compaction skipped: summary model unavailable")
             return request_context
+        self.compacted = self.compacted or compacted != messages
         request_context.messages = compacted
         return request_context
+
+    async def after_model_request(
+        self, ctx: RunContext[Any], *, request_context: ModelRequestContext, response: ModelResponse
+    ) -> ModelResponse:
+        if self.report is not None:
+            usage = response.usage.total_tokens
+            await self.report(
+                usage if usage else None, request_context.model.context_window, self.compacted
+            )
+            self.compacted = False
+        return response
 
 
 async def compact_messages(

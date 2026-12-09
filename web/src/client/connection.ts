@@ -1,4 +1,5 @@
 import { methods } from "../contracts/methods.ts";
+import type { PanelMethods, PanelParams } from "./activity.ts";
 import {
   CspBlocked,
   HostIdentityChanged,
@@ -380,7 +381,7 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
-export type MethodParams = {
+export type MethodParams = PanelParams & {
   "system.info": Record<string, never>;
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
@@ -521,12 +522,13 @@ export type MethodParams = {
   "devices.self": Record<string, never>;
 };
 
-export type MethodResult = {
+export type MethodResult = PanelMethods & {
   "system.info": {
     host_id: string;
     version: string;
     proto: number;
-    caps: { allow_all: boolean };
+    caps: { allow_all: boolean; panel_methods?: string[] };
+    session_scope?: DeviceScope;
     host_pubkey_fp: string;
   };
   "system.ping": { seq: number };

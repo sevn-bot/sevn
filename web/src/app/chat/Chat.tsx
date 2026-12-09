@@ -22,6 +22,8 @@ import { ModelPicker } from "../models/ModelPicker.tsx";
 import { requestNotificationPermission } from "../notify.ts";
 import { botPath, go } from "../routes.ts";
 import { RoutinesPanel } from "../routines/RoutinesPanel.tsx";
+import { ContextMeter } from "../shell/ContextMeter.tsx";
+import { useLaneHistory } from "../shell/RightPanel.tsx";
 import { Player } from "../voice/Player.tsx";
 import { PushToTalk } from "../voice/PushToTalk.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
@@ -68,6 +70,7 @@ function ChatView({
   hostId: string | null;
 }) {
   const host = useHostClient();
+  const laneHistory = useLaneHistory({ botId, agentId });
   const messagesQuery = useCall("messages.list", { bot_id: botId });
   const agentsQuery = useCall("agents.list", { bot_id: botId });
   const pendingQuery = useCall("pending.list", {});
@@ -166,7 +169,7 @@ function ChatView({
     void pendingQuery.refetch();
   }, [agentsQuery, events, infoQuery, messagesQuery, pendingQuery]);
 
-  async function loadOlder(): Promise<void> {
+  const loadOlder = useCallback(async (): Promise<void> => {
     const cursor = olderCursor.current;
     if (cursor == null || loadingOlder.current) {
       return;
@@ -181,7 +184,32 @@ function ChatView({
     } finally {
       loadingOlder.current = false;
     }
-  }
+  }, [botId, host]);
+
+  const lastAnchor = useRef("");
+  const messageCount = messages.length;
+  useEffect(() => {
+    function reveal() {
+      const hash = window.location.hash;
+      if (
+        !hash.startsWith("#turn-") ||
+        lastAnchor.current === hash ||
+        messageCount === 0
+      )
+        return;
+      const target = document.getElementById(hash.slice(1));
+      followTail.current = false;
+      if (target) {
+        lastAnchor.current = hash;
+        target.scrollIntoView?.({ block: "center" });
+      } else if (olderCursor.current) {
+        void loadOlder();
+      }
+    }
+    reveal();
+    window.addEventListener("hashchange", reveal);
+    return () => window.removeEventListener("hashchange", reveal);
+  }, [loadOlder, messageCount]);
 
   function onScroll(event: UIEvent<HTMLDivElement>): void {
     const node = event.currentTarget;
@@ -313,6 +341,7 @@ function ChatView({
           </button>
         </div>
       ) : null}
+      <ContextMeter usage={laneHistory.data?.context ?? null} />
       <label className="block text-sm">
         Message
         <input
@@ -417,7 +446,13 @@ function MessageBody({
 }) {
   const text = messageText(message.parts);
   return (
-    <div>
+    <div
+      id={
+        message.turn_id && message.role === "assistant"
+          ? `turn-${message.turn_id}`
+          : undefined
+      }
+    >
       {text !== "" ? <p>{text}</p> : null}
       {partViews(message, botId, agents)}
     </div>

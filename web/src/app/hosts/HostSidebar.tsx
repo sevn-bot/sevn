@@ -2,7 +2,7 @@ export type SidebarHost = {
   host_id: string;
   name: string;
   reachable: boolean;
-  bots: { id: string; name: string }[];
+  bots: { id: string; name: string; status?: string; waiting?: number }[];
   /** Why the host is not reachable, when known (identity changed, refused URL, …). */
   problem?: string;
   /** Set for paired hosts: forget this host (revokes this device there first). */
@@ -58,7 +58,17 @@ export function HostSidebar({
           ) : (
             <ul className="space-y-0.5 pl-4 text-sm">
               {host.bots.map((bot) => (
-                <li key={bot.id}>
+                <li key={bot.id} className="flex items-center gap-2">
+                  {bot.status ? (
+                    <span
+                      className="shell-bot-state"
+                      data-state={bot.status}
+                      role="img"
+                      aria-label={
+                        bot.status === "waiting" ? "waiting on you" : bot.status
+                      }
+                    />
+                  ) : null}
                   {onPick === undefined ? (
                     <span>{bot.name}</span>
                   ) : (
@@ -72,6 +82,15 @@ export function HostSidebar({
                       {bot.name}
                     </button>
                   )}
+                  {bot.waiting ? (
+                    <span
+                      className="shell-waiting"
+                      role="img"
+                      aria-label={`${bot.waiting} waiting`}
+                    >
+                      {bot.waiting}
+                    </span>
+                  ) : null}
                 </li>
               ))}
             </ul>

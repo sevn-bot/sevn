@@ -21,6 +21,7 @@ from pathlib import Path
 
 from sevn import __version__
 from sevn.contracts.methods import (
+    METHODS,
     SyncSinceParams,
     SyncSinceResult,
     SystemCaps,
@@ -42,8 +43,12 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
         host_id=identity.host_id,
         version=__version__,
         proto=PROTOCOL_VERSION,
-        caps=SystemCaps(allow_all=allow_all),
+        caps=SystemCaps(
+            allow_all=allow_all,
+            panel_methods=sorted(name for name, spec in METHODS.items() if not spec.mutating),
+        ),
         host_pubkey_fp=identity.host_pubkey_fp,
+        session_scope=ctx.scope,
     )
 
 

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.
+- Add responsive navigation around the fleet dashboard and chat, with per-route panel preferences and scope-aware bot creation.
+- Show redacted tool activity, workspace file previews, bot details and measured context usage in the chat inspector.
 
 - Run the CI workflow only on pushes to `main`.
 
