@@ -118,6 +118,7 @@ class PydanticAIRuntime:
                 bot,
                 agent_id=turn.agent.id,
                 turn_id=_turn_id(turn),
+                routine_silence=turn.routine_silence,
                 approved=turn.approvals is not None,
             ),
             deps_type=None,
@@ -214,6 +215,7 @@ def _tools(
     agent_id: str,
     turn_id: str,
     approved: bool = False,
+    routine_silence: bool = False,
 ) -> list[Tool[None]]:
     """Shell and write come from the registered toolsets. Full access pauses shell."""
     deps = TurnDeps(
@@ -221,6 +223,7 @@ def _tools(
         agent_id=agent_id,
         turn_id=turn_id,
         approved=approved,
+        routine_silence=routine_silence,
     )
     tools: list[Tool[None]] = []
     for registered in toolsets_for(bot):
@@ -511,7 +514,7 @@ def _register_feature_tools() -> None:
         "sevn.tools.agents",
         "sevn.tools.history",
         "sevn.tools.shell",
-        "sevn.tools.routine",
+        "sevn.routines.tools",
         "sevn.tools.metric",
     ):
         importlib.import_module(module)

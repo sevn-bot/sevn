@@ -44,7 +44,6 @@ from sevn import __version__, control
 from sevn.config import HttpSettings, Settings
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
-from sevn.domain.routines import run_due
 from sevn.domain.shares import shared_snapshot
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
@@ -59,6 +58,7 @@ from sevn.observability.setup import (
 from sevn.paths import Paths
 from sevn.protocol.hub import Hub
 from sevn.protocol.session import Session
+from sevn.routines.scheduler import Scheduler, recover_interrupted
 from sevn.runtime.recovery import recover
 from sevn.runtime.worker import Worker, bind
 from sevn.secrets.backends import open_backend
@@ -101,6 +101,8 @@ _REGISTERED = (
     routine_api.routines_pause,
     routine_api.routines_resume,
     routine_api.routines_cancel,
+    routine_api.routines_test,
+    routine_api.routines_runs,
     share_api.shares_create,
     share_api.shares_list,
     share_api.shares_revoke,
@@ -111,7 +113,6 @@ _REGISTERED = (
     device_api.devices_self,
 )
 
-_ROUTINE_TICK_S = 30
 _SHARE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 CSP = (
@@ -232,16 +233,6 @@ async def _expire_loop() -> None:
         await asyncio.sleep(600)
 
 
-async def _routine_loop(hub: Hub) -> None:
-    """Run due routines while the host runs."""
-    while True:
-        try:
-            await run_due(hub)
-        except Exception:  # noqa: BLE001 — one failed sweep must not stop the loop
-            logger.exception("routine sweep failed")
-        await asyncio.sleep(_ROUTINE_TICK_S)
-
-
 @asynccontextmanager
 async def _lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     """Telemetry wraps the host: it starts before the store opens and flushes last (D2)."""
@@ -323,10 +314,11 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     retention = asyncio.create_task(_retain_loop(outbox, oplog))
     try:
         state.hub = Hub(outbox, oplog)
+        await recover_interrupted(state.hub)
         recovered = await recover()
         worker = bind(state.hub)
         expiry = asyncio.create_task(_expire_loop())
-        routines = asyncio.create_task(_routine_loop(state.hub))
+        routines = asyncio.create_task(Scheduler(state.hub).run())
         for item in recovered.resume:
             logger.info("resuming answered turn {turn_id}", turn_id=item.turn_id)
             resumes.append(

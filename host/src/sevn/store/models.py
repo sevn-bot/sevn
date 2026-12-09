@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
+    text,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -202,6 +204,7 @@ class Message(Base):
     author: Mapped[str] = mapped_column(String, nullable=False)
     parts: Mapped[list[object]] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Orders a flush so a new turn row exists before its messages.
     turn: Mapped[Turn] = relationship(foreign_keys=[turn_id])
 
@@ -263,6 +266,78 @@ class Routine(Base):
     budget_resumed_at: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+    trigger_kind: Mapped[str] = mapped_column(
+        String, nullable=False, default="cron", server_default="cron"
+    )
+    interval_s: Mapped[int | None] = mapped_column(Integer)
+    once_at: Mapped[datetime | None] = mapped_column(_IsoDateTime)
+    missed_policy: Mapped[str] = mapped_column(
+        String, nullable=False, default="run_once", server_default="run_once"
+    )
+    continue_agent_id: Mapped[str | None] = mapped_column(String)
+    silent_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    last_run_at: Mapped[datetime | None] = mapped_column(_IsoDateTime)
+    last_useful_at: Mapped[datetime | None] = mapped_column(_IsoDateTime)
+
+
+class RoutineRun(Base):
+    """The persisted execution of one routine trigger or manual request."""
+
+    __tablename__ = "routine_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    routine_id: Mapped[str] = mapped_column(
+        String, ForeignKey("routines.id", ondelete="CASCADE"), index=True
+    )
+    job_id: Mapped[str] = mapped_column(
+        String, ForeignKey("jobs.id", ondelete="CASCADE"), unique=True
+    )
+    agent_id: Mapped[str] = mapped_column(String)
+    scheduled_for: Mapped[datetime] = mapped_column(_IsoDateTime)
+    started_at: Mapped[datetime | None] = mapped_column(_IsoDateTime)
+    status: Mapped[str] = mapped_column(String)
+    silent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    useful: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    error: Mapped[dict[str, object] | None] = mapped_column(JSON)
+
+
+class Budget(Base):
+    __tablename__ = "budgets"
+    __table_args__ = (
+        CheckConstraint(
+            "(scope = 'host' AND bot_id IS NULL) OR (scope = 'bot' AND bot_id IS NOT NULL)",
+            name="ck_budgets_scope_bot",
+        ),
+        CheckConstraint("period IN ('day', 'month')", name="ck_budgets_period"),
+        Index(
+            "uq_budgets_bot_period",
+            "bot_id",
+            "period",
+            unique=True,
+            sqlite_where=text("bot_id IS NOT NULL"),
+        ),
+        Index("uq_budgets_host_period", "period", unique=True, sqlite_where=text("bot_id IS NULL")),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    scope: Mapped[str] = mapped_column(String)
+    bot_id: Mapped[str | None] = mapped_column(String, ForeignKey("bots.id", ondelete="CASCADE"))
+    period: Mapped[str] = mapped_column(String)
+    limit_usd: Mapped[float] = mapped_column(Float)
+    warn_at: Mapped[float] = mapped_column(Float, nullable=False, default=0.8, server_default="0.8")
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime)
+
+
+class WebhookReceipt(Base):
+    __tablename__ = "webhook_receipts"
+
+    route_id: Mapped[str] = mapped_column(String, primary_key=True)
+    delivery_id: Mapped[str] = mapped_column(String, primary_key=True)
+    received_at: Mapped[datetime] = mapped_column(_IsoDateTime)
 
 
 class MetricPoint(Base):

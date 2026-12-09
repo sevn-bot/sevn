@@ -2528,6 +2528,13 @@
       ],
       "type": "string"
     },
+    "MissedPolicy": {
+      "enum": [
+        "run_once",
+        "skip"
+      ],
+      "type": "string"
+    },
     "ModelInfo": {
       "additionalProperties": false,
       "properties": {
@@ -3129,14 +3136,43 @@
           "title": "Bot Id",
           "type": "string"
         },
+        "continue_agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continue Agent Id"
+        },
         "created_at": {
           "format": "date-time",
           "title": "Created At",
           "type": "string"
         },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "interval_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval S"
         },
         "last_run": {
           "anyOf": [
@@ -3149,6 +3185,37 @@
             }
           ],
           "title": "Last Run"
+        },
+        "last_run_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Run At"
+        },
+        "last_useful_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Useful At"
+        },
+        "missed_policy": {
+          "default": "run_once",
+          "title": "Missed Policy",
+          "type": "string"
         },
         "name": {
           "title": "Name",
@@ -3166,6 +3233,19 @@
           ],
           "title": "Next Run"
         },
+        "once_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Once At"
+        },
         "paused_reason": {
           "anyOf": [
             {
@@ -3181,6 +3261,11 @@
           "title": "Schedule",
           "type": "string"
         },
+        "silent_allowed": {
+          "default": true,
+          "title": "Silent Allowed",
+          "type": "boolean"
+        },
         "status": {
           "$ref": "#/$defs/RoutineStatus"
         },
@@ -3190,6 +3275,11 @@
         },
         "timezone": {
           "title": "Timezone",
+          "type": "string"
+        },
+        "trigger_kind": {
+          "default": "cron",
+          "title": "Trigger Kind",
           "type": "string"
         },
         "updated_at": {
@@ -3215,6 +3305,141 @@
       "title": "RoutineRecord",
       "type": "object"
     },
+    "RoutineRunRecord": {
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cost Usd"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonObject"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "routine_id": {
+          "title": "Routine Id",
+          "type": "string"
+        },
+        "scheduled_for": {
+          "format": "date-time",
+          "title": "Scheduled For",
+          "type": "string"
+        },
+        "silent": {
+          "title": "Silent",
+          "type": "boolean"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Started At"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "useful": {
+          "title": "Useful",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "routine_id",
+        "job_id",
+        "agent_id",
+        "scheduled_for",
+        "started_at",
+        "status",
+        "silent",
+        "useful",
+        "cost_usd",
+        "error"
+      ],
+      "title": "RoutineRunRecord",
+      "type": "object"
+    },
+    "RoutineRunResult": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "title": "RoutineRunResult",
+      "type": "object"
+    },
+    "RoutineRunsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 30,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "routine_id": {
+          "title": "Routine Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "routine_id"
+      ],
+      "title": "RoutineRunsParams",
+      "type": "object"
+    },
+    "RoutineRunsResult": {
+      "properties": {
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/RoutineRunRecord"
+          },
+          "title": "Runs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs"
+      ],
+      "title": "RoutineRunsResult",
+      "type": "object"
+    },
     "RoutineStatus": {
       "enum": [
         "active",
@@ -3231,9 +3456,50 @@
           "title": "Bot Id",
           "type": "string"
         },
+        "continue_agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continue Agent Id"
+        },
+        "interval_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval S"
+        },
+        "missed_policy": {
+          "$ref": "#/$defs/MissedPolicy",
+          "default": "run_once"
+        },
         "name": {
           "title": "Name",
           "type": "string"
+        },
+        "once_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Once At"
         },
         "op_id": {
           "anyOf": [
@@ -3248,8 +3514,14 @@
           "title": "Op Id"
         },
         "schedule": {
+          "default": "",
           "title": "Schedule",
           "type": "string"
+        },
+        "silent_allowed": {
+          "default": true,
+          "title": "Silent Allowed",
+          "type": "boolean"
         },
         "text": {
           "title": "Text",
@@ -3259,12 +3531,15 @@
           "default": "UTC",
           "title": "Timezone",
           "type": "string"
+        },
+        "trigger_kind": {
+          "$ref": "#/$defs/TriggerKind",
+          "default": "cron"
         }
       },
       "required": [
         "bot_id",
         "name",
-        "schedule",
         "text"
       ],
       "title": "RoutinesCreateParams",
@@ -3314,6 +3589,41 @@
     "RoutinesUpdateParams": {
       "additionalProperties": false,
       "properties": {
+        "continue_agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continue Agent Id"
+        },
+        "interval_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval S"
+        },
+        "missed_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MissedPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "anyOf": [
             {
@@ -3325,6 +3635,19 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "once_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Once At"
         },
         "op_id": {
           "anyOf": [
@@ -3354,6 +3677,18 @@
           "default": null,
           "title": "Schedule"
         },
+        "silent_allowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Silent Allowed"
+        },
         "text": {
           "anyOf": [
             {
@@ -3377,6 +3712,17 @@
           ],
           "default": null,
           "title": "Timezone"
+        },
+        "trigger_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -3825,6 +4171,15 @@
       ],
       "type": "string"
     },
+    "TriggerKind": {
+      "enum": [
+        "cron",
+        "interval",
+        "once",
+        "webhook"
+      ],
+      "type": "string"
+    },
     "TurnsCancelParams": {
       "additionalProperties": false,
       "properties": {
@@ -4152,6 +4507,16 @@
       "mutating": true,
       "params": "RoutineIdParams",
       "result": "RoutineRecord"
+    },
+    "routines.runs": {
+      "mutating": false,
+      "params": "RoutineRunsParams",
+      "result": "RoutineRunsResult"
+    },
+    "routines.test": {
+      "mutating": true,
+      "params": "RoutineIdParams",
+      "result": "RoutineRunResult"
     },
     "routines.update": {
       "mutating": true,

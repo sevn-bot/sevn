@@ -151,6 +151,16 @@ export const methods = {
     params: "RoutineIdParams",
     result: "RoutineRecord",
   },
+  "routines.runs": {
+    mutating: false,
+    params: "RoutineRunsParams",
+    result: "RoutineRunsResult",
+  },
+  "routines.test": {
+    mutating: true,
+    params: "RoutineIdParams",
+    result: "RoutineRunResult",
+  },
   "routines.update": {
     mutating: true,
     params: "RoutinesUpdateParams",

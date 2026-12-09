@@ -165,6 +165,31 @@ export type FleetKpi = {
 
 export type RoutineStatus = "active" | "paused" | "cancelled";
 
+export type RoutineTrigger = "cron" | "interval" | "once" | "webhook";
+
+export type RoutineSchedule = {
+  trigger_kind?: RoutineTrigger;
+  interval_s?: number | null;
+  once_at?: string | null;
+  missed_policy?: "run_once" | "skip";
+  continue_agent_id?: string | null;
+  silent_allowed?: boolean;
+};
+
+export type RoutineRun = {
+  id: string;
+  routine_id: string;
+  job_id: string;
+  agent_id: string;
+  scheduled_for: string;
+  started_at: string | null;
+  status: string;
+  silent: boolean;
+  useful: boolean;
+  cost_usd: number | null;
+  error: Record<string, unknown> | null;
+};
+
 export type Routine = {
   id: string;
   bot_id: string;
@@ -178,7 +203,10 @@ export type Routine = {
   last_run: string | null;
   created_at: string;
   updated_at: string;
-};
+  enabled?: boolean;
+  last_run_at?: string | null;
+  last_useful_at?: string | null;
+} & RoutineSchedule;
 
 export type FleetRoutine = {
   id: string;
@@ -447,11 +475,11 @@ export type MethodParams = {
   "routines.create": {
     bot_id: string;
     name: string;
-    schedule: string;
+    schedule?: string;
     timezone?: string;
     text: string;
     op_id?: string;
-  };
+  } & RoutineSchedule;
   "routines.update": {
     routine_id: string;
     name?: string;
@@ -459,10 +487,12 @@ export type MethodParams = {
     timezone?: string;
     text?: string;
     op_id?: string;
-  };
+  } & RoutineSchedule;
   "routines.pause": { routine_id: string; op_id?: string };
   "routines.resume": { routine_id: string; op_id?: string };
   "routines.cancel": { routine_id: string; op_id?: string };
+  "routines.test": { routine_id: string; op_id?: string };
+  "routines.runs": { routine_id: string; limit?: number };
   "pairing.start": {
     name?: string | null;
     scope?: DeviceScope;
@@ -516,6 +546,8 @@ export type MethodResult = {
   "routines.pause": Routine;
   "routines.resume": Routine;
   "routines.cancel": Routine;
+  "routines.test": { job_id: string };
+  "routines.runs": { runs: RoutineRun[] };
   "pairing.start": {
     ticket: string;
     qr_uri: string;

@@ -46,6 +46,7 @@ class TurnContext:
     message_history: list[object] | None = None
     approvals: tuple[ToolDecision, ...] | None = None
     ephemeral: bool = False
+    routine_silence: bool = False
 
 
 class Runtime(Protocol):

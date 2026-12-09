@@ -15,6 +15,7 @@ from sevn.domain.session import open_session
 from sevn.log import logger
 from sevn.observability.spans import detached_context
 from sevn.protocol.hub import Hub
+from sevn.routines.outcomes import finish_run
 from sevn.runtime.base import Runtime, ToolDecision
 from sevn.runtime.runtimes.claude import ClaudeRuntime, installed_client
 from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
@@ -237,8 +238,13 @@ class Worker:
                                 and job.agent_id == agent_id
                                 and job.status == "queued"
                             ):
+                                finished_at = utcnow()
                                 job.status = "cancelled"
-                                job.finished_at = utcnow()
+                                job.finished_at = finished_at
+                                if job.routine_id is not None:
+                                    await finish_run(
+                                        session, job.id, status="cancelled", when=finished_at
+                                    )
                                 await session.commit()
                 await AgentService().set_status(agent_id, "done")
             finally:

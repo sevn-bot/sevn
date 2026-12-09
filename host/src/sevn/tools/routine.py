@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.domain.session import open_session
 from sevn.store.models import Job as JobRow
+from sevn.store.models import Routine
 from sevn.store.models import Turn as TurnRow
-from sevn.tools.registry import TurnDeps, register_toolset
+from sevn.tools.registry import TurnDeps
 
 SILENT_MARKER = "[silent]"
 
@@ -39,7 +40,9 @@ async def mark_jobs_silent(session: AsyncSession, job_ids: Sequence[str]) -> boo
     """Mark the routine jobs among ``job_ids`` silent. The caller commits."""
     jobs = list(
         await session.scalars(
-            select(JobRow).where(JobRow.id.in_(list(job_ids))).where(JobRow.routine_id.is_not(None))
+            select(JobRow)
+            .join(Routine, JobRow.routine_id == Routine.id)
+            .where(JobRow.id.in_(list(job_ids)), JobRow.origin == "routine", Routine.silent_allowed)
         )
     )
     for job in jobs:
@@ -60,7 +63,7 @@ def routine_toolset(deps: TurnDeps) -> dict[str, object]:
             return "ok"
         return "not a routine run"
 
-    return {"routine.silent": silent}
-
-
-register_toolset("routine", routine_toolset, {"routine.silent"})
+    tools: dict[str, object] = {"routine.silent": silent}
+    if deps.routine_silence:
+        tools["routine.no_update"] = silent
+    return tools

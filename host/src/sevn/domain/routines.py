@@ -7,38 +7,47 @@ budgets pause routines with ``paused_reason="budget"``.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
-from sevn.domain.agents import AgentService
 from sevn.domain.bots import BotService
-from sevn.domain.cron import CronSpec, next_after, parse
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id, stable_id
+from sevn.domain.jobs import job_lock
 from sevn.domain.session import open_session
 from sevn.domain.spend import day_start, spend_by_bot
 from sevn.log import logger
 from sevn.protocol.hub import Hub
+from sevn.routines.schedule import (
+    next_cron_run,
+    occurrences,
+    utc,
+    validate_cron,
+)
+from sevn.routines.schedule import (
+    timezone as parse_timezone,
+)
+from sevn.routines.service import announce_job, choose_target, stage_job
 from sevn.store.db import utcnow
+from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
 from sevn.store.models import Job as JobRow
 from sevn.store.models import Routine
 from sevn.tools.routine import SILENT_MARKER
 
 type RoutineStatus = Literal["active", "paused", "cancelled"]
+type TriggerKind = Literal["cron", "interval", "once", "webhook"]
+type MissedPolicy = Literal["run_once", "skip"]
 
 _NAME_LIMIT = 80
-_SUMMARY_LIMIT = 200
 _SILENT_HINT = (
     "\n\n(Scheduled run of the routine “{name}”. If nothing here needs the "
-    "owner, call routine.silent.)"
+    "owner, call routine.no_update.)"
 )
 # Claude bots get no sevn tools, so they say it in the reply instead.
 _SILENT_REPLY_HINT = (
@@ -70,6 +79,15 @@ class RoutineRecord(BaseModel):
     last_run: datetime | None
     created_at: datetime
     updated_at: datetime
+    trigger_kind: str = "cron"
+    interval_s: int | None = None
+    once_at: datetime | None = None
+    missed_policy: str = "run_once"
+    continue_agent_id: str | None = None
+    silent_allowed: bool = True
+    enabled: bool = True
+    last_run_at: datetime | None = None
+    last_useful_at: datetime | None = None
 
 
 class RoutineService:
@@ -80,32 +98,45 @@ class RoutineService:
         bot_id: str,
         *,
         name: str,
-        schedule: str,
+        schedule: str = "",
         timezone: str,
         text: str,
+        trigger_kind: TriggerKind = "cron",
+        interval_s: int | None = None,
+        once_at: datetime | None = None,
+        missed_policy: MissedPolicy = "run_once",
+        continue_agent_id: str | None = None,
+        silent_allowed: bool = True,
     ) -> RoutineRecord:
         cleaned_name = _name(name)
         cleaned_text = _text(text)
-        zone = _zone(timezone)
-        spec = _spec(schedule)
+        schedule = _schedule(trigger_kind, schedule, timezone, interval_s, once_at)
         now = utcnow()
         async with open_session() as session:
             if await session.get(BotRow, bot_id) is None:
                 raise DomainError("not_found", "bot not found")
+            await _validate_agent(session, bot_id, continue_agent_id)
             row = Routine(
                 id=new_id("rtn_"),
                 bot_id=bot_id,
                 name=cleaned_name,
-                schedule=schedule.strip(),
+                schedule=schedule,
+                trigger_kind=trigger_kind,
+                interval_s=interval_s,
+                once_at=once_at,
+                missed_policy=missed_policy,
+                continue_agent_id=continue_agent_id,
+                silent_allowed=silent_allowed,
                 timezone=timezone,
                 text=cleaned_text,
                 status="active",
                 paused_reason=None,
-                next_run=next_after(spec, now, zone),
+                next_run=None,
                 last_run=None,
                 created_at=now,
                 updated_at=now,
             )
+            row.next_run = _first_slot(row, now)
             session.add(row)
             await session.commit()
             return _record(row)
@@ -129,6 +160,13 @@ class RoutineService:
         schedule: str | None = None,
         timezone: str | None = None,
         text: str | None = None,
+        trigger_kind: TriggerKind | None = None,
+        interval_s: int | None = None,
+        once_at: datetime | None = None,
+        missed_policy: MissedPolicy | None = None,
+        continue_agent_id: str | None = None,
+        clear_continue_agent: bool = False,
+        silent_allowed: bool | None = None,
     ) -> RoutineRecord:
         async with open_session() as session:
             row = await _open(session, routine_id)
@@ -136,15 +174,33 @@ class RoutineService:
                 row.name = _name(name)
             if text is not None:
                 row.text = _text(text)
-            if schedule is not None:
-                _spec(schedule)
-                row.schedule = schedule.strip()
-            if timezone is not None:
-                _zone(timezone)
-                row.timezone = timezone
+            if continue_agent_id is not None or clear_continue_agent:
+                await _validate_agent(session, row.bot_id, continue_agent_id)
+                row.continue_agent_id = continue_agent_id
+            if missed_policy is not None:
+                row.missed_policy = missed_policy
+            if silent_allowed is not None:
+                row.silent_allowed = silent_allowed
             now = utcnow()
-            if row.status == "active" and (schedule is not None or timezone is not None):
-                row.next_run = next_after(_spec(row.schedule), now, _zone(row.timezone))
+            if any(
+                value is not None
+                for value in (schedule, timezone, trigger_kind, interval_s, once_at)
+            ):
+                row.trigger_kind = trigger_kind or row.trigger_kind
+                row.timezone = timezone if timezone is not None else row.timezone
+                if interval_s is not None:
+                    row.interval_s = interval_s
+                if once_at is not None:
+                    row.once_at = once_at
+                row.schedule = _schedule(
+                    row.trigger_kind,
+                    schedule if schedule is not None else row.schedule,
+                    row.timezone,
+                    row.interval_s,
+                    row.once_at,
+                )
+                if row.status == "active":
+                    row.next_run = _first_slot(row, now)
             row.updated_at = now
             await session.commit()
             return _record(row)
@@ -169,7 +225,7 @@ class RoutineService:
                 row.budget_resumed_at = now
             row.status = "active"
             row.paused_reason = None
-            row.next_run = next_after(_spec(row.schedule), now, _zone(row.timezone))
+            row.next_run = _first_slot(row, now)
             row.updated_at = now
             await session.commit()
             return _record(row)
@@ -217,84 +273,101 @@ async def run_due(hub: Hub, *, now: datetime | None = None) -> list[str]:
 
 
 async def _run(hub: Hub, routine: Routine, now: datetime) -> str | None:
-    """Run one due occurrence at most once.
-
-    The job id comes from the routine and its slot, so a sweep that stopped
-    after queueing the job but before moving the cursor finds that job on
-    the next try and only moves the cursor. ``routine.run`` is announced
-    after the cursor moves; losing it loses a live event, never a run.
-    """
-    from sevn.domain.routing import queue_on_lane
-
     slot = routine.next_run
     if slot is None:
         return None
-    following = next_after(_spec(routine.schedule), now, _zone(routine.timezone))
+    since = utc(now) - utc(slot)
+    chosen = occurrences(
+        routine.trigger_kind,
+        slot=slot,
+        now=now,
+        cron=routine.schedule,
+        tz=routine.timezone,
+        interval_s=routine.interval_s,
+    )
+    missed = since > timedelta(seconds=60)
     job_id = occurrence_job_id(routine.id, slot)
-    bot = await BotService().get(routine.bot_id)
-    queued: str | None = None
-    agent_id: str | None = None
-    if not bot.paused and not await _job_exists(job_id):
-        agent = await AgentService().spawn(
-            bot.id,
-            title=routine.name,
-            summary=routine.text[:_SUMMARY_LIMIT],
-        )
-        try:
-            queued = await queue_on_lane(
-                bot,
-                agent,
-                routine.text + _silent_hint(bot.runtime, routine.name),
-                origin="routine",
-                intent="new_request",
-                path="routine",
-                hub=hub,
-                routine_id=routine.id,
-                job_id=job_id,
+    target = None
+    async with job_lock(job_id):
+        bot = await BotService().get(routine.bot_id)
+        instruction = routine.text
+        if routine.silent_allowed:
+            instruction += _silent_hint(bot.runtime, routine.name)
+        async with open_session() as session:
+            if (
+                await session.get(JobRow, job_id) is None
+                and not bot.paused
+                and not (missed and routine.missed_policy == "skip")
+            ):
+                target = await choose_target(routine, bot, instruction)
+            values: dict[str, object] = {
+                "next_run": chosen.following,
+                "updated_at": now,
+            }
+            if chosen.following is None:
+                values.update(status="paused", paused_reason=None)
+            if target is not None:
+                values["last_run"] = now
+            changed = await session.scalar(
+                update(Routine)
+                .where(
+                    Routine.id == routine.id, Routine.status == "active", Routine.next_run == slot
+                )
+                .values(**values)
+                .returning(Routine.id)
             )
-        except IntegrityError:
-            # Another sweep queued this occurrence first.
-            queued = None
-        agent_id = agent.id
-    async with open_session() as session:
-        values: dict[str, object] = {"next_run": following, "updated_at": utcnow()}
-        if queued is not None:
-            values["last_run"] = now
-        await session.execute(
-            update(Routine)
-            .where(Routine.id == routine.id)
-            .where(Routine.next_run == slot)
-            .values(**values)
-        )
-        await session.commit()
-    if queued is not None:
+            if changed is None:
+                return None
+            if target is not None:
+                await stage_job(
+                    session,
+                    routine,
+                    target,
+                    job_id=job_id,
+                    instruction=instruction,
+                    origin="routine",
+                    scheduled_for=chosen.latest,
+                )
+            await session.commit()
+    if missed:
         await hub.emit(
-            "routine.run",
+            "routine.missed",
             routine.id,
-            {
-                "routine_id": routine.id,
-                "job_id": queued,
-                "agent_id": agent_id,
-                "bot_id": bot.id,
-            },
+            {"routine_id": routine.id, "count": chosen.count},
         )
-    return queued
+    if target is None:
+        return None
+    await announce_job(hub, job_id, routine.id, target)
+    return job_id
 
 
 def occurrence_job_id(routine_id: str, slot: datetime) -> str:
-    """The one job id for a routine's run at ``slot``."""
-    return stable_id("job_", routine_id, _utc(slot).isoformat())
+    """The one job id for a routine's persisted cursor, even when catching up."""
+    return stable_id("job_", routine_id, utc(slot).isoformat())
 
 
-async def _job_exists(job_id: str) -> bool:
+async def test_run(hub: Hub, routine_id: str) -> str:
+    """Run on demand without changing the schedule or applying silent policy."""
     async with open_session() as session:
-        return await session.get(JobRow, job_id) is not None
-
-
-def _utc(moment: datetime) -> datetime:
-    if moment.tzinfo is None:
-        return moment.replace(tzinfo=UTC)
-    return moment.astimezone(UTC)
+        routine = await _open(session, routine_id)
+    bot = await BotService().get(routine.bot_id)
+    if bot.paused:
+        raise DomainError("invalid_params", "bot is paused")
+    target = await choose_target(routine, bot, routine.text)
+    job_id = new_id("job_")
+    async with open_session() as session:
+        await stage_job(
+            session,
+            routine,
+            target,
+            job_id=job_id,
+            instruction=routine.text,
+            origin="routine_test",
+            scheduled_for=utcnow(),
+        )
+        await session.commit()
+    await announce_job(hub, job_id, routine_id, target)
+    return job_id
 
 
 async def _apply_budgets(hub: Hub, now: datetime) -> None:
@@ -325,7 +398,7 @@ async def _apply_budgets(hub: Hub, now: datetime) -> None:
         for row in rows:
             in_breach = host_over or row.bot_id in over
             resumed = row.budget_resumed_at
-            if resumed is not None and _utc(resumed) >= start:
+            if resumed is not None and utc(resumed) >= start:
                 in_breach = False
             if row.status == "active" and in_breach:
                 row.status = "paused"
@@ -334,7 +407,7 @@ async def _apply_budgets(hub: Hub, now: datetime) -> None:
             elif row.status == "paused" and not in_breach:
                 row.status = "active"
                 row.paused_reason = None
-                row.next_run = next_after(_spec(row.schedule), now, _zone(row.timezone))
+                row.next_run = _first_slot(row, now)
             else:
                 continue
             row.updated_at = utcnow()
@@ -363,18 +436,43 @@ async def _open(session: AsyncSession, routine_id: str) -> Routine:
     return row
 
 
-def _spec(schedule: str) -> CronSpec:
+def _schedule(
+    kind: str,
+    cron: str,
+    tz: str,
+    interval_s: int | None,
+    once_at: datetime | None,
+) -> str:
     try:
-        return parse(schedule)
+        parse_timezone(tz)
+        if kind == "cron":
+            return validate_cron(cron)
+        if kind == "interval" and (interval_s is None or interval_s <= 0):
+            raise ValueError("interval_s must be positive")
+        if kind == "once" and (once_at is None or once_at.tzinfo is None):
+            raise ValueError("once_at must be a timezone-aware datetime")
     except ValueError as exc:
-        raise DomainError("invalid_params", f"schedule: {exc}") from None
+        raise DomainError("invalid_params", str(exc)) from None
+    return ""
 
 
-def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise DomainError("invalid_params", "unknown timezone") from None
+def _first_slot(row: Routine, now: datetime) -> datetime | None:
+    if row.trigger_kind == "cron":
+        return next_cron_run(row.schedule, row.timezone, now)
+    if row.trigger_kind == "interval" and row.interval_s is not None:
+        return now + timedelta(seconds=row.interval_s)
+    if row.trigger_kind == "once" and row.once_at is not None and row.last_run is None:
+        return utc(row.once_at)
+    return None
+
+
+async def _validate_agent(session: AsyncSession, bot_id: str, agent_id: str | None) -> None:
+    if agent_id is not None:
+        agent = await session.get(AgentRow, agent_id)
+        if agent is None or agent.bot_id != bot_id or agent.status == "archived":
+            raise DomainError(
+                "invalid_params", "continue_agent_id must be an unarchived agent of the bot"
+            )
 
 
 def _name(raw: str) -> str:
@@ -410,4 +508,13 @@ def _record(row: Routine) -> RoutineRecord:
         last_run=row.last_run,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        trigger_kind=row.trigger_kind,
+        interval_s=row.interval_s,
+        once_at=row.once_at,
+        missed_policy=row.missed_policy,
+        continue_agent_id=row.continue_agent_id,
+        silent_allowed=row.silent_allowed,
+        enabled=row.status == "active",
+        last_run_at=row.last_run_at,
+        last_useful_at=row.last_useful_at,
     )

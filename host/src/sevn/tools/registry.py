@@ -16,6 +16,7 @@ class TurnDeps:
     agent_id: str = ""
     turn_id: str = ""
     approved: bool = False
+    routine_silence: bool = False
 
 
 type ToolsetFactory = Callable[[TurnDeps], object]
