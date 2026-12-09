@@ -310,13 +310,12 @@ def _directives(policy: str) -> dict[str, list[str]]:
 
 
 def test_default_csp_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Control: with no remote config the SPA keeps 0001's policy (green now, stays green)."""
+    """With no remote config the SPA returns the full base policy."""
     with running_app(_config(tmp_path), monkeypatch) as (_app, _token, client):
         response = client.get("/")
         assert response.headers["content-security-policy"] == CSP
 
 
-@pytest.mark.xfail(strict=False, reason="green after WV F1: authenticated audio blob playback")
 def test_csp_allows_local_blob_audio_without_expanding_script_sources(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -350,7 +349,7 @@ def test_csp_connect_src_lists_allowed_hosts_and_config(
     }
     assert policy["connect-src"][0] == "'self'"
     baseline = _directives(CSP)
-    for name in ("default-src", "img-src", "style-src"):
+    for name in ("default-src", "img-src", "style-src", "media-src"):
         assert policy[name] == baseline[name]
 
 
