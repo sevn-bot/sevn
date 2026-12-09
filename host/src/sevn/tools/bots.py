@@ -23,9 +23,18 @@ from sevn.domain.routing import RoutedMessage, RouterContext, register_source_ru
 from sevn.domain.session import open_session
 from sevn.log import logger, redact_string
 from sevn.observability.spans import job_traceparent
+from sevn.secrets.redact_tools import redact_tool_result
 from sevn.store.db import utcnow
-from sevn.store.models import Agent, Job, Turn
-from sevn.tools.bot_profiles import BotProposal, ProposedCreation, caller, create_bot
+from sevn.store.models import Agent, Bot, Job, Turn
+from sevn.tools.bot_profiles import (
+    BotProposal,
+    ProposedCreation,
+    SeedRoutine,
+    apply_bot_setup,
+    caller,
+    create_bot,
+    resolve_setup_skills,
+)
 from sevn.tools.registry import TurnDeps, register_toolset
 
 _HOP_LIMIT = 8
@@ -439,6 +448,9 @@ async def bot_create(
     computer_use: bool = False,
     folder_id: str | None = None,
     first_task: str | None = None,
+    skills: list[str] | None = None,
+    routines: list[SeedRoutine] | None = None,
+    seed_memories: list[str] | None = None,
     source_message_id: str | None = None,
 ) -> BotRecord | ProposedCreation:
     """Create a bot, or propose it for the owner to review."""
@@ -456,6 +468,9 @@ async def bot_create(
             computer_use=computer_use,
             folder_id=folder_id,
             first_task=first_task,
+            skills=skills or [],
+            routines=routines or [],
+            seed_memories=seed_memories or [],
         ),
         source_message_id,
     )
@@ -511,6 +526,9 @@ def _bot_admin_tools(deps: TurnDeps) -> dict[str, object]:
         computer_use: bool = False,
         folder_id: str | None = None,
         first_task: str | None = None,
+        skills: list[str] | None = None,
+        routines: list[SeedRoutine] | None = None,
+        seed_memories: list[str] | None = None,
     ) -> dict[str, object]:
         """Create a child bot with these defaults or propose it for owner approval."""
         result = await bot_create(
@@ -526,6 +544,9 @@ def _bot_admin_tools(deps: TurnDeps) -> dict[str, object]:
             computer_use=computer_use,
             folder_id=folder_id,
             first_task=first_task,
+            skills=skills,
+            routines=routines,
+            seed_memories=seed_memories,
         )
         return _profile(result) if isinstance(result, BotRecord) else result.model_dump(mode="json")
 
@@ -545,11 +566,23 @@ def _bot_admin_tools(deps: TurnDeps) -> dict[str, object]:
         scope: str | None = None,
         instructions: str | None = None,
         model: str | None = None,
+        skills: list[str] | None = None,
+        routines: list[SeedRoutine] | None = None,
     ) -> dict[str, object]:
         """Update the profile of a bot you created."""
         from sevn.runtime.worker import current
 
-        await _managed_bot(deps, bot_id)
+        child = await _managed_bot(deps, bot_id)
+        wanted = await resolve_setup_skills(child, skills or [], include_workspace=True)
+        schedules = [
+            SeedRoutine.model_validate(redact_tool_result(item)) for item in routines or []
+        ]
+
+        async def setup(session: AsyncSession, row: Bot) -> None:
+            if row.created_by != deps.bot_id:
+                raise DomainError("not_creator", "bot can only manage bots it created")
+            await apply_bot_setup(session, row.id, wanted, schedules)
+
         fields = {
             key: redact_string(value)
             for key, value in {
@@ -569,6 +602,7 @@ def _bot_admin_tools(deps: TurnDeps) -> dict[str, object]:
             scope=fields.get("scope"),
             instructions=fields.get("instructions"),
             model=fields.get("model"),
+            prepare=setup if wanted or schedules else None,
         )
         worker = current()
         if worker is not None and changed:

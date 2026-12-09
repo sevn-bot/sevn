@@ -58,7 +58,7 @@ The host ships `pdf`, `defuddle`, `yt-dlp`, `google-workspace`, `email-managemen
 
 ## Bots creating bots
 
-An agent can delegate one focused task to a sub-agent, send a peer message or create a bot with a separate workspace and optional first task. A bot inherits the creator’s runtime, model and effort by default. It cannot grant wider access. The default limits are 50 bots on the host, two generations of creator-managed bots and five creations per creator per hour. With the Ask policy the owner approves the proposal before the bot is created. The chat identifies the creator. A bot can retire its own creations and the owner can delete them.
+An agent can delegate one focused task to a sub-agent, send a peer message or create a bot with a separate workspace, optional skills, routines, seed memories and a first task. A bot inherits the creator’s runtime, model and effort by default. It cannot grant wider access. The default limits are 50 bots on the host, two generations of creator-managed bots and five creations per creator per hour. With the Ask policy the owner approves the proposal before the bot is created. The chat identifies the creator. A bot can retire its own creations and the owner can delete them.
 
 ## Routing
 
