@@ -67,10 +67,14 @@ async def recover() -> Recovery:
             abandoned = {
                 row.turn_id
                 for row in pendings
-                if row.status == "waiting" and row.kind == "ui_action"
+                if row.status == "waiting" and row.kind in {"ui_action", "secret_request"}
             }
             for row in pendings:
-                if row.turn_id in abandoned and row.kind == "ui_action" and row.status == "waiting":
+                if (
+                    row.turn_id in abandoned
+                    and row.kind in {"ui_action", "secret_request"}
+                    and row.status == "waiting"
+                ):
                     row.status = "cancelled"
                     row.resolved_at = utcnow()
             waiting_ids = {row.turn_id for row in pendings if row.status == "waiting"}

@@ -156,6 +156,26 @@ export const methods = {
     params: "RoutinesUpdateParams",
     result: "RoutineRecord",
   },
+  "secret.submit": {
+    mutating: true,
+    params: "SecretSubmitParams",
+    result: "Receipt",
+  },
+  "secrets.list": {
+    mutating: false,
+    params: "SecretsListParams",
+    result: "SecretsListResult",
+  },
+  "secrets.remove": {
+    mutating: true,
+    params: "SecretNameParams",
+    result: "SecretRemoveResult",
+  },
+  "secrets.rotate": {
+    mutating: true,
+    params: "SecretNameParams",
+    result: "Receipt",
+  },
   "shares.create": {
     mutating: true,
     params: "SharesCreateParams",

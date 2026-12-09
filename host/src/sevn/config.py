@@ -112,6 +112,7 @@ class RuntimeInstallSettings(BaseModel):
     """One CLI runtime's resolution policy (plan 0025 D6)."""
 
     use_system: bool = True
+    env: dict[str, str] = Field(default_factory=dict)
 
 
 class RuntimesSettings(BaseModel):

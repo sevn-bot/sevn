@@ -24,6 +24,7 @@ _DURABLE = (
     "routine.run",
     "routine.updated",
     "ui.surface",
+    "secret.saved",
     "system.ping",
 )
 _EPHEMERAL = ("turn.delta",)

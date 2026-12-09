@@ -514,6 +514,7 @@ def _register_feature_tools() -> None:
         "sevn.tools.routine",
         "sevn.tools.metric",
         "sevn.tools.genui",
+        "sevn.tools.secrets",
     ):
         importlib.import_module(module)
     from sevn.tools.shell import shell_toolset

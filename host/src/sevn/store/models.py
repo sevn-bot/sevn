@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
+    UniqueConstraint,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -220,6 +221,43 @@ class UiSurface(Base):
     )
     state: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class SecretRef(Base):
+    __tablename__ = "secret_refs"
+    __table_args__ = (
+        UniqueConstraint("scope", "owner_id", "name", name="uq_secret_ref_owner_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    scope: Mapped[str] = mapped_column(String, nullable=False)
+    owner_id: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    store_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    created_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    used_by: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
+
+
+class SecretRequest(Base):
+    __tablename__ = "secret_requests"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    help: Mapped[str | None] = mapped_column(String, nullable=True)
+    help_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    scope: Mapped[str] = mapped_column(String, nullable=False)
+    owner_id: Mapped[str] = mapped_column(String, nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="CASCADE")
+    )
+    turn_id: Mapped[str | None] = mapped_column(String, ForeignKey("turns.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    submit_op_id: Mapped[str | None] = mapped_column(String, nullable=True, unique=True)
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
 
 
 class Job(Base):

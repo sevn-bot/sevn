@@ -40,6 +40,8 @@ type JsonObject = dict[str, JsonValue]
 class ProtocolError(Exception):
     """A protocol failure with a stable code, message, and optional data."""
 
+    code: ErrorCode
+
     def __init__(self, code: ErrorCode, message: str, data: JsonObject | None = None) -> None:
         self.code = code
         self.message = message

@@ -132,6 +132,9 @@ class AgentService:
             row.last_activity_at = now
             apply_lifecycle(row, status, now)
             if status == "done" or status == "archived":
+                from sevn.secrets.refs import remove_agent_refs
+
+                await remove_agent_refs(session, agent_id)
                 await drop_locks(session, agent_id)
             await session.commit()
             return _record(row)
@@ -213,6 +216,8 @@ async def queued_agent_ids(bot_id: str) -> list[str]:
 
 async def expire_agents() -> None:
     """Idle agents become done after 24 h, and done agents archive after 7 days."""
+    from sevn.secrets.refs import remove_agent_refs
+
     now = utcnow()
     async with open_session() as session:
         rows = list(
@@ -224,6 +229,7 @@ async def expire_agents() -> None:
                 row.status = "done"
                 row.idle_since = None
                 row.last_activity_at = now
+                await remove_agent_refs(session, row.id)
                 await drop_locks(session, row.id)
             elif (
                 row.status == "done"
@@ -232,6 +238,7 @@ async def expire_agents() -> None:
             ):
                 row.status = "archived"
                 row.archived_at = now
+                await remove_agent_refs(session, row.id)
                 await drop_locks(session, row.id)
         await session.commit()
 

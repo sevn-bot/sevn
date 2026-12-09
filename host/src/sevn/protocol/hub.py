@@ -197,20 +197,21 @@ class Hub:
         work: OpWork,
         *,
         stored: Callable[[dict[str, object]], dict[str, object]] | None = None,
+        replay: OpWork | None = None,
     ) -> dict[str, object]:
         """Run ``work`` once per ``op_id`` and replay the stored result after that.
 
         ``stored`` maps the result to what the op log keeps, so a value shown
         only once (a share link's secret) never reaches the database.
         """
-        stored_method = f"{method}{_OP_SEP}{params_hash}"
+        stored_method = f"{method}{_OP_SEP}{params_hash}" if params_hash else method
         async with self._lock_for(op_id):
             found = await self.oplog.lookup(op_id)
             if found is not None:
                 _require_same_op(found.method, stored_method)
                 if found.result.get("_pending") is True:
                     raise ProtocolError("op_in_progress", "op is still running")
-                return dict(found.result)
+                return dict(await replay()) if replay is not None else dict(found.result)
             token = _active_op.set((op_id, stored_method, asyncio.current_task()))
             try:
                 result = dict(await work())

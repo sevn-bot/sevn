@@ -10,7 +10,7 @@ _DIALECT = {
     "turn.finished": "RUN_FINISHED",
     "turn.delta": "TEXT_MESSAGE_CONTENT",
 }
-_CUSTOM_PREFIXES = ("turn.", "job.", "route.", "pending.")
+_CUSTOM_PREFIXES = ("turn.", "job.", "route.", "pending.", "secret.")
 
 
 def event_for_session(frame: str, *, agui: bool) -> str | None:

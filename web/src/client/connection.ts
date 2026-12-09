@@ -348,8 +348,30 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
+export type SecretScope = "host" | "bot" | "agent";
+export type SecretKind = "api_key" | "token" | "password" | "otp" | "oauth";
+export type SecretMetadata = {
+  name: string;
+  scope: SecretScope;
+  owner_id: string;
+  kind: SecretKind;
+  used_by: string[];
+  last_used_at: string | null;
+};
+type SecretNameParams = {
+  name: string;
+  scope?: SecretScope;
+  owner_id?: string;
+  op_id?: string;
+};
+type SecretReceipt = { request_id: string; name: string; status: string };
+
 export type MethodParams = {
   "system.info": Record<string, never>;
+  "secret.submit": { request_id: string; value: string; op_id?: string };
+  "secrets.list": Record<string, never>;
+  "secrets.rotate": SecretNameParams;
+  "secrets.remove": SecretNameParams;
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
   "ui.action": {
@@ -482,6 +504,10 @@ export type MethodParams = {
 };
 
 export type MethodResult = {
+  "secret.submit": SecretReceipt;
+  "secrets.list": { secrets: SecretMetadata[] };
+  "secrets.rotate": SecretReceipt;
+  "secrets.remove": { name: string; status: "removed" };
   "system.info": {
     host_id: string;
     version: string;
