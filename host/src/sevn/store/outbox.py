@@ -69,8 +69,13 @@ class Outbox:
 
     async def since(self, seq: int, *, limit: int | None = None) -> list[Event]:
         async with self._sessions() as session:
+            # SQLite's legacy transaction mode does not start a transaction for SELECT.
+            # Read the retention boundary and its page from the same WAL snapshot.
+            await session.execute(text("BEGIN"))
             retained = await _min_seq(session)
-            if retained is not None and seq < retained - 1:
+            if retained is None:
+                retained = await _allocated_seq(session) + 1
+            if seq < retained - 1:
                 raise ResyncRequired(retained)
             stmt = select(Event).where(Event.seq > seq).order_by(Event.seq)
             if limit is not None:
@@ -86,15 +91,7 @@ class Outbox:
             value = await session.scalar(select(func.max(Event.seq)))
             if value is not None:
                 return int(value)
-            try:
-                allocated = await session.scalar(
-                    text("SELECT seq FROM sqlite_sequence WHERE name = 'events'")
-                )
-            except (OperationalError, ProgrammingError):
-                return 0
-            if allocated is None:
-                return 0
-            return int(allocated)
+            return await _allocated_seq(session)
 
     async def prune(self, max_age: timedelta, max_rows: int) -> None:
         cutoff = utcnow() - max_age
@@ -125,3 +122,11 @@ async def _min_seq(session: AsyncSession) -> int | None:
     if value is None:
         return None
     return int(value)
+
+
+async def _allocated_seq(session: AsyncSession) -> int:
+    try:
+        value = await session.scalar(text("SELECT seq FROM sqlite_sequence WHERE name = 'events'"))
+    except (OperationalError, ProgrammingError):
+        return 0
+    return int(value) if value is not None else 0

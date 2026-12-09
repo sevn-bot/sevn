@@ -531,3 +531,52 @@ test("rejected sandbox changes keep the confirmed level and network", async () =
     harness.stop();
   }
 });
+
+test("an action link loads older pages until its turn is shown", async () => {
+  const prior = window.location.href;
+  window.history.replaceState(null, "", "#turn-turn_older");
+  const harness = await startHarness({
+    "messages.list": ({ cursor }) => {
+      const turn =
+        cursor === "cursor_old"
+          ? "older"
+          : cursor === "cursor_middle"
+            ? "middle"
+            : "recent";
+      return {
+        messages: [
+          {
+            id: `msg_${turn}`,
+            role: "assistant",
+            turn_id: `turn_${turn}`,
+            parts: [{ type: "text", text: `The ${turn} response` }],
+          },
+        ],
+        next_cursor:
+          turn === "recent"
+            ? "cursor_middle"
+            : turn === "middle"
+              ? "cursor_old"
+              : null,
+      };
+    },
+    "agents.list": agents,
+    "pending.list": { pending: [] },
+  });
+  const testing = await import("@testing-library/react");
+  try {
+    const Chat = await loadChat();
+    testing.render(createElement(Chat, { botId }));
+    const response = await testing.screen.findByText("The older response");
+    expect(response.closest("#turn-turn_older")).toBeTruthy();
+    expect(
+      requestParams(harness.requests, "messages.list").map(
+        ({ cursor }) => cursor,
+      ),
+    ).toEqual([undefined, "cursor_middle", "cursor_old"]);
+  } finally {
+    testing.cleanup();
+    harness.stop();
+    window.history.replaceState(null, "", prior);
+  }
+});

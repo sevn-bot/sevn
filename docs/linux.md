@@ -6,13 +6,7 @@ in Docker. `sevn doctor` reports each of these on the host it runs on.
 
 ## Install
 
-`deploy/install.sh` is a POSIX `sh` script. Read it first, then run it as your normal user:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/sevn-bot/sevn/HEAD/deploy/install.sh
-less install.sh
-sh install.sh
-```
+Follow the [source installation instructions](../README.md#install) to check out `test`, build the web app and wheel, and run `deploy/install.sh` as your normal user. To inspect the installer before running it, open `deploy/install.sh` in the same checkout.
 
 It runs these steps in order and stops at the first failure:
 
@@ -45,13 +39,6 @@ It runs these steps in order and stops at the first failure:
 The script sends no telemetry. When `~/.local/bin` is not on `PATH` and you run it from a
 terminal, it asks before running `uv tool update-shell`, the only change it makes to a shell
 profile. Piped or non-interactive runs never touch a profile; they print the directory to add.
-
-From a checkout, build the wheel with the web app inside and install that:
-
-```bash
-make wheel                                    # dist/sevn-<version>-py3-none-any.whl + dist/SHA256SUMS
-sh deploy/install.sh --wheel dist/sevn-*-py3-none-any.whl
-```
 
 On Arch, `pacman -S` fails with a 404 when the package databases are stale. Run
 `sudo pacman -Syu` and start the script again.
@@ -226,28 +213,14 @@ Open the provider's page in your browser and follow the CLI prompt. If Claude Co
 
 ### The sandbox in a container
 
-Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so the `workspace`
-level cannot start in a container and `sevn doctor` reports `unavailable-in-container`. Pick
-one of two setups:
+Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so
+`sevn doctor` can report `unavailable-in-container`. A `full` host profile still requires
+sandboxed shell execution. Shell tools stay unavailable when the container cannot provide
+the necessary confinement.
 
-1. **Recommended: give container bots the `full` access level.** Their boundary is the
-   container itself, which already keeps them away from the machine running Docker.
-2. **Run `workspace` inside the container.** Opt in to both options on the `sevn` service in
-   `deploy/compose.yaml`:
-
-   ```yaml
-   security_opt:
-     - seccomp=unconfined
-     - systempaths=unconfined
-   ```
-
-   (`docker run --security-opt seccomp=unconfined --security-opt systempaths=unconfined`). On a
-   host with AppArmor (Ubuntu), Docker's `docker-default` profile may also refuse the mounts;
-   add `apparmor=unconfined` there. `seccomp=unconfined` alone is not enough: `bwrap` then fails
-   with `Can't mount proc on /newroot/proc: Operation not permitted`, because Docker masks parts
-   of `/proc`. `systempaths=unconfined` removes that masking, which also exposes `/proc/kcore`,
-   `/proc/keys`, `/proc/timer_list` and similar paths inside the container. That is why the
-   `full` level is the recommended container setup.
+Docker's `seccomp=unconfined` and `systempaths=unconfined` settings remove protections that
+normally mask sensitive entries such as `/proc/kcore`. Keep those protections in production.
+Use a host or VM with working bubblewrap for bot shell access.
 
 ## Managed CLI runtimes
 
@@ -276,5 +249,5 @@ download or change.
 | The service stops when you log out | `loginctl enable-linger "$USER"` |
 | `sevn serve` exits with `secrets_locked` | Unlock the keyring, or `sevn secret migrate --to age-file` on a headless host. |
 | `bubblewrap: userns-blocked` on Ubuntu | Add the `/etc/apparmor.d/bwrap` profile above. |
-| `bubblewrap: unavailable-in-container` | Use the `full` level, or the container options above. |
+| `bubblewrap: unavailable-in-container` | Shell tools need the namespaces described above. |
 | `checksum mismatch` from `install.sh` | The download does not match `SHA256SUMS`; nothing was installed. Try again, or pass `--wheel` with a wheel you built. |

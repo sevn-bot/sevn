@@ -21,6 +21,11 @@ export const methods = {
     params: "AppsReadParams",
     result: "AppsReadResult",
   },
+  "audit.list": {
+    mutating: false,
+    params: "AuditListParams",
+    result: "AuditPage",
+  },
   "bots.create": {
     mutating: true,
     params: "BotsCreateParams",
@@ -30,6 +35,21 @@ export const methods = {
     mutating: true,
     params: "BotsDeleteParams",
     result: "BotsDeleteResult",
+  },
+  "bots.fs_grant": {
+    mutating: true,
+    params: "FsGrantParams",
+    result: "FsGrant",
+  },
+  "bots.fs_list": {
+    mutating: false,
+    params: "FsGrantListParams",
+    result: "FsGrantList",
+  },
+  "bots.fs_revoke": {
+    mutating: true,
+    params: "FsRevokeParams",
+    result: "FsRevokeResult",
   },
   "bots.get": {
     mutating: false,
@@ -45,6 +65,21 @@ export const methods = {
     mutating: true,
     params: "BotsUpdateParams",
     result: "BotRecord",
+  },
+  "control.confirm": {
+    mutating: true,
+    params: "ControlConfirmParams",
+    result: "ControlConfirmResult",
+  },
+  "control.get": {
+    mutating: false,
+    params: "SystemInfoParams",
+    result: "ProfileResult",
+  },
+  "control.set": {
+    mutating: true,
+    params: "ControlSetParams",
+    result: "ProfileResult",
   },
   "devices.list": {
     mutating: false,

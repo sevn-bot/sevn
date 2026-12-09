@@ -1,5 +1,5 @@
-import { QueryClientProvider } from "@tanstack/react-query";
-import { type UIEvent, useCallback, useEffect, useRef, useState } from "react";
+import { QueryClientProvider, useInfiniteQuery } from "@tanstack/react-query";
+import { type UIEvent, useEffect, useRef, useState } from "react";
 import type { MethodResult, ProtocolEvent } from "../../client/connection.ts";
 import {
   createQueryClient,
@@ -15,6 +15,10 @@ import { Provenance } from "../bots/Provenance.tsx";
 import { RuntimePicker } from "../bots/RuntimePicker.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
 import { SkillsPanel } from "../bots/SkillsPanel.tsx";
+import { ControlBanner } from "../ControlBanner.tsx";
+import { AuditLog } from "../control/AuditLog.tsx";
+import { FsGrants } from "../control/FsGrants.tsx";
+import { HostControl } from "../control/HostControl.tsx";
 import { SurfacePart } from "../genui/A2UISurface.tsx";
 import { McpAppFrame } from "../genui/McpAppFrame.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
@@ -73,19 +77,27 @@ function ChatView({
 }) {
   const host = useHostClient();
   const laneHistory = useLaneHistory({ botId, agentId });
-  const messagesQuery = useCall("messages.list", { bot_id: botId });
+  const messagesQuery = useInfiniteQuery({
+    queryKey: ["chat-history", hostId, botId],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      host.call("messages.list", {
+        bot_id: botId,
+        cursor: pageParam ?? undefined,
+      }),
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+  });
   const agentsQuery = useCall("agents.list", { bot_id: botId });
   const pendingQuery = useCall("pending.list", {});
   const botQuery = useCall("bots.get", { bot_id: botId });
   const infoQuery = useCall("system.info", {});
+  const controlQuery = useCall("control.get", {});
+  const control = controlQuery.data?.profile;
   const ticks = useTicks("turn.delta");
   const events = useEvents();
   const seenEvents = useRef(0);
-  const olderCursor = useRef<string | null | undefined>(undefined);
-  const loadingOlder = useRef(false);
   const logRef = useRef<HTMLDivElement>(null);
   const followTail = useRef(true);
-  const [older, setOlder] = useState<ListedMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [guard, setGuard] = useState(false);
   const [pendingSecret, setPendingSecret] = useState<{
@@ -96,8 +108,8 @@ function ChatView({
   const [secretName, setSecretName] = useState("");
   const [secretProblem, setSecretProblem] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const page = messagesQuery.data?.messages ?? [];
-  const messages = [...older, ...chronological(page)];
+  const messages =
+    messagesQuery.data?.pages.flatMap((page) => page.messages).reverse() ?? [];
   const agents = agentsQuery.data?.agents ?? [];
   const laneAgents = lanesFor(agents, aheadByAgent(events));
   const agentIds = new Set(agents.map((agent) => agent.id));
@@ -137,14 +149,9 @@ function ChatView({
   );
 
   useEffect(() => {
-    if (olderCursor.current === undefined && messagesQuery.data !== undefined) {
-      olderCursor.current = messagesQuery.data.next_cursor;
-    }
-  }, [messagesQuery.data]);
-
-  useEffect(() => {
     const node = logRef.current;
-    const count = (messagesQuery.data?.messages.length ?? 0) + ticks.length;
+    const count =
+      (messagesQuery.data?.pages[0]?.messages.length ?? 0) + ticks.length;
     if (
       node === null ||
       !followTail.current ||
@@ -169,33 +176,36 @@ function ChatView({
     ) {
       void infoQuery.refetch();
     }
+    if (
+      fresh.some(
+        (event) => event.k === "audit" && event.d.action === "control.set",
+      )
+    ) {
+      void controlQuery.refetch();
+    }
     if (!fresh.some((event) => refreshKinds.has(event.k))) {
       return;
     }
     void messagesQuery.refetch();
     void agentsQuery.refetch();
     void pendingQuery.refetch();
-  }, [agentsQuery, events, infoQuery, messagesQuery, pendingQuery]);
-
-  const loadOlder = useCallback(async (): Promise<void> => {
-    const cursor = olderCursor.current;
-    if (cursor == null || loadingOlder.current) {
-      return;
-    }
-    loadingOlder.current = true;
-    try {
-      const next = await host.call("messages.list", { bot_id: botId, cursor });
-      olderCursor.current = next.next_cursor;
-      setOlder((current) => [...chronological(next.messages), ...current]);
-    } catch {
-      // The log stays on the page that loaded. Another scroll can retry.
-    } finally {
-      loadingOlder.current = false;
-    }
-  }, [botId, host]);
+  }, [
+    agentsQuery,
+    controlQuery,
+    events,
+    infoQuery,
+    messagesQuery,
+    pendingQuery,
+  ]);
 
   const lastAnchor = useRef("");
   const messageCount = messages.length;
+  const {
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+  } = messagesQuery;
   useEffect(() => {
     function reveal() {
       const hash = window.location.hash;
@@ -203,21 +213,28 @@ function ChatView({
         !hash.startsWith("#turn-") ||
         lastAnchor.current === hash ||
         messageCount === 0
-      )
+      ) {
         return;
+      }
       const target = document.getElementById(hash.slice(1));
       followTail.current = false;
       if (target) {
         lastAnchor.current = hash;
         target.scrollIntoView?.({ block: "center" });
-      } else if (olderCursor.current) {
-        void loadOlder();
+      } else if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+        void fetchNextPage({ cancelRefetch: false });
       }
     }
     reveal();
     window.addEventListener("hashchange", reveal);
     return () => window.removeEventListener("hashchange", reveal);
-  }, [loadOlder, messageCount]);
+  }, [
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    messageCount,
+  ]);
 
   function onScroll(event: UIEvent<HTMLDivElement>): void {
     const node = event.currentTarget;
@@ -226,7 +243,9 @@ function ChatView({
     if (node.scrollTop !== 0) {
       return;
     }
-    void loadOlder();
+    if (messagesQuery.hasNextPage) {
+      void messagesQuery.fetchNextPage({ cancelRefetch: false });
+    }
   }
 
   async function send(allowPasted = false): Promise<void> {
@@ -436,6 +455,17 @@ function ChatView({
           ) : null}
         </form>
       ) : null}
+      {hostId && control ? (
+        <ControlBanner
+          level={control.level}
+          dockerSocket={control.docker_socket}
+        />
+      ) : null}
+      {control?.level === "restricted" && botQuery.data?.access === "full" ? (
+        <p role="status" className="text-sm text-amber-200">
+          Restricted host profile limits this bot to workspace access.
+        </p>
+      ) : null}
       <details
         className="rounded border border-zinc-800 px-3 py-2"
         onToggle={(event) => {
@@ -459,6 +489,13 @@ function ChatView({
             <McpServers botId={botId} hostId={hostId} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
+            <FsGrants botId={botId} />
+            {hostId ? (
+              <>
+                <HostControl />
+                <AuditLog />
+              </>
+            ) : null}
           </div>
         ) : null}
       </details>
@@ -637,10 +674,6 @@ function allowAllOn(
   info: { caps?: { allow_all?: boolean } } | undefined,
 ): boolean {
   return info?.caps?.allow_all === true;
-}
-
-function chronological(rows: ListedMessage[]): ListedMessage[] {
-  return [...rows].reverse();
 }
 
 function messageText(parts: Record<string, string>[]): string {

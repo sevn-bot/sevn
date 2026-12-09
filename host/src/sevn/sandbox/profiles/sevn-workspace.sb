@@ -4,6 +4,11 @@
 (version 1)
 (deny default)
 (allow process-exec*)
+(deny process-exec*
+    (literal "/usr/bin/sudo")
+    (literal "/usr/bin/su")
+    (literal "/usr/local/bin/doas")
+    (literal "/opt/homebrew/bin/doas"))
 (allow process-fork)
 (allow signal (target self))
 (allow signal (target same-sandbox))
@@ -100,5 +105,7 @@
 (deny file-write* (subpath (param "SEVN_KEYS")))
 (deny file-write* (subpath (param "SEVN_RUN")))
 (deny file-write* (subpath (param "SEVN_LOGS")))
+;; Use the IP client rule from the macOS app sandbox. UNIX sockets,
+;; listening sockets, and other networking remain denied.
 (if (string=? (param "NETWORK") "on")
-    (allow network*))
+    (allow network-outbound (remote ip)))

@@ -30,6 +30,7 @@ from starlette.websockets import WebSocket
 import sevn.api.activity as activity_api
 import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
+import sevn.api.control as control_api
 import sevn.api.devices as device_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
@@ -92,6 +93,13 @@ _REGISTERED = (
     bot_api.bots_delete,
     agent_api.agents_list,
     agent_api.agents_get,
+    control_api.fs_list,
+    control_api.fs_grant,
+    control_api.fs_revoke,
+    control_api.control_get,
+    control_api.control_confirm,
+    control_api.control_set,
+    control_api.audit_list,
     agent_api.agents_switch_runtime,
     model_api.models_list,
     message_api.messages_send,

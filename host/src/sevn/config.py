@@ -226,6 +226,27 @@ class ObservabilitySettings(BaseModel):
         return self
 
 
+type HostLevel = Literal["restricted", "standard", "full"]
+type Permission = Literal["never", "ask", "allow"]
+
+
+class HostControlSettings(BaseModel):
+    """Owner-supplied values. Omitted fields inherit the selected level's defaults."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    level: HostLevel | None = None
+    fs_extra_roots: list[Path] = Field(default_factory=list[Path])
+    packages: Permission | None = None
+    services: Permission | None = None
+    docker_socket: bool = False
+    sudo: Permission | None = None
+
+
+class HostSettings(BaseModel):
+    control: HostControlSettings = Field(default_factory=HostControlSettings)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SEVN_",
@@ -233,6 +254,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    host: HostSettings = Field(default_factory=HostSettings)
     protocol: ProtocolSettings = Field(default_factory=ProtocolSettings)
     secrets: SecretsSettings = Field(default_factory=SecretsSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)

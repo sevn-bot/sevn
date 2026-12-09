@@ -360,27 +360,6 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
-export type McpConfig = {
-  name: string;
-  transport: "stdio" | "http";
-  command?: string | null;
-  args?: string[];
-  url?: string | null;
-  env_refs?: Record<string, string>;
-  header_refs?: Record<string, string>;
-  auth?: "none" | "secret_refs" | "oauth";
-  enabled?: boolean;
-};
-
-export type McpServer = McpConfig & {
-  id: string;
-  created_at: string;
-  allowed: boolean;
-  signed_in: boolean;
-};
-
-type McpServerOperation = { server_id: string; op_id?: string };
-
 export type SecretScope = "host" | "bot" | "agent";
 export type SecretKind = "api_key" | "token" | "password" | "otp" | "oauth";
 export type SecretMetadata = {
@@ -407,7 +386,69 @@ export type SigninAttempt = {
   code?: string | null;
 };
 
+export type HostProfile = {
+  level: "restricted" | "standard" | "full";
+  packages: "never" | "ask" | "allow";
+  services: "never" | "ask" | "allow";
+  sudo: "never" | "ask" | "allow";
+  docker_socket: boolean;
+  fs_extra_roots: string[];
+};
+export type HostProfileResult = {
+  profile: HostProfile;
+  sources: Record<keyof HostProfile, "default" | "config" | "control.toml">;
+};
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor: "owner" | "bot" | "host";
+  action: string;
+  outcome: string;
+  device_id: string | null;
+  session_id: string | null;
+  bot_id: string | null;
+  detail: Record<string, unknown>;
+};
+type FsGrant = { path: string; mode: "ro" | "rw" };
+
+export type McpConfig = {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  env_refs?: Record<string, string>;
+  header_refs?: Record<string, string>;
+  auth?: "none" | "secret_refs" | "oauth";
+  enabled?: boolean;
+};
+
+export type McpServer = McpConfig & {
+  id: string;
+  created_at: string;
+  allowed: boolean;
+  signed_in: boolean;
+};
+
+type McpServerOperation = { server_id: string; op_id?: string };
+
 export type MethodParams = PanelParams & {
+  "bots.fs_list": { bot_id: string };
+  "bots.fs_grant": {
+    bot_id: string;
+    path: string;
+    mode: FsGrant["mode"];
+    op_id?: string;
+  };
+  "bots.fs_revoke": { bot_id: string; path: string; op_id?: string };
+  "control.get": Record<string, never>;
+  "control.set": {
+    patch: Partial<HostProfile>;
+    confirmation?: string;
+    op_id?: string;
+  };
+  "control.confirm": { code: string; op_id?: string };
+  "audit.list": { after?: number; limit?: number };
   "system.info": Record<string, never>;
   "secret.submit": { request_id: string; value: string; op_id?: string };
   "secrets.list": Record<string, never>;
@@ -581,6 +622,13 @@ export type MethodResult = PanelMethods & {
   "secrets.remove": { name: string; status: "removed" };
   "runtime.signin": SigninAttempt;
   "runtime.signin.status": SigninAttempt;
+  "bots.fs_list": { grants: FsGrant[] };
+  "bots.fs_grant": FsGrant;
+  "bots.fs_revoke": { path: string };
+  "control.get": HostProfileResult;
+  "control.set": HostProfileResult;
+  "control.confirm": { confirmed: boolean };
+  "audit.list": { rows: AuditEntry[] };
   "system.info": {
     host_id: string;
     version: string;

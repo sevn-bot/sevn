@@ -39,6 +39,7 @@ from acp.schema import (
     ToolCallUpdate,
 )
 
+from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.session import open_session
@@ -103,7 +104,7 @@ class _Client:
         **_kwargs: object,
     ) -> RequestPermissionResponse:
         turn = self.turn
-        if turn is None or session_id != self.session:
+        if turn is None or session_id != self.session or await restricted_host():
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         name = redact_string(tool_call.title or "ACP tool")
         raw: object = tool_call.raw_input
@@ -113,7 +114,9 @@ class _Client:
                 RuntimeEvent(kind="permission_request", request_id=pending_id, tool=name)
             )
             decision = await future
-        kind = "allow_once" if decision == "approve" else "reject_once"
+        kind = (
+            "allow_once" if decision == "approve" and not await restricted_host() else "reject_once"
+        )
         option = next((item for item in options if item.kind == kind), None)
         if option is None:
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
@@ -143,6 +146,7 @@ class AcpRuntime:
         self._sessions: dict[str, _Session] = {}
 
     async def open(self, agent: AgentRecord) -> SessionRef:
+        await require_native_access("ACP")
         current = self._sessions.get(agent.id)
         if current is not None:
             return SessionRef(agent.id, current.ref)
@@ -247,6 +251,7 @@ class AcpRuntime:
         return await configured_runtime_env(name, additions, bot_id=bot.id, agent_id=agent_id)
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
+        await require_native_access("ACP")
         session = self._sessions.get(turn.agent.id)
         if session is None:
             raise TurnError("ACP session is not open")
