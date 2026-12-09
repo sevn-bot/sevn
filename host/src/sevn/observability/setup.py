@@ -545,7 +545,9 @@ def instrument_fastapi(app: FastAPI) -> None:
     """
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
-    FastAPIInstrumentor.instrument_app(app, exclude_spans=["receive", "send"])
+    FastAPIInstrumentor.instrument_app(
+        app, exclude_spans=["receive", "send"], excluded_urls="/oauth/mcp/callback"
+    )
     app.middleware_stack = app.build_middleware_stack()
 
 

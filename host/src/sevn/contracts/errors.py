@@ -27,6 +27,8 @@ type ErrorCode = Literal[
     "secrets_locked",
     "secrets_unavailable",
     "rate_limited",
+    "invalid_oauth_state",
+    "oauth_failed",
     "last_owner",
     "internal",
 ]

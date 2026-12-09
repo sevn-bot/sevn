@@ -71,6 +71,51 @@ export const methods = {
     params: "SandboxModeParams",
     result: "SandboxModeResult",
   },
+  "mcp.add": {
+    mutating: true,
+    params: "McpAddParams",
+    result: "ServerRecord",
+  },
+  "mcp.allow": {
+    mutating: true,
+    params: "McpAllowParams",
+    result: "McpDone",
+  },
+  "mcp.deny": {
+    mutating: true,
+    params: "McpAllowParams",
+    result: "McpDone",
+  },
+  "mcp.list": {
+    mutating: false,
+    params: "McpListParams",
+    result: "McpListResult",
+  },
+  "mcp.oauth_complete": {
+    mutating: true,
+    params: "OAuthCompleteParams",
+    result: "McpDone",
+  },
+  "mcp.oauth_start": {
+    mutating: true,
+    params: "OAuthStartParams",
+    result: "OAuthStartResult",
+  },
+  "mcp.remove": {
+    mutating: true,
+    params: "McpMutationParams",
+    result: "McpDone",
+  },
+  "mcp.test": {
+    mutating: false,
+    params: "McpServerParams",
+    result: "McpTestResult",
+  },
+  "mcp.update": {
+    mutating: true,
+    params: "McpUpdateParams",
+    result: "ServerRecord",
+  },
   "memories.delete": {
     mutating: true,
     params: "MemoriesDeleteParams",

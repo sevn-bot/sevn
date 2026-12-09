@@ -32,6 +32,7 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import (
     ContentBlock,
     ConversationResetMessage,
+    McpServerConfig,
     RateLimitEvent,
     SystemPromptPreset,
 )
@@ -42,6 +43,7 @@ from sevn.domain.bots import BotService
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.log import logger
+from sevn.mcp_bridge.server import sdk_bridge
 from sevn.observability.propagate import child_env
 from sevn.protocol.hub import Hub
 from sevn.runtime import installs
@@ -55,6 +57,7 @@ from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import PendingRequest as PendingRow
 from sevn.store.models import Turn as TurnRow
+from sevn.tools.registry import TurnDeps
 
 _INTERRUPTED = frozenset({"aborted_streaming", "aborted_tools"})
 _DENY = "Permission denied. Request permission again and retry the same tool."
@@ -105,6 +108,7 @@ class SdkClaudeClient:
         system_prompt = options.get("system_prompt")
         model = options.get("model")
         env = options.get("env")
+        mcp_servers = cast("dict[str, McpServerConfig]", options.get("mcp_servers", {}))
         # Managed copy, then the system one, then the SDK's bundled CLI (plan 0025 D6).
         resolved = await asyncio.to_thread(installs.resolve, "claude")
         sdk_options = ClaudeAgentOptions(
@@ -117,6 +121,7 @@ class SdkClaudeClient:
             system_prompt=_preset_prompt(system_prompt),
             model=model if isinstance(model, str) and model != "" else None,
             env=_env_map(env),
+            mcp_servers=mcp_servers,
         )
         self._sdk = ClaudeSDKClient(sdk_options)
         await self._sdk.connect()
@@ -234,6 +239,12 @@ class ClaudeRuntime:
         async def _can_use_tool(tool: str, args: object, request_id: object) -> str:
             return await self._ask(agent.id, tool, args, request_id)
 
+        def deps() -> TurnDeps:
+            turn = self._turns.get(agent.id)
+            return TurnDeps(
+                bot_id=bot.id, agent_id=agent.id, turn_id=(turn.turn_id or "") if turn else ""
+            )
+
         siblings = (
             await sibling_block(agent.bot_id, agent.id)
             if turn_profile.get().siblings == "include"
@@ -245,6 +256,7 @@ class ClaudeRuntime:
             can_use_tool=_can_use_tool,
             system_prompt=build_instructions(bot, siblings=siblings),
             model=_claude_model(bot.model),
+            mcp_servers={"sevn": sdk_bridge(bot, deps)},
             # The turn span is current here, so Claude Code nests under it (plan 0015 D6).
             env={**blanked_env(), **child_env("claude", trace.get_current_span())},
         )

@@ -348,6 +348,27 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
+export type McpConfig = {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  env_refs?: Record<string, string>;
+  header_refs?: Record<string, string>;
+  auth?: "none" | "secret_refs" | "oauth";
+  enabled?: boolean;
+};
+
+export type McpServer = McpConfig & {
+  id: string;
+  created_at: string;
+  allowed: boolean;
+  signed_in: boolean;
+};
+
+type McpServerOperation = { server_id: string; op_id?: string };
+
 export type MethodParams = {
   "system.info": Record<string, never>;
   "system.ping": { note: string; op_id?: string };
@@ -395,6 +416,18 @@ export type MethodParams = {
   "agents.list": { bot_id: string };
   "agents.get": { agent_id: string };
   "models.list": Record<string, never>;
+  "mcp.list": { bot_id?: string };
+  "mcp.add": McpConfig & { op_id?: string };
+  "mcp.update": Partial<McpConfig> & McpServerOperation;
+  "mcp.remove": McpServerOperation;
+  "mcp.allow": McpServerOperation & { bot_id: string };
+  "mcp.deny": McpServerOperation & { bot_id: string };
+  "mcp.test": { server_id: string };
+  "mcp.oauth_start": McpServerOperation & {
+    redirect_uri?: string;
+    grant?: "authorization_code" | "device_code";
+  };
+  "mcp.oauth_complete": { state: string; code: string; op_id?: string };
   "messages.send": {
     bot_id: string;
     text: string;
@@ -494,6 +527,20 @@ export type MethodResult = {
   "agents.list": { agents: Agent[] };
   "agents.get": Agent;
   "models.list": { models: ModelInfo[] };
+  "mcp.list": { servers: McpServer[] };
+  "mcp.add": McpServer;
+  "mcp.update": McpServer;
+  "mcp.remove": { ok: boolean };
+  "mcp.allow": { ok: boolean };
+  "mcp.deny": { ok: boolean };
+  "mcp.test": { tools: { name: string; description: string | null }[] };
+  "mcp.oauth_start": {
+    state?: string | null;
+    authorization_url?: string | null;
+    user_code?: string | null;
+    verification_uri?: string | null;
+  };
+  "mcp.oauth_complete": { ok: boolean };
   "messages.send": { job_id: string; agent_id: string };
   "messages.reroute": { job_id: string; agent_id: string };
   "messages.list": { messages: ChatMessage[]; next_cursor: string | null };

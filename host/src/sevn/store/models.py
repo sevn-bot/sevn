@@ -564,3 +564,30 @@ class PairingAttempt(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True)
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
+class McpServer(Base):
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    transport: Mapped[str] = mapped_column(String, nullable=False)
+    command: Mapped[str | None] = mapped_column(String)
+    args: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    url: Mapped[str | None] = mapped_column(String)
+    env_refs: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    header_refs: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    auth: Mapped[str] = mapped_column(String, nullable=False, server_default="none")
+    oauth_refs: Mapped[dict[str, object] | None] = mapped_column(JSON)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BotMcpServer(Base):
+    __tablename__ = "bot_mcp_servers"
+
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    server_id: Mapped[str] = mapped_column(
+        ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)

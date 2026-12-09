@@ -31,6 +31,7 @@ import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
 import sevn.api.devices as device_api
 import sevn.api.fleet as fleet_api
+import sevn.api.mcp as mcp_api
 import sevn.api.memories as memory_api
 import sevn.api.messages as message_api
 import sevn.api.models as model_api
@@ -42,12 +43,14 @@ import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
 from sevn.config import HttpSettings, Settings
+from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
 from sevn.domain.routines import run_due
 from sevn.domain.shares import shared_snapshot
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
+from sevn.mcp import oauth as mcp_oauth
 from sevn.observability import metrics as host_metrics
 from sevn.observability.setup import (
     ObservabilityHandle,
@@ -89,6 +92,7 @@ _REGISTERED = (
     message_api.turns_cancel,
     pending_api.pending_list,
     pending_api.pending_answer,
+    mcp_api.mcp_list,
     memory_api.memories_list,
     memory_api.memories_update,
     memory_api.memories_delete,
@@ -202,6 +206,24 @@ def create_app(settings: Settings) -> ASGIApp:
             samesite="strict",
         )
         return response
+
+    @app.get("/oauth/mcp/callback")
+    async def oauth_callback(request: Request) -> Response:
+        if not _loopback_request(request.scope, request.headers, state.runtime.port):
+            return PlainTextResponse("OAuth callback is loopback only", status_code=403)
+        nonce = request.query_params.get("state", "")
+        code = request.query_params.get("code", "")
+        if not nonce or not code:
+            return PlainTextResponse(
+                "MCP sign-in was not completed", status_code=400, headers=_SHARE_HEADERS
+            )
+        try:
+            await mcp_oauth.complete(nonce, code, loopback=True, device_id=None)
+        except ProtocolError:
+            return PlainTextResponse(
+                "MCP sign-in was not completed", status_code=400, headers=_SHARE_HEADERS
+            )
+        return RedirectResponse("/", status_code=303, headers=_SHARE_HEADERS)
 
     @app.get("/share/{share_id}/{secret}/data")
     async def share_data(share_id: str, secret: str) -> Response:
@@ -347,6 +369,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
             browser = asyncio.create_task(_open_browser(state))
         yield
     finally:
+        await mcp_oauth.shutdown()
         if control_server is not None:
             await control_server.stop()
         retention.cancel()
@@ -520,6 +543,8 @@ def _testclient_socket(host: str, server: object) -> bool:
 
 
 def _guarded(path: str) -> bool:
+    if path == "/oauth/mcp/callback":
+        return True
     return path == "/ws" or path == "/auth" or path.startswith("/auth/")
 
 
@@ -573,6 +598,7 @@ async def _serve_socket(websocket: WebSocket, state: AppState) -> None:
         cookie=cookie,
         loopback=_loopback_request(websocket.scope, websocket.headers, state.runtime.port),
         allowed_hosts=sorted(_allowed_hosts(state.runtime.port, state.settings.http)),
+        mcp_callback_url=f"http://127.0.0.1:{state.runtime.port}/oauth/mcp/callback",
     )
     await session.run()
 

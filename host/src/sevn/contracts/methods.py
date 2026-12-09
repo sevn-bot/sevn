@@ -9,6 +9,21 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.contracts.mcp import (
+    McpAddParams,
+    McpAllowParams,
+    McpDone,
+    McpListParams,
+    McpListResult,
+    McpMutationParams,
+    McpServerParams,
+    McpTestResult,
+    McpUpdateParams,
+    OAuthCompleteParams,
+    OAuthStartParams,
+    OAuthStartResult,
+    ServerRecord,
+)
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.brief import FleetBrief
@@ -532,6 +547,15 @@ METHODS: dict[str, MethodSpec] = {
         _spec("agents.list", AgentsListParams, AgentsListResult, mutating=False),
         _spec("agents.get", AgentsGetParams, AgentRecord, mutating=False),
         _spec("models.list", ModelsListParams, ModelsListResult, mutating=False),
+        _spec("mcp.list", McpListParams, McpListResult, mutating=False),
+        _spec("mcp.add", McpAddParams, ServerRecord, mutating=True),
+        _spec("mcp.update", McpUpdateParams, ServerRecord, mutating=True),
+        _spec("mcp.remove", McpMutationParams, McpDone, mutating=True),
+        _spec("mcp.allow", McpAllowParams, McpDone, mutating=True),
+        _spec("mcp.deny", McpAllowParams, McpDone, mutating=True),
+        _spec("mcp.test", McpServerParams, McpTestResult, mutating=False),
+        _spec("mcp.oauth_start", OAuthStartParams, OAuthStartResult, mutating=True),
+        _spec("mcp.oauth_complete", OAuthCompleteParams, McpDone, mutating=True),
         _spec("messages.send", MessagesSendParams, MessagesSendResult, mutating=True),
         _spec("messages.reroute", MessagesRerouteParams, MessagesRerouteResult, mutating=True),
         _spec("messages.list", MessagesListParams, MessagesListResult, mutating=False),
