@@ -12,8 +12,6 @@ import pytest
 from support.chat import fetch_all
 from support.routines import call
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2: scheduler and run history")
-
 NOW = datetime(2026, 12, 9, 12, tzinfo=UTC)
 
 

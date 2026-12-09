@@ -5,8 +5,6 @@ from importlib import import_module
 
 import pytest
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2: routine schedule")
-
 
 @pytest.mark.parametrize(
     ("preset", "cron"),
