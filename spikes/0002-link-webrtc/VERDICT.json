@@ -1,0 +1,41 @@
+{
+  "verdict": "blocked",
+  "choice": null,
+  "ios_build": false,
+  "gates": {
+    "chrome-headless": {
+      "outcome": "passed",
+      "reason": "make -C spikes/0002-link-webrtc test RUN_MARKED=1: Chrome opened three channels, received the 10 MB file, and rendered a 1280x720 first frame for webrtcrs and str0m",
+      "evidence": [
+        "spikes/0002-link-webrtc/results/s-lan-webrtcrs.json",
+        "spikes/0002-link-webrtc/results/s-lan-str0m.json"
+      ]
+    },
+    "webkit-desktop": {
+      "outcome": "passed",
+      "reason": "the same run: desktop WebKit opened three channels and received the 10 MB file for both libraries; a separate WebKit check rendered a 1280x720 frame for both",
+      "evidence": [
+        "spikes/0002-link-webrtc/results/s-lan-webrtcrs.json",
+        "spikes/0002-link-webrtc/results/s-lan-str0m.json"
+      ]
+    },
+    "cf-turn": {
+      "outcome": "passed",
+      "reason": "release 20-run relay: webrtcrs UDP connect p50 5066 ms, 6.57 MiB/s, candidate type relay; TLS:443 no relay candidate. str0m UDP connect p50 150 ms, 12.22 MiB/s; TLS:443 connect p50 215 ms, 3.40 MiB/s. Choice stays null until iOS Safari.",
+      "evidence": [
+        "spikes/0002-link-webrtc/results/s-turn-webrtcrs.json",
+        "spikes/0002-link-webrtc/results/s-turn-str0m.json"
+      ]
+    },
+    "ios-safari": {
+      "outcome": "skipped",
+      "reason": "Private Wi-Fi Safari visit logged 'webrtcrs spike-peer: browser connected' and 'str0m spike-peer: browser connected'. Neither line is channels open with a time. D6 also requires 5G. Cellular half not run. The simulator does not count",
+      "evidence": [
+        "spikes/0002-link-webrtc/results/s-ios-webrtcrs.json",
+        "spikes/0002-link-webrtc/results/s-ios-str0m.json"
+      ]
+    }
+  },
+  "report": "REPORT.md",
+  "sha": null
+}
