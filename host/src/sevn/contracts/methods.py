@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from sevn.contracts.errors import JsonObject
 from sevn.contracts.host_control import (
     AuditListParams,
     AuditPage,
@@ -50,6 +51,8 @@ from sevn.domain.routines import RoutineRecord
 from sevn.domain.shares import ShareRecord
 from sevn.identity.devices import DeviceRecord
 from sevn.memory.store import MemoryRecord
+from sevn.secrets.refs import NAME_PATTERN, SecretMetadata, SecretScope
+from sevn.secrets.requests import Receipt
 
 
 class SystemInfoParams(BaseModel):
@@ -572,6 +575,94 @@ class MemoriesPinParams(BaseModel):
     op_id: str | None = None
 
 
+class AppsReadParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=160)
+    message_id: str = Field(min_length=1, max_length=160)
+    attachment_id: str = Field(min_length=1, max_length=160)
+
+
+class AppsReadResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    html: str
+
+
+class UiActionParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    surface_id: str = Field(min_length=1, max_length=160)
+    action: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._:/-]+$")
+    data: JsonObject
+    op_id: str | None = None
+
+
+class UiActionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    surface_id: str
+    job_id: str | None
+    seq: int
+
+
+class SecretSubmitParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=160)
+    value: SecretStr = Field(min_length=1, max_length=65536)
+    op_id: str | None = None
+
+
+class SecretsListParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SecretsListResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    secrets: list[SecretMetadata]
+
+
+class SecretNameParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=180, pattern=NAME_PATTERN)
+    scope: SecretScope = "host"
+    owner_id: str | None = Field(default=None, max_length=160)
+    op_id: str | None = None
+
+
+class SecretRemoveResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    status: Literal["removed"] = "removed"
+
+
+class RuntimeSigninParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime: str = Field(min_length=1, max_length=80)
+    op_id: str | None = None
+
+
+class RuntimeSigninStatusParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=160)
+
+
+class RuntimeSigninResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    runtime: str
+    status: Literal["pending", "complete", "failed"]
+    url: str | None = None
+    code: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class MethodSpec:
     name: str
@@ -604,6 +695,16 @@ METHODS: dict[str, MethodSpec] = {
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),
+        _spec("apps.read", AppsReadParams, AppsReadResult, mutating=False),
+        _spec("ui.action", UiActionParams, UiActionResult, mutating=True),
+        _spec("secret.submit", SecretSubmitParams, Receipt, mutating=True),
+        _spec("secrets.list", SecretsListParams, SecretsListResult, mutating=False),
+        _spec("secrets.rotate", SecretNameParams, Receipt, mutating=True),
+        _spec("secrets.remove", SecretNameParams, SecretRemoveResult, mutating=True),
+        _spec("runtime.signin", RuntimeSigninParams, RuntimeSigninResult, mutating=True),
+        _spec(
+            "runtime.signin.status", RuntimeSigninStatusParams, RuntimeSigninResult, mutating=False
+        ),
         _spec("bots.create", BotsCreateParams, BotRecord, mutating=True),
         _spec("bots.list", BotsListParams, BotsListResult, mutating=False),
         _spec("bots.get", BotsGetParams, BotRecord, mutating=False),

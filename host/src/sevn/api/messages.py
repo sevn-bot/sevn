@@ -35,8 +35,9 @@ from sevn.store.db import utcnow
 )
 async def messages_send(ctx: Ctx, params: MessagesSendParams) -> MessagesSendResult:
     job_id = new_id("job_")
+    safe_text = redact_string(params.text)
     message = RoutedMessage(
-        text=redact_string(params.text),
+        text=safe_text,
         author="user",
         created_at=utcnow(),
         source="user",
@@ -47,7 +48,7 @@ async def messages_send(ctx: Ctx, params: MessagesSendParams) -> MessagesSendRes
         bot_id=params.bot_id,
     )
     # The message's trace starts here; the job row carries it to the turn (D5).
-    with job_span("user", job_id=job_id, bot_id=params.bot_id, text=message.text):
+    with job_span("user", job_id=job_id, bot_id=params.bot_id, text=safe_text):
         try:
             stored_job, agent_id = await deliver(message, "user", job_id=job_id, hub=ctx.hub)
         except DomainError as exc:

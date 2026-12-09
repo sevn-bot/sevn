@@ -26,6 +26,7 @@ _DURABLE = (
     "routine.run",
     "routine.updated",
     "ui.surface",
+    "secret.saved",
     "system.ping",
 )
 _EPHEMERAL = ("turn.delta",)
@@ -44,3 +45,37 @@ EVENTS: dict[str, EventSpec] = {
         *(EventSpec(name, durable=False) for name in _EPHEMERAL),
     )
 }
+
+# Durable event sequences stay canonical in the outbox. Sessions translate the
+# envelope after subscription and on replay, preserving its original sequence.
+AGUI_CAP = "agui_events"
+AGUI_TEXT_START = "TEXT_MESSAGE_START"
+AGUI_TEXT_END = "TEXT_MESSAGE_END"
+AGUI_TOOL_START = "TOOL_CALL_START"
+AGUI_TOOL_ARGS = "TOOL_CALL_ARGS"
+AGUI_TOOL_END = "TOOL_CALL_END"
+
+AGUI_ONLY_TICKS = frozenset(
+    {
+        AGUI_TEXT_START,
+        AGUI_TEXT_END,
+        AGUI_TOOL_START,
+        AGUI_TOOL_ARGS,
+        AGUI_TOOL_END,
+    }
+)
+
+EVENTS.update(
+    {
+        name: EventSpec(name, durable)
+        for name, durable in (
+            ("RUN_STARTED", True),
+            ("RUN_FINISHED", True),
+            ("STATE_SNAPSHOT", True),
+            ("STATE_DELTA", True),
+            ("CUSTOM", True),
+            ("TEXT_MESSAGE_CONTENT", False),
+            *((name, False) for name in sorted(AGUI_ONLY_TICKS)),
+        )
+    }
+)

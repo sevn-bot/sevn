@@ -153,6 +153,14 @@ class Hub:
     def tick(self, kind: str, key: str, data: Mapping[str, object]) -> None:
         self._ticks.add(kind, key, _as_json_object(data))
 
+    async def tick_now(self, kind: str, data: Mapping[str, object]) -> None:
+        await self._fanout(dump(Tick(t="tick", k=kind, d=_as_json_object(data))))
+
+    async def flush_tick(self, kind: str, key: str) -> None:
+        payload = self._ticks.pop(kind, key)
+        if payload is not None:
+            await self.tick_now(kind, payload)
+
     async def sync_since(self, peer: Peer, seq: int, *, limit: int) -> SyncPage:
         """Replay one page. Live frames at or below the page stay out of the mix."""
         peer.hold_live()
@@ -185,20 +193,21 @@ class Hub:
         work: OpWork,
         *,
         stored: Callable[[dict[str, object]], dict[str, object]] | None = None,
+        replay: OpWork | None = None,
     ) -> dict[str, object]:
         """Run ``work`` once per ``op_id`` and replay the stored result after that.
 
         ``stored`` maps the result to what the op log keeps, so a value shown
         only once (a share link's secret) never reaches the database.
         """
-        stored_method = f"{method}{_OP_SEP}{params_hash}"
+        stored_method = f"{method}{_OP_SEP}{params_hash}" if params_hash else method
         async with self._lock_for(op_id):
             found = await self.oplog.lookup(op_id)
             if found is not None:
                 _require_same_op(found.method, stored_method)
                 if found.result.get("_pending") is True:
                     raise ProtocolError("op_in_progress", "op is still running")
-                return dict(found.result)
+                return dict(await replay()) if replay is not None else dict(found.result)
             token = _active_op.set((op_id, stored_method, asyncio.current_task()))
             try:
                 result = dict(await work())

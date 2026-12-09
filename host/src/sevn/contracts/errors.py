@@ -13,6 +13,11 @@ type ErrorCode = Literal[
     "confirm_required",
     "method_not_found",
     "invalid_params",
+    "invalid_ui",
+    "app_invalid",
+    "app_not_found",
+    "app_too_large",
+    "surface_closed",
     "not_found",
     "op_id_required",
     "op_in_progress",
@@ -49,6 +54,8 @@ type JsonObject = dict[str, JsonValue]
 
 class ProtocolError(Exception):
     """A protocol failure with a stable code, message, and optional data."""
+
+    code: ErrorCode
 
     def __init__(self, code: ErrorCode, message: str, data: JsonObject | None = None) -> None:
         self.code = code

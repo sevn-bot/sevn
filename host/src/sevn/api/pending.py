@@ -39,6 +39,8 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
         raise_protocol(exc)
     if kind == "question":
         return await _answer_question(ctx, params)
+    if kind != "approval":
+        raise_protocol(DomainError("invalid_params", "this prompt requires its dedicated action"))
     if params.answer is None or params.option_id is not None or params.text is not None:
         raise_protocol(DomainError("invalid_params", "an approval takes approve or deny"))
     decision = params.answer

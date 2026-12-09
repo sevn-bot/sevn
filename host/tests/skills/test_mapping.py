@@ -54,7 +54,7 @@ async def test_pydantic_ai_gets_deferred_capability_per_skill(
         runtime = PydanticAIRuntime(model=function_model(steps, model_name=name))
         ctx = TurnContext(agent=agent, bot=bot, text="Use the fixture")
         assert "turn_finished" in [event.kind async for event in runtime.run_turn(ctx)]
-        requests = [item for item in model_request_payloads() if item["model_name"] == name]
+        requests = [item for item in model_request_payloads() if item.get("model_name") == name]
         first = repr(requests[0])
         assert f"skill-{SKILL_NAME}" in first and "A distinctive fixture" in first
         assert SKILL_BODY not in first

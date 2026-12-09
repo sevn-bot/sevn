@@ -4,6 +4,7 @@ version = "0.0.0"
 description = "Local-first host for persistent AI bots"
 requires-python = ">=3.13"
 dependencies = [
+    "a2ui-core==0.3.0",
     "agent-client-protocol==0.12.1",
     "aiosqlite>=0.22.1",
     "alembic>=1.20.0",

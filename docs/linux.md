@@ -202,14 +202,14 @@ the credentials stay in `/home/sevn` on the `sevn-home` volume and survive
 `docker compose down` and `up` (but not `down -v`):
 
 ```bash
-docker exec -it sevn claude                 # then /login
-docker exec -it sevn opencode auth login
-docker exec -it sevn codex login
-docker exec -it sevn cursor-agent login
+docker exec -it sevn claude auth login     # add --console or --sso when required
+docker exec -it sevn opencode auth login   # choose the provider and method
+docker exec -it sevn codex login --device-auth
+docker exec -it -e NO_OPEN_BROWSER=1 sevn cursor-agent login
 docker exec -it sevn sevn runtimes list     # which copy the host uses
 ```
 
-sevn never reads or copies these credentials.
+Open the provider's page in your browser and follow the CLI prompt. If Claude Code or OpenCode asks for a pasted authorization code, enter it in the requesting terminal. Settings → Secrets can start the browser step for Codex, OpenCode's OpenAI provider, or Cursor. sevn never reads or copies the resulting credentials.
 
 ### The sandbox in a container
 

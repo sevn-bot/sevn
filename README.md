@@ -71,6 +71,22 @@ The host ships `pdf`, `defuddle`, `yt-dlp`, `google-workspace`, `email-managemen
 
 An agent can delegate one focused task to a sub-agent, send a peer message or create a bot with a separate workspace, optional skills, routines, seed memories and a first task. A bot inherits the creator’s runtime, model and effort by default. It cannot grant wider access. The default limits are 50 bots on the host, two generations of creator-managed bots and five creations per creator per hour. With the Ask policy the owner approves the proposal before the bot is created. The chat identifies the creator. A bot can retire its own creations and the owner can delete them.
 
+## Agent-generated UI
+
+A bot can call `render_ui` to create or update an A2UI v0.9.1 surface in the conversation. The host validates the catalog and stores a versioned copy with the message. Buttons and forms send `ui.action` to the owning agent or to a waiting tool. Compatible clients negotiate AG-UI turn events over the same protocol and can replay them from the same sequence.
+
+MCP App attachments open in a sandboxed iframe with a restricted message bridge. The browser reads serving-host attachments through its authenticated loopback session and paired-host attachments through the selected host connection. The frame’s content security policy blocks external resources and communication. The frame can resize, request the theme, suggest a link for the user to open, or route a tool action to the owning host.
+
+## Secrets
+
+When a bot asks for a credential, enter it in the password field and select **Save securely**. The browser sends the value directly to the host secret backend. The bot receives a scoped handle, and chat and Settings → Secrets show metadata. A value pasted into the composer triggers a prompt to move it to a secret field. Use Settings → Secrets to replace or remove stored credentials.
+
+Use a trusted runtime's `env` configuration to inject a scoped reference, for example `secret://host/provider/api_key`. An agent-scoped reference is removed when its agent closes.
+
+In **Settings → Secrets → Runtime sign-in**, choose the runtime. Codex and OpenCode's OpenAI provider display a one-time code to enter on the provider's page. Cursor supplies a browser link that completes the sign-in with its CLI. The CLI keeps the resulting credentials on the host. A ChatGPT workspace may need to allow device-code sign-in in its account or workspace settings.
+
+For Claude Code, run `claude auth login` as the sevn user on the host. Use `--console` for Console billing or `--sso` for single sign-on. Enter any authorization code in the terminal that requested it. For other OpenCode providers, run `opencode auth login`, select the provider and sign-in method, and follow its prompts. On a headless host, `NO_OPEN_BROWSER=1 cursor-agent login` prints the Cursor link without opening a browser. See [container sign-in](docs/linux.md#logging-in-to-the-clis) for the corresponding Docker commands.
+
 ## Routing
 
 Every incoming message is routed, and the choice is written to the decision log. Rules run first, and the first match wins: a reply to an agent's message, an explicit agent, a message that is `/new` or starts with `/new `, a `/continue` prefix that matches exactly one open title, or a user reply within ten minutes of the only pending question. Plugins can add earlier rules for a source.

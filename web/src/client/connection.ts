@@ -359,6 +359,32 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
+export type SecretScope = "host" | "bot" | "agent";
+export type SecretKind = "api_key" | "token" | "password" | "otp" | "oauth";
+export type SecretMetadata = {
+  name: string;
+  scope: SecretScope;
+  owner_id: string;
+  kind: SecretKind;
+  used_by: string[];
+  last_used_at: string | null;
+};
+type SecretNameParams = {
+  name: string;
+  scope?: SecretScope;
+  owner_id?: string;
+  op_id?: string;
+};
+type SecretReceipt = { request_id: string; name: string; status: string };
+
+export type SigninAttempt = {
+  request_id: string;
+  runtime: string;
+  status: "pending" | "complete" | "failed";
+  url?: string | null;
+  code?: string | null;
+};
+
 export type HostProfile = {
   level: "restricted" | "standard" | "full";
   packages: "never" | "ask" | "allow";
@@ -423,8 +449,21 @@ export type MethodParams = {
   "control.confirm": { code: string; op_id?: string };
   "audit.list": { after?: number; limit?: number };
   "system.info": Record<string, never>;
+  "secret.submit": { request_id: string; value: string; op_id?: string };
+  "secrets.list": Record<string, never>;
+  "secrets.rotate": SecretNameParams;
+  "secrets.remove": SecretNameParams;
+  "runtime.signin": { runtime: string; op_id?: string };
+  "runtime.signin.status": { request_id: string };
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
+  "apps.read": { bot_id: string; message_id: string; attachment_id: string };
+  "ui.action": {
+    surface_id: string;
+    action: string;
+    data: Record<string, unknown>;
+    op_id?: string;
+  };
   "host.set_sandbox_mode": {
     mode: "allow_all" | "enforced";
     confirm: string;
@@ -576,6 +615,12 @@ export type MethodParams = {
 };
 
 export type MethodResult = {
+  "secret.submit": SecretReceipt;
+  "secrets.list": { secrets: SecretMetadata[] };
+  "secrets.rotate": SecretReceipt;
+  "secrets.remove": { name: string; status: "removed" };
+  "runtime.signin": SigninAttempt;
+  "runtime.signin.status": SigninAttempt;
   "bots.fs_list": { grants: FsGrant[] };
   "bots.fs_grant": FsGrant;
   "bots.fs_revoke": { path: string };
@@ -592,6 +637,8 @@ export type MethodResult = {
   };
   "system.ping": { seq: number };
   "sync.since": { host_seq: number; next_seq: number; more: boolean };
+  "apps.read": { html: string };
+  "ui.action": { surface_id: string; job_id: string | null; seq: number };
   "host.set_sandbox_mode": { mode: "allow_all" | "enforced" };
   "bots.create": Bot;
   "bots.list": { bots: Bot[] };
@@ -1080,7 +1127,7 @@ function start(
             device: device.id,
             origin: originOf(url),
             last_seq: lastSeq,
-            caps: [],
+            caps: ["agui_events"],
           }),
         );
         return;
@@ -1092,7 +1139,7 @@ function start(
           client: "web",
           device: "dev_web",
           last_seq: lastSeq,
-          caps: [],
+          caps: ["agui_events"],
         }),
       );
       if (token) {
@@ -1284,7 +1331,7 @@ function start(
     if (seq > nextSeq) {
       void catchUp(lastSeq).catch(() => undefined);
     }
-    buffered.set(seq, { s: seq, k: kind, d: data });
+    buffered.set(seq, normalizeEvent({ s: seq, k: kind, d: data }));
     if (buffered.size > EVENT_BUFFER_CAP) {
       buffered.clear();
       void catchUp(lastSeq).catch(() => undefined);
@@ -1310,7 +1357,8 @@ function start(
     if (typeof kind !== "string" || !isRecord(data)) {
       return;
     }
-    for (const handler of tickHandlers.get(kind) ?? []) {
+    const legacy = kind === "TEXT_MESSAGE_CONTENT" ? "turn.delta" : kind;
+    for (const handler of tickHandlers.get(legacy) ?? []) {
       handler(data);
     }
   }
@@ -1413,6 +1461,26 @@ function uuidv7(): string {
     byte.toString(16).padStart(2, "0"),
   ).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function normalizeEvent(event: ProtocolEvent): ProtocolEvent {
+  if (event.k === "RUN_STARTED" || event.k === "RUN_FINISHED") {
+    return {
+      ...event,
+      k: event.k === "RUN_STARTED" ? "turn.started" : "turn.finished",
+    };
+  }
+  if (event.k === "STATE_SNAPSHOT" || event.k === "STATE_DELTA") {
+    return { ...event, k: "ui.surface" };
+  }
+  if (
+    event.k === "CUSTOM" &&
+    typeof event.d.name === "string" &&
+    isRecord(event.d.value)
+  ) {
+    return { ...event, k: event.d.name, d: event.d.value };
+  }
+  return event;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

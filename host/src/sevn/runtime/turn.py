@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections import defaultdict, deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -11,6 +13,13 @@ from typing import Protocol
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.contracts.events import (
+    AGUI_TEXT_END,
+    AGUI_TEXT_START,
+    AGUI_TOOL_ARGS,
+    AGUI_TOOL_END,
+    AGUI_TOOL_START,
+)
 from sevn.contracts.kinds import RuntimeName
 from sevn.control import profile
 from sevn.decisions.base import DEFAULT_PROFILE, ContextProfile
@@ -441,11 +450,16 @@ class TurnRunner:
             ephemeral=job.origin == "chit_chat",
         )
         parts: list[str] = []
+        tool_calls: dict[str, deque[str]] = defaultdict(deque)
         finished: RuntimeEvent | None = None
         error_code: str | None = None
         error_usage: dict[str, object] | None = None
         async for event in _traced_tools(agent.runtime, self._runtime.run_turn(context)):
             if event.kind == "text_delta" and event.text:
+                if not parts:
+                    await self._hub.tick_now(
+                        AGUI_TEXT_START, {"messageId": turn_id, "role": "assistant"}
+                    )
                 parts.append(event.text)
                 if self._watch is not None:
                     self._watch.append(turn_id, event.text)
@@ -454,6 +468,31 @@ class TurnRunner:
                     turn_id,
                     {"turn_id": turn_id, "agent_id": agent.id, "text": event.text},
                 )
+            elif event.kind == "tool_call_started":
+                name = event.name or event.tool or "tool"
+                tool_call_id = event.request_id or new_id("call_")
+                tool_calls[name].append(tool_call_id)
+                await self._hub.tick_now(
+                    AGUI_TOOL_START,
+                    {
+                        "toolCallId": tool_call_id,
+                        "toolCallName": name,
+                    },
+                )
+                if event.args:
+                    await self._hub.tick_now(
+                        AGUI_TOOL_ARGS,
+                        {
+                            "toolCallId": tool_call_id,
+                            "delta": redact_string(json.dumps(event.args, ensure_ascii=False)),
+                        },
+                    )
+            elif event.kind == "tool_call_finished":
+                name = event.name or event.tool or "tool"
+                calls = tool_calls.get(name)
+                if calls:
+                    tool_call_id = calls.popleft()
+                    await self._hub.tick_now(AGUI_TOOL_END, {"toolCallId": tool_call_id})
             elif event.kind == "turn_finished":
                 if event.stop == "quota":
                     raise QuotaStop(
@@ -463,6 +502,9 @@ class TurnRunner:
             elif event.kind == "error" and error_code is None:
                 error_code = event.code if event.code else "error"
                 error_usage = event.usage
+        if parts:
+            await self._hub.flush_tick("turn.delta", turn_id)
+            await self._hub.tick_now(AGUI_TEXT_END, {"messageId": turn_id})
         if (
             finished is not None
             and finished.stop == "completed"
