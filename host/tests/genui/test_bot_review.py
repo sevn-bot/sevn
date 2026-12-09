@@ -88,7 +88,8 @@ async def test_invalid_edits_leave_proposal_open(tmp_path, monkeypatch, data):
             "ui.action",
             {"surface_id": surface, "action": "approve", "data": data, "op_id": mint_id("op_")},
         )
-        assert error_body(attempted[0])["code"] == "invalid_params"
+        code = "not_found" if "skills" in data else "invalid_params"
+        assert error_body(attempted[0])["code"] == code
         [row] = fetch_all(tmp_path, "SELECT status FROM pending_requests WHERE id=?", (pending,))
         assert row["status"] == "waiting"
 

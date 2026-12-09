@@ -1,10 +1,8 @@
 import { type ComponentType, createElement } from "react";
-import { expect, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { type Harness, requestParams, startHarness } from "../chat/host.ts";
-import { red } from "../support/red.ts";
 
 const modules = import.meta.glob("../../src/app/**/*.tsx");
-const test = red("W7");
 const botId = "bot_fixture";
 
 async function load(path: string, name: string) {

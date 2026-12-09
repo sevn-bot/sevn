@@ -27,7 +27,8 @@ async def _rpc(client: object, method: str, **params: object) -> dict:
     load_modules("sevn.api.bots")
     if method.startswith("mcp."):
         load_modules("sevn.api.mcp")
-    response, _ = await request(client, method, params)
+    # The MCP probe starts a fresh Python process and imports its SDK.
+    response, _ = await request(client, method, params, timeout_s=10 if method == "mcp.test" else 2)
     return ok(response)
 
 

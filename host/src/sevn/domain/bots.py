@@ -153,8 +153,11 @@ class BotService:
         backup_runtime: RuntimeName | None = None,
         backup_model: str | None = None,
         fields: set[str],
+        prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> tuple[BotRecord, dict[str, object]]:
         async with open_session() as session:
+            if prepare is not None:
+                await session.execute(text("BEGIN IMMEDIATE"))
             row = await session.get(BotRow, bot_id)
             if row is None:
                 raise DomainError("not_found", "bot not found")
@@ -178,7 +181,9 @@ class BotService:
                 backup_runtime=backup_runtime,
                 backup_model=backup_model,
             )
-            if applied:
+            if prepare is not None:
+                await prepare(session, row)
+            if applied or prepare is not None:
                 row.updated_at = utcnow()
                 await session.commit()
             return _record(row), applied

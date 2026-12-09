@@ -13,14 +13,24 @@ from sevn.domain.agents import AgentService, lane_text, spawn_agent_row
 from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
+from sevn.domain.routines import build_routine
 from sevn.domain.session import open_session
 from sevn.genui.surfaces import BOT_REVIEW_PREFIX, stage_surface
-from sevn.log import redact_string
+from sevn.memory.store import MemoryStore
+from sevn.secrets.redact_tools import redact_tool_result
+from sevn.skills.library import SkillLibrary
 from sevn.store.db import utcnow
 from sevn.store.models import Bot, BotSkill, Event, Job, Message, PendingRequest, Turn
 from sevn.tools.registry import TurnDeps
 
 _ACCESS = {"isolated": 0, "workspace": 1, "full": 2}
+
+
+class SeedRoutine(BaseModel):
+    name: str
+    schedule: str
+    text: str
+    timezone: str = "UTC"
 
 
 class BotProposal(BaseModel):
@@ -35,6 +45,9 @@ class BotProposal(BaseModel):
     computer_use: bool = False
     folder_id: str | None = None
     first_task: str | None = None
+    skills: list[str] = Field(default_factory=list)
+    routines: list[SeedRoutine] = Field(default_factory=list[SeedRoutine])
+    seed_memories: list[str] = Field(default_factory=list)
 
 
 class ProposedCreation(BaseModel):
@@ -155,7 +168,6 @@ async def create_bot(
     source_message_id: str | None = None,
     *,
     pending_id: str | None = None,
-    skills: list[str] | None = None,
     publish_review: Callable[[], Awaitable[None]] | None = None,
     finish: Callable[[AsyncSession, PendingRequest], Awaitable[None]] | None = None,
 ) -> BotRecord | ProposedCreation:
@@ -164,28 +176,10 @@ async def create_bot(
     creator = await caller(deps)
     limits = Settings.load().bots
     _check_access(creator, proposal)
-    proposal = BotProposal.model_validate(
-        {
-            key: redact_string(value) if isinstance(value, str) else value
-            for key, value in proposal.model_dump().items()
-        }
-    )
+    proposal = BotProposal.model_validate(redact_tool_result(proposal))
+    skills = await resolve_setup_skills(creator, proposal.skills, include_workspace=False)
     if creator.approval_policy == "ask" and pending_id is None:
         return await _create_request(deps, proposal, source_message_id, limits)
-    pins: dict[str, str | None] = {}
-    if skills:
-        from sevn.skills.library import SkillLibrary
-
-        available = {
-            entry.spec.name: entry
-            for entry in await SkillLibrary().entries(creator)
-            if entry.source != "workspace" and entry.problem is None
-        }
-        for name in skills:
-            if name not in available:
-                raise DomainError("invalid_params", "a selected skill is unavailable to this bot")
-            entry = available[name]
-            pins[name] = entry.revision if entry.source == "library" else None
     job: Job | None = None
     event: Event | None = None
 
@@ -229,12 +223,10 @@ async def create_bot(
             created_at=utcnow(),
         )
         session.add_all((row, event))
-        if pins:
+        if skills or proposal.routines or proposal.seed_memories:
             await session.flush()
-            session.add_all(
-                BotSkill(bot_id=row.id, name=name, enabled=True, pinned_revision=revision)
-                for name, revision in pins.items()
-            )
+            await apply_bot_setup(session, row.id, skills, proposal.routines)
+            await MemoryStore().seed(session, row.id, proposal.seed_memories)
         if proposal.first_task:
             from sevn.tools.bots import new_peer_job
 
@@ -272,12 +264,50 @@ async def create_bot(
     return child
 
 
+async def resolve_setup_skills(
+    bot: BotRecord,
+    names: list[str],
+    *,
+    include_workspace: bool,
+) -> set[str]:
+    if not names:
+        return set()
+    allowed = {
+        entry.spec.name
+        for entry in await SkillLibrary().entries(bot)
+        if entry.problem is None and (include_workspace or entry.source != "workspace")
+    }
+    requested = set(names)
+    if invalid := requested - allowed:
+        raise DomainError("not_found", f"skill is unavailable: {', '.join(sorted(invalid))}")
+    return requested
+
+
+async def apply_bot_setup(
+    session: AsyncSession,
+    bot_id: str,
+    skills: set[str],
+    routines: list[SeedRoutine],
+) -> None:
+    for name in sorted(skills):
+        skill = await session.get(BotSkill, (bot_id, name))
+        if skill is None:
+            session.add(BotSkill(bot_id=bot_id, name=name, enabled=True))
+        else:
+            skill.enabled = True
+    session.add_all(
+        build_routine(
+            bot_id, name=item.name, schedule=item.schedule, timezone=item.timezone, text=item.text
+        )
+        for item in routines
+    )
+
+
 async def answer_creation(
     pending_id: str,
     decision: str,
     *,
     edits: dict[str, object],
-    skills: list[str],
     publish_review: Callable[[], Awaitable[None]],
     finish: Callable[[AsyncSession, PendingRequest], Awaitable[None]],
 ) -> bool:
@@ -308,7 +338,6 @@ async def answer_creation(
         proposal,
         source if isinstance(source, str) else None,
         pending_id=pending_id,
-        skills=skills,
         publish_review=publish_review,
         finish=finish,
     )

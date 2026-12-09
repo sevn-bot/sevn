@@ -32,7 +32,7 @@ class ReviewEdits(BaseModel):
 def review_messages(surface_id: str, profile: JsonObject) -> list[JsonObject]:
     fields: JsonObject = {
         key: profile[key]
-        for key in ("name", "title", "scope", "runtime", "model")
+        for key in ("name", "title", "scope", "runtime", "model", "skills")
         if profile.get(key)
     }
     card: JsonObject = {
@@ -126,12 +126,11 @@ async def decide_review(
         for event in events:
             await ctx.hub.relay(event)
 
-    changes = edits.model_dump(exclude_unset=True, exclude={"skills"})
+    changes = edits.model_dump(exclude_unset=True)
     handled = await answer_creation(
         pending_id,
         decision,
         edits=changes,
-        skills=edits.skills,
         finish=finish,
         publish_review=publish_review,
     )
