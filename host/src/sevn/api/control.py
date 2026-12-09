@@ -69,12 +69,19 @@ async def _apply(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
             else:
                 merged[field] = value
         replacement = HostControlSettings.model_validate(merged)
+        if "fs_extra_roots" in params.patch.model_fields_set and "fs_extra_roots" in merged:
+            replacement.fs_extra_roots = profile.canonical_roots(replacement.fs_extra_roots, home)
         return replacement, before, profile.resolve(base, replacement, home)
 
     replacement, before, after = await asyncio.to_thread(prepare)
     if not ctx.loopback and profile.widens(before.profile, after.profile):
         confirmation.require(
-            ctx.hub, ctx.device_id, before.profile, after.profile, params.confirmation
+            ctx.hub,
+            ctx.device_id,
+            before.profile,
+            after.profile,
+            params.patch,
+            params.confirmation,
         )
     async with open_session() as session:
         row = audit.append(

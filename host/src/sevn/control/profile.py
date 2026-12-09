@@ -17,7 +17,7 @@ from sevn.domain.errors import DomainError
 from sevn.paths import Paths
 
 
-def canonical_roots(roots: list[Path], home: Path) -> list[Path]:
+def canonical_roots(roots: list[Path], home: Path, *, persisted: bool = False) -> list[Path]:
     protected = (home.resolve(), Path.home().resolve())
     result: list[Path] = []
     for path in roots:
@@ -33,10 +33,14 @@ def canonical_roots(roots: list[Path], home: Path) -> list[Path]:
             ):
                 raise ValueError
         except (OSError, ValueError, RuntimeError) as exc:
+            if persisted:
+                continue
             raise DomainError(
                 "invalid_params",
                 "extra root must be an existing absolute directory outside the host home",
             ) from exc
+        if persisted and resolved != path:
+            continue
         if resolved not in result:
             result.append(resolved)
     return result
@@ -70,7 +74,7 @@ def resolve(
         packages=selected.packages or permission,
         services=selected.services or permission,
         sudo=selected.sudo or ("ask" if level == "full" else "never"),
-        fs_extra_roots=canonical_roots(selected.fs_extra_roots, home),
+        fs_extra_roots=canonical_roots(selected.fs_extra_roots, home, persisted=True),
         docker_socket=selected.docker_socket,
     )
     if level == "restricted":

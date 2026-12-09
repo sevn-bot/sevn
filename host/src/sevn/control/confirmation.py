@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from weakref import WeakKeyDictionary
 
+from sevn.config import HostControlSettings
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.host_control import EffectiveProfile
 from sevn.protocol.hub import Hub
@@ -37,11 +38,18 @@ def require(
     device: str | None,
     before: EffectiveProfile,
     after: EffectiveProfile,
+    patch: HostControlSettings,
     code: str | None,
 ) -> None:
     if device is None:
         raise ProtocolError("forbidden", "remote owner device required")
-    value = before.model_dump_json() + "\n" + after.model_dump_json()
+    value = "\n".join(
+        (
+            before.model_dump_json(),
+            after.model_dump_json(),
+            patch.model_dump_json(exclude_unset=True),
+        )
+    )
     digest = hashlib.sha256(value.encode()).hexdigest()
     pending = _requests(hub)
     if code:
