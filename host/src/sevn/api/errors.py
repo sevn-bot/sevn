@@ -19,6 +19,7 @@ def raise_protocol(exc: DomainError) -> NoReturn:
         or code == "revision_conflict"
         or code == "path_outside_workspace"
         or code == "path_locked"
+        or code == "over_ceiling"
     ):
         raise ProtocolError(code, exc.message, _json_data(exc.data)) from exc
     assert_never(code)

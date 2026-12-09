@@ -11,6 +11,7 @@ from typing import Protocol
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.control import profile
 from sevn.decisions.base import DEFAULT_PROFILE, ContextProfile
 from sevn.decisions.registry import begin_inbound, end_inbound, inbound_hits
 from sevn.domain.agents import AgentRecord, AgentService
@@ -218,6 +219,20 @@ class TurnRunner:
         token = begin_inbound()
         profile_token = turn_profile.set(job.profile)
         try:
+            if bot.access == "full":
+                control = (await asyncio.to_thread(profile.effective)).profile
+                if control.level == "restricted" and agent.runtime == "pydantic_ai":
+                    bot = bot.model_copy(update={"access": "workspace"})
+                    await self._hub.emit(
+                        "turn.notice",
+                        turn_id,
+                        {
+                            "turn_id": turn_id,
+                            "agent_id": agent.id,
+                            "code": "host_access_downgraded",
+                            "message": "Restricted host profile: workspace access only.",
+                        },
+                    )
             await self._runtime.open(agent)
             try:
                 # Usage of the drives that finished, kept if a later one stops.

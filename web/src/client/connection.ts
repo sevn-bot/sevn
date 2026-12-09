@@ -371,7 +371,17 @@ export type AuditEntry = {
   bot_id: string | null;
   detail: Record<string, unknown>;
 };
+type FsGrant = { path: string; mode: "ro" | "rw" };
+
 export type MethodParams = {
+  "bots.fs_list": { bot_id: string };
+  "bots.fs_grant": {
+    bot_id: string;
+    path: string;
+    mode: FsGrant["mode"];
+    op_id?: string;
+  };
+  "bots.fs_revoke": { bot_id: string; path: string; op_id?: string };
   "control.get": Record<string, never>;
   "control.set": {
     patch: Partial<HostProfile>;
@@ -507,6 +517,9 @@ export type MethodParams = {
 };
 
 export type MethodResult = {
+  "bots.fs_list": { grants: FsGrant[] };
+  "bots.fs_grant": FsGrant;
+  "bots.fs_revoke": { path: string };
   "control.get": HostProfileResult;
   "control.set": HostProfileResult;
   "control.confirm": { confirmed: boolean };

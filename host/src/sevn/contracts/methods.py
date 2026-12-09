@@ -14,6 +14,12 @@ from sevn.contracts.host_control import (
     ControlConfirmParams,
     ControlConfirmResult,
     ControlSetParams,
+    FsGrant,
+    FsGrantList,
+    FsGrantListParams,
+    FsGrantParams,
+    FsRevokeParams,
+    FsRevokeResult,
     ProfileResult,
 )
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
@@ -529,6 +535,9 @@ METHODS: dict[str, MethodSpec] = {
     spec.name: spec
     for spec in (
         _spec("control.confirm", ControlConfirmParams, ControlConfirmResult, mutating=True),
+        _spec("bots.fs_list", FsGrantListParams, FsGrantList, mutating=False),
+        _spec("bots.fs_grant", FsGrantParams, FsGrant, mutating=True),
+        _spec("bots.fs_revoke", FsRevokeParams, FsRevokeResult, mutating=True),
         _spec("control.get", SystemInfoParams, ProfileResult, mutating=False),
         _spec("control.set", ControlSetParams, ProfileResult, mutating=True),
         _spec("audit.list", AuditListParams, AuditPage, mutating=False),

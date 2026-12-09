@@ -26,6 +26,21 @@ export const methods = {
     params: "BotsDeleteParams",
     result: "BotsDeleteResult",
   },
+  "bots.fs_grant": {
+    mutating: true,
+    params: "FsGrantParams",
+    result: "FsGrant",
+  },
+  "bots.fs_list": {
+    mutating: false,
+    params: "FsGrantListParams",
+    result: "FsGrantList",
+  },
+  "bots.fs_revoke": {
+    mutating: true,
+    params: "FsRevokeParams",
+    result: "FsRevokeResult",
+  },
   "bots.get": {
     mutating: false,
     params: "BotsGetParams",

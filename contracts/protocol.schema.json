@@ -2124,6 +2124,143 @@
       "title": "FleetWaiting",
       "type": "object"
     },
+    "FsGrant": {
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/FsGrantMode"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "mode"
+      ],
+      "title": "FsGrant",
+      "type": "object"
+    },
+    "FsGrantList": {
+      "properties": {
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/FsGrant"
+          },
+          "title": "Grants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "grants"
+      ],
+      "title": "FsGrantList",
+      "type": "object"
+    },
+    "FsGrantListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "FsGrantListParams",
+      "type": "object"
+    },
+    "FsGrantMode": {
+      "enum": [
+        "ro",
+        "rw"
+      ],
+      "type": "string"
+    },
+    "FsGrantParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/FsGrantMode"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id",
+        "path",
+        "mode"
+      ],
+      "title": "FsGrantParams",
+      "type": "object"
+    },
+    "FsRevokeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id",
+        "path"
+      ],
+      "title": "FsRevokeParams",
+      "type": "object"
+    },
+    "FsRevokeResult": {
+      "properties": {
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "FsRevokeResult",
+      "type": "object"
+    },
     "Hello": {
       "properties": {
         "caps": {
@@ -4366,6 +4503,21 @@
       "mutating": true,
       "params": "BotsDeleteParams",
       "result": "BotsDeleteResult"
+    },
+    "bots.fs_grant": {
+      "mutating": true,
+      "params": "FsGrantParams",
+      "result": "FsGrant"
+    },
+    "bots.fs_list": {
+      "mutating": false,
+      "params": "FsGrantListParams",
+      "result": "FsGrantList"
+    },
+    "bots.fs_revoke": {
+      "mutating": true,
+      "params": "FsRevokeParams",
+      "result": "FsRevokeResult"
     },
     "bots.get": {
       "mutating": false,

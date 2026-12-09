@@ -10,6 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from sevn.control import profile
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
@@ -20,7 +21,6 @@ from sevn.sandbox.paths import directory
 from sevn.sandbox.policy import (
     allow_all_enabled,
     approval_required,
-    direct_argv,
     isolated_command,
     workspace_argv,
 )
@@ -78,9 +78,10 @@ async def execute(
     ``approved`` is set when the runtime resumed this tool call after the user
     approved it. Without it the tool would ask again on resume and never run.
     """
-    target = await _load(bot_id, agent_id)
+    restricted = (await asyncio.to_thread(profile.effective)).profile.level == "restricted"
+    target = await _load(bot_id, agent_id, restricted=restricted)
     risk = risk_of(command)
-    host_allow_all = await asyncio.to_thread(allow_all_enabled)
+    host_allow_all = not restricted and await asyncio.to_thread(allow_all_enabled)
     if not approved and approval_required(
         access=target.access,
         policy=target.approval_policy,
@@ -96,14 +97,9 @@ async def execute(
             stdout="",
             stderr="",
         )
-    argv = await asyncio.to_thread(
-        _argv,
-        command,
-        target,
-        host_allow_all=host_allow_all,
-    )
-    env = child_env(docker=target.access == "isolated" and not host_allow_all)
-    if target.access == "workspace" and not host_allow_all:
+    argv = await asyncio.to_thread(_argv, command, target)
+    env = child_env(docker=target.access == "isolated")
+    if target.access != "isolated":
         tmp = await _scratch_tmp(target.root, agent_id)
         for name in ("TMPDIR", "TMP", "TEMP"):
             env[name] = str(tmp)
@@ -158,7 +154,7 @@ def shell_toolset(deps: TurnDeps) -> dict[str, object]:
 register_toolset("shell", shell_toolset, set(), deferred={"shell"})
 
 
-async def _load(bot_id: str, agent_id: str) -> _Target:
+async def _load(bot_id: str, agent_id: str, *, restricted: bool) -> _Target:
     place = await open_place(agent_id)
     if place.bot_id != bot_id:
         raise DomainError("not_found", "agent not found")
@@ -167,7 +163,7 @@ async def _load(bot_id: str, agent_id: str) -> _Target:
         if row is None:
             raise DomainError("not_found", "bot not found")
         return _Target(
-            access=row.access,
+            access="workspace" if restricted and row.access == "full" else row.access,
             approval_policy=row.approval_policy,
             network_on=row.network == "on",
             root=place.root,
@@ -191,9 +187,7 @@ def _make_tmp(path: Path) -> None:
         pass
 
 
-def _argv(command: str, target: _Target, *, host_allow_all: bool) -> list[str]:
-    if host_allow_all or target.access == "full":
-        return direct_argv(command)
+def _argv(command: str, target: _Target) -> list[str]:
     if target.access == "isolated":
         return isolated_command(
             command, root=target.root, network=target.network_on, git_metadata=target.git_metadata

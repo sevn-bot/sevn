@@ -31,6 +31,8 @@ def upgrade() -> None:
         ),
         sa.Column("path", sa.String, primary_key=True),
         sa.Column("mode", sa.String, nullable=False),
+        sa.Column("device", sa.String, nullable=False),
+        sa.Column("inode", sa.String, nullable=False),
         sa.CheckConstraint("mode IN ('ro','rw')", name="ck_grant_mode"),
     )
 

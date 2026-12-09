@@ -66,11 +66,6 @@ def workspace_argv(
     raise DomainError("invalid_params", "sandbox is unavailable")
 
 
-def direct_argv(command: str) -> list[str]:
-    """Run a command with no confinement. Used for ``full`` and ``allow_all``."""
-    return ["/bin/sh", "-c", command]
-
-
 def isolated_command(
     command: str, *, root: Path, network: bool, git_metadata: Path | None = None
 ) -> list[str]:

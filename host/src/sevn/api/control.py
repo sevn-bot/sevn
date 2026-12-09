@@ -11,10 +11,16 @@ from sevn.contracts.host_control import (
     ControlConfirmParams,
     ControlConfirmResult,
     ControlSetParams,
+    FsGrant,
+    FsGrantList,
+    FsGrantListParams,
+    FsGrantParams,
+    FsRevokeParams,
+    FsRevokeResult,
     ProfileResult,
 )
 from sevn.contracts.methods import SystemInfoParams
-from sevn.control import audit, confirmation, profile
+from sevn.control import audit, confirmation, grants, profile
 from sevn.domain.errors import DomainError
 from sevn.domain.session import open_session
 from sevn.paths import Paths
@@ -110,3 +116,27 @@ async def _apply(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
 @method("audit.list", params=AuditListParams, result=AuditPage, mutating=False, scope="owner")
 async def audit_list(_ctx: Ctx, params: AuditListParams) -> AuditPage:
     return await audit.page(params.after, params.limit)
+
+
+@method("bots.fs_list", params=FsGrantListParams, result=FsGrantList, mutating=False, scope="owner")
+async def fs_list(_ctx: Ctx, params: FsGrantListParams) -> FsGrantList:
+    return FsGrantList(grants=await grants.active_grants(params.bot_id))
+
+
+@method("bots.fs_grant", params=FsGrantParams, result=FsGrant, mutating=True, scope="owner")
+async def fs_grant(ctx: Ctx, params: FsGrantParams) -> FsGrant:
+    async with _UPDATE:
+        try:
+            return await grants.set_grant(
+                params.bot_id, params.path, params.mode, device_id=ctx.device_id
+            )
+        except DomainError as exc:
+            raise_protocol(exc)
+
+
+@method(
+    "bots.fs_revoke", params=FsRevokeParams, result=FsRevokeResult, mutating=True, scope="owner"
+)
+async def fs_revoke(ctx: Ctx, params: FsRevokeParams) -> FsRevokeResult:
+    await grants.revoke(params.bot_id, params.path, device_id=ctx.device_id)
+    return FsRevokeResult(path=params.path)

@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 
 from sevn.config import Settings
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.control import profile
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
@@ -73,6 +74,7 @@ class BotService:
         can_create_bots: bool = True,
         created_by: str = "user",
     ) -> BotRecord:
+        await _check_access(access)
         bot_id = new_id("bot_")
         workspace = _workspace(bot_id)
         chosen_model = model if model is not None else await asyncio.to_thread(_default_model)
@@ -140,6 +142,8 @@ class BotService:
         network: NetworkFlag | None = None,
         fields: set[str],
     ) -> tuple[BotRecord, dict[str, object]]:
+        if "access" in fields:
+            await _check_access(access)
         async with open_session() as session:
             row = await session.get(BotRow, bot_id)
             if row is None:
@@ -326,3 +330,11 @@ def _default_model() -> str:
     if echo_enabled():
         return ECHO_ID
     return ""
+
+
+async def _check_access(access: AccessName | None) -> None:
+    if (
+        access == "full"
+        and (await asyncio.to_thread(profile.effective)).profile.level == "restricted"
+    ):
+        raise DomainError("over_ceiling", "full bot access requires a host above restricted")

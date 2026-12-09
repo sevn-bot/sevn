@@ -37,6 +37,7 @@ from claude_agent_sdk.types import (
 )
 from opentelemetry import trace
 
+from sevn.control import profile
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotService
 from sevn.domain.ids import new_id
@@ -112,6 +113,9 @@ class SdkClaudeClient:
             cwd=cwd,
             resume=resume if isinstance(resume, str) and resume != "" else None,
             permission_mode="default",
+            tools=[],
+            setting_sources=[],
+            strict_mcp_config=True,
             can_use_tool=_sdk_hook(can_use_tool),
             include_partial_messages=True,
             system_prompt=_preset_prompt(system_prompt),
@@ -213,6 +217,10 @@ async def release_permission(pending_id: str, decision: str) -> bool:
     return True
 
 
+async def _restricted_host() -> bool:
+    return (await asyncio.to_thread(profile.effective)).profile.level == "restricted"
+
+
 class ClaudeRuntime:
     """One Claude Code session per agent. Permissions block inside ``can_use_tool``."""
 
@@ -224,6 +232,8 @@ class ClaudeRuntime:
 
     async def open(self, agent: AgentRecord) -> SessionRef:
         bot = await BotService().get(agent.bot_id)
+        if await _restricted_host():
+            raise TurnError("Claude is unavailable under the restricted host profile")
         if bot.access != "full" or bot.network != "on":
             raise TurnError(
                 "Claude requires full access and network on; "
@@ -298,6 +308,8 @@ class ClaudeRuntime:
         return found
 
     async def _ask(self, agent_id: str, tool: str, args: object, request_id: object) -> str:
+        if await _restricted_host():
+            return "deny"
         turn = self._turns.get(agent_id)
         turn_id = None if turn is None else turn.turn_id
         if turn_id is None or not await _turn_exists(turn_id):
@@ -340,7 +352,7 @@ class ClaudeRuntime:
         finally:
             wait.delivered.set()
             _waits.pop(pending_id, None)
-        if decision == "approve":
+        if decision == "approve" and not await _restricted_host():
             return "approve"
         return "deny"
 

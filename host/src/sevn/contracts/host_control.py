@@ -64,3 +64,35 @@ class ControlConfirmParams(BaseModel):
 
 class ControlConfirmResult(BaseModel):
     confirmed: bool
+
+
+type FsGrantMode = Literal["ro", "rw"]
+
+
+class FsGrant(BaseModel):
+    path: Path
+    mode: FsGrantMode
+
+
+class FsGrantListParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bot_id: str
+
+
+class FsGrantParams(FsGrantListParams):
+    path: Path
+    mode: FsGrantMode
+    op_id: str | None = None
+
+
+class FsRevokeParams(FsGrantListParams):
+    path: Path
+    op_id: str | None = None
+
+
+class FsGrantList(BaseModel):
+    grants: list[FsGrant]
+
+
+class FsRevokeResult(BaseModel):
+    path: Path

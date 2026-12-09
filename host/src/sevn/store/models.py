@@ -584,3 +584,5 @@ class BotFsGrant(Base):
     bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
     path: Mapped[str] = mapped_column(String, primary_key=True)
     mode: Mapped[str] = mapped_column(String)
+    device: Mapped[str] = mapped_column(String)
+    inode: Mapped[str] = mapped_column(String)
