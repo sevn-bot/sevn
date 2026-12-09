@@ -32,30 +32,37 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import (
     ContentBlock,
     ConversationResetMessage,
+    McpServerConfig,
     RateLimitEvent,
     SystemPromptPreset,
 )
 from opentelemetry import trace
 
+from sevn.config import Settings
+from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotService
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.log import logger
+from sevn.mcp_bridge.server import sdk_bridge
 from sevn.observability.propagate import child_env
 from sevn.protocol.hub import Hub
 from sevn.runtime import installs
 from sevn.runtime.activity import safe_output
-from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext
+from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext, requested_model
 from sevn.runtime.context_selection import turn_profile
 from sevn.runtime.errors import TurnError
 from sevn.runtime.events import RuntimeEvent
 from sevn.runtime.runtimes.pydantic_ai import build_instructions
 from sevn.runtime.usage import usage_record
+from sevn.secrets.inject import resolve_env
+from sevn.skills.install import install_skills
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import PendingRequest as PendingRow
 from sevn.store.models import Turn as TurnRow
+from sevn.tools.registry import TurnDeps
 
 _INTERRUPTED = frozenset({"aborted_streaming", "aborted_tools"})
 _DENY = "Permission denied. Request permission again and retry the same tool."
@@ -106,6 +113,7 @@ class SdkClaudeClient:
         system_prompt = options.get("system_prompt")
         model = options.get("model")
         env = options.get("env")
+        mcp_servers = cast("dict[str, McpServerConfig]", options.get("mcp_servers", {}))
         # Managed copy, then the system one, then the SDK's bundled CLI (plan 0025 D6).
         resolved = await asyncio.to_thread(installs.resolve, "claude")
         sdk_options = ClaudeAgentOptions(
@@ -113,11 +121,15 @@ class SdkClaudeClient:
             cwd=cwd,
             resume=resume if isinstance(resume, str) and resume != "" else None,
             permission_mode="default",
+            tools=[],
+            setting_sources=[],
+            strict_mcp_config=True,
             can_use_tool=_sdk_hook(can_use_tool),
             include_partial_messages=True,
             system_prompt=_preset_prompt(system_prompt),
             model=model if isinstance(model, str) and model != "" else None,
             env=_env_map(env),
+            mcp_servers=mcp_servers,
         )
         self._sdk = ClaudeSDKClient(sdk_options)
         await self._sdk.connect()
@@ -225,33 +237,47 @@ class ClaudeRuntime:
 
     async def open(self, agent: AgentRecord) -> SessionRef:
         bot = await BotService().get(agent.bot_id)
+        await require_native_access("Claude")
         if bot.access != "full" or bot.network != "on":
             raise TurnError(
                 "Claude requires full access and network on; "
                 "use Pydantic AI for workspace, isolated, or network-off execution"
             )
+        await install_skills(bot, "claude")
         client = self._client_for(agent.id)
 
         async def _can_use_tool(tool: str, args: object, request_id: object) -> str:
             return await self._ask(agent.id, tool, args, request_id)
+
+        def deps() -> TurnDeps:
+            turn = self._turns.get(agent.id)
+            return TurnDeps(
+                bot_id=bot.id, agent_id=agent.id, turn_id=(turn.turn_id or "") if turn else ""
+            )
 
         siblings = (
             await sibling_block(agent.bot_id, agent.id)
             if turn_profile.get().siblings == "include"
             else ""
         )
+        settings = await asyncio.to_thread(Settings.load)
+        runtime_env = await resolve_env(
+            settings.runtimes.claude.env, bot_id=bot.id, agent_id=agent.id
+        )
         await client.connect(
             cwd=bot.workspace_path,
             resume=agent.runtime_session_ref,
             can_use_tool=_can_use_tool,
             system_prompt=build_instructions(bot, siblings=siblings),
-            model=_claude_model(bot.model),
+            model=_claude_model(requested_model.get() or bot.model),
+            mcp_servers={"sevn": sdk_bridge(bot, deps)},
             # The turn span is current here, so Claude Code nests under it (plan 0015 D6).
-            env={**blanked_env(), **child_env("claude", trace.get_current_span())},
+            env={**blanked_env(), **runtime_env, **child_env("claude", trace.get_current_span())},
         )
         return SessionRef(agent_id=agent.id, session_ref=agent.runtime_session_ref)
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
+        await require_native_access("Claude")
         agent_id = turn.agent.id
         self._turns[agent_id] = turn
         client = self._client_for(agent_id)
@@ -311,6 +337,8 @@ class ClaudeRuntime:
         return found
 
     async def _ask(self, agent_id: str, tool: str, args: object, request_id: object) -> str:
+        if await restricted_host():
+            return "deny"
         turn = self._turns.get(agent_id)
         turn_id = None if turn is None else turn.turn_id
         if turn_id is None or not await _turn_exists(turn_id):
@@ -353,7 +381,7 @@ class ClaudeRuntime:
         finally:
             wait.delivered.set()
             _waits.pop(pending_id, None)
-        if decision == "approve":
+        if decision == "approve" and not await restricted_host():
             return "approve"
         return "deny"
 
@@ -395,7 +423,7 @@ def _keep_env(key: str) -> bool:
 
 
 def _claude_model(model: str) -> str | None:
-    prefix = "anthropic:"
+    prefix = "claude:" if model.startswith("claude:") else "anthropic:"
     if not model.startswith(prefix):
         return None
     name = model[len(prefix) :]
@@ -768,7 +796,7 @@ def _json_object(value: object) -> dict[str, object]:
 async def _save_session_ref(agent_id: str, session_ref: str) -> None:
     async with open_session() as session:
         row = await session.get(AgentRow, agent_id)
-        if row is None:
+        if row is None or row.runtime != "claude":
             return
         row.runtime_session_ref = session_ref
         await session.commit()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pydantic import TypeAdapter, ValidationError
+
 from sevn.api.errors import raise_protocol
 from sevn.contracts.errors import JsonObject, JsonValue, ProtocolError
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, RuntimeName
@@ -18,14 +20,16 @@ from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.models import model_allowed
+from sevn.runtime.procs import acp_command, command_for
 
 
 @method("bots.create", params=BotsCreateParams, result=BotRecord, mutating=True, scope="owner")
 async def bots_create(ctx: Ctx, params: BotsCreateParams) -> BotRecord:
-    _reject_unknown_model(params.model)
+    validate_model(params.model)
     try:
         bot = await BotService().create(
             params.name,
+            hub=ctx.hub,
             title=_text(params.title),
             scope=_text(params.scope),
             instructions=_text(params.instructions),
@@ -41,7 +45,6 @@ async def bots_create(ctx: Ctx, params: BotsCreateParams) -> BotRecord:
         )
     except DomainError as exc:
         raise_protocol(exc)
-    await ctx.hub.emit("bot.updated", bot.id, _created_payload(bot))
     return bot
 
 
@@ -60,7 +63,10 @@ async def bots_get(_ctx: Ctx, params: BotsGetParams) -> BotRecord:
 
 @method("bots.update", params=BotsUpdateParams, result=BotRecord, mutating=True, scope="owner")
 async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
-    _reject_unknown_model(params.model)
+    validate_model(params.model)
+    backup = await _backup_runtime(params.backup_runtime)
+    if backup is not None:
+        validate_model(params.backup_model)
     try:
         bot, changed = await BotService().update(
             params.bot_id,
@@ -81,6 +87,8 @@ async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
             reply_aloud=params.reply_aloud,
             network=params.network,
             fields=params.model_fields_set,
+            backup_runtime=backup,
+            backup_model=params.backup_model,
         )
     except DomainError as exc:
         raise_protocol(exc)
@@ -106,8 +114,18 @@ async def bots_delete(ctx: Ctx, params: BotsDeleteParams) -> BotsDeleteResult:
     return BotsDeleteResult(id=bot_id)
 
 
-def _reject_unknown_model(model: str | None) -> None:
-    if model is None or (model != "" and model_allowed(model)):
+def validate_model(model: str | None) -> None:
+    cli, separator, identifier = (model or "").partition(":")
+    if (
+        model is None
+        or (model != "" and model_allowed(model))
+        or (
+            cli in {"codex", "claude", "opencode"}
+            and separator
+            and identifier
+            and not any(char.isspace() for char in identifier)
+        )
+    ):
         return
     loc: list[JsonValue] = ["model"]
     message = "empty model" if model == "" else "unknown model"
@@ -115,6 +133,32 @@ def _reject_unknown_model(model: str | None) -> None:
     errors: list[JsonValue] = [error]
     data: JsonObject = {"errors": errors}
     raise ProtocolError("invalid_params", "invalid params", data)
+
+
+_RUNTIME = TypeAdapter(RuntimeName)
+
+
+async def _backup_runtime(name: str | None) -> RuntimeName | None:
+    if name is None:
+        return None
+    try:
+        runtime = _RUNTIME.validate_python(name)
+    except ValidationError:
+        runtime = None
+    if runtime == "pydantic_ai":
+        return runtime
+    if runtime is not None:
+        if runtime == "opencode" or runtime.startswith("acp:"):
+            installed = await acp_command(runtime)
+        else:
+            installed = await command_for(runtime)
+        if installed is not None:
+            return runtime
+    raise ProtocolError(
+        "invalid_params",
+        "invalid params",
+        {"errors": [{"loc": ["backup_runtime"], "msg": "unknown or unavailable runtime"}]},
+    )
 
 
 def _text(value: str | None) -> str:
@@ -131,15 +175,3 @@ def _access(value: AccessName | None) -> AccessName:
 
 def _policy(value: ApprovalPolicy | None) -> ApprovalPolicy:
     return "ask" if value is None else value
-
-
-def _created_payload(bot: BotRecord) -> JsonObject:
-    return {
-        "bot_id": bot.id,
-        "name": bot.name,
-        "title": bot.title,
-        "runtime": bot.runtime,
-        "model": bot.model,
-        "access": bot.access,
-        "approval_policy": bot.approval_policy,
-    }

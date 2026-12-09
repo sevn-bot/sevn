@@ -19,7 +19,12 @@ const EVENT_BUFFER_CAP = 500;
 
 export type MethodName = keyof typeof methods;
 
-type RuntimeName = "pydantic_ai" | "claude";
+type RuntimeName =
+  | "pydantic_ai"
+  | "claude"
+  | "codex"
+  | "opencode"
+  | `acp:${string}`;
 type AccessName = "workspace" | "full" | "isolated";
 type ApprovalPolicy = "ask" | "auto" | "allow_all";
 type NetworkFlag = "on" | "off";
@@ -33,6 +38,8 @@ type Bot = {
   instructions: string;
   avatar: string;
   runtime: RuntimeName;
+  backup_runtime?: RuntimeName | null;
+  backup_model?: string | null;
   model: string;
   effort: string | null;
   access: AccessName;
@@ -45,11 +52,15 @@ type Bot = {
   notifications?: boolean;
   reply_aloud?: boolean;
   created_by: string;
+  created_by_agent_id?: string | null;
+  created_from_message_id?: string | null;
+  creation_depth?: number;
   created_at: string;
   updated_at: string;
 };
 
 type ModelInfo = {
+  runtime?: RuntimeName;
   id: string;
   provider: string;
   name: string;
@@ -381,10 +392,111 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
+export type SecretScope = "host" | "bot" | "agent";
+export type SecretKind = "api_key" | "token" | "password" | "otp" | "oauth";
+export type SecretMetadata = {
+  name: string;
+  scope: SecretScope;
+  owner_id: string;
+  kind: SecretKind;
+  used_by: string[];
+  last_used_at: string | null;
+};
+type SecretNameParams = {
+  name: string;
+  scope?: SecretScope;
+  owner_id?: string;
+  op_id?: string;
+};
+type SecretReceipt = { request_id: string; name: string; status: string };
+
+export type SigninAttempt = {
+  request_id: string;
+  runtime: string;
+  status: "pending" | "complete" | "failed";
+  url?: string | null;
+  code?: string | null;
+};
+
+export type HostProfile = {
+  level: "restricted" | "standard" | "full";
+  packages: "never" | "ask" | "allow";
+  services: "never" | "ask" | "allow";
+  sudo: "never" | "ask" | "allow";
+  docker_socket: boolean;
+  fs_extra_roots: string[];
+};
+export type HostProfileResult = {
+  profile: HostProfile;
+  sources: Record<keyof HostProfile, "default" | "config" | "control.toml">;
+};
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor: "owner" | "bot" | "host";
+  action: string;
+  outcome: string;
+  device_id: string | null;
+  session_id: string | null;
+  bot_id: string | null;
+  detail: Record<string, unknown>;
+};
+type FsGrant = { path: string; mode: "ro" | "rw" };
+
+export type McpConfig = {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  env_refs?: Record<string, string>;
+  header_refs?: Record<string, string>;
+  auth?: "none" | "secret_refs" | "oauth";
+  enabled?: boolean;
+};
+
+export type McpServer = McpConfig & {
+  id: string;
+  created_at: string;
+  allowed: boolean;
+  signed_in: boolean;
+};
+
+type McpServerOperation = { server_id: string; op_id?: string };
+
 export type MethodParams = PanelParams & {
+  "bots.fs_list": { bot_id: string };
+  "bots.fs_grant": {
+    bot_id: string;
+    path: string;
+    mode: FsGrant["mode"];
+    op_id?: string;
+  };
+  "bots.fs_revoke": { bot_id: string; path: string; op_id?: string };
+  "control.get": Record<string, never>;
+  "control.set": {
+    patch: Partial<HostProfile>;
+    confirmation?: string;
+    op_id?: string;
+  };
+  "control.confirm": { code: string; op_id?: string };
+  "audit.list": { after?: number; limit?: number };
   "system.info": Record<string, never>;
+  "secret.submit": { request_id: string; value: string; op_id?: string };
+  "secrets.list": Record<string, never>;
+  "secrets.rotate": SecretNameParams;
+  "secrets.remove": SecretNameParams;
+  "runtime.signin": { runtime: string; op_id?: string };
+  "runtime.signin.status": { request_id: string };
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
+  "apps.read": { bot_id: string; message_id: string; attachment_id: string };
+  "ui.action": {
+    surface_id: string;
+    action: string;
+    data: Record<string, unknown>;
+    op_id?: string;
+  };
   "host.set_sandbox_mode": {
     mode: "allow_all" | "enforced";
     confirm: string;
@@ -417,6 +529,8 @@ export type MethodParams = PanelParams & {
     avatar?: string;
     runtime?: RuntimeName;
     model?: string;
+    backup_runtime?: RuntimeName | null;
+    backup_model?: string | null;
     effort?: string;
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
@@ -431,7 +545,32 @@ export type MethodParams = PanelParams & {
   "bots.delete": { bot_id: string; purge?: boolean; op_id?: string };
   "agents.list": { bot_id: string };
   "agents.get": { agent_id: string };
-  "models.list": Record<string, never>;
+  "agents.switch_runtime": {
+    agent_id: string;
+    runtime: RuntimeName;
+    op_id?: string;
+  };
+  "models.list": { include_cli?: boolean };
+  "skills.list": { bot_id: string };
+  "skills.enable": {
+    bot_id: string;
+    name: string;
+    on: boolean;
+    op_id?: string;
+  };
+  "mcp.secret_refs": Record<string, never>;
+  "mcp.list": { bot_id?: string };
+  "mcp.add": McpConfig & { op_id?: string };
+  "mcp.update": Partial<McpConfig> & McpServerOperation;
+  "mcp.remove": McpServerOperation;
+  "mcp.allow": McpServerOperation & { bot_id: string };
+  "mcp.deny": McpServerOperation & { bot_id: string };
+  "mcp.test": { server_id: string };
+  "mcp.oauth_start": McpServerOperation & {
+    redirect_uri?: string;
+    grant?: "authorization_code" | "device_code";
+  };
+  "mcp.oauth_complete": { state: string; code: string; op_id?: string };
   "messages.send": {
     bot_id: string;
     text: string;
@@ -523,6 +662,19 @@ export type MethodParams = PanelParams & {
 };
 
 export type MethodResult = PanelMethods & {
+  "secret.submit": SecretReceipt;
+  "secrets.list": { secrets: SecretMetadata[] };
+  "secrets.rotate": SecretReceipt;
+  "secrets.remove": { name: string; status: "removed" };
+  "runtime.signin": SigninAttempt;
+  "runtime.signin.status": SigninAttempt;
+  "bots.fs_list": { grants: FsGrant[] };
+  "bots.fs_grant": FsGrant;
+  "bots.fs_revoke": { path: string };
+  "control.get": HostProfileResult;
+  "control.set": HostProfileResult;
+  "control.confirm": { confirmed: boolean };
+  "audit.list": { rows: AuditEntry[] };
   "system.info": {
     host_id: string;
     version: string;
@@ -533,6 +685,8 @@ export type MethodResult = PanelMethods & {
   };
   "system.ping": { seq: number };
   "sync.since": { host_seq: number; next_seq: number; more: boolean };
+  "apps.read": { html: string };
+  "ui.action": { surface_id: string; job_id: string | null; seq: number };
   "host.set_sandbox_mode": { mode: "allow_all" | "enforced" };
   "bots.create": Bot;
   "bots.list": { bots: Bot[] };
@@ -541,7 +695,32 @@ export type MethodResult = PanelMethods & {
   "bots.delete": { id: string };
   "agents.list": { agents: Agent[] };
   "agents.get": Agent;
+  "agents.switch_runtime": Agent;
   "models.list": { models: ModelInfo[] };
+  "skills.list": {
+    skills: {
+      name: string;
+      enabled: boolean;
+      problem?: string | null;
+      description?: string;
+    }[];
+  };
+  "skills.enable": { ok: boolean };
+  "mcp.secret_refs": { secrets: { name: string; exists: boolean }[] };
+  "mcp.list": { servers: McpServer[] };
+  "mcp.add": McpServer;
+  "mcp.update": McpServer;
+  "mcp.remove": { ok: boolean };
+  "mcp.allow": { ok: boolean };
+  "mcp.deny": { ok: boolean };
+  "mcp.test": { tools: { name: string; description: string | null }[] };
+  "mcp.oauth_start": {
+    state?: string | null;
+    authorization_url?: string | null;
+    user_code?: string | null;
+    verification_uri?: string | null;
+  };
+  "mcp.oauth_complete": { ok: boolean };
   "messages.send": { job_id: string; agent_id: string };
   "messages.reroute": { job_id: string; agent_id: string };
   "messages.list": { messages: ChatMessage[]; next_cursor: string | null };
@@ -1046,7 +1225,7 @@ function start(
             device: device.id,
             origin: originOf(url),
             last_seq: lastSeq,
-            caps: [],
+            caps: ["agui_events"],
           }),
         );
         return;
@@ -1058,7 +1237,7 @@ function start(
           client: "web",
           device: "dev_web",
           last_seq: lastSeq,
-          caps: [],
+          caps: ["agui_events"],
         }),
       );
       if (token) {
@@ -1261,7 +1440,7 @@ function start(
     if (seq > nextSeq) {
       void catchUp(lastSeq).catch(() => undefined);
     }
-    buffered.set(seq, { s: seq, k: kind, d: data });
+    buffered.set(seq, normalizeEvent({ s: seq, k: kind, d: data }));
     if (buffered.size > EVENT_BUFFER_CAP) {
       buffered.clear();
       void catchUp(lastSeq).catch(() => undefined);
@@ -1287,7 +1466,8 @@ function start(
     if (typeof kind !== "string" || !isRecord(data)) {
       return;
     }
-    for (const handler of tickHandlers.get(kind) ?? []) {
+    const legacy = kind === "TEXT_MESSAGE_CONTENT" ? "turn.delta" : kind;
+    for (const handler of tickHandlers.get(legacy) ?? []) {
       handler(data);
     }
   }
@@ -1391,6 +1571,26 @@ function uuidv7(): string {
     byte.toString(16).padStart(2, "0"),
   ).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function normalizeEvent(event: ProtocolEvent): ProtocolEvent {
+  if (event.k === "RUN_STARTED" || event.k === "RUN_FINISHED") {
+    return {
+      ...event,
+      k: event.k === "RUN_STARTED" ? "turn.started" : "turn.finished",
+    };
+  }
+  if (event.k === "STATE_SNAPSHOT" || event.k === "STATE_DELTA") {
+    return { ...event, k: "ui.surface" };
+  }
+  if (
+    event.k === "CUSTOM" &&
+    typeof event.d.name === "string" &&
+    isRecord(event.d.value)
+  ) {
+    return { ...event, k: event.d.name, d: event.d.value };
+  }
+  return event;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

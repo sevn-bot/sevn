@@ -46,4 +46,6 @@ class RuntimeEvent:
     native_type: str | None = None
     model_messages: list[object] | None = None
     new_message_count: int | None = None
+    stop: str | None = None
+    reason: str | None = None
     approvals: tuple[ApprovalCall, ...] | None = None

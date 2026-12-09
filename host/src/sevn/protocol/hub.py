@@ -9,6 +9,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol, cast
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from sevn.config import Settings
 from sevn.contracts.errors import JsonObject, JsonValue, ProtocolError
 from sevn.contracts.frames import Evt, Tick, dump
@@ -18,7 +20,8 @@ from sevn.paths import Paths
 from sevn.protocol.errors import CLOSE_REVOKED, REASON_REVOKED
 from sevn.protocol.ticks import Clock, TickCoalescer
 from sevn.secrets.backends import open_backend
-from sevn.store.models import Event
+from sevn.store.db import utcnow
+from sevn.store.models import Event, OpLogEntry
 from sevn.store.oplog import OpLog
 from sevn.store.outbox import Outbox
 
@@ -30,6 +33,14 @@ _NONCE_WINDOW_S = 600.0
 _active_op: ContextVar[tuple[str, str, asyncio.Task[object] | None] | None] = ContextVar(
     "sevn_active_op", default=None
 )
+
+
+def _current_op() -> tuple[str, str] | None:
+    active = _active_op.get()
+    # Background tasks inherit context variables but do not own the request.
+    if active is not None and active[2] is asyncio.current_task():
+        return active[0], active[1]
+    return None
 
 
 class Peer(Protocol):
@@ -122,17 +133,18 @@ class Hub:
         logger.info("closed {} session(s) of revoked device {}", len(peers), device_id)
 
     async def emit(self, type: str, entity: str, payload: Mapping[str, object]) -> Event:
-        active = _active_op.get()
-        # Background tasks inherit ContextVars but are not part of the request
-        # transaction. They must not race its result with a late pending marker.
-        op = (
-            (active[0], active[1])
-            if active is not None and active[2] is asyncio.current_task()
-            else None
-        )
-        event = await self.outbox.append(type, entity, payload, op=op)
+        event = await self.outbox.append(type, entity, payload, op=_current_op())
         await self._fanout(_event_frame(event))
         return event
+
+    def stage_op_result(self, session: AsyncSession, result: Mapping[str, object]) -> None:
+        """Save the current request's replay result in its domain transaction."""
+        op = _current_op()
+        if op is not None:
+            op_id, method = op
+            session.add(
+                OpLogEntry(op_id=op_id, method=method, result=dict(result), created_at=utcnow())
+            )
 
     async def relay(self, event: Event) -> None:
         """Fan out an event that was already committed with the turn."""
@@ -140,6 +152,14 @@ class Hub:
 
     def tick(self, kind: str, key: str, data: Mapping[str, object]) -> None:
         self._ticks.add(kind, key, _as_json_object(data))
+
+    async def tick_now(self, kind: str, data: Mapping[str, object]) -> None:
+        await self._fanout(dump(Tick(t="tick", k=kind, d=_as_json_object(data))))
+
+    async def flush_tick(self, kind: str, key: str) -> None:
+        payload = self._ticks.pop(kind, key)
+        if payload is not None:
+            await self.tick_now(kind, payload)
 
     async def sync_since(self, peer: Peer, seq: int, *, limit: int) -> SyncPage:
         """Replay one page. Live frames at or below the page stay out of the mix."""
@@ -173,20 +193,21 @@ class Hub:
         work: OpWork,
         *,
         stored: Callable[[dict[str, object]], dict[str, object]] | None = None,
+        replay: OpWork | None = None,
     ) -> dict[str, object]:
         """Run ``work`` once per ``op_id`` and replay the stored result after that.
 
         ``stored`` maps the result to what the op log keeps, so a value shown
         only once (a share link's secret) never reaches the database.
         """
-        stored_method = f"{method}{_OP_SEP}{params_hash}"
+        stored_method = f"{method}{_OP_SEP}{params_hash}" if params_hash else method
         async with self._lock_for(op_id):
             found = await self.oplog.lookup(op_id)
             if found is not None:
                 _require_same_op(found.method, stored_method)
                 if found.result.get("_pending") is True:
                     raise ProtocolError("op_in_progress", "op is still running")
-                return dict(found.result)
+                return dict(await replay()) if replay is not None else dict(found.result)
             token = _active_op.set((op_id, stored_method, asyncio.current_task()))
             try:
                 result = dict(await work())
@@ -201,7 +222,7 @@ class Hub:
             saved = await self.oplog.lookup(op_id)
             if saved is None:
                 await self.oplog.record(op_id, stored_method, kept)
-            else:
+            elif saved.result.get("_pending") is True:
                 await self.oplog.replace_result(op_id, kept)
             return result
 

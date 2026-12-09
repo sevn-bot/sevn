@@ -13,6 +13,18 @@ type DomainCode = Literal[
     "revision_conflict",
     "path_outside_workspace",
     "path_locked",
+    "over_ceiling",
+    "sudo_disabled",
+    "sudo_unavailable",
+    "hop_limit",
+    "sender_loop",
+    "delegate_depth",
+    "access_widening",
+    "bot_count_limit",
+    "creation_depth_limit",
+    "rate_limited",
+    "not_creator",
+    "forbidden",
 ]
 
 

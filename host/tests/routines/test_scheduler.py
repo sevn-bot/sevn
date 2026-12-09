@@ -210,8 +210,8 @@ def test_migrations_single_head() -> None:
 
     script = ScriptDirectory.from_config(_alembic_config())
     (head,) = script.get_heads()
-    assert head.endswith("_routines")
-    assert head != "0004_routines"
+    assert head == "0016_routines"
+    assert script.get_revision(head).down_revision == "0015_genui_secrets"
 
 
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:
@@ -247,6 +247,7 @@ def test_upgrade_from_previous_head(tmp_path: Path) -> None:
             VALUES ('job_fixture', 'bot_fixture', 'routine', 'Scan the inbox', '[]', 1, 0,
                 'done', 'rtn_fixture', 1, '2026-01-01 09:00:00')
             """)
+    command.upgrade(config, "0015_genui_secrets")
     command.upgrade(config, "head")
     with sqlite3.connect(path) as db:
         row = db.execute("""
@@ -318,11 +319,15 @@ async def test_run_visibility_and_history(
     mode: str,
 ) -> None:
     from fakes.models import function_model
+    from sevn.contracts.events import AGUI_CAP
     from sevn.decisions import jev, registry
     from sevn.runtime.models import use_model
     from sevn.runtime.worker import bind
+    from support.chat import drain
+    from support.genui import caps_session
 
     host, client, bot_id = routines_session
+    observer = await caps_session(host, [AGUI_CAP])
     bind(host.hub)
     routine_id = await create(routines_session)
     replies = [[{"kind": "text", "text": "Finished the review."}]]
@@ -355,6 +360,15 @@ async def test_run_visibility_and_history(
         listed = await call(client, "messages.list", mutating=False, bot_id=bot_id)
         assert any(item["role"] == "assistant" for item in listed["messages"]) != quiet
         assert not quiet or not fetch_all(tmp_path, "SELECT 1 FROM events WHERE type='notify'")
+        if quiet:
+            frames = await drain(observer)
+            assert any(frame.get("k") == "RUN_STARTED" for frame in frames)
+            assert not {
+                "TEXT_MESSAGE_START",
+                "TEXT_MESSAGE_CONTENT",
+                "TEXT_MESSAGE_END",
+            }.intersection(frame.get("k") for frame in frames)
+
     finally:
         use_model(None)
 

@@ -18,11 +18,15 @@ from sqlalchemy import (
     String,
     Text,
     TypeDecorator,
+    UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.sql.sqltypes import NullType
+
+from sevn.contracts.errors import JsonValue
 
 
 class Base(DeclarativeBase):
@@ -95,6 +99,8 @@ class Bot(Base):
     instructions: Mapped[str] = mapped_column(String, nullable=False)
     avatar: Mapped[str] = mapped_column(String, nullable=False)
     runtime: Mapped[str] = mapped_column(String, nullable=False)
+    backup_runtime: Mapped[str | None] = mapped_column(String)
+    backup_model: Mapped[str | None] = mapped_column(String)
     model: Mapped[str] = mapped_column(String, nullable=False)
     effort: Mapped[str | None] = mapped_column(String, nullable=True)
     access: Mapped[str] = mapped_column(String, nullable=False)
@@ -110,6 +116,9 @@ class Bot(Base):
         Boolean, nullable=False, default=False, server_default="0"
     )
     created_by: Mapped[str] = mapped_column(String, nullable=False)
+    created_by_agent_id: Mapped[str | None] = mapped_column(String)
+    created_from_message_id: Mapped[str | None] = mapped_column(String)
+    creation_depth: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     network: Mapped[str] = mapped_column(
@@ -136,6 +145,9 @@ class Agent(Base):
     summary: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
     runtime: Mapped[str] = mapped_column(String, nullable=False)
+    runtime_transfer_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
     runtime_session_ref: Mapped[str | None] = mapped_column(String, nullable=True)
     origin_job_id: Mapped[str | None] = mapped_column(String, nullable=True)
     isolation: Mapped[str] = mapped_column(String, nullable=False)
@@ -180,6 +192,9 @@ class Turn(Base):
     )
     job_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String, nullable=False)
+    runtime: Mapped[str | None] = mapped_column(String)
+    failover_from: Mapped[str | None] = mapped_column(String)
+    failover_reason: Mapped[str | None] = mapped_column(String)
     model: Mapped[str] = mapped_column(String, nullable=False)
     usage: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
     model_messages: Mapped[list[object] | None] = mapped_column(JSON, nullable=True)
@@ -215,8 +230,75 @@ class Message(Base):
     turn: Mapped[Turn] = relationship(foreign_keys=[turn_id])
 
 
+class UiSurface(Base):
+    __tablename__ = "ui_surfaces"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    agent_id: Mapped[str] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[str] = mapped_column(
+        String, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    state: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class SecretRef(Base):
+    __tablename__ = "secret_refs"
+    __table_args__ = (
+        UniqueConstraint("scope", "owner_id", "name", name="uq_secret_ref_owner_name"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    scope: Mapped[str] = mapped_column(String, nullable=False)
+    owner_id: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    store_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    created_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    used_by: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
+
+
+class SecretRequest(Base):
+    __tablename__ = "secret_requests"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    help: Mapped[str | None] = mapped_column(String, nullable=True)
+    help_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    scope: Mapped[str] = mapped_column(String, nullable=False)
+    owner_id: Mapped[str] = mapped_column(String, nullable=False)
+    agent_id: Mapped[str | None] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="CASCADE")
+    )
+    turn_id: Mapped[str | None] = mapped_column(String, ForeignKey("turns.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    submit_op_id: Mapped[str | None] = mapped_column(String, nullable=True, unique=True)
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
+class McpAppAttachment(Base):
+    __tablename__ = "mcp_app_attachments"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    bot_id: Mapped[str] = mapped_column(
+        String, ForeignKey("bots.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False
+    )
+    resource_uri: Mapped[str] = mapped_column(String, nullable=False)
+    html: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_peer_root", "root_job_id", "reply_to_agent_id"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     to_bot_id: Mapped[str] = mapped_column(
@@ -233,6 +315,8 @@ class Job(Base):
     origin: Mapped[str] = mapped_column(String, nullable=False)
     text: Mapped[str] = mapped_column(String, nullable=False)
     attachments: Mapped[list[object]] = mapped_column(JSON, nullable=False)
+    root_job_id: Mapped[str | None] = mapped_column(String)
+    reply_to_agent_id: Mapped[str | None] = mapped_column(String)
     reply_to: Mapped[str | None] = mapped_column(String, nullable=True)
     expects_reply: Mapped[bool] = mapped_column(Boolean, nullable=False)
     hop: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -646,3 +730,79 @@ class PairingAttempt(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True)
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
+class AuditRow(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor: Mapped[str] = mapped_column(String)
+    session_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    device_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    bot_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    action: Mapped[str] = mapped_column(String)
+    detail: Mapped[dict[str, object]] = mapped_column(JSON)
+    outcome: Mapped[str] = mapped_column(String)
+
+
+class BotFsGrant(Base):
+    __tablename__ = "bot_fs_grants"
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(String, primary_key=True)
+    mode: Mapped[str] = mapped_column(String)
+    device: Mapped[str] = mapped_column(String)
+    inode: Mapped[str] = mapped_column(String)
+
+
+class McpServer(Base):
+    __tablename__ = "mcp_servers"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    transport: Mapped[str] = mapped_column(String, nullable=False)
+    command: Mapped[str | None] = mapped_column(String)
+    args: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    url: Mapped[str | None] = mapped_column(String)
+    env_refs: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    header_refs: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    auth: Mapped[str] = mapped_column(String, nullable=False, server_default="none")
+    oauth_refs: Mapped[dict[str, object] | None] = mapped_column(JSON)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BotMcpServer(Base):
+    __tablename__ = "bot_mcp_servers"
+
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    server_id: Mapped[str] = mapped_column(
+        ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    current_revision: Mapped[str] = mapped_column(String, nullable=False)
+
+
+class SkillRevision(Base):
+    __tablename__ = "skill_revisions"
+
+    name: Mapped[str] = mapped_column(
+        ForeignKey("skills.name", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[str] = mapped_column(String, primary_key=True)
+    sha256: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BotSkill(Base):
+    __tablename__ = "bot_skills"
+
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    pinned_revision: Mapped[str | None] = mapped_column(String)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)

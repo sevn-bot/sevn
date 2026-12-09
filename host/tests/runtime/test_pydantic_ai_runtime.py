@@ -21,6 +21,7 @@ from support.chat import (
     load_modules,
     mint_id,
     ok,
+    poll_rows,
     request,
 )
 
@@ -297,6 +298,46 @@ async def test_provider_key_absent_everywhere(
             turns = fetch_all(tmp_path, "SELECT id FROM turns")
             assert len(turns) == 1
             probe.assert_absent(probe.value)
+
+
+async def test_chat_redacts_registered_secret_before_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.runtime.models import use_model
+    from sevn.runtime.worker import bind
+
+    load_modules("sevn.api.messages")
+    reset_model_requests()
+    use_model(function_model([{"kind": "text", "text": "ok"}]))
+    try:
+        async with _world(tmp_path, monkeypatch) as (host, client, created):
+            second, _session = host.open()
+            await handshake(second, host.token)
+            worker = bind(host.hub)
+            try:
+                with canary() as probe:
+                    probe.watch(second)
+                    params = {
+                        "bot_id": created["id"],
+                        "agent_id": created["agent_id"],
+                        "text": f"prefix {probe.value} suffix",
+                        "op_id": mint_id("op_"),
+                    }
+                    sent, _earlier = await request(client, "messages.send", params)
+                    rows = await poll_rows(
+                        tmp_path,
+                        "SELECT text, status FROM jobs WHERE id=?",
+                        (ok(sent)["job_id"],),
+                        lambda rows: bool(rows) and rows[0]["status"] == "done",
+                    )
+                    await drain(second)
+                    probe.assert_absent(probe.value)
+                    assert rows[0]["text"] == f"prefix «redacted:{probe.name}» suffix"
+                    assert model_request_payloads()
+            finally:
+                await worker.aclose()
+    finally:
+        use_model(None)
 
 
 async def test_echo_model_refused_without_sevn_dev(

@@ -1,5 +1,7 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DeviceScope } from "../client/connection.ts";
+import type { DeviceScope, HostProfile } from "../client/connection.ts";
+import { createQueryClient } from "../client/hooks.ts";
 import {
   type Connection,
   cancelConnect,
@@ -9,7 +11,10 @@ import {
 } from "../client/index.ts";
 import { pairDevice } from "../client/pairing.ts";
 import { BotList } from "./bots/BotList.tsx";
+import { ControlBanner } from "./ControlBanner.tsx";
 import { Chat } from "./chat/Chat.tsx";
+import { AuditLog } from "./control/AuditLog.tsx";
+import { HostControl } from "./control/HostControl.tsx";
 import { DevicesPage } from "./devices/DevicesPage.tsx";
 import { BriefPage } from "./fleet/BriefPage.tsx";
 import { Dashboard } from "./fleet/Dashboard.tsx";
@@ -26,6 +31,11 @@ import {
 } from "./hosts/useHosts.ts";
 import { showHostNotification } from "./notify.ts";
 import {
+  OAuthCallback,
+  oauthCallbackPath,
+  oauthHost,
+} from "./oauth/OAuthCallback.tsx";
+import {
   type PairedHost,
   type PairInput,
   PairingPage,
@@ -37,12 +47,15 @@ import {
   fleetPath,
   go,
   hostBotPath,
+  hostControlPath,
   isBriefPath,
   newBotPath,
   pairingPath,
   routeFromPath,
+  secretsPath,
   shareFromPath,
 } from "./routes.ts";
+import { SecretsSettings } from "./secrets/SecretsSettings.tsx";
 import { RightPanel } from "./shell/RightPanel.tsx";
 import { Shell } from "./shell/Shell.tsx";
 import { Sidebar } from "./shell/Sidebar.tsx";
@@ -107,6 +120,8 @@ function OwnerApp() {
   const ownProblem = problemText(status, null);
   const [scope, setScope] = useState<DeviceScope>("read_only");
   const [hostId, setHostId] = useState("");
+  const [control, setControl] = useState<HostProfile>();
+  const [settingsClient] = useState(createQueryClient);
   const [forgetError, setForgetError] = useState<string | null>(null);
   const [events, setEvents] = useState<ShownEvent[]>([]);
   const [path, setPath] = useState(() => window.location.pathname);
@@ -190,12 +205,23 @@ function OwnerApp() {
           }
           current = connection;
           connectionRef.current = connection;
+          const refreshControl = () => {
+            void connection.call("control.get", {}).then(
+              (result) => {
+                if (alive) setControl(result.profile);
+              },
+              () => undefined,
+            );
+          };
+          refreshControl();
           connection.onEvent((event) => {
             if (!alive) {
               return;
             }
             if (event.k === "notify") showHostNotification(event.d);
             setEvents((existing) => remember(existing, event.s, event.k));
+            if (event.k === "audit" && event.d.action === "control.set")
+              refreshControl();
           });
           void connection.call("system.info", {}).then(
             (info) => {
@@ -245,10 +271,38 @@ function OwnerApp() {
     }
   }
 
+  if (path === oauthCallbackPath) {
+    const callbackHost = oauthHost();
+    if (callbackHost !== null && callbackHost !== hostId) {
+      const client = multiHost.client(callbackHost);
+      return client === null ? (
+        <p role="status">Connecting to the MCP host…</p>
+      ) : (
+        <HostClientProvider client={client}>
+          <OAuthCallback />
+        </HostClientProvider>
+      );
+    }
+    return status === "connected" ? (
+      <OAuthCallback />
+    ) : (
+      <p role="status">Connecting to the MCP host…</p>
+    );
+  }
+
   const page = isBriefPath(path) ? (
     <BriefPage />
   ) : path === devicesPath ? (
     <DevicesPage />
+  ) : path === secretsPath ? (
+    <SecretsSettings />
+  ) : path === hostControlPath ? (
+    <QueryClientProvider client={settingsClient}>
+      <div className="space-y-6">
+        <HostControl />
+        <AuditLog />
+      </div>
+    </QueryClientProvider>
   ) : path === pairingPath ? (
     <PairingPage pair={pairHost} />
   ) : path === newBotPath ? (
@@ -290,6 +344,20 @@ function OwnerApp() {
         ) : null}
         {hostId !== "" ? <p className="font-mono text-sm">{hostId}</p> : null}
         <nav aria-label="Settings" className="ml-auto flex gap-3 text-sm">
+          <button
+            type="button"
+            className="text-zinc-400 underline"
+            onClick={() => go(secretsPath)}
+          >
+            Secrets
+          </button>
+          <button
+            type="button"
+            className="text-zinc-400 underline"
+            onClick={() => go(hostControlPath)}
+          >
+            Host control
+          </button>
           <button
             type="button"
             className="text-zinc-400 underline"
@@ -384,6 +452,12 @@ function OwnerApp() {
             <p role="alert" className="text-red-300">
               {forgetError}
             </p>
+          ) : null}
+          {control ? (
+            <ControlBanner
+              level={control.level}
+              dockerSocket={control.docker_socket}
+            />
           ) : null}
           {page}
           <ul className="space-y-1 font-mono text-sm">

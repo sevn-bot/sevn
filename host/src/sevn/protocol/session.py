@@ -22,6 +22,7 @@ from typing import Self, cast
 from urllib.parse import urlsplit
 
 from sevn.contracts.errors import ProtocolError
+from sevn.contracts.events import AGUI_CAP
 from sevn.contracts.frames import (
     AuthDevice,
     AuthToken,
@@ -36,9 +37,12 @@ from sevn.contracts.frames import (
     dump,
     parse,
 )
+from sevn.control import profile
+from sevn.domain.errors import DomainError
 from sevn.identity import devices, handshake, pairing
 from sevn.log import logger
 from sevn.protocol import HOST_CAPS, PROTOCOL_VERSION
+from sevn.protocol.agui import event_for_session
 from sevn.protocol.errors import (
     CLOSE_SLOW,
     CLOSE_UNAUTHORIZED,
@@ -88,11 +92,13 @@ class Session:
         cookie: str | None = None,
         loopback: bool = False,
         allowed_hosts: Iterable[str] = (),
+        mcp_callback_url: str | None = None,
     ) -> None:
         self._connection = connection
         self.hub = hub
         self.scope = "read_only"
         self.loopback = loopback
+        self.mcp_callback_url = mcp_callback_url
         self.device_id = None
         self._token = token
         self._queue_limit = queue_limit
@@ -116,6 +122,7 @@ class Session:
         self._pending: deque[str | bytes] = deque()
         self.streams = Streams()
         self._deferred: list[str] = []
+        self._agui = False
         self._held: list[str] = []
         self._hold_live = False
         self._replaying = False
@@ -139,6 +146,7 @@ class Session:
         session = cls.__new__(cls)
         session.scope = scope
         session.loopback = loopback
+        session.mcp_callback_url = None
         session.device_id = device_id
         if hub is not None:
             session.hub = hub
@@ -188,10 +196,13 @@ class Session:
         if self._hold_live and not self._replaying:
             self._held.append(frame)
             return
-        if self._in_request:
-            self._deferred.append(frame)
+        presented = event_for_session(frame, agui=self._agui)
+        if presented is None:
             return
-        self.enqueue(frame)
+        if self._in_request:
+            self._deferred.append(presented)
+            return
+        self.enqueue(presented)
 
     def hold_live(self) -> None:
         self._hold_live = True
@@ -323,6 +334,7 @@ class Session:
         if not _compatible(hello.proto):
             await self.close(CLOSE_VERSION, REASON_VERSION)
             return
+        self._agui = AGUI_CAP in hello.caps
         if not self.loopback:
             await self._challenge(hello)
             return
@@ -427,6 +439,10 @@ class Session:
             self.scope = "owner"
         self._phase = _Phase.READY
         host_seq = await self.hub.host_seq()
+        try:
+            level = (await asyncio.to_thread(profile.effective)).profile.level
+        except DomainError:
+            level = "restricted"
         if self._closed:
             # Revoked while authenticating: never attach a closed session.
             return
@@ -436,7 +452,7 @@ class Session:
             t="welcome",
             proto=PROTOCOL_VERSION,
             host_seq=host_seq,
-            caps=[*HOST_CAPS, "stream"] if self.supports_streams else list(HOST_CAPS),
+            caps=[*HOST_CAPS, *(["stream"] if self.supports_streams else []), f"control:{level}"],
         )
         self.enqueue(dump(welcome))
 

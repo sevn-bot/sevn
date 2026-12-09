@@ -110,36 +110,24 @@ class RoutineService:
         silent_allowed: bool = True,
         route_id: str | None = None,
     ) -> RoutineRecord:
-        cleaned_name = _name(name)
-        cleaned_text = _text(text)
-        schedule = _schedule(trigger_kind, schedule, timezone, interval_s, once_at)
-        now = utcnow()
+        row = build_routine(
+            bot_id,
+            name=name,
+            schedule=schedule,
+            timezone=timezone,
+            text=text,
+            trigger_kind=trigger_kind,
+            interval_s=interval_s,
+            once_at=once_at,
+            missed_policy=missed_policy,
+            continue_agent_id=continue_agent_id,
+            silent_allowed=silent_allowed,
+            route_id=route_id,
+        )
         async with open_session() as session:
             if await session.get(BotRow, bot_id) is None:
                 raise DomainError("not_found", "bot not found")
             await _validate_agent(session, bot_id, continue_agent_id)
-            row = Routine(
-                id=new_id("rtn_"),
-                bot_id=bot_id,
-                name=cleaned_name,
-                schedule=schedule,
-                trigger_kind=trigger_kind,
-                interval_s=interval_s,
-                once_at=once_at,
-                missed_policy=missed_policy,
-                continue_agent_id=continue_agent_id,
-                silent_allowed=silent_allowed,
-                route_id=route_id,
-                timezone=timezone,
-                text=cleaned_text,
-                status="active",
-                paused_reason=None,
-                next_run=None,
-                last_run=None,
-                created_at=now,
-                updated_at=now,
-            )
-            row.next_run = _first_slot(row, now)
             session.add(row)
             await session.commit()
             return _record(row)
@@ -427,6 +415,51 @@ async def _apply_budgets(hub: Hub, now: datetime) -> None:
     for row in changed:
         logger.info("routine {state} by budget", state=row.status)
         await hub.emit("routine.updated", row.id, routine_event(_record(row)))
+
+
+def build_routine(
+    bot_id: str,
+    *,
+    name: str,
+    schedule: str,
+    timezone: str,
+    text: str,
+    trigger_kind: TriggerKind = "cron",
+    interval_s: int | None = None,
+    once_at: datetime | None = None,
+    missed_policy: MissedPolicy = "run_once",
+    continue_agent_id: str | None = None,
+    silent_allowed: bool = True,
+    route_id: str | None = None,
+) -> Routine:
+    """Validate the trigger and stage the same typed row for both creation paths."""
+    cleaned_name = _name(name)
+    cleaned_text = _text(text)
+    schedule = _schedule(trigger_kind, schedule, timezone, interval_s, once_at)
+    now = utcnow()
+    row = Routine(
+        id=new_id("rtn_"),
+        bot_id=bot_id,
+        name=cleaned_name,
+        schedule=schedule,
+        trigger_kind=trigger_kind,
+        interval_s=interval_s,
+        once_at=once_at,
+        missed_policy=missed_policy,
+        continue_agent_id=continue_agent_id,
+        silent_allowed=silent_allowed,
+        route_id=route_id,
+        timezone=timezone,
+        text=cleaned_text,
+        status="active",
+        paused_reason=None,
+        next_run=None,
+        last_run=None,
+        created_at=now,
+        updated_at=now,
+    )
+    row.next_run = _first_slot(row, now)
+    return row
 
 
 def routine_event(record: RoutineRecord) -> dict[str, object]:

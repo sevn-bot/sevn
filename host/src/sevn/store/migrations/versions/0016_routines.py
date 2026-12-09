@@ -5,8 +5,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0013_routines"
-down_revision = "0012_routing_usage"
+revision = "0016_routines"
+down_revision = "0015_genui_secrets"
 branch_labels = None
 depends_on = None
 

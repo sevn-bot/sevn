@@ -7,10 +7,41 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from sevn.contracts.errors import JsonObject
+from sevn.contracts.host_control import (
+    AuditListParams,
+    AuditPage,
+    ControlConfirmParams,
+    ControlConfirmResult,
+    ControlSetParams,
+    FsGrant,
+    FsGrantList,
+    FsGrantListParams,
+    FsGrantParams,
+    FsRevokeParams,
+    FsRevokeResult,
+    ProfileResult,
+)
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.contracts.mcp import (
+    McpAddParams,
+    McpAllowParams,
+    McpDone,
+    McpListParams,
+    McpListResult,
+    McpMutationParams,
+    McpSecretRefsParams,
+    McpSecretRefsResult,
+    McpServerParams,
+    McpTestResult,
+    McpUpdateParams,
+    OAuthCompleteParams,
+    OAuthStartParams,
+    OAuthStartResult,
+    ServerRecord,
+)
 from sevn.contracts.panel import FilePreview, FilesList, HistoryParams, HistoryResult, WorkspacePath
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
@@ -22,6 +53,8 @@ from sevn.domain.routines import MissedPolicy, RoutineRecord, TriggerKind
 from sevn.domain.shares import ShareRecord
 from sevn.identity.devices import DeviceRecord
 from sevn.memory.store import MemoryRecord
+from sevn.secrets.refs import NAME_PATTERN, SecretMetadata, SecretScope
+from sevn.secrets.requests import Receipt
 
 
 class EmptyParams(BaseModel):
@@ -151,6 +184,8 @@ class BotsUpdateParams(BaseModel):
     avatar: str | None = None
     runtime: RuntimeName | None = None
     model: str | None = None
+    backup_runtime: str | None = None
+    backup_model: str | None = None
     effort: str | None = None
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
@@ -189,6 +224,14 @@ class AgentsListResult(BaseModel):
     agents: list[AgentRecord]
 
 
+class AgentSwitchRuntimeParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    runtime: RuntimeName
+    op_id: str | None = None
+
+
 class AgentsGetParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -206,11 +249,43 @@ class ModelInfo(BaseModel):
 class ModelsListParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    include_cli: bool = False
+
 
 class ModelsListResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     models: list[ModelInfo]
+
+
+class SkillsListParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str
+
+
+class SkillSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+    source: str
+    revision: str | None
+    enabled: bool
+    problem: str | None
+
+
+class SkillsListResult(BaseModel):
+    skills: list[SkillSummary]
+
+
+class SkillsEnableParams(SkillsListParams):
+    name: str
+    on: bool
+    op_id: str | None = None
+
+
+class SkillsResult(BaseModel):
+    ok: bool
 
 
 class MessagesSendParams(BaseModel):
@@ -592,6 +667,94 @@ class MemoriesPinParams(BaseModel):
     op_id: str | None = None
 
 
+class AppsReadParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=160)
+    message_id: str = Field(min_length=1, max_length=160)
+    attachment_id: str = Field(min_length=1, max_length=160)
+
+
+class AppsReadResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    html: str
+
+
+class UiActionParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    surface_id: str = Field(min_length=1, max_length=160)
+    action: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._:/-]+$")
+    data: JsonObject
+    op_id: str | None = None
+
+
+class UiActionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    surface_id: str
+    job_id: str | None
+    seq: int
+
+
+class SecretSubmitParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=160)
+    value: SecretStr = Field(min_length=1, max_length=65536)
+    op_id: str | None = None
+
+
+class SecretsListParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SecretsListResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    secrets: list[SecretMetadata]
+
+
+class SecretNameParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=180, pattern=NAME_PATTERN)
+    scope: SecretScope = "host"
+    owner_id: str | None = Field(default=None, max_length=160)
+    op_id: str | None = None
+
+
+class SecretRemoveResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    status: Literal["removed"] = "removed"
+
+
+class RuntimeSigninParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime: str = Field(min_length=1, max_length=80)
+    op_id: str | None = None
+
+
+class RuntimeSigninStatusParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=160)
+
+
+class RuntimeSigninResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    runtime: str
+    status: Literal["pending", "complete", "failed"]
+    url: str | None = None
+    code: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class MethodSpec:
     name: str
@@ -613,6 +776,13 @@ def _spec(
 METHODS: dict[str, MethodSpec] = {
     spec.name: spec
     for spec in (
+        _spec("control.confirm", ControlConfirmParams, ControlConfirmResult, mutating=True),
+        _spec("bots.fs_list", FsGrantListParams, FsGrantList, mutating=False),
+        _spec("bots.fs_grant", FsGrantParams, FsGrant, mutating=True),
+        _spec("bots.fs_revoke", FsRevokeParams, FsRevokeResult, mutating=True),
+        _spec("control.get", SystemInfoParams, ProfileResult, mutating=False),
+        _spec("control.set", ControlSetParams, ProfileResult, mutating=True),
+        _spec("audit.list", AuditListParams, AuditPage, mutating=False),
         _spec("system.info", SystemInfoParams, SystemInfoResult, mutating=False),
         _spec("files.read", WorkspacePath, FilePreview, mutating=False),
         _spec("files.list", WorkspacePath, FilesList, mutating=False),
@@ -620,6 +790,16 @@ METHODS: dict[str, MethodSpec] = {
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),
+        _spec("apps.read", AppsReadParams, AppsReadResult, mutating=False),
+        _spec("ui.action", UiActionParams, UiActionResult, mutating=True),
+        _spec("secret.submit", SecretSubmitParams, Receipt, mutating=True),
+        _spec("secrets.list", SecretsListParams, SecretsListResult, mutating=False),
+        _spec("secrets.rotate", SecretNameParams, Receipt, mutating=True),
+        _spec("secrets.remove", SecretNameParams, SecretRemoveResult, mutating=True),
+        _spec("runtime.signin", RuntimeSigninParams, RuntimeSigninResult, mutating=True),
+        _spec(
+            "runtime.signin.status", RuntimeSigninStatusParams, RuntimeSigninResult, mutating=False
+        ),
         _spec("bots.create", BotsCreateParams, BotRecord, mutating=True),
         _spec("bots.list", BotsListParams, BotsListResult, mutating=False),
         _spec("bots.get", BotsGetParams, BotRecord, mutating=False),
@@ -627,7 +807,20 @@ METHODS: dict[str, MethodSpec] = {
         _spec("bots.delete", BotsDeleteParams, BotsDeleteResult, mutating=True),
         _spec("agents.list", AgentsListParams, AgentsListResult, mutating=False),
         _spec("agents.get", AgentsGetParams, AgentRecord, mutating=False),
+        _spec("agents.switch_runtime", AgentSwitchRuntimeParams, AgentRecord, mutating=True),
         _spec("models.list", ModelsListParams, ModelsListResult, mutating=False),
+        _spec("skills.list", SkillsListParams, SkillsListResult, mutating=False),
+        _spec("skills.enable", SkillsEnableParams, SkillsResult, mutating=True),
+        _spec("mcp.secret_refs", McpSecretRefsParams, McpSecretRefsResult, mutating=False),
+        _spec("mcp.list", McpListParams, McpListResult, mutating=False),
+        _spec("mcp.add", McpAddParams, ServerRecord, mutating=True),
+        _spec("mcp.update", McpUpdateParams, ServerRecord, mutating=True),
+        _spec("mcp.remove", McpMutationParams, McpDone, mutating=True),
+        _spec("mcp.allow", McpAllowParams, McpDone, mutating=True),
+        _spec("mcp.deny", McpAllowParams, McpDone, mutating=True),
+        _spec("mcp.test", McpServerParams, McpTestResult, mutating=False),
+        _spec("mcp.oauth_start", OAuthStartParams, OAuthStartResult, mutating=True),
+        _spec("mcp.oauth_complete", OAuthCompleteParams, McpDone, mutating=True),
         _spec("messages.send", MessagesSendParams, MessagesSendResult, mutating=True),
         _spec("messages.reroute", MessagesRerouteParams, MessagesRerouteResult, mutating=True),
         _spec("messages.list", MessagesListParams, MessagesListResult, mutating=False),

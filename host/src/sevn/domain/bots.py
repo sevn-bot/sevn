@@ -4,24 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.control import profile
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.domain.workspace import purge_worktrees
 from sevn.paths import Paths
+from sevn.protocol.hub import Hub
 from sevn.secrets.backends import open_backend
 from sevn.secrets.errors import SecretNotFound
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
+from sevn.store.models import Event
 
 _PROVIDERS = ("anthropic", "openai", "google", "openrouter")
 
@@ -39,6 +44,8 @@ class BotRecord(BaseModel):
     avatar: str
     runtime: RuntimeName
     model: str
+    backup_runtime: RuntimeName | None = None
+    backup_model: str | None = None
     effort: str | None
     access: AccessName
     approval_policy: ApprovalPolicy
@@ -50,6 +57,9 @@ class BotRecord(BaseModel):
     notifications: bool = False
     reply_aloud: bool = False
     created_by: str
+    created_by_agent_id: str | None = None
+    created_from_message_id: str | None = None
+    creation_depth: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -76,7 +86,11 @@ class BotService:
         notifications: bool = False,
         reply_aloud: bool = False,
         created_by: str = "user",
+        network: NetworkFlag = "off",
+        hub: Hub | None = None,
+        prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> BotRecord:
+        await _check_access(access)
         bot_id = new_id("bot_")
         workspace = _workspace(bot_id)
         chosen_model = model if model is not None else await asyncio.to_thread(_default_model)
@@ -102,17 +116,42 @@ class BotService:
             created_by=created_by,
             created_at=now,
             updated_at=now,
-            network="off",
+            network=network,
         )
+        event: Event | None = None
         await asyncio.to_thread(_make_workspace, workspace)
         try:
             async with open_session() as session:
+                if prepare is not None:
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                    await prepare(session, row)
                 session.add(row)
+                await session.flush()
+                record = _record(row)
+                if hub is not None:
+                    event = Event(
+                        type="bot.updated",
+                        entity=bot_id,
+                        created_at=now,
+                        payload={
+                            "bot_id": bot_id,
+                            "name": record.name,
+                            "title": record.title,
+                            "runtime": record.runtime,
+                            "model": record.model,
+                            "access": record.access,
+                            "approval_policy": record.approval_policy,
+                        },
+                    )
+                    session.add(event)
+                    hub.stage_op_result(session, record.model_dump(mode="json"))
                 await session.commit()
         except Exception:
             await asyncio.to_thread(_remove_workspace, workspace)
             raise
-        return _record(row)
+        if hub is not None and event is not None:
+            await hub.relay(event)
+        return record
 
     async def get(self, bot_id: str) -> BotRecord:
         async with open_session() as session:
@@ -146,9 +185,16 @@ class BotService:
         notifications: bool | None = None,
         reply_aloud: bool | None = None,
         network: NetworkFlag | None = None,
+        backup_runtime: RuntimeName | None = None,
+        backup_model: str | None = None,
         fields: set[str],
+        prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> tuple[BotRecord, dict[str, object]]:
+        if "access" in fields:
+            await _check_access(access)
         async with open_session() as session:
+            if prepare is not None:
+                await session.execute(text("BEGIN IMMEDIATE"))
             row = await session.get(BotRow, bot_id)
             if row is None:
                 raise DomainError("not_found", "bot not found")
@@ -171,8 +217,12 @@ class BotService:
                 notifications=notifications,
                 reply_aloud=reply_aloud,
                 network=network,
+                backup_runtime=backup_runtime,
+                backup_model=backup_model,
             )
-            if applied:
+            if prepare is not None:
+                await prepare(session, row)
+            if applied or prepare is not None:
                 row.updated_at = utcnow()
                 await session.commit()
             return _record(row), applied
@@ -216,6 +266,8 @@ def _apply(
     notifications: bool | None,
     reply_aloud: bool | None,
     network: NetworkFlag | None,
+    backup_runtime: RuntimeName | None,
+    backup_model: str | None,
 ) -> dict[str, object]:
     applied: dict[str, object] = {}
     if "name" in fields and name is not None:
@@ -266,6 +318,14 @@ def _apply(
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
+    if "backup_runtime" in fields:
+        row.backup_runtime = backup_runtime
+        applied["backup_runtime"] = backup_runtime
+    if "backup_model" in fields:
+        row.backup_model = backup_model
+        applied["backup_model"] = backup_model
+    if (row.backup_runtime is None) != (row.backup_model is None):
+        raise DomainError("invalid_params", "Backup runtime and model must be set together")
     return applied
 
 
@@ -278,6 +338,8 @@ def _record(row: BotRow) -> BotRecord:
         instructions=row.instructions,
         avatar=row.avatar,
         runtime=_runtime(row.runtime),
+        backup_runtime=_runtime(row.backup_runtime) if row.backup_runtime else None,
+        backup_model=row.backup_model,
         model=row.model,
         effort=row.effort,
         access=_access(row.access),
@@ -290,13 +352,16 @@ def _record(row: BotRow) -> BotRecord:
         notifications=row.notifications,
         reply_aloud=row.reply_aloud,
         created_by=row.created_by,
+        created_by_agent_id=row.created_by_agent_id,
+        created_from_message_id=row.created_from_message_id,
+        creation_depth=row.creation_depth,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
 
 
 def _runtime(value: str) -> RuntimeName:
-    if value == "pydantic_ai" or value == "claude":
+    if value in {"pydantic_ai", "claude", "codex", "opencode"} or value.startswith("acp:"):
         return value
     raise DomainError("invalid_params", "unknown runtime")
 
@@ -346,3 +411,11 @@ def _default_model() -> str:
     if echo_enabled():
         return ECHO_ID
     return ""
+
+
+async def _check_access(access: AccessName | None) -> None:
+    if (
+        access == "full"
+        and (await asyncio.to_thread(profile.effective)).profile.level == "restricted"
+    ):
+        raise DomainError("over_ceiling", "full bot access requires a host above restricted")
