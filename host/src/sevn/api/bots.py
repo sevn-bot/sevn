@@ -20,7 +20,7 @@ from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.models import model_allowed
-from sevn.runtime.procs import command_for
+from sevn.runtime.procs import acp_command, command_for
 
 
 @method("bots.create", params=BotsCreateParams, result=BotRecord, mutating=True, scope="owner")
@@ -116,7 +116,7 @@ def _reject_unknown_model(model: str | None) -> None:
         model is None
         or (model != "" and model_allowed(model))
         or (
-            cli in {"codex", "claude"}
+            cli in {"codex", "claude", "opencode"}
             and separator
             and identifier
             and not any(char.isspace() for char in identifier)
@@ -141,8 +141,15 @@ async def _backup_runtime(name: str | None) -> RuntimeName | None:
         runtime = _RUNTIME.validate_python(name)
     except ValidationError:
         runtime = None
-    if runtime is not None and (runtime == "pydantic_ai" or await command_for(runtime) is not None):
+    if runtime == "pydantic_ai":
         return runtime
+    if runtime is not None:
+        if runtime == "opencode" or runtime.startswith("acp:"):
+            installed = await acp_command(runtime)
+        else:
+            installed = await command_for(runtime)
+        if installed is not None:
+            return runtime
     raise ProtocolError(
         "invalid_params",
         "invalid params",

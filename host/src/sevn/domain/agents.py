@@ -297,6 +297,6 @@ def _status(value: str) -> AgentStatus:
 
 
 def _runtime(value: str) -> RuntimeName:
-    if value == "pydantic_ai" or value == "claude" or value == "codex":
+    if value in {"pydantic_ai", "claude", "codex", "opencode"} or value.startswith("acp:"):
         return value
     raise DomainError("invalid_params", "unknown runtime")

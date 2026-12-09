@@ -190,6 +190,10 @@ def doctor(
         login = _run(probe("codex", "login", "status"))
         payload["codex_version"] = version[1] if version is not None and version[0] == 0 else None
         payload["codex_login"] = login[0] if login is not None else None
+        opencode = _run(probe("opencode", "--version"))
+        payload["opencode_version"] = (
+            opencode[1] if opencode is not None and opencode[0] == 0 else None
+        )
 
     payload.update(doctor_fields(settings, check=check))
     if as_json:

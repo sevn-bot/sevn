@@ -129,6 +129,25 @@ class CodexRuntimeSettings(RuntimeInstallSettings):
     processes: Literal[1] = 1
 
 
+class AcpAgentSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    args: list[str] = Field(default_factory=list)
+    env_refs: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("env_refs")
+    @classmethod
+    def _secret_references(cls, refs: dict[str, str]) -> dict[str, str]:
+        if any(not value.startswith("secret://") or len(value) == 9 for value in refs.values()):
+            raise ValueError("ACP environment values require secret references")
+        return refs
+
+
+class AcpSettings(BaseModel):
+    agents: dict[str, AcpAgentSettings] = Field(default_factory=dict)
+
+
 class RuntimesSettings(BaseModel):
     """Managed CLI runtime installs (plan 0025 D6).
 
@@ -142,6 +161,7 @@ class RuntimesSettings(BaseModel):
     claude: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
     opencode: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
     codex: CodexRuntimeSettings = Field(default_factory=CodexRuntimeSettings)
+    acp: AcpSettings = Field(default_factory=AcpSettings)
     cursor_agent: RuntimeInstallSettings = Field(
         default_factory=RuntimeInstallSettings, alias="cursor-agent"
     )

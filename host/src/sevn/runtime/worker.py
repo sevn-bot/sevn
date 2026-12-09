@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from datetime import UTC
-from typing import cast
 
 from sqlalchemy import select
 
@@ -20,6 +19,8 @@ from sevn.log import logger
 from sevn.observability.spans import detached_context
 from sevn.protocol.hub import Hub
 from sevn.runtime.base import Runtime, ToolDecision
+from sevn.runtime.procs import opencode_models
+from sevn.runtime.runtimes.acp import AcpRuntime
 from sevn.runtime.runtimes.claude import ClaudeRuntime, installed_client
 from sevn.runtime.runtimes.codex import CodexRuntime
 from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
@@ -86,6 +87,7 @@ class Worker:
         self._pydantic = PydanticAIRuntime()
         self._claude = ClaudeRuntime(client=installed_client(), hub=hub)
         self._codex = CodexRuntime(hub=hub)
+        self._acp = AcpRuntime(hub=hub)
         self._active_runtime: dict[str, Runtime] = {}
         self._slots = asyncio.Semaphore(_max_running_turns())
         self._locks: dict[str, asyncio.Lock] = {}
@@ -104,7 +106,8 @@ class Worker:
         return self._closed
 
     async def cli_models(self) -> list[tuple[str, str, str]]:
-        return [(identifier, "codex", name) for identifier, name in await self._codex.list_models()]
+        codex, opencode = await asyncio.gather(self._codex.list_models(), opencode_models())
+        return [(identifier, "codex", name) for identifier, name in codex] + opencode
 
     async def steer(self, agent_id: str, text: str) -> bool:
         """Inject ``text`` into a running pydantic turn. Claude queues instead."""
@@ -113,6 +116,8 @@ class Worker:
         runtime = await self._choose(agent_id)
         if runtime is self._codex:
             return await self._codex.steer(agent_id, text)
+        if runtime is self._acp:
+            return await self._acp.steer(agent_id, text)
         if runtime is not self._pydantic:
             logger.info("steer queued; this runtime has no live enqueue")
             return False
@@ -204,12 +209,8 @@ class Worker:
                     if self._override is None:
                         async with open_session() as session:
                             stored = await session.get(TurnRow, turn_id)
-                        if stored is not None and stored.runtime in {
-                            "pydantic_ai",
-                            "claude",
-                            "codex",
-                        }:
-                            name = cast("RuntimeName", stored.runtime)
+                        if stored is not None and stored.runtime is not None:
+                            name = stored.runtime
                             runtime = self._for_runtime(name)
                             selection = RuntimeSelection(
                                 name, stored.model, runtime, transfer=False
@@ -498,6 +499,8 @@ class Worker:
             return self._claude
         if name == "codex":
             return self._codex
+        if name == "opencode" or name.startswith("acp:"):
+            return self._acp
         return self._pydantic
 
 

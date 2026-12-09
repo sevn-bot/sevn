@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shutil
 from collections.abc import Mapping
 from contextlib import suppress
 
 from opentelemetry import trace
 
+from sevn.config import Settings
 from sevn.log import redact_string
+from sevn.mcp.registry import resolve_refs
 from sevn.observability.propagate import child_env
 from sevn.runtime.installs import resolve
 
@@ -48,6 +52,21 @@ async def command_for(name: str, *args: str) -> tuple[str, ...] | None:
     return (str(available.path), *args) if available is not None else None
 
 
+async def acp_command(name: str) -> tuple[str, ...] | None:
+    if name == "opencode":
+        return await command_for("opencode", "acp")
+    spec = Settings.load().runtimes.acp.agents.get(name.removeprefix("acp:"))
+    if spec is None:
+        return None
+    path = await asyncio.to_thread(shutil.which, spec.command)
+    return (path, *spec.args) if path is not None else None
+
+
+async def acp_agent_env(name: str) -> dict[str, str]:
+    spec = Settings.load().runtimes.acp.agents.get(name.removeprefix("acp:"))
+    return await resolve_refs(spec.env_refs) if spec is not None and name.startswith("acp:") else {}
+
+
 async def stop_process(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
@@ -62,7 +81,7 @@ async def stop_process(process: asyncio.subprocess.Process) -> None:
         await process.wait()
 
 
-async def probe(name: str, *arguments: str) -> tuple[int, str] | None:
+async def probe(name: str, *arguments: str, limit: int = 256) -> tuple[int, str] | None:
     command = await command_for(name, *arguments)
     if command is None:
         return None
@@ -76,8 +95,22 @@ async def probe(name: str, *arguments: str) -> tuple[int, str] | None:
     try:
         async with asyncio.timeout(5):
             out, _ = await process.communicate()
-        return process.returncode or 0, redact_string(out[:256].decode(errors="replace").strip())
+        return process.returncode or 0, redact_string(out[:limit].decode(errors="replace").strip())
     except TimeoutError:
         return None
     finally:
         await stop_process(process)
+
+
+async def opencode_models() -> list[tuple[str, str, str]]:
+    try:
+        listed = await probe("opencode", "models", limit=64 * 1024)
+    except OSError:
+        return []
+    if listed is None or listed[0] != 0:
+        return []
+    return [
+        (f"opencode:{model}", "opencode", model)
+        for line in listed[1].splitlines()
+        if re.fullmatch(r"[a-zA-Z0-9._-]+/[a-zA-Z0-9._:/#-]+", model := line.strip())
+    ]
