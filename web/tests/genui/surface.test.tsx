@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   cleanup,
   fireEvent,
@@ -9,9 +10,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { type ComponentType, createElement } from "react";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { requestParams, startHarness } from "../chat/host.ts";
-import { red } from "../support/red.ts";
 
 type SurfaceProps = {
   surfaceId: string;
@@ -19,15 +19,15 @@ type SurfaceProps = {
 };
 
 const formFile = "p1-form.json";
-const spike = new URL("../../../spikes/0004-a2ui/payloads/", import.meta.url);
-const golden = new URL("../../../contracts/a2ui/golden/", import.meta.url);
+const spike = resolve(process.cwd(), "../spikes/0004-a2ui/payloads");
+const golden = resolve(process.cwd(), "../contracts/a2ui/golden");
 
 function readMessages(
   name: string,
   directory = spike,
 ): SurfaceProps["messages"] {
   const payload = JSON.parse(
-    readFileSync(new URL(name, directory), "utf8"),
+    readFileSync(resolve(directory, name), "utf8"),
   ) as SurfaceProps;
   return payload.messages;
 }
@@ -41,7 +41,6 @@ async function surface(): Promise<ComponentType<SurfaceProps>> {
 }
 
 afterEach(cleanup);
-const test = red("W3");
 
 test("renders catalog components", async () => {
   render(
@@ -91,7 +90,7 @@ test("submit sends ui.action", async () => {
         messages: readMessages(formFile),
       }),
     );
-    fireEvent.change(await screen.findByRole("textbox", { name: "Email" }), {
+    fireEvent.input(await screen.findByRole("textbox", { name: "Email" }), {
       target: { value: "fixture@example.test" },
     });
     fireEvent.click(await screen.findByRole("button", { name: "Submit" }));

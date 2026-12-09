@@ -141,7 +141,7 @@ async def mcp_tools(deps):
     async with (
         open_bridge(deps) as bridge,
         httpx2.AsyncClient(headers={"Authorization": f"Bearer {bridge.bearer}"}) as client,
-        streamable_http_client(bridge.url, http_client=client) as (read, write, _),
+        streamable_http_client(bridge.url, http_client=client) as (read, write),
         ClientSession(read, write) as mcp,
     ):
         await mcp.initialize()
