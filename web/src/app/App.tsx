@@ -24,6 +24,7 @@ import {
   sameOrigin,
   useMultiHost,
 } from "./hosts/useHosts.ts";
+import { showHostNotification } from "./notify.ts";
 import {
   type PairedHost,
   type PairInput,
@@ -187,6 +188,7 @@ function OwnerApp() {
             if (!alive) {
               return;
             }
+            if (event.k === "notify") showHostNotification(event.d);
             setEvents((existing) => remember(existing, event.s, event.k));
           });
           void connection.call("system.info", {}).then(

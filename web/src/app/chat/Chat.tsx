@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { type UIEvent, useEffect, useRef, useState } from "react";
+import { type UIEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { MethodResult, ProtocolEvent } from "../../client/connection.ts";
 import {
   createQueryClient,
@@ -12,7 +12,11 @@ import { ApprovalCard } from "../approvals/ApprovalCard.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
+import { requestNotificationPermission } from "../notify.ts";
 import { botPath, go } from "../routes.ts";
+import { RoutinesPanel } from "../routines/RoutinesPanel.tsx";
+import { Player } from "../voice/Player.tsx";
+import { PushToTalk } from "../voice/PushToTalk.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
 
@@ -62,6 +66,7 @@ function ChatView({
   const pendingQuery = useCall("pending.list", {});
   const botQuery = useCall("bots.get", { bot_id: botId });
   const infoQuery = useCall("system.info", {});
+  const voice = useCall("voice.status", {});
   const ticks = useTicks("turn.delta");
   const events = useEvents();
   const seenEvents = useRef(0);
@@ -72,6 +77,20 @@ function ChatView({
   const [older, setOlder] = useState<ListedMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
+  const [pendingOptions, setPendingOptions] = useState<
+    Partial<Record<"notifications" | "reply_aloud", boolean>>
+  >({});
+  const record = useCallback(
+    (id: string, audio: Blob) =>
+      host.transcribe(id, audio, agentId ?? undefined),
+    [host, agentId],
+  );
+  const speak = useCallback(
+    (messageId: string) => host.speak(messageId),
+    [host],
+  );
   const page = messagesQuery.data?.messages ?? [];
   const messages = [...older, ...chronological(page)];
   const agents = agentsQuery.data?.agents ?? [];
@@ -83,6 +102,15 @@ function ChatView({
   const focused = agents.find((agent) => agent.id === agentId);
   const botName = botQuery.data?.name ?? "";
   const model = botQuery.data?.model ?? "";
+  const newest = messages.at(-1);
+  const spoken =
+    newest?.role === "assistant" &&
+    events.some(
+      (event) =>
+        event.k === "message.created" && event.d.message_id === newest.id,
+    )
+      ? newest.id
+      : null;
   const persisted = new Set(
     messages
       .filter((message) => message.role === "assistant")
@@ -157,6 +185,35 @@ function ChatView({
     void loadOlder();
   }
 
+  async function setBotOption(
+    option: "notifications" | "reply_aloud",
+    value: boolean,
+  ): Promise<void> {
+    setSettingsError("");
+    setPendingOptions((current) => ({ ...current, [option]: value }));
+    try {
+      if (value && option === "notifications") {
+        const permission = await requestNotificationPermission();
+        if (permission !== "granted")
+          setSettingsError("Browser notifications are unavailable.");
+      }
+      await host.call("bots.update", { bot_id: botId, [option]: value });
+      await botQuery.refetch();
+    } catch (caught) {
+      setSettingsError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not update bot settings.",
+      );
+    } finally {
+      setPendingOptions((current) => {
+        const next = { ...current };
+        delete next[option];
+        return next;
+      });
+    }
+  }
+
   async function send(): Promise<void> {
     const text = draft;
     if (text === "") {
@@ -206,12 +263,18 @@ function ChatView({
         onScroll={onScroll}
       >
         {messages.map((message) => (
-          <MessageBody
-            key={message.id}
-            message={message}
-            botId={botId}
-            agents={laneAgents}
-          />
+          <div key={message.id}>
+            <MessageBody message={message} botId={botId} agents={laneAgents} />
+            {voice.data?.can_speak && message.role === "assistant" ? (
+              <Player
+                messageId={message.id}
+                speak={speak}
+                playOnArrival={
+                  botQuery.data?.reply_aloud === true && spoken === message.id
+                }
+              />
+            ) : null}
+          </div>
         ))}
         {groupedTicks(botTicks(ticks, agentIds)).map(([turnId, text]) =>
           persisted.has(turnId) ? null : <p key={turnId}>{text}</p>,
@@ -261,6 +324,24 @@ function ChatView({
       >
         Send
       </button>
+      {voice.data?.can_transcribe ? (
+        <PushToTalk enabled botId={botId} transcribe={record} />
+      ) : voice.data?.enabled ? (
+        <p className="text-sm text-zinc-400">
+          Provision Whisper on the host to record a message.
+        </p>
+      ) : null}
+      <details
+        className="rounded border border-zinc-800 px-3 py-2"
+        onToggle={(event) => setRoutinesOpen(event.currentTarget.open)}
+      >
+        <summary>Routines</summary>
+        {routinesOpen ? (
+          <div className="pt-2">
+            <RoutinesPanel botId={botId} />
+          </div>
+        ) : null}
+      </details>
       <details
         className="rounded border border-zinc-800 px-3 py-2"
         onToggle={(event) => {
@@ -273,6 +354,41 @@ function ChatView({
             <ModelPicker botId={botId} model={model} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={
+                  pendingOptions.notifications ??
+                  botQuery.data?.notifications ??
+                  false
+                }
+                disabled={pendingOptions.notifications !== undefined}
+                onChange={(event) => {
+                  void setBotOption("notifications", event.target.checked);
+                }}
+              />
+              Browser notifications
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={
+                  pendingOptions.reply_aloud ??
+                  botQuery.data?.reply_aloud ??
+                  false
+                }
+                disabled={pendingOptions.reply_aloud !== undefined}
+                onChange={(event) => {
+                  void setBotOption("reply_aloud", event.target.checked);
+                }}
+              />
+              Speak new replies
+            </label>
+            {settingsError ? (
+              <p role="alert" className="text-sm text-red-300">
+                {settingsError}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </details>

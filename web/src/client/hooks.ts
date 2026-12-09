@@ -8,10 +8,18 @@ import {
   onEvent,
   onTick,
   type ProtocolEvent,
+  speak,
+  transcribe,
 } from "./connection.ts";
 
 /** The serving host: the app's module-level connection. */
-export const servingHostClient: HostClient = { call, onEvent, onTick };
+export const servingHostClient: HostClient = {
+  call,
+  onEvent,
+  onTick,
+  speak,
+  transcribe,
+};
 
 /** The host a subtree talks to; the serving host unless a provider says otherwise. */
 export const HostClientContext = createContext<HostClient>(servingHostClient);

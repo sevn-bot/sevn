@@ -8,6 +8,7 @@ import {
 } from "./errors.ts";
 import { fingerprint, signAuth, verifyChallenge } from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
+import { uploadVoice, VoiceFrames } from "./voice.ts";
 
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
@@ -40,6 +41,8 @@ type Bot = {
   folder_id: string | null;
   paused: boolean;
   can_create_bots: boolean;
+  notifications?: boolean;
+  reply_aloud?: boolean;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -398,6 +401,8 @@ export type MethodParams = {
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
     folder_id?: string;
+    notifications?: boolean;
+    reply_aloud?: boolean;
     op_id?: string;
   };
   "bots.list": Record<string, never>;
@@ -418,6 +423,8 @@ export type MethodParams = {
     folder_id?: string;
     paused?: boolean;
     can_create_bots?: boolean;
+    notifications?: boolean;
+    reply_aloud?: boolean;
     op_id?: string;
   };
   "bots.delete": { bot_id: string; purge?: boolean; op_id?: string };
@@ -591,7 +598,16 @@ export type ProtocolEvent = {
   d: Record<string, unknown>;
 };
 
-export type Connection = {
+type VoiceMethods = {
+  transcribe: (
+    botId: string,
+    audio: Blob,
+    agentId?: string,
+  ) => Promise<MethodResult["voice.transcribe"]>;
+  speak: (messageId: string) => Promise<Blob>;
+};
+
+export type Connection = VoiceMethods & {
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -614,7 +630,7 @@ export type Connection = {
  * One host's protocol surface as the app uses it (plan 0055 W6 follow-up): the serving
  * host's module-level connection, or one paired host's direct connection.
  */
-export type HostClient = {
+export type HostClient = VoiceMethods & {
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -710,6 +726,17 @@ export function call<M extends MethodName>(
   return active.call(method, params);
 }
 
+export function transcribe(botId: string, audio: Blob, agentId?: string) {
+  return (
+    active?.transcribe(botId, audio, agentId) ??
+    Promise.reject(new Error("not connected"))
+  );
+}
+
+export function speak(messageId: string) {
+  return active?.speak(messageId) ?? Promise.reject(new Error("not connected"));
+}
+
 /**
  * Connect the app's one host connection: `call`, `onEvent` and `onTick` at module level go
  * to it. This is the single-host API; {@link openConnection} opens one of many.
@@ -756,6 +783,7 @@ function start(
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
+  const voice = new VoiceFrames();
   const eventHandlers: Array<(event: ProtocolEvent) => void> = [];
   const statusHandlers: Array<(next: Status) => void> =
     options.onStatus === undefined ? [] : [options.onStatus];
@@ -778,6 +806,25 @@ function start(
   const connection: Connection = {
     call(method, params) {
       return request(method, params);
+    },
+    async transcribe(botId, audio, agentId) {
+      const current = socket;
+      if (current === null || status !== "connected")
+        throw new Error("not connected");
+      const stream_id = uuidv7();
+      await uploadVoice(current, stream_id, audio);
+      if (current !== socket) throw new Error("Voice upload was interrupted.");
+      return request("voice.transcribe", {
+        bot_id: botId,
+        stream_id,
+        ...(agentId === undefined ? {} : { agent_id: agentId }),
+      });
+    },
+    async speak(messageId) {
+      const { stream_id } = await request("voice.speak", {
+        message_id: messageId,
+      });
+      return voice.finish(stream_id);
     },
     onEvent(handler) {
       eventHandlers.push(handler);
@@ -970,6 +1017,7 @@ function start(
       return;
     }
     socket = next;
+    next.binaryType = "arraybuffer";
     if (connectTimer !== undefined) {
       clearTimeout(connectTimer);
     }
@@ -1017,6 +1065,10 @@ function start(
     });
     next.addEventListener("message", (event) => {
       if (socket !== next) {
+        return;
+      }
+      if (event.data instanceof ArrayBuffer) {
+        if (status === "connected") voice.append(event.data);
         return;
       }
       onMessage(next, messageText(event));
@@ -1080,6 +1132,13 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
+      return;
+    }
+    if (
+      (frame.t === "stream.open" || frame.t === "stream.close") &&
+      status === "connected"
+    ) {
+      voice.control(frame);
       return;
     }
     if (frame.t === "res") {
@@ -1285,6 +1344,7 @@ function start(
   }
 
   function rejectPending(error: Error): void {
+    voice.clear();
     const waiting = pending;
     pending = new Map();
     for (const waiter of waiting.values()) {

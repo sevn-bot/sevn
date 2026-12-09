@@ -27,6 +27,8 @@ import {
   type ProfileStore,
 } from "../../client/profiles.ts";
 
+import { showHostNotification } from "../notify.ts";
+
 export type HostView = {
   host_id: string;
   name: string;
@@ -164,6 +166,7 @@ export function useMultiHost(
       }
     });
     const offEvent = hosts.onEvent((hostId, event) => {
+      if (event.k === "notify") showHostNotification(event.d);
       if (REFRESH_KINDS.has(event.k)) {
         refresh(hostId);
       }

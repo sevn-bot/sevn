@@ -40,6 +40,46 @@ Every agent gets its own `tasks/<agent_id>/` folder inside the bot workspace. Th
 
 New agents start with isolation `shared`, so file tools and the shell use the bot workspace. When an agent's isolation is `worktree` and that workspace is a git repository, those tools use a git worktree at `<sevn-home>/worktrees/<agent_id>` on branch `sevn/<agent_id>`. Its parent is host-managed, outside bot-writable workspaces, so a sibling cannot replace the checkout root. A workspace that is not a git repository stays on the scratch folder.
 
+## Routines
+
+Open **Routines** in a bot’s chat to schedule work. Choose a cron preset or expression, an interval, a one-time run, or a signed webhook. Cron schedules use the routine’s IANA timezone. On a missed schedule, sevn can run the latest missed slot once or skip to the next future slot.
+
+A run starts a new agent unless you supply a continued agent. Run history shows the latest outcome, including silent results and failures. Scheduled work can report no update, which keeps the run in history and suppresses its chat message and notification. **Run now** always reports its result. Enable **Browser notifications** in the bot’s settings and grant browser permission to receive updates. Urgent notifications stay open where the browser supports that behavior.
+
+## Webhooks
+
+Choose **Webhook** when creating a routine. Copy the signing secret from the one-time reveal and keep it alongside the webhook sender’s configuration. The endpoint is `POST /hooks/<route-id>` on the sevn host. It checks an HMAC-SHA256 signature of the exact request body, accepts at most one job per delivery ID within seven days, and caps the body at 1 MiB. The routine receives the body as untrusted input.
+
+```bash
+body='{"event":"build.finished"}'
+signature=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$SEVN_HOOK_SECRET" -r | awk '{print $1}')
+curl --data-binary "$body" \
+  -H 'Content-Type: application/json' \
+  -H "X-Sevn-Signature: sha256=$signature" \
+  -H 'X-Sevn-Delivery: build-42' \
+  "http://127.0.0.1:8787/hooks/$SEVN_ROUTE_ID"
+```
+
+To create a webhook from a terminal, run `sevn routine create --bot <bot-id> --name Builds --text 'Check the build result.' --trigger-kind webhook`. By default, the CLI reveals the secret only when standard output is a terminal. Add `--show-secret` for an intentional redirected reveal.
+
+## Voice
+
+Voice is optional and disabled by default. From a source checkout, use the `voice` extra and provision the models you want on the host:
+
+```bash
+uv run --package sevn --extra voice sevn voice provision whisper
+uv run --package sevn --extra voice sevn voice provision kokoro
+```
+
+Enable voice in `$SEVN_HOME/config.toml`:
+
+```toml
+[voice]
+enabled = true
+```
+
+Run the host with the voice extra (`uv run --package sevn --extra voice sevn serve`). In chat, select **Start recording**, grant microphone permission, and stop recording to transcribe and send your message. **Play reply** synthesizes an answer, and **Speak new replies** in bot settings asks the browser to play new answers as they arrive. Microphone capture requires a secure browser context, such as localhost or HTTPS. The host verifies model downloads and stores them under `$SEVN_HOME/models/`.
+
 ## Runtimes
 
 `sevn runtimes install <name>|--all` downloads pinned, SHA-256-verified copies of the Claude, OpenCode, Codex and Cursor CLIs into `$SEVN_HOME/runtimes/<name>/<version>/`; `sevn runtimes list` shows which copy the host uses and `sevn runtimes remove` deletes one. The host runs the managed copy first, then the one on `PATH` unless `[runtimes.<name>] use_system = false`, then, for Claude, the CLI bundled with the SDK. Logins stay with each CLI; sevn never reads them.
