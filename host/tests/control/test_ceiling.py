@@ -57,11 +57,13 @@ async def test_existing_full_bot_runs_as_workspace_after_lowering(tmp_path, monk
 
     async def record(argv, cwd, env):
         assert argv[0] == "workspace-sandbox"
-        return shell._Ran(returncode=0, stdout="", stderr="", timed_out=False, truncated=False)
+        return shell.ProcessResult(
+            returncode=0, stdout="", stderr="", timed_out=False, truncated=False
+        )
 
     monkeypatch.setenv("SEVN_WORKSPACES", str(tmp_path / "workspaces"))
     monkeypatch.setattr(shell, "workspace_argv", lambda *args, **kwargs: ["workspace-sandbox"])
-    monkeypatch.setattr(shell, "_run", record)
+    monkeypatch.setattr(shell, "run_process", record)
     async with memory_host(
         tmp_path, monkeypatch, config_extra='\n[host.control]\nlevel="standard"\n'
     ) as host:

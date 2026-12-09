@@ -297,7 +297,7 @@ async def test_timeout_stops_children_after_the_shell_exits(
     import sevn.tools.shell as shell
 
     monkeypatch.setattr(shell, "TIMEOUT_SECONDS", 0.5)
-    ran = await shell._run(  # pyright: ignore[reportPrivateUsage]
+    ran = await shell.run_process(
         ["/bin/sh", "-c", "sleep 30 & echo $! > child.pid; exit 0"], tmp_path, dict(os.environ)
     )
     assert ran.timed_out is True
@@ -317,7 +317,7 @@ async def test_timeout_kills_children_that_ignore_sigterm(
 
     monkeypatch.setattr(shell, "TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(shell, "_TERM_GRACE", 0.3)
-    ran = await shell._run(  # pyright: ignore[reportPrivateUsage]
+    ran = await shell.run_process(
         [
             "/bin/sh",
             "-c",
@@ -507,3 +507,25 @@ async def test_workspace_shell_has_a_writable_tmpdir(
             form,
             placed.stdout,
         )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS-only")
+async def test_network_on_cannot_reach_a_local_unix_service(tmp_path, monkeypatch):
+    from sevn.tools.shell import execute
+
+    bot, agent = await _pair(tmp_path, monkeypatch)
+    _network(tmp_path, str(bot.id), "on")
+    socket = tmp_path / "svc.sock"
+    calls = []
+
+    async def accept(reader, writer):
+        calls.append(True)
+        writer.close()
+        await writer.wait_closed()
+
+    async with await asyncio.start_unix_server(accept, path=socket):
+        result = await execute(
+            bot.id, agent.id, f'curl --max-time 1 --unix-socket "{socket}" http://localhost/'
+        )
+    assert result.returncode != 0
+    assert not calls
