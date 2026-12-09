@@ -6,6 +6,8 @@ credentials. That skip is a missing gate, not a pass.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from support import (
@@ -29,7 +31,6 @@ _HAS_DEVELOPER_ID = bool(sign_identity())
 _HAS_NOTARY = bool(notary_profile())
 
 
-@pytest.mark.xfail(reason="green after W3: codesign deep verify", strict=False)
 def test_codesign_deep_verify() -> None:
     app = require_app()
     verify = run(
@@ -40,7 +41,7 @@ def test_codesign_deep_verify() -> None:
     info = run([tool("codesign"), "-dv", "--verbose=4", str(app)], timeout=60)
     text = info.stderr + info.stdout
     assert info.returncode == 0, clip(text)
-    assert "(runtime)" in text
+    assert re.search(r"flags=0x[0-9a-f]+\([^)]*\bruntime\b", text), clip(text)
 
 
 @pytest.mark.xfail(reason="green after W3: Mach-O files share one TeamIdentifier", strict=False)
@@ -71,7 +72,6 @@ def test_notarized_and_stapled() -> None:
     assert "Notarized Developer ID" in text
 
 
-@pytest.mark.xfail(reason="green after W3: library validation stays on", strict=False)
 def test_disable_library_validation_is_justified() -> None:
     app = require_app()
     entitlements = run(
@@ -87,7 +87,6 @@ def test_disable_library_validation_is_justified() -> None:
     assert "disable-library-validation" in report.read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(reason="green after W3: verdict records packaging", strict=False)
 def test_verdict_records_size_and_cold_start() -> None:
     payload = _load_verdict()
     assert payload["report"] == "REPORT.md"
