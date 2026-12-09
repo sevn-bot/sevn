@@ -1,8 +1,7 @@
 # Spike S1 — sevn-link WebRTC library
 
 Verdict: **blocked**. No library is chosen. Desktop WebKit passed data and video for both
-libraries. S-TURN was measured through Cloudflare. iOS Safari was not run. Decision D7
-forbids a choice without that Safari gate.
+libraries. S-TURN was measured through Cloudflare. Physical iPhone Safari opened the Wi-Fi pages, but channel timing on Wi-Fi and cellular is still missing. Decision D7 requires those measurements before choosing a library.
 
 The verdict is bound to the code tested at `f5e9e67359435c20df93bf32c88171bbc1194d08`. The iPhone Safari Wi-Fi and cellular channel timing remains pending.
 
