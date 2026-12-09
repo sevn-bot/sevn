@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useInfiniteQuery } from "@tanstack/react-query";
 import { type UIEvent, useEffect, useRef, useState } from "react";
 import type { MethodResult, ProtocolEvent } from "../../client/connection.ts";
 import {
@@ -67,7 +67,16 @@ function ChatView({
   hostId: string | null;
 }) {
   const host = useHostClient();
-  const messagesQuery = useCall("messages.list", { bot_id: botId });
+  const messagesQuery = useInfiniteQuery({
+    queryKey: ["chat-history", hostId, botId],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) =>
+      host.call("messages.list", {
+        bot_id: botId,
+        cursor: pageParam ?? undefined,
+      }),
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+  });
   const agentsQuery = useCall("agents.list", { bot_id: botId });
   const pendingQuery = useCall("pending.list", {});
   const botQuery = useCall("bots.get", { bot_id: botId });
@@ -77,15 +86,12 @@ function ChatView({
   const ticks = useTicks("turn.delta");
   const events = useEvents();
   const seenEvents = useRef(0);
-  const olderCursor = useRef<string | null | undefined>(undefined);
-  const loadingOlder = useRef(false);
   const logRef = useRef<HTMLDivElement>(null);
   const followTail = useRef(true);
-  const [older, setOlder] = useState<ListedMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const page = messagesQuery.data?.messages ?? [];
-  const messages = [...older, ...chronological(page)];
+  const messages =
+    messagesQuery.data?.pages.flatMap((page) => page.messages).reverse() ?? [];
   const agents = agentsQuery.data?.agents ?? [];
   const laneAgents = lanesFor(agents, aheadByAgent(events));
   const agentIds = new Set(agents.map((agent) => agent.id));
@@ -109,14 +115,9 @@ function ChatView({
   );
 
   useEffect(() => {
-    if (olderCursor.current === undefined && messagesQuery.data !== undefined) {
-      olderCursor.current = messagesQuery.data.next_cursor;
-    }
-  }, [messagesQuery.data]);
-
-  useEffect(() => {
     const node = logRef.current;
-    const count = (messagesQuery.data?.messages.length ?? 0) + ticks.length;
+    const count =
+      (messagesQuery.data?.pages[0]?.messages.length ?? 0) + ticks.length;
     if (
       node === null ||
       !followTail.current ||
@@ -163,23 +164,6 @@ function ChatView({
     pendingQuery,
   ]);
 
-  async function loadOlder(): Promise<void> {
-    const cursor = olderCursor.current;
-    if (cursor == null || loadingOlder.current) {
-      return;
-    }
-    loadingOlder.current = true;
-    try {
-      const next = await host.call("messages.list", { bot_id: botId, cursor });
-      olderCursor.current = next.next_cursor;
-      setOlder((current) => [...chronological(next.messages), ...current]);
-    } catch {
-      // The log stays on the page that loaded. Another scroll can retry.
-    } finally {
-      loadingOlder.current = false;
-    }
-  }
-
   function onScroll(event: UIEvent<HTMLDivElement>): void {
     const node = event.currentTarget;
     const fromTail = node.scrollHeight - node.scrollTop - node.clientHeight;
@@ -187,7 +171,9 @@ function ChatView({
     if (node.scrollTop !== 0) {
       return;
     }
-    void loadOlder();
+    if (messagesQuery.hasNextPage) {
+      void messagesQuery.fetchNextPage({ cancelRefetch: false });
+    }
   }
 
   async function send(): Promise<void> {
@@ -505,10 +491,6 @@ function allowAllOn(
   info: { caps?: { allow_all?: boolean } } | undefined,
 ): boolean {
   return info?.caps?.allow_all === true;
-}
-
-function chronological(rows: ListedMessage[]): ListedMessage[] {
-  return [...rows].reverse();
 }
 
 function messageText(parts: Record<string, string>[]): string {
