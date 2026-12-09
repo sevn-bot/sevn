@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Redact registered secrets from incoming chat text before routing, persistence and model execution.
+- Redact registered secrets from incoming chat messages and question answers before storage and model execution.
 - Run the CI workflow only on pushes to `main`.
 
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.
