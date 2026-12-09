@@ -1,4 +1,4 @@
-"""Owner-initiated CLI device sign-in with ephemeral challenge details."""
+"""Owner-initiated CLI browser sign-in with ephemeral challenge details."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import asyncio
 import re
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urlsplit
 
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.methods import (
@@ -15,14 +14,39 @@ from sevn.contracts.methods import (
     RuntimeSigninStatusParams,
 )
 from sevn.domain.ids import new_id
+from sevn.log import redact_string
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.installs import resolve
 from sevn.runtime.runtimes.claude import blanked_env
 
 _TIMEOUT = 15 * 60
 _ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
-_DEVICE_LINK = re.compile(rb"https://auth\.openai\.com/codex/device(?=\s|$)")
-_DEVICE_CODE = re.compile(rb"(?<=\n)\s*([A-Z0-9]{3,8}-[A-Z0-9]{3,8})\s*(?=\n|$)")
+_DEVICE_URL = "https://auth.openai.com/codex/device"
+_DEVICE_LINE = re.escape(_DEVICE_URL.encode("ascii")) + rb"[ \t]*\r?\n"
+_CODEX_LINK = re.compile(rb"(?m)^[ \t]*" + _DEVICE_LINE)
+_OPENCODE_LINK = re.compile(rb"Go to:[ \t]+" + _DEVICE_LINE)
+_CODE = rb"([A-Z0-9]{3,8}-[A-Z0-9]{3,8})[ \t]*\r?\n"
+_CODEX_CODE = re.compile(rb"(?<=\n)[ \t]*" + _CODE)
+_OPENCODE_CODE = re.compile(rb"Enter code:[ \t]+" + _CODE)
+_CURSOR_LINK = re.compile(
+    rb"Open a browser and navigate to this link: "
+    rb"(https://cursor\.com/loginDeepControl\?challenge=[A-Za-z0-9_-]{43}"
+    rb"&uuid=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+    rb"&mode=login&redirectTarget=cli(?:&supportsSelectedTeamLogin=true)?)[ \t]*\r?\n"
+)
+_SIGNIN_ARGS = {
+    "codex": ("login", "--device-auth"),
+    "opencode": (
+        "--pure",
+        "auth",
+        "login",
+        "--provider",
+        "openai",
+        "--method",
+        "ChatGPT Pro/Plus (headless)",
+    ),
+    "cursor-agent": ("login",),
+}
 
 
 @dataclass(slots=True)
@@ -57,8 +81,9 @@ def _stored(result: dict[str, object]) -> dict[str, object]:
 )
 async def signin(ctx: Ctx, params: RuntimeSigninParams) -> RuntimeSigninResult:
     owner = _owner(ctx)
-    if params.runtime != "codex":
-        raise ProtocolError("invalid_params", "device-code sign-in is unavailable for this runtime")
+    args = _SIGNIN_ARGS.get(params.runtime)
+    if args is None:
+        raise ProtocolError("invalid_params", "sign in to this runtime from the host terminal")
     resolved = await asyncio.to_thread(resolve, params.runtime)
     if resolved is None:
         raise ProtocolError("not_found", "runtime is not installed")
@@ -68,24 +93,30 @@ async def signin(ctx: Ctx, params: RuntimeSigninParams) -> RuntimeSigninResult:
             for item in _challenges.values()
         ):
             raise ProtocolError("op_in_progress", "a sign-in attempt is already running")
+        env = {
+            name: value
+            for name, value in blanked_env().items()
+            if value and not name.startswith("CLAUDE_")
+        }
         try:
             process = await asyncio.create_subprocess_exec(
                 str(resolved.path),
-                "login",
-                "--device-auth",
+                *args,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env={**blanked_env(), "NO_COLOR": "1"},
+                env={**env, "NO_COLOR": "1", "NO_OPEN_BROWSER": "1"},
             )
         except OSError:
             raise ProtocolError("internal", "could not start runtime sign-in") from None
         try:
             async with asyncio.timeout(20):
-                url, code = await _device_prompt(process)
+                url, code = await _signin_prompt(process, params.runtime)
+                if redact_string(url) != url or (code is not None and redact_string(code) != code):
+                    raise ProtocolError("internal", "invalid sign-in prompt")
         except (TimeoutError, ProtocolError):
             await _stop(process)
-            raise ProtocolError("internal", "runtime did not supply a device-code prompt") from None
+            raise ProtocolError("internal", "runtime did not supply a sign-in prompt") from None
         except asyncio.CancelledError:
             await _stop(process)
             raise
@@ -117,20 +148,26 @@ async def signin_status(ctx: Ctx, params: RuntimeSigninStatusParams) -> RuntimeS
     )
 
 
-async def _device_prompt(process: asyncio.subprocess.Process) -> tuple[str, str]:
+async def _signin_prompt(
+    process: asyncio.subprocess.Process, runtime: str
+) -> tuple[str, str | None]:
     if process.stdout is None:
         raise ProtocolError("internal", "sign-in output is unavailable")
     output = b""
     while chunk := await process.stdout.read(1024):
         output = (output + chunk)[-8192:]
         clean = _ANSI.sub(b"", output)
-        url = _DEVICE_LINK.search(clean)
-        code = _DEVICE_CODE.search(clean, url.end()) if url is not None else None
-        if url is not None and code is not None:
-            href = url.group().decode("ascii")
-            if urlsplit(href).hostname == "auth.openai.com":
-                return href, code.group(1).decode("ascii")
-    raise ProtocolError("internal", "device-code prompt was missing")
+        if runtime == "cursor-agent":
+            link = _CURSOR_LINK.search(clean)
+            if link is not None:
+                return link.group(1).decode("ascii"), None
+        else:
+            link_pattern = _OPENCODE_LINK if runtime == "opencode" else _CODEX_LINK
+            link = link_pattern.search(clean)
+            code_pattern = _OPENCODE_CODE if runtime == "opencode" else _CODEX_CODE
+            if link is not None and (code := code_pattern.search(clean, link.end() - 1)):
+                return _DEVICE_URL, code.group(1).decode("ascii")
+    raise ProtocolError("internal", "sign-in prompt was missing")
 
 
 async def _finish(request_id: str, item: _Challenge, process: asyncio.subprocess.Process) -> None:

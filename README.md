@@ -64,13 +64,17 @@ An agent can delegate one focused task to a sub-agent, send a peer message or cr
 
 A bot can call `render_ui` to create or update an A2UI v0.9.1 surface in the conversation. The host validates the catalog and stores a versioned copy with the message. Buttons and forms send `ui.action` to the owning agent or to a waiting tool. Compatible clients negotiate AG-UI turn events over the same protocol and can replay them from the same sequence.
 
-MCP App attachments from the serving host open in a sandboxed iframe with a restricted message bridge. The host bounds the supplied HTML and serves it to an authenticated loopback browser with a content security policy that blocks external resources and communication. The frame can resize, request the theme, suggest a link for the user to open, or route a tool action through the host.
+MCP App attachments open in a sandboxed iframe with a restricted message bridge. The browser reads serving-host attachments through its authenticated loopback session and paired-host attachments through the selected host connection. The frame’s content security policy blocks external resources and communication. The frame can resize, request the theme, suggest a link for the user to open, or route a tool action to the owning host.
 
 ## Secrets
 
 When a bot asks for a credential, enter it in the password field and select **Save securely**. The browser sends the value directly to the host secret backend. The bot receives a scoped handle, and chat and Settings → Secrets show metadata. A value pasted into the composer triggers a prompt to move it to a secret field. Use Settings → Secrets to replace or remove stored credentials.
 
-Use a trusted runtime's `env` configuration to inject a scoped reference, for example `secret://host/provider/api_key`. An agent-scoped reference is removed when its agent closes. Settings → Secrets can also start Codex device-code sign-in. Complete the provider step in your browser and leave the CLI to manage its own login.
+Use a trusted runtime's `env` configuration to inject a scoped reference, for example `secret://host/provider/api_key`. An agent-scoped reference is removed when its agent closes.
+
+In **Settings → Secrets → Runtime sign-in**, choose the runtime. Codex and OpenCode's OpenAI provider display a one-time code to enter on the provider's page. Cursor supplies a browser link that completes the sign-in with its CLI. The CLI keeps the resulting credentials on the host. A ChatGPT workspace may need to allow device-code sign-in in its account or workspace settings.
+
+For Claude Code, run `claude auth login` as the sevn user on the host. Use `--console` for Console billing or `--sso` for single sign-on. Enter any authorization code in the terminal that requested it. For other OpenCode providers, run `opencode auth login`, select the provider and sign-in method, and follow its prompts. On a headless host, `NO_OPEN_BROWSER=1 cursor-agent login` prints the Cursor link without opening a browser. See [container sign-in](docs/linux.md#logging-in-to-the-clis) for the corresponding Docker commands.
 
 ## Routing
 
