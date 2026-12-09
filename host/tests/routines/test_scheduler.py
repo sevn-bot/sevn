@@ -65,6 +65,31 @@ async def test_due_routine_creates_job_new_agent(routines_session: tuple, tmp_pa
     assert await tick(host) == []
 
 
+@pytest.mark.xfail(strict=False, reason="green after WV F3: a lost slot never leaves an empty lane")
+async def test_paused_during_route_selection_leaves_no_lane(
+    routines_session: tuple,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.domain.routines import RoutineService
+    from sevn.routines import service
+
+    host, _, bot_id = routines_session
+    routine_id = await create(routines_session)
+    original_route = service.route
+
+    async def pause_before_claim(message: object, source: str) -> object:
+        decision = await original_route(message, source)
+        await RoutineService().pause(routine_id)
+        return decision
+
+    monkeypatch.setattr(service, "route", pause_before_claim)
+    assert await tick(host) == []
+    assert not fetch_all(tmp_path, "SELECT id FROM jobs WHERE routine_id=?", (routine_id,))
+    assert not fetch_all(tmp_path, "SELECT id FROM agents WHERE bot_id=?", (bot_id,))
+    assert not fetch_all(tmp_path, "SELECT id FROM threads WHERE bot_id=?", (bot_id,))
+
+
 async def test_continue_agent_targets_that_agent(routines_session: tuple, tmp_path: Path) -> None:
     from sevn.domain.agents import AgentService
 

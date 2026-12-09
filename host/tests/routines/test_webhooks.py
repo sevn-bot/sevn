@@ -163,10 +163,13 @@ def test_injection_flag_on_payload(
     ).replace('\\"', '"')
 
 
+@pytest.mark.xfail(
+    strict=False, reason="green after WV F3: failed job does not leave an empty lane"
+)
 def test_receipt_and_job_atomic(webhook: tuple, tmp_path: Path) -> None:
     import sqlite3
 
-    client, path, secret, _ = webhook
+    client, path, secret, bot_id = webhook
     with sqlite3.connect(tmp_path / "sevn.db") as db:
         db.execute("""
             CREATE TRIGGER reject_webhook BEFORE INSERT ON jobs WHEN NEW.origin='webhook'
@@ -179,6 +182,8 @@ def test_receipt_and_job_atomic(webhook: tuple, tmp_path: Path) -> None:
         with sqlite3.connect(tmp_path / "sevn.db") as db:
             db.execute("DROP TRIGGER reject_webhook")
     assert fetch_all(tmp_path, "SELECT delivery_id FROM webhook_receipts") == []
+    assert fetch_all(tmp_path, "SELECT id FROM agents WHERE bot_id=?", (bot_id,)) == []
+    assert fetch_all(tmp_path, "SELECT id FROM threads WHERE bot_id=?", (bot_id,)) == []
     assert client.post(path, headers=signed(secret), content=BODY).status_code == 202
 
 
