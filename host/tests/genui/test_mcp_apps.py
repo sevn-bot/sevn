@@ -85,7 +85,6 @@ async def test_apps_resource_fetch_timeout_and_size_limit(tmp_path, monkeypatch,
         assert problem in str(caught.value).lower() or "large" in str(caught.value).lower()
 
 
-@pytest.mark.xfail(strict=False, reason="green after paired attachment delivery")
 async def test_attachment_read_checks_session_message_and_bot(tmp_path, monkeypatch):
     from sevn.contracts.frames import Req
     from sevn.domain.agents import AgentService

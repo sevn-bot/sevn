@@ -9,10 +9,13 @@ import {
   TEST_HOSTNAME,
 } from "./support/twohosts.ts";
 
-const html = `<!doctype html><h1>Paired attachment content</h1><p id="status"></p>
+const html = `<!doctype html><h1>Paired attachment content</h1><p id="status"></p><button id="refresh">Refresh panel</button>
 <script>
   try { parent.document.title; } catch { status = "opaque"; }
   document.getElementById("status").textContent = status;
+  document.getElementById("refresh").onclick = () => {
+    parent.postMessage({jsonrpc:"2.0", method:"ui/tool-call", params:{name:"refresh", arguments:{count:2}}}, "*");
+  };
   addEventListener("securitypolicyviolation", (event) => {
     if (event.effectiveDirective === "connect-src") {
       document.getElementById("status").textContent += " and network blocked";
@@ -27,10 +30,6 @@ test.use({ launchOptions: { args: RESOLVER_ARGS } });
 test("renders a paired host attachment with the app sandbox and CSP", async ({
   page,
 }) => {
-  test.skip(
-    process.env.SEVN_RUN_MARKED !== "1",
-    "green after paired attachment delivery",
-  );
   test.setTimeout(60_000);
   const { a, b } = await startTwoHosts("apps");
   try {
@@ -44,6 +43,8 @@ test("renders a paired host attachment with the app sandbox and CSP", async ({
     );
     const appRequests: string[] = [];
     const socketMethods: { url: string; method: string }[] = [];
+    const actionIds = new Set<string>();
+    const actionResults: unknown[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (url.pathname.startsWith("/apps/")) appRequests.push(url.pathname);
@@ -52,9 +53,16 @@ test("renders a paired host attachment with the app sandbox and CSP", async ({
       socket.on("framesent", ({ payload }) => {
         if (typeof payload !== "string") return;
         const frame = JSON.parse(payload);
-        if (frame.t === "req" && frame.m === "apps.read") {
-          socketMethods.push({ url: socket.url(), method: frame.m });
-        }
+        if (frame.t !== "req" || !["apps.read", "ui.action"].includes(frame.m))
+          return;
+        socketMethods.push({ url: socket.url(), method: frame.m });
+        if (frame.m === "ui.action") actionIds.add(frame.id);
+      });
+      socket.on("framereceived", ({ payload }) => {
+        if (typeof payload !== "string") return;
+        const frame = JSON.parse(payload);
+        if (frame.t === "res" && actionIds.has(frame.id))
+          actionResults.push(frame.r ?? frame.e);
       });
     });
     const code = shortCode(b);
@@ -79,8 +87,17 @@ test("renders a paired host attachment with the app sandbox and CSP", async ({
       "opaque and network blocked",
     );
     await expect(frame.owner()).toHaveAttribute("height", "333");
+    await frame.getByRole("button", { name: "Refresh panel" }).click();
+    await expect
+      .poll(() => actionResults)
+      .toEqual([
+        expect.objectContaining({ job_id: expect.stringMatching(/^job_/) }),
+      ]);
     expect(appRequests).toEqual(["/apps/frame"]);
-    expect(socketMethods).toEqual([{ url: remote, method: "apps.read" }]);
+    expect(socketMethods).toEqual([
+      { url: remote, method: "apps.read" },
+      { url: remote, method: "ui.action" },
+    ]);
   } finally {
     stopHost(a);
     stopHost(b);
