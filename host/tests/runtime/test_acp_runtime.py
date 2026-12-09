@@ -13,8 +13,6 @@ import pytest
 from support.chat import connected, mint_id
 from support.repo import repo_root
 
-pytestmark = pytest.mark.xfail(reason="green after W4", strict=False)
-
 FAKE = repo_root() / "host/tests/fakes/fake_acp_agent.py"
 
 
