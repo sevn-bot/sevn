@@ -44,6 +44,7 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
         proto=PROTOCOL_VERSION,
         caps=SystemCaps(allow_all=allow_all),
         host_pubkey_fp=identity.host_pubkey_fp,
+        session_scope=ctx.scope,
     )
 
 

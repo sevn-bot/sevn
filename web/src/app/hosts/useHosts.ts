@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   call,
+  type FleetBot,
   type FleetWaiting,
   type HostClient,
   type MethodResult,
@@ -35,13 +36,13 @@ export type HostView = {
   reachable: boolean;
   /** False while unreachable or after `fleet.overview` failed; pending fetches stay available. */
   available: boolean;
-  bots: { id: string; name: string }[];
+  bots: { id: string; name: string; status?: string; waiting?: number }[];
   waiting: FleetWaiting[];
   problem?: string;
 };
 
 type HostData = {
-  bots: { id: string; name: string }[];
+  bots: { id: string; name: string; status?: string; waiting?: number }[];
   waiting: FleetWaiting[];
   fleetOk: boolean;
 };
@@ -53,6 +54,8 @@ const REFRESH_KINDS = new Set([
   "turn.finished",
   "bot.updated",
   "bot.deleted",
+  "agent.updated",
+  "turn.started",
 ]);
 const POLL_MS = 30_000;
 
@@ -191,9 +194,8 @@ export function useMultiHost(
 
   const localId = local.hostId;
   const localConnected = local.status === "connected";
-  const multi = remotes.length > 0;
   useEffect(() => {
-    if (!multi || !localConnected || localId === "") {
+    if (!localConnected || localId === "") {
       return;
     }
     let alive = true;
@@ -219,7 +221,7 @@ export function useMultiHost(
       off();
       clearInterval(timer);
     };
-  }, [multi, localConnected, localId]);
+  }, [localConnected, localId]);
 
   const forget = useCallback(
     async (hostId: string): Promise<string | undefined> => {
@@ -241,39 +243,37 @@ export function useMultiHost(
   );
 
   const views: HostView[] = [];
-  if (multi) {
-    const own = data[localId];
-    views.push({
-      host_id: localId === "" ? "local" : localId,
-      name: "This host",
-      local: true,
-      reachable: localConnected,
-      available: localConnected && own?.fleetOk !== false,
-      bots: own?.bots ?? [],
-      waiting: own?.waiting ?? [],
-    });
-    for (const profile of remotes) {
-      const status = statuses[profile.host_id] ?? "idle";
-      const reachable = status === "connected";
-      const known = data[profile.host_id];
-      const view: HostView = {
-        host_id: profile.host_id,
-        name: profile.name,
-        local: false,
-        reachable,
-        available: reachable && known?.fleetOk !== false,
-        bots: known?.bots ?? [],
-        waiting: known?.waiting ?? [],
-      };
-      const problem = problemText(
-        status,
-        hostsRef.current?.error(profile.host_id),
-      );
-      if (problem !== undefined) {
-        view.problem = problem;
-      }
-      views.push(view);
+  const own = data[localId];
+  views.push({
+    host_id: localId === "" ? "local" : localId,
+    name: "This host",
+    local: true,
+    reachable: localConnected,
+    available: localConnected && own?.fleetOk !== false,
+    bots: own?.bots ?? [],
+    waiting: own?.waiting ?? [],
+  });
+  for (const profile of remotes) {
+    const status = statuses[profile.host_id] ?? "idle";
+    const reachable = status === "connected";
+    const known = data[profile.host_id];
+    const view: HostView = {
+      host_id: profile.host_id,
+      name: profile.name,
+      local: false,
+      reachable,
+      available: reachable && known?.fleetOk !== false,
+      bots: known?.bots ?? [],
+      waiting: known?.waiting ?? [],
+    };
+    const problem = problemText(
+      status,
+      hostsRef.current?.error(profile.host_id),
+    );
+    if (problem !== undefined) {
+      view.problem = problem;
     }
+    views.push(view);
   }
   const client = useCallback(
     (hostId: string): HostClient | null =>
@@ -286,15 +286,25 @@ export function useMultiHost(
 
 async function fetchHost(
   listBots: () => Promise<MethodResult["bots.list"]>,
-  overview: () => Promise<{ waiting: FleetWaiting[] }>,
+  overview: () => Promise<{ waiting: FleetWaiting[]; bots?: FleetBot[] }>,
 ): Promise<HostData> {
   const [bots, fleet] = await Promise.allSettled([listBots(), overview()]);
+  const statuses = new Map(
+    (fleet.status === "fulfilled" ? (fleet.value.bots ?? []) : []).map(
+      (bot) => [bot.id, bot],
+    ),
+  );
   return {
     bots:
       bots.status === "fulfilled"
-        ? bots.value.bots.map((bot) => ({ id: bot.id, name: bot.name }))
+        ? (bots.value.bots ?? []).map(({ id, name }) => {
+            const state = statuses.get(id);
+            return state
+              ? { id, name, status: state.status, waiting: state.waiting }
+              : { id, name };
+          })
         : [],
-    waiting: fleet.status === "fulfilled" ? fleet.value.waiting : [],
+    waiting: fleet.status === "fulfilled" ? (fleet.value.waiting ?? []) : [],
     fleetOk: fleet.status === "fulfilled",
   };
 }

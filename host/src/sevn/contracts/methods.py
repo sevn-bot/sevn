@@ -41,6 +41,7 @@ class SystemInfoResult(BaseModel):
     proto: int
     caps: SystemCaps
     host_pubkey_fp: str
+    session_scope: Literal["owner", "member", "read_only"] = "read_only"
 
 
 class SystemPingParams(BaseModel):

@@ -3739,6 +3739,16 @@
           "title": "Proto",
           "type": "integer"
         },
+        "session_scope": {
+          "default": "read_only",
+          "enum": [
+            "owner",
+            "member",
+            "read_only"
+          ],
+          "title": "Session Scope",
+          "type": "string"
+        },
         "version": {
           "title": "Version",
           "type": "string"
