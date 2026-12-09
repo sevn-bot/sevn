@@ -212,7 +212,7 @@ async def test_upgrade_from_previous_head(tmp_path, monkeypatch):
                 approval_policy, workspace_path, paused, can_create_bots, created_by,
                 created_at, updated_at)
             VALUES ('bot_genui_fixture', 'Migration fixture', '', '', '', '', 'pydantic_ai', '',
-                'workspace', 'on_request', 'bots/fixture', 0, 0, 'owner',
+                'workspace', 'ask', 'bots/fixture', 0, 0, 'owner',
                 '2026-01-01 09:00:00', '2026-01-01 09:00:00')
             """)
     await upgrade(f"sqlite+aiosqlite:///{tmp_path / 'sevn.db'}")
