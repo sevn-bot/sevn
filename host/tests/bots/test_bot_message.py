@@ -16,6 +16,7 @@ async def _peers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from sevn.domain.bots import BotService
     from sevn.tools.registry import TurnDeps
 
+    monkeypatch.setenv("SEVN_DECISIONS__PROVIDER", "rules")
     async with connected(tmp_path, monkeypatch):
         bots = BotService()
         people = [await bots.create(name) for name in ("Sender", "Second", "Third")]
@@ -148,3 +149,83 @@ async def test_task_not_sent_back_to_sender(tmp_path: Path, monkeypatch: pytest.
         with pytest.raises(DomainError, match="sender") as caught:
             await bot_message(contexts[0], to_bot_id=bots[0].id, text="Loop", parent_job_id=root)
         assert caught.value.code == "sender_loop"
+
+
+async def test_successful_peer_tool_ends_native_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from fakes.models import function_model
+    from sevn.runtime.base import TurnContext
+    from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
+    from support.canary import model_request_payloads
+    from support.chat import insert_turn
+
+    async with _peers(tmp_path, monkeypatch) as (bots, lanes, _, root):
+        turn_id = await insert_turn(
+            tmp_path,
+            agent_id=lanes[0].id,
+            thread_id=lanes[0].thread_id,
+            job_id=root,
+            status="running",
+        )
+        model = function_model(
+            [
+                [
+                    {
+                        "kind": "tool",
+                        "name": "bot.message",
+                        "args": {"to_bot_id": bots[1].id, "text": "Summarize"},
+                    }
+                ],
+                [{"kind": "text", "text": "Unexpected extra model round"}],
+            ],
+            model_name="w6-peer-exit",
+        )
+        runtime = PydanticAIRuntime(model=model)
+        context = TurnContext(
+            agent=lanes[0], bot=bots[0], text="Delegate the work", turn_id=turn_id, job_id=root
+        )
+        events = [event async for event in runtime.run_turn(context)]
+        assert events[-1].kind == "turn_finished"
+        assert events[-1].text == "Peer message queued."
+        assert (
+            len([item for item in model_request_payloads() if item["model_name"] == "w6-peer-exit"])
+            == 1
+        )
+        assert fetch_all(
+            tmp_path,
+            "SELECT id FROM jobs WHERE to_bot_id = ? AND origin = 'bot'",
+            (bots[1].id,),
+        )
+
+
+async def test_reply_cannot_reuse_a_lower_hop_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import sqlite3
+
+    from sevn.domain.agents import AgentService
+    from sevn.domain.errors import DomainError
+    from sevn.tools.bots import bot_message
+    from sevn.tools.registry import TurnDeps
+    from support.chat import insert_turn
+
+    async with _peers(tmp_path, monkeypatch) as (bots, _, contexts, root):
+        earlier = await bot_message(
+            contexts[0], to_bot_id=bots[1].id, text="Older task", parent_job_id=root
+        )
+        agent = await AgentService().get(earlier.agent_id)
+        active = await insert_job(
+            tmp_path, bot_id=bots[1].id, agent_id=agent.id, text="Current deeply nested task"
+        )
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            db.execute("UPDATE jobs SET hop = 8 WHERE id = ?", (active,))
+        turn = await insert_turn(
+            tmp_path, agent_id=agent.id, thread_id=agent.thread_id, job_id=active, status="running"
+        )
+        deps = TurnDeps(bot_id=bots[1].id, agent_id=agent.id, turn_id=turn)
+        with pytest.raises(DomainError, match="hop") as caught:
+            await bot_message(
+                deps, to_bot_id=bots[0].id, text="Outcome: bypass", reply_to=earlier.id
+            )
+        assert caught.value.code == "hop_limit"
