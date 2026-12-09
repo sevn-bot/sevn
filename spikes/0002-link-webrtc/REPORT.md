@@ -4,8 +4,7 @@ Verdict: **blocked**. No library is chosen. Desktop WebKit passed data and video
 libraries. S-TURN was measured through Cloudflare. iOS Safari was not run. Decision D7
 forbids a choice without that Safari gate.
 
-`VERDICT.json` leaves `sha` null. The commit that adds this report is the revision; a commit
-object cannot contain its own id. The wave plan annotation records that commit.
+The verdict is bound to the code tested at `f5e9e67359435c20df93bf32c88171bbc1194d08`. The iPhone Safari Wi-Fi and cellular channel timing remains pending.
 
 ## Setup
 
@@ -139,24 +138,14 @@ and `choice` is null.
 
 ## iOS build (0068)
 
-`xcode-select -p` is `/Library/Developer/CommandLineTools`. `xcrun --sdk iphoneos` and
-`xcrun --sdk iphonesimulator` both fail with `SDK cannot be located`. Rust targets
-`aarch64-apple-ios` and `aarch64-apple-ios-sim` are installed.
+On 9 December 2026 both peer crates and their common interface compiled with Xcode 16.4, the iPhoneOS 18.5 SDK and the iPhoneSimulator 18.5 SDK. Both Rust targets were installed. The earlier attempt had selected the standalone Command Line Tools, which lacked those SDKs.
 
-| Target | peer-webrtcrs | peer-str0m | common |
-|--------|---------------|------------|--------|
-| aarch64-apple-ios | fail | fail | fail (depends on both) |
-| aarch64-apple-ios-sim | fail | fail | fail (depends on both) |
+| Rust target | peer-webrtcrs | peer-str0m | common |
+|-------------|---------------|------------|--------|
+| `aarch64-apple-ios` | pass | pass | pass |
+| `aarch64-apple-ios-sim` | pass | pass | pass |
 
-The compiler stops in a build script before either peer crate is compiled:
-
-- webrtc-rs: `ring` 0.17.14, `error: failed to run custom build command`, `xcrun --sdk iphoneos`
-  / `iphonesimulator` exit 1.
-- str0m (`aws-lc-rs`): `aws-lc-sys` 0.46.0, the same `xcrun` SDK error.
-
-`ios_build` is false. This is a missing Apple SDK on the machine, not a measured source
-incompatibility. Re-run after Xcode is installed before treating either crate as unable to
-cross-compile.
+To repeat, select the full Xcode developer directory and run `make -C spikes/0002-link-webrtc apple-build`. The target uses the checked-in Cargo lockfile. The simulator and device builds establish compile compatibility for both candidates. The physical iPhone Safari transport measurements remain outstanding.
 
 ## Risks
 
@@ -196,10 +185,7 @@ for both libraries and no `channels open` time. The cellular half was not run. A
 both later pass, selects str0m. If the adapter is not acceptable as str0m, the choice is
 webrtc-rs or plan C (pion sidecar).
 
-**0068 (UniFFI / Apple).** `ios_build` is false. Cross-builds for `aarch64-apple-ios` and
-`aarch64-apple-ios-sim` stop in `ring` 0.17.14 (webrtc-rs) and `aws-lc-sys` 0.46.0 (str0m)
-because the iPhoneOS and iPhoneSimulator SDKs are not installed. Repeat the build on an
-Xcode toolchain before blaming either crate.
+**0068 (UniFFI / Apple).** `ios_build` is true. Both Rust candidates compile for ARM64 iOS devices and simulators against the 18.5 SDK. 0068 still depends on the WebRTC library choice and 0065.
 
 **0075 (screen video).** The wire format that decoded in Chrome and desktop WebKit is
 `video/H264`, `profile-level-id=42e01f`, `packetization-mode=1`, 1280×720. Software x264

@@ -1,7 +1,7 @@
 {
   "verdict": "blocked",
   "choice": null,
-  "ios_build": false,
+  "ios_build": true,
   "gates": {
     "chrome-headless": {
       "outcome": "passed",
@@ -37,5 +37,5 @@
     }
   },
   "report": "REPORT.md",
-  "sha": null
+  "sha": "f5e9e67359435c20df93bf32c88171bbc1194d08"
 }
