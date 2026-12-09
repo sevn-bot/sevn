@@ -57,9 +57,23 @@ def upgrade() -> None:
         sa.Column("submit_op_id", sa.String(), nullable=True, unique=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     )
+    op.create_table(
+        "mcp_app_attachments",
+        sa.Column("id", sa.String(), primary_key=True),
+        sa.Column(
+            "bot_id", sa.String(), sa.ForeignKey("bots.id", ondelete="CASCADE"), nullable=False
+        ),
+        sa.Column(
+            "agent_id", sa.String(), sa.ForeignKey("agents.id", ondelete="CASCADE"), nullable=False
+        ),
+        sa.Column("resource_uri", sa.String(), nullable=False),
+        sa.Column("html", sa.Text(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("mcp_app_attachments")
     op.drop_table("secret_requests")
     op.drop_table("secret_refs")
     op.drop_table("ui_surfaces")

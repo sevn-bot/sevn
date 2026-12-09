@@ -12,6 +12,7 @@ import { ApprovalCard } from "../approvals/ApprovalCard.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
 import { SurfacePart } from "../genui/A2UISurface.tsx";
+import { McpAppFrame } from "../genui/McpAppFrame.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
 import { PasteGuard, pastedSecret } from "../secrets/PasteGuard.tsx";
@@ -21,6 +22,8 @@ import { AskChips, RoutingChip } from "./RoutingChip.tsx";
 
 type ListedMessage = MethodResult["messages.list"]["messages"][number];
 type LaneRef = { id: string; title: string };
+
+const APP_MESSAGE_WINDOW = 200;
 
 const refreshKinds = new Set([
   "message.created",
@@ -252,12 +255,15 @@ function ChatView({
         className="max-h-80 space-y-2 overflow-y-auto rounded border border-zinc-800 px-3 py-2"
         onScroll={onScroll}
       >
-        {messages.map((message) => (
+        {messages.map((message, index) => (
           <MessageBody
             key={message.id}
             message={message}
             botId={botId}
             agents={laneAgents}
+            showApps={
+              hostId === null && index >= messages.length - APP_MESSAGE_WINDOW
+            }
           />
         ))}
         {groupedTicks(botTicks(ticks, agentIds)).map(([turnId, text]) =>
@@ -377,16 +383,18 @@ function MessageBody({
   message,
   botId,
   agents,
+  showApps,
 }: {
   message: ListedMessage;
   botId: string;
   agents: readonly LaneRef[];
+  showApps: boolean;
 }) {
   const text = messageText(message.parts);
   return (
     <div>
       {text !== "" ? <p>{text}</p> : null}
-      {partViews(message, botId, agents)}
+      {partViews(message, botId, agents, showApps)}
     </div>
   );
 }
@@ -395,6 +403,7 @@ function partViews(
   message: ListedMessage,
   botId: string,
   agents: readonly LaneRef[],
+  showApps: boolean,
 ) {
   const seen = new Map<string, number>();
   return message.parts.map((part) => {
@@ -415,6 +424,7 @@ function partViews(
         messageId={message.id}
         botId={botId}
         agents={agents}
+        showApps={showApps}
       />
     );
   });
@@ -425,12 +435,22 @@ function PartView({
   messageId,
   botId,
   agents,
+  showApps,
 }: {
   part: Record<string, string>;
   messageId: string;
   botId: string;
   agents: readonly LaneRef[];
+  showApps: boolean;
 }) {
+  if (part.type === "mcp_app" && part.attachment_id && part.surface_id) {
+    return showApps ? (
+      <McpAppFrame
+        attachmentId={part.attachment_id}
+        surfaceId={part.surface_id}
+      />
+    ) : null;
+  }
   if (part.type === "ui_surface" && part.surface_id && part.messages) {
     return <SurfacePart surfaceId={part.surface_id} encoded={part.messages} />;
   }

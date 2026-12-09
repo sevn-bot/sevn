@@ -260,6 +260,21 @@ class SecretRequest(Base):
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
 
 
+class McpAppAttachment(Base):
+    __tablename__ = "mcp_app_attachments"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    bot_id: Mapped[str] = mapped_column(
+        String, ForeignKey("bots.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False
+    )
+    resource_uri: Mapped[str] = mapped_column(String, nullable=False)
+    html: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
 class Job(Base):
     __tablename__ = "jobs"
 
