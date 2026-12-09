@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Redact registered secrets from incoming chat text before routing, persistence and model execution.
+
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.
 - When the OpenCode Go review fails without a verdict, the pull request is reviewed again through mergeCraft's OpenAI Agents SDK integration with GPT Terra, if the repository has an `OPENAI_API_KEY` secret.
 
