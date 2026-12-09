@@ -12,6 +12,11 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column("bots", sa.Column("created_by_agent_id", sa.String(), nullable=True))
+    op.add_column("bots", sa.Column("created_from_message_id", sa.String(), nullable=True))
+    op.add_column(
+        "bots", sa.Column("creation_depth", sa.Integer(), server_default="0", nullable=False)
+    )
     op.add_column("jobs", sa.Column("root_job_id", sa.String(), nullable=True))
     op.add_column("jobs", sa.Column("reply_to_agent_id", sa.String(), nullable=True))
     op.create_index("ix_jobs_peer_root", "jobs", ["root_job_id", "reply_to_agent_id"])
@@ -81,6 +86,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_column("bots", "creation_depth")
+    op.drop_column("bots", "created_from_message_id")
+    op.drop_column("bots", "created_by_agent_id")
     op.drop_index("ix_jobs_peer_root", table_name="jobs")
     op.drop_column("jobs", "reply_to_agent_id")
     op.drop_column("jobs", "root_job_id")
