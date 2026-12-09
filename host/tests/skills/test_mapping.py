@@ -8,7 +8,6 @@ import pytest
 from support.canary import model_request_payloads
 from support.chat import connected
 
-pytestmark = pytest.mark.xfail(reason="green after W5", strict=False)
 SKILL_NAME = "w1-skill"
 SKILL_BODY = "Distinct fixture directions shown only after loading."
 

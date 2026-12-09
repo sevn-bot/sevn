@@ -5,8 +5,6 @@ from pathlib import Path
 import pytest
 from support.chat import connected
 
-pytestmark = pytest.mark.xfail(reason="green after W5", strict=False)
-
 
 @pytest.mark.parametrize(
     ("folder", "name", "description"),

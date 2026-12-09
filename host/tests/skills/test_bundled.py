@@ -3,10 +3,7 @@
 import re
 from pathlib import Path
 
-import pytest
 from support.repo import repo_root
-
-pytestmark = pytest.mark.xfail(reason="green after W5", strict=False)
 
 REQUIRED = {
     "pdf",
