@@ -23,7 +23,7 @@ from support.genui import (
     start_turn,
     wait_for_event,
 )
-from support.migrations import revision_ending, script_head
+from support.migrations import down_revision_of, revision_ending, script_head
 
 
 def render_call(payload):
@@ -169,7 +169,8 @@ async def test_ui_action_on_archived_surface_closed(tmp_path, monkeypatch):
 
 
 def test_migrations_single_head():
-    assert script_head() == revision_ending("genui_secrets")
+    assert down_revision_of(revision_ending("genui_secrets")) == revision_ending("_host_control")
+    assert script_head()
 
 
 async def test_ui_action_forbidden_for_other_bot(tmp_path, monkeypatch):

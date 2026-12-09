@@ -8,7 +8,9 @@ from pathlib import Path
 
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.methods import SandboxModeParams, SandboxModeResult
+from sevn.control import audit
 from sevn.domain.errors import DomainError
+from sevn.domain.session import open_session
 from sevn.log import logger
 from sevn.paths import Paths
 from sevn.protocol.registry import Ctx, method
@@ -45,14 +47,20 @@ def shared_dir() -> Path:
 
 
 def workspace_argv(
-    command: str, *, root: Path, network: bool, git_metadata: Path | None = None
+    command: str | list[str],
+    *,
+    root: Path,
+    network: bool,
+    git_metadata: Path | None = None,
+    include_shared: bool = True,
 ) -> list[str]:
     """Seatbelt on macOS, bubblewrap on Linux. Other platforms do not run the command."""
     workspace = root.absolute()
     with directory(workspace):
         pass
-    shared = shared_dir()
-    shared.mkdir(parents=True, exist_ok=True)
+    shared = shared_dir() if include_shared else None
+    if shared is not None:
+        shared.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
         return seatbelt_argv(
             command, workspace=workspace, shared=shared, network=network, git_metadata=git_metadata
@@ -62,11 +70,6 @@ def workspace_argv(
             command, workspace=workspace, shared=shared, network=network, git_metadata=git_metadata
         )
     raise DomainError("invalid_params", "sandbox is unavailable")
-
-
-def direct_argv(command: str) -> list[str]:
-    """Run a command with no confinement. Used for ``full`` and ``allow_all``."""
-    return ["/bin/sh", "-c", command]
 
 
 def isolated_command(
@@ -95,6 +98,9 @@ async def set_sandbox_mode(ctx: Ctx, params: SandboxModeParams) -> SandboxModeRe
     if params.confirm != _CONFIRM:
         raise ProtocolError("confirm_required", 'confirm with "I understand"')
     await asyncio.to_thread(_write_mode, params.mode)
+    async with open_session() as session:
+        audit.append(session, "sandbox.mode", device_id=ctx.device_id, detail={"mode": params.mode})
+        await session.commit()
     await ctx.hub.emit("audit", "host", {"mode": params.mode, "setting": "sandbox.mode"})
     logger.info("sandbox mode set to {}", params.mode)
     return SandboxModeResult(mode=params.mode)

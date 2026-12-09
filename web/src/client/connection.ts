@@ -17,7 +17,12 @@ const EVENT_BUFFER_CAP = 500;
 
 export type MethodName = keyof typeof methods;
 
-type RuntimeName = "pydantic_ai" | "claude";
+type RuntimeName =
+  | "pydantic_ai"
+  | "claude"
+  | "codex"
+  | "opencode"
+  | `acp:${string}`;
 type AccessName = "workspace" | "full" | "isolated";
 type ApprovalPolicy = "ask" | "auto" | "allow_all";
 type NetworkFlag = "on" | "off";
@@ -31,6 +36,8 @@ type Bot = {
   instructions: string;
   avatar: string;
   runtime: RuntimeName;
+  backup_runtime?: RuntimeName | null;
+  backup_model?: string | null;
   model: string;
   effort: string | null;
   access: AccessName;
@@ -41,11 +48,15 @@ type Bot = {
   paused: boolean;
   can_create_bots: boolean;
   created_by: string;
+  created_by_agent_id?: string | null;
+  created_from_message_id?: string | null;
+  creation_depth?: number;
   created_at: string;
   updated_at: string;
 };
 
 type ModelInfo = {
+  runtime?: RuntimeName;
   id: string;
   provider: string;
   name: string;
@@ -374,7 +385,69 @@ export type SigninAttempt = {
   code?: string | null;
 };
 
+export type HostProfile = {
+  level: "restricted" | "standard" | "full";
+  packages: "never" | "ask" | "allow";
+  services: "never" | "ask" | "allow";
+  sudo: "never" | "ask" | "allow";
+  docker_socket: boolean;
+  fs_extra_roots: string[];
+};
+export type HostProfileResult = {
+  profile: HostProfile;
+  sources: Record<keyof HostProfile, "default" | "config" | "control.toml">;
+};
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor: "owner" | "bot" | "host";
+  action: string;
+  outcome: string;
+  device_id: string | null;
+  session_id: string | null;
+  bot_id: string | null;
+  detail: Record<string, unknown>;
+};
+type FsGrant = { path: string; mode: "ro" | "rw" };
+
+export type McpConfig = {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  env_refs?: Record<string, string>;
+  header_refs?: Record<string, string>;
+  auth?: "none" | "secret_refs" | "oauth";
+  enabled?: boolean;
+};
+
+export type McpServer = McpConfig & {
+  id: string;
+  created_at: string;
+  allowed: boolean;
+  signed_in: boolean;
+};
+
+type McpServerOperation = { server_id: string; op_id?: string };
+
 export type MethodParams = {
+  "bots.fs_list": { bot_id: string };
+  "bots.fs_grant": {
+    bot_id: string;
+    path: string;
+    mode: FsGrant["mode"];
+    op_id?: string;
+  };
+  "bots.fs_revoke": { bot_id: string; path: string; op_id?: string };
+  "control.get": Record<string, never>;
+  "control.set": {
+    patch: Partial<HostProfile>;
+    confirmation?: string;
+    op_id?: string;
+  };
+  "control.confirm": { code: string; op_id?: string };
+  "audit.list": { after?: number; limit?: number };
   "system.info": Record<string, never>;
   "secret.submit": { request_id: string; value: string; op_id?: string };
   "secrets.list": Record<string, never>;
@@ -421,6 +494,8 @@ export type MethodParams = {
     avatar?: string;
     runtime?: RuntimeName;
     model?: string;
+    backup_runtime?: RuntimeName | null;
+    backup_model?: string | null;
     effort?: string;
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
@@ -433,7 +508,32 @@ export type MethodParams = {
   "bots.delete": { bot_id: string; purge?: boolean; op_id?: string };
   "agents.list": { bot_id: string };
   "agents.get": { agent_id: string };
-  "models.list": Record<string, never>;
+  "agents.switch_runtime": {
+    agent_id: string;
+    runtime: RuntimeName;
+    op_id?: string;
+  };
+  "models.list": { include_cli?: boolean };
+  "skills.list": { bot_id: string };
+  "skills.enable": {
+    bot_id: string;
+    name: string;
+    on: boolean;
+    op_id?: string;
+  };
+  "mcp.secret_refs": Record<string, never>;
+  "mcp.list": { bot_id?: string };
+  "mcp.add": McpConfig & { op_id?: string };
+  "mcp.update": Partial<McpConfig> & McpServerOperation;
+  "mcp.remove": McpServerOperation;
+  "mcp.allow": McpServerOperation & { bot_id: string };
+  "mcp.deny": McpServerOperation & { bot_id: string };
+  "mcp.test": { server_id: string };
+  "mcp.oauth_start": McpServerOperation & {
+    redirect_uri?: string;
+    grant?: "authorization_code" | "device_code";
+  };
+  "mcp.oauth_complete": { state: string; code: string; op_id?: string };
   "messages.send": {
     bot_id: string;
     text: string;
@@ -521,6 +621,13 @@ export type MethodResult = {
   "secrets.remove": { name: string; status: "removed" };
   "runtime.signin": SigninAttempt;
   "runtime.signin.status": SigninAttempt;
+  "bots.fs_list": { grants: FsGrant[] };
+  "bots.fs_grant": FsGrant;
+  "bots.fs_revoke": { path: string };
+  "control.get": HostProfileResult;
+  "control.set": HostProfileResult;
+  "control.confirm": { confirmed: boolean };
+  "audit.list": { rows: AuditEntry[] };
   "system.info": {
     host_id: string;
     version: string;
@@ -540,7 +647,32 @@ export type MethodResult = {
   "bots.delete": { id: string };
   "agents.list": { agents: Agent[] };
   "agents.get": Agent;
+  "agents.switch_runtime": Agent;
   "models.list": { models: ModelInfo[] };
+  "skills.list": {
+    skills: {
+      name: string;
+      enabled: boolean;
+      problem?: string | null;
+      description?: string;
+    }[];
+  };
+  "skills.enable": { ok: boolean };
+  "mcp.secret_refs": { secrets: { name: string; exists: boolean }[] };
+  "mcp.list": { servers: McpServer[] };
+  "mcp.add": McpServer;
+  "mcp.update": McpServer;
+  "mcp.remove": { ok: boolean };
+  "mcp.allow": { ok: boolean };
+  "mcp.deny": { ok: boolean };
+  "mcp.test": { tools: { name: string; description: string | null }[] };
+  "mcp.oauth_start": {
+    state?: string | null;
+    authorization_url?: string | null;
+    user_code?: string | null;
+    verification_uri?: string | null;
+  };
+  "mcp.oauth_complete": { ok: boolean };
   "messages.send": { job_id: string; agent_id: string };
   "messages.reroute": { job_id: string; agent_id: string };
   "messages.list": { messages: ChatMessage[]; next_cursor: string | null };

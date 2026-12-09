@@ -84,28 +84,10 @@ class RoutineService:
         timezone: str,
         text: str,
     ) -> RoutineRecord:
-        cleaned_name = _name(name)
-        cleaned_text = _text(text)
-        zone = _zone(timezone)
-        spec = _spec(schedule)
-        now = utcnow()
+        row = build_routine(bot_id, name=name, schedule=schedule, timezone=timezone, text=text)
         async with open_session() as session:
             if await session.get(BotRow, bot_id) is None:
                 raise DomainError("not_found", "bot not found")
-            row = Routine(
-                id=new_id("rtn_"),
-                bot_id=bot_id,
-                name=cleaned_name,
-                schedule=schedule.strip(),
-                timezone=timezone,
-                text=cleaned_text,
-                status="active",
-                paused_reason=None,
-                next_run=next_after(spec, now, zone),
-                last_run=None,
-                created_at=now,
-                updated_at=now,
-            )
             session.add(row)
             await session.commit()
             return _record(row)
@@ -343,6 +325,25 @@ async def _apply_budgets(hub: Hub, now: datetime) -> None:
     for row in changed:
         logger.info("routine {state} by budget", state=row.status)
         await hub.emit("routine.updated", row.id, routine_event(_record(row)))
+
+
+def build_routine(bot_id: str, *, name: str, schedule: str, timezone: str, text: str) -> Routine:
+    """Validate a schedule and build a row for the caller's transaction."""
+    now = utcnow()
+    return Routine(
+        id=new_id("rtn_"),
+        bot_id=bot_id,
+        name=_name(name),
+        schedule=schedule.strip(),
+        timezone=timezone,
+        text=_text(text),
+        status="active",
+        paused_reason=None,
+        next_run=next_after(_spec(schedule), now, _zone(timezone)),
+        last_run=None,
+        created_at=now,
+        updated_at=now,
+    )
 
 
 def routine_event(record: RoutineRecord) -> dict[str, object]:

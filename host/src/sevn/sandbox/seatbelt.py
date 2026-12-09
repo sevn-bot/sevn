@@ -43,10 +43,10 @@ exec "$real" $flags "${TMPDIR%/}/$prefix.XXXXXXXXXX"
 
 
 def argv(
-    command: str,
+    command: str | list[str],
     *,
     workspace: Path,
-    shared: Path,
+    shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
 ) -> list[str]:
@@ -62,7 +62,7 @@ def argv(
         "-D",
         f"WORKSPACE={workspace}",
         "-D",
-        f"SHARED={shared}",
+        f"SHARED={shared or workspace}",
         "-D",
         f"GIT_METADATA={git_metadata or workspace}",
         "-D",
@@ -87,9 +87,7 @@ def argv(
         f"SEVN_HOME={paths.home.expanduser().resolve()}",
         "-D",
         f"SEVN_WORKSPACES={paths.workspaces.expanduser().resolve()}",
-        _SHELL,
-        "-c",
-        command,
+        *([_SHELL, "-c", command] if isinstance(command, str) else command),
     ]
 
 

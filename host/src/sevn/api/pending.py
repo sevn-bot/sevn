@@ -14,8 +14,10 @@ from sevn.domain.pending import PendingService
 from sevn.domain.routing import answer_question
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.base import ToolDecision
+from sevn.runtime.live_approvals import release_live_approval
 from sevn.runtime.runtimes.claude import release_permission
 from sevn.runtime.worker import current
+from sevn.tools.bot_profiles import answer_creation
 
 
 @method("pending.list", params=PendingListParams, result=PendingListResult, mutating=False)
@@ -43,13 +45,25 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
         raise_protocol(DomainError("invalid_params", "an approval takes approve or deny"))
     decision = params.answer
     try:
+        if await answer_creation(params.pending_id, decision):
+            await ctx.hub.emit(
+                "pending.resolved",
+                params.pending_id,
+                {
+                    "pending_id": params.pending_id,
+                    "status": "resolved",
+                },
+            )
+            return PendingAnswerResult(id=params.pending_id, status="resolved")
         record = await PendingService().resolve(params.pending_id, decision)
     except DomainError as exc:
         raise_protocol(exc)
-    claude = await release_permission(record.id, decision)
-    waiting = False if claude else await PendingService().has_waiting(record.turn_id)
+    live = release_live_approval(record.id, decision) or await release_permission(
+        record.id, decision
+    )
+    waiting = False if live else await PendingService().has_waiting(record.turn_id)
     worker = current()
-    if not claude and not waiting and worker is None:
+    if not live and not waiting and worker is None:
         raise_protocol(DomainError("not_found", "pending request not found"))
     await ctx.hub.emit(
         "pending.resolved",
@@ -61,7 +75,7 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
             "status": "resolved",
         },
     )
-    if claude or waiting or worker is None:
+    if live or waiting or worker is None:
         return PendingAnswerResult(id=record.id, status=record.status)
     pairs = await PendingService().decisions(record.turn_id)
     decisions = tuple(ToolDecision(tool_call_id=call_id, approved=ok) for call_id, ok in pairs)

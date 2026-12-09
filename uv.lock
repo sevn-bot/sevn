@@ -31,6 +31,18 @@ wheels = [
 ]
 
 [[package]]
+name = "agent-client-protocol"
+version = "0.12.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9d/95/2c28ca34e545ce0282e88272aa3a8abdf8f3f926a0492f567ea11acd071b/agent_client_protocol-0.12.1.tar.gz", hash = "sha256:9963ccb590ed96d7dc542c9c023e90676fc76b1c6562e21a9ee112f4fbcb0095", size = 130605, upload-time = "2026-08-16T14:08:22.545Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/21/61/0a2186c8ca53cf464767d4c4fb7fd9e23f48ce4547c2fa0d1c83a4d52410/agent_client_protocol-0.12.1-py3-none-any.whl", hash = "sha256:aaf3cc301ed87d9e2c4ccb91adfe1cd58784355f6ce7e513f50e7ca2391862ef", size = 85929, upload-time = "2026-08-16T14:08:21.307Z" },
+]
+
+[[package]]
 name = "aiosqlite"
 version = "0.22.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2189,6 +2201,7 @@ version = "0.0.0"
 source = { editable = "host" }
 dependencies = [
     { name = "a2ui-core" },
+    { name = "agent-client-protocol" },
     { name = "aiosqlite" },
     { name = "alembic" },
     { name = "claude-agent-sdk" },
@@ -2198,6 +2211,7 @@ dependencies = [
     { name = "keyring" },
     { name = "logfire", extra = ["fastapi", "httpx", "sqlalchemy"] },
     { name = "loguru" },
+    { name = "mcp" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -2205,6 +2219,7 @@ dependencies = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "google", "openai"] },
     { name = "pydantic-settings" },
     { name = "pyrage" },
+    { name = "pyyaml" },
     { name = "segno" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "typer" },
@@ -2225,6 +2240,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "a2ui-core", specifier = "==0.3.0" },
+    { name = "agent-client-protocol", specifier = "==0.12.1" },
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.20.0" },
     { name = "claude-agent-sdk", specifier = "==0.2.168" },
@@ -2234,6 +2250,7 @@ requires-dist = [
     { name = "keyring", specifier = ">=25.7.0" },
     { name = "logfire", extras = ["fastapi", "httpx", "sqlalchemy"], specifier = "==5.2.0" },
     { name = "loguru", specifier = ">=0.7.3" },
+    { name = "mcp", specifier = "==2.3.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = "==1.45.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.45.1" },
     { name = "opentelemetry-sdk", specifier = "==1.45.1" },
@@ -2241,6 +2258,7 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "google"], specifier = "==2.57.0" },
     { name = "pydantic-settings", specifier = ">=2.16.0" },
     { name = "pyrage", specifier = ">=1.4.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
     { name = "segno", specifier = ">=1.6.6" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
     { name = "typer", specifier = ">=0.27.3" },

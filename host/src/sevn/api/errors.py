@@ -19,6 +19,18 @@ def raise_protocol(exc: DomainError) -> NoReturn:
         or code == "revision_conflict"
         or code == "path_outside_workspace"
         or code == "path_locked"
+        or code == "over_ceiling"
+        or code == "sudo_disabled"
+        or code == "sudo_unavailable"
+        or code == "hop_limit"
+        or code == "sender_loop"
+        or code == "delegate_depth"
+        or code == "access_widening"
+        or code == "bot_count_limit"
+        or code == "creation_depth_limit"
+        or code == "rate_limited"
+        or code == "not_creator"
+        or code == "forbidden"
     ):
         raise ProtocolError(code, exc.message, _json_data(exc.data)) from exc
     assert_never(code)

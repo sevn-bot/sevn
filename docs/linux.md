@@ -226,28 +226,14 @@ Open the provider's page in your browser and follow the CLI prompt. If Claude Co
 
 ### The sandbox in a container
 
-Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so the `workspace`
-level cannot start in a container and `sevn doctor` reports `unavailable-in-container`. Pick
-one of two setups:
+Docker's default seccomp profile blocks the user namespaces bubblewrap needs, so
+`sevn doctor` can report `unavailable-in-container`. A `full` host profile still requires
+sandboxed shell execution. Shell tools stay unavailable when the container cannot provide
+the necessary confinement.
 
-1. **Recommended: give container bots the `full` access level.** Their boundary is the
-   container itself, which already keeps them away from the machine running Docker.
-2. **Run `workspace` inside the container.** Opt in to both options on the `sevn` service in
-   `deploy/compose.yaml`:
-
-   ```yaml
-   security_opt:
-     - seccomp=unconfined
-     - systempaths=unconfined
-   ```
-
-   (`docker run --security-opt seccomp=unconfined --security-opt systempaths=unconfined`). On a
-   host with AppArmor (Ubuntu), Docker's `docker-default` profile may also refuse the mounts;
-   add `apparmor=unconfined` there. `seccomp=unconfined` alone is not enough: `bwrap` then fails
-   with `Can't mount proc on /newroot/proc: Operation not permitted`, because Docker masks parts
-   of `/proc`. `systempaths=unconfined` removes that masking, which also exposes `/proc/kcore`,
-   `/proc/keys`, `/proc/timer_list` and similar paths inside the container. That is why the
-   `full` level is the recommended container setup.
+Docker's `seccomp=unconfined` and `systempaths=unconfined` settings remove protections that
+normally mask sensitive entries such as `/proc/kcore`. Keep those protections in production.
+Use a host or VM with working bubblewrap for bot shell access.
 
 ## Managed CLI runtimes
 
@@ -276,5 +262,5 @@ download or change.
 | The service stops when you log out | `loginctl enable-linger "$USER"` |
 | `sevn serve` exits with `secrets_locked` | Unlock the keyring, or `sevn secret migrate --to age-file` on a headless host. |
 | `bubblewrap: userns-blocked` on Ubuntu | Add the `/etc/apparmor.d/bwrap` profile above. |
-| `bubblewrap: unavailable-in-container` | Use the `full` level, or the container options above. |
+| `bubblewrap: unavailable-in-container` | Shell tools need the namespaces described above. |
 | `checksum mismatch` from `install.sh` | The download does not match `SHA256SUMS`; nothing was installed. Try again, or pass `--wheel` with a wheel you built. |

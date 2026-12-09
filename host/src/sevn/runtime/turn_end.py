@@ -14,7 +14,7 @@ from sevn.domain.workspace import drop_locks
 from sevn.log import logger
 from sevn.memory.store import MemoryStore
 from sevn.protocol.hub import Hub
-from sevn.runtime.errors import ModelError, TurnError
+from sevn.runtime.errors import ModelError, QuotaStop, TurnError
 from sevn.runtime.turn_store import (
     agent_event,
     finish_job,
@@ -81,6 +81,11 @@ async def record_turn_failure(
             events.extend(
                 await _fail_open_turn(session, turn, job, notice, now, usage=_failed_usage(exc))
             )
+            if isinstance(exc, QuotaStop):
+                for event in events:
+                    if event.type == "turn.finished":
+                        event.payload = {**event.payload, "stop": "quota", "reason": notice}
+
         agent_id = turn.agent_id if turn is not None else None
         if agent_id is None and job is not None:
             agent_id = job.agent_id
