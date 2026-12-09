@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { type UIEvent, useEffect, useRef, useState } from "react";
+import { type UIEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { MethodResult, ProtocolEvent } from "../../client/connection.ts";
 import {
   createQueryClient,
@@ -133,7 +133,7 @@ function ChatView({
     void pendingQuery.refetch();
   }, [agentsQuery, events, infoQuery, messagesQuery, pendingQuery]);
 
-  async function loadOlder(): Promise<void> {
+  const loadOlder = useCallback(async (): Promise<void> => {
     const cursor = olderCursor.current;
     if (cursor == null || loadingOlder.current) {
       return;
@@ -148,7 +148,32 @@ function ChatView({
     } finally {
       loadingOlder.current = false;
     }
-  }
+  }, [botId, host]);
+
+  const lastAnchor = useRef("");
+  const messageCount = messages.length;
+  useEffect(() => {
+    function reveal() {
+      const hash = window.location.hash;
+      if (
+        !hash.startsWith("#turn-") ||
+        lastAnchor.current === hash ||
+        messageCount === 0
+      )
+        return;
+      const target = document.getElementById(hash.slice(1));
+      followTail.current = false;
+      if (target) {
+        lastAnchor.current = hash;
+        target.scrollIntoView?.({ block: "center" });
+      } else if (olderCursor.current) {
+        void loadOlder();
+      }
+    }
+    reveal();
+    window.addEventListener("hashchange", reveal);
+    return () => window.removeEventListener("hashchange", reveal);
+  }, [loadOlder, messageCount]);
 
   function onScroll(event: UIEvent<HTMLDivElement>): void {
     const node = event.currentTarget;
