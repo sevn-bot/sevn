@@ -50,11 +50,10 @@ async function ready(
   throw new Error("secret fixture host did not become ready");
 }
 
-test("save a bot-requested secret without publishing the value [green after W5]", async ({
+test("save a bot-requested secret without publishing the value", async ({
   page,
   browser,
 }) => {
-  test.skip(process.env.SEVN_RUN_MARKED !== "1", "green after W5");
   test.setTimeout(60_000);
   const chosen = await port();
   const home = await mkdtemp(path.join(tmpdir(), "sevn-0040-e2e-"));

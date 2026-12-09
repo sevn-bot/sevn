@@ -9,12 +9,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { type ComponentType, createElement } from "react";
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { requestParams, startHarness } from "../chat/host.ts";
-import { red } from "../support/red.ts";
 
 type Component = ComponentType<Record<string, unknown>>;
-const test = red("W5");
 const metadata = {
   requestId: "fixture-request",
   label: "Demo key",
