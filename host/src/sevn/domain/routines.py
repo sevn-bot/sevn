@@ -496,7 +496,7 @@ def _schedule(
         if kind == "once" and (once_at is None or once_at.tzinfo is None):
             raise ValueError("once_at must be a timezone-aware datetime")
     except ValueError as exc:
-        raise DomainError("invalid_params", str(exc)) from None
+        raise DomainError("invalid_params", f"schedule: {exc}") from None
     return ""
 
 
