@@ -286,6 +286,35 @@
           "title": "Created By",
           "type": "string"
         },
+        "created_by_agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created By Agent Id"
+        },
+        "created_from_message_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created From Message Id"
+        },
+        "creation_depth": {
+          "default": 0,
+          "title": "Creation Depth",
+          "type": "integer"
+        },
         "effort": {
           "anyOf": [
             {

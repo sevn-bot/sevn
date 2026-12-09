@@ -7,12 +7,16 @@ import json
 
 from sqlalchemy import select, text
 
+from sevn.api.errors import raise_protocol
 from sevn.contracts.errors import JsonObject, ProtocolError
 from sevn.contracts.methods import UiActionParams, UiActionResult
 from sevn.domain.agents import apply_lifecycle
+from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
+from sevn.genui.bot_review import decide_review
 from sevn.genui.errors import SurfaceError
+from sevn.genui.surfaces import BOT_REVIEW_PREFIX
 from sevn.genui.validate import contains_credentials
 from sevn.protocol.hub import Hub
 from sevn.protocol.registry import Ctx, method
@@ -36,7 +40,25 @@ async def ui_action(ctx: Ctx, params: UiActionParams) -> UiActionResult:
     if contains_credentials(params.data) or contains_credentials(params.action):
         raise ProtocolError("invalid_params", "credentials belong in a secret form")
     try:
+        if params.surface_id.startswith(BOT_REVIEW_PREFIX):
+
+            def response(seq: int) -> UiActionResult:
+                return UiActionResult(surface_id=params.surface_id, job_id=None, seq=seq)
+
+            seq = await decide_review(
+                ctx,
+                params.surface_id.removeprefix(BOT_REVIEW_PREFIX),
+                params.action,
+                lambda number: response(number).model_dump(mode="json"),
+                surface_id=params.surface_id,
+                data=params.data,
+            )
+            if seq is None:
+                raise SurfaceError("not_found", "bot review not found")
+            return response(seq)
         return await _apply_action(ctx, params, encoded)
+    except DomainError as exc:
+        raise_protocol(exc)
     except SurfaceError as exc:
         raise ProtocolError(exc.code, exc.message) from None
 

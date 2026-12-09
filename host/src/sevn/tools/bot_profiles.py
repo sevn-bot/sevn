@@ -1,9 +1,10 @@
 """Bot provisioning and decisions made on a proposed profile."""
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import BotsSettings, Settings
@@ -13,9 +14,10 @@ from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
+from sevn.genui.surfaces import BOT_REVIEW_PREFIX, stage_surface
 from sevn.log import redact_string
 from sevn.store.db import utcnow
-from sevn.store.models import Bot, Event, Job, Message, PendingRequest, Turn
+from sevn.store.models import Bot, BotSkill, Event, Job, Message, PendingRequest, Turn
 from sevn.tools.registry import TurnDeps
 
 _ACCESS = {"isolated": 0, "workspace": 1, "full": 2}
@@ -87,10 +89,13 @@ async def _check(
 async def _create_request(
     deps: TurnDeps, proposal: BotProposal, source_message_id: str | None, limits: BotsSettings
 ) -> ProposedCreation:
+    from sevn.genui.bot_review import review_messages
     from sevn.runtime.worker import current
 
     request_id = new_id("pending_")
+    surface_id = BOT_REVIEW_PREFIX + request_id
     async with open_session() as session:
+        await session.execute(text("BEGIN IMMEDIATE"))
         await _check(session, deps.bot_id, proposal, limits)
         turn = await session.get(Turn, deps.turn_id)
         if turn is None or turn.agent_id != deps.agent_id:
@@ -107,19 +112,25 @@ async def _create_request(
                     "args": profile,
                     "profile": profile,
                     "creator_id": deps.bot_id,
+                    "surface_id": surface_id,
                     "source_message_id": source_message_id,
                 },
                 status="waiting",
                 created_at=utcnow(),
             )
         )
-        await session.commit()
-    worker = current()
-    if worker is not None:
-        await worker.hub.emit(
-            "pending.created",
-            request_id,
-            {
+        _, events = await stage_surface(
+            session,
+            surface_id=surface_id,
+            agent_id=deps.agent_id,
+            turn_id=deps.turn_id,
+            messages=review_messages(surface_id, profile),
+        )
+        event = Event(
+            type="pending.created",
+            entity=request_id,
+            created_at=utcnow(),
+            payload={
                 "pending_id": request_id,
                 "agent_id": deps.agent_id,
                 "turn_id": deps.turn_id,
@@ -128,6 +139,13 @@ async def _create_request(
                 "args": profile,
             },
         )
+        session.add(event)
+        events.append(event)
+        await session.commit()
+    worker = current()
+    if worker is not None:
+        for update in events:
+            await worker.hub.relay(update)
     return ProposedCreation(pending_id=request_id, profile=proposal)
 
 
@@ -137,6 +155,9 @@ async def create_bot(
     source_message_id: str | None = None,
     *,
     pending_id: str | None = None,
+    skills: list[str] | None = None,
+    publish_review: Callable[[], Awaitable[None]] | None = None,
+    finish: Callable[[AsyncSession, PendingRequest], Awaitable[None]] | None = None,
 ) -> BotRecord | ProposedCreation:
     from sevn.runtime.worker import current
 
@@ -151,6 +172,20 @@ async def create_bot(
     )
     if creator.approval_policy == "ask" and pending_id is None:
         return await _create_request(deps, proposal, source_message_id, limits)
+    pins: dict[str, str | None] = {}
+    if skills:
+        from sevn.skills.library import SkillLibrary
+
+        available = {
+            entry.spec.name: entry
+            for entry in await SkillLibrary().entries(creator)
+            if entry.source != "workspace" and entry.problem is None
+        }
+        for name in skills:
+            if name not in available:
+                raise DomainError("invalid_params", "a selected skill is unavailable to this bot")
+            entry = available[name]
+            pins[name] = entry.revision if entry.source == "library" else None
     job: Job | None = None
     event: Event | None = None
 
@@ -166,6 +201,8 @@ async def create_bot(
             pending.status = "resolved"
             pending.answer = {"decision": "approve", "bot_id": row.id}
             pending.resolved_at = utcnow()
+            if finish is not None:
+                await finish(session, pending)
         row.creation_depth = parent.creation_depth + 1
         row.created_by_agent_id = deps.agent_id
         row.created_from_message_id = source_message_id or await session.scalar(
@@ -186,6 +223,12 @@ async def create_bot(
             created_at=utcnow(),
         )
         session.add_all((row, event))
+        if pins:
+            await session.flush()
+            session.add_all(
+                BotSkill(bot_id=row.id, name=name, enabled=True, pinned_revision=revision)
+                for name, revision in pins.items()
+            )
         if proposal.first_task:
             from sevn.tools.bots import new_peer_job
 
@@ -211,6 +254,8 @@ async def create_bot(
         created_by=creator.id,
         prepare=prepare,
     )
+    if publish_review is not None:
+        await publish_review()
     worker = current()
     if worker is not None and event is not None:
         await worker.hub.relay(event)
@@ -221,23 +266,44 @@ async def create_bot(
     return child
 
 
-async def answer_creation(pending_id: str, decision: str) -> bool:
+async def answer_creation(
+    pending_id: str,
+    decision: str,
+    *,
+    edits: dict[str, object],
+    skills: list[str],
+    publish_review: Callable[[], Awaitable[None]],
+    finish: Callable[[AsyncSession, PendingRequest], Awaitable[None]],
+) -> bool:
     """Apply an owner decision on an independent bot proposal."""
     async with open_session() as session:
+        await session.execute(text("BEGIN IMMEDIATE"))
         pending = await session.get(PendingRequest, pending_id)
         if pending is None or not isinstance(creator := pending.payload.get("creator_id"), str):
             return False
         if pending.kind != "approval" or pending.payload.get("name") != "bot.create":
             return False
+        if pending.status != "waiting":
+            raise DomainError("pending_resolved", "pending request is resolved")
+        if decision == "deny":
+            pending.status = "resolved"
+            pending.answer = {"decision": "deny"}
+            pending.resolved_at = utcnow()
+            await finish(session, pending)
+            await session.commit()
+            await publish_review()
+            return True
         deps = TurnDeps(bot_id=creator, agent_id=pending.agent_id, turn_id=pending.turn_id)
         source = pending.payload.get("source_message_id")
-        proposal = BotProposal.model_validate(pending.payload["profile"])
-    if decision == "approve":
-        await create_bot(
-            deps, proposal, source if isinstance(source, str) else None, pending_id=pending_id
-        )
-    else:
-        from sevn.domain.pending import PendingService
-
-        await PendingService().resolve(pending_id, decision)
+        original = BotProposal.model_validate(pending.payload["profile"])
+        proposal = BotProposal.model_validate(original.model_dump() | edits)
+    await create_bot(
+        deps,
+        proposal,
+        source if isinstance(source, str) else None,
+        pending_id=pending_id,
+        skills=skills,
+        publish_review=publish_review,
+        finish=finish,
+    )
     return True
