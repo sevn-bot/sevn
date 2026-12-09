@@ -18,7 +18,7 @@ from sevn.contracts.methods import (
     VoiceTranscribeParams,
     VoiceTranscribeResult,
 )
-from sevn.decisions.base import object_dict
+from sevn.decisions.base import object_dict, redact_text
 from sevn.domain.session import open_session
 from sevn.protocol.registry import Ctx, method
 from sevn.protocol.session import Session
@@ -67,7 +67,7 @@ async def voice_transcribe(ctx: Ctx, params: VoiceTranscribeParams) -> VoiceTran
     if not stream.audio:
         raise ProtocolError("invalid_params", "voice stream is empty")
     try:
-        text = (await chains.transcribe(bytes(stream.audio), encoding)).strip()
+        text = redact_text(await chains.transcribe(bytes(stream.audio), encoding)).strip()
     except VoiceUnavailable as exc:
         raise _error(exc) from None
     if text == "":
