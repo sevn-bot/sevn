@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3: priorities and silent suppression")
 @pytest.mark.parametrize(
     ("enabled", "silent", "priority", "delivered"),
     [

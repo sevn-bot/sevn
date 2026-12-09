@@ -13,8 +13,6 @@ from support.chat import fetch_all, ok
 from support.routines import open_rpc, rpc
 from typer.testing import CliRunner
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3: authenticated webhook intake")
-
 BODY = b'{"message":"Synthetic delivery"}'
 
 
