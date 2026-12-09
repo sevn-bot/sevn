@@ -25,6 +25,7 @@ from sevn.memory.context import capture_after_turn
 from sevn.memory.store import MemoryStore
 from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, turn_span
 from sevn.protocol.hub import Hub
+from sevn.runtime.activity import context_sample, record_action
 from sevn.runtime.approvals import (
     auto_low,
     pending_row,
@@ -324,6 +325,13 @@ class TurnRunner:
         decisions: tuple[ToolDecision, ...] | None,
     ) -> _Outcome:
         selected = select_history(history, job.profile, resuming=decisions is not None)
+        reported = False
+
+        async def sample(used: int | None, window: int | None, compacted: bool) -> None:
+            nonlocal reported
+            await context_sample(self._hub, bot.id, agent.id, turn_id, used, window, compacted)
+            reported = True
+
         context = TurnContext(
             agent=agent,
             bot=bot,
@@ -333,11 +341,13 @@ class TurnRunner:
             message_history=selected,
             approvals=decisions,
             ephemeral=job.origin == "chit_chat",
+            report_context=sample,
         )
         parts: list[str] = []
         finished: RuntimeEvent | None = None
         error_code: str | None = None
         error_usage: dict[str, object] | None = None
+        calls: dict[str, RuntimeEvent] = {}
         async for event in _traced_tools(agent.runtime, self._runtime.run_turn(context)):
             if event.kind == "text_delta" and event.text:
                 parts.append(event.text)
@@ -348,7 +358,15 @@ class TurnRunner:
                     turn_id,
                     {"turn_id": turn_id, "agent_id": agent.id, "text": event.text},
                 )
+            elif event.kind == "tool_call_started" and event.name:
+                calls[event.request_id or event.name] = event
+            elif event.kind == "tool_call_finished" and event.name:
+                previous = calls.pop(event.request_id or event.name, None)
+                await record_action(self._hub, bot.id, agent.id, turn_id, event, previous)
             elif event.kind == "turn_finished":
+                if not reported:
+                    # CLI aggregate billing usage does not measure the occupied context window.
+                    await sample(None, None, False)
                 finished = event
             elif event.kind == "error" and error_code is None:
                 error_code = event.code if event.code else "error"

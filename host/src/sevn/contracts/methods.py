@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.contracts.panel import FilePreview, FilesList, HistoryParams, HistoryResult, WorkspacePath
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.brief import FleetBrief
@@ -31,6 +32,7 @@ class SystemCaps(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     allow_all: bool
+    panel_methods: list[str] = Field(default_factory=list)
 
 
 class SystemInfoResult(BaseModel):
@@ -522,6 +524,9 @@ METHODS: dict[str, MethodSpec] = {
     spec.name: spec
     for spec in (
         _spec("system.info", SystemInfoParams, SystemInfoResult, mutating=False),
+        _spec("files.read", WorkspacePath, FilePreview, mutating=False),
+        _spec("files.list", WorkspacePath, FilesList, mutating=False),
+        _spec("history.read", HistoryParams, HistoryResult, mutating=False),
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),

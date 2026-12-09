@@ -13,6 +13,8 @@ import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
+import { ContextMeter } from "../shell/ContextMeter.tsx";
+import { useLaneHistory } from "../shell/RightPanel.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
 
@@ -57,6 +59,7 @@ function ChatView({
   hostId: string | null;
 }) {
   const host = useHostClient();
+  const laneHistory = useLaneHistory({ botId, agentId });
   const messagesQuery = useCall("messages.list", { bot_id: botId });
   const agentsQuery = useCall("agents.list", { bot_id: botId });
   const pendingQuery = useCall("pending.list", {});
@@ -242,6 +245,7 @@ function ChatView({
           </button>
         </div>
       ) : null}
+      <ContextMeter usage={laneHistory.data?.context ?? null} />
       <label className="block text-sm">
         Message
         <input
@@ -291,7 +295,13 @@ function MessageBody({
 }) {
   const text = messageText(message.parts);
   return (
-    <div>
+    <div
+      id={
+        message.turn_id && message.role === "assistant"
+          ? `turn-${message.turn_id}`
+          : undefined
+      }
+    >
       {text !== "" ? <p>{text}</p> : null}
       {partViews(message, botId, agents)}
     </div>

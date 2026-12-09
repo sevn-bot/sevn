@@ -23,6 +23,7 @@ type ErrorCode = Literal[
     "revision_conflict",
     "path_outside_workspace",
     "path_locked",
+    "file_too_large",
     "resync_required",
     "secrets_locked",
     "secrets_unavailable",

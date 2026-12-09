@@ -42,6 +42,7 @@ import {
   routeFromPath,
   shareFromPath,
 } from "./routes.ts";
+import { RightPanel } from "./shell/RightPanel.tsx";
 import { Shell } from "./shell/Shell.tsx";
 import { Sidebar } from "./shell/Sidebar.tsx";
 
@@ -351,9 +352,20 @@ function OwnerApp() {
             />
           }
           panel={
-            <p className="text-sm text-zinc-400">
-              {route.botId ? "Bot details" : "Select a bot to see its details."}
-            </p>
+            route.botId === null ? (
+              <p className="text-sm text-zinc-400">
+                Select a bot to see its details.
+              </p>
+            ) : route.hostId !== null && route.hostId !== hostId ? (
+              <RemoteInspector
+                hostId={route.hostId}
+                botId={route.botId}
+                agentId={route.agentId}
+                client={multiHost.client(route.hostId)}
+              />
+            ) : (
+              <RightPanel botId={route.botId} agentId={route.agentId} />
+            )
           }
         >
           <button
@@ -380,6 +392,30 @@ function OwnerApp() {
         </Shell>
       )}
     </div>
+  );
+}
+
+function RemoteInspector({
+  hostId,
+  botId,
+  agentId,
+  client,
+}: {
+  hostId: string;
+  botId: string;
+  agentId: string | null;
+  client: HostClient | null;
+}) {
+  if (client === null) return <p>Connecting to host…</p>;
+  return (
+    <HostClientProvider client={client}>
+      <RightPanel
+        key={`${hostId}|${botId}`}
+        hostId={hostId}
+        botId={botId}
+        agentId={agentId}
+      />
+    </HostClientProvider>
   );
 }
 

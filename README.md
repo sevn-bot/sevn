@@ -17,6 +17,12 @@ sh install.sh            # --no-service, --no-system-deps, --home PATH, --wheel 
 
 [docs/linux.md](docs/linux.md) covers lingering, the keyring and `sevn secret migrate`, bubblewrap on Ubuntu 24.04, the sandbox in containers, and logging in to the CLIs inside the container. To build the wheel yourself, run `make wheel` and pass `--wheel dist/sevn-<version>-py3-none-any.whl`.
 
+## Using the app
+
+Open the dashboard at `/` or select a bot in the sidebar to see its chat and lanes. The sidebar groups paired hosts separately. Use the menu on narrow screens. Press `[` for navigation, `]` for the right panel, or `g d` to return to the dashboard.
+
+In a chat, **Actions** shows recent tool activity and links to the associated turn. **Files** previews text files up to 1 MiB in that bot’s workspace. **Details** shows the bot profile and supported host features. The meter next to the composer uses reported token counts and shows “unknown” when the runtime omits its context information.
+
 ## Quick start
 
 Set a provider key, start the host, and open the chat. `sevn secret set` reads the value with no echo and stores it in the secret backend. The value is never printed.
