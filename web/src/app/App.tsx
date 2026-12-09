@@ -160,6 +160,8 @@ function OwnerApp() {
     });
     reloadProfiles();
     if (sameOrigin(profile.direct_url, socketUrl())) {
+      connectionRef.current = null;
+      setScope("read_only");
       setOwnVersion((current) => current + 1);
     }
     return { host_id: profile.host_id, name: profile.name };
@@ -179,6 +181,43 @@ function OwnerApp() {
   useEffect(() => {
     let alive = true;
     let current: Connection | undefined;
+    let connectionStatus: Status = "connecting";
+    let generation = 0;
+    setScope("read_only");
+
+    const isCurrent = (session: number) =>
+      alive &&
+      connectionStatus === "connected" &&
+      generation === session &&
+      current !== undefined &&
+      connectionRef.current === current;
+
+    function refreshControl(connection: Connection, session: number) {
+      void connection.call("control.get", {}).then(
+        (result) => {
+          if (isCurrent(session)) setControl(result.profile);
+        },
+        () => undefined,
+      );
+    }
+
+    function refreshSession(connection: Connection) {
+      const session = generation;
+      if (!isCurrent(session)) return;
+      refreshControl(connection, session);
+      void connection.call("system.info", {}).then(
+        (info) => {
+          if (!isCurrent(session)) return;
+          setHostId(info.host_id);
+          const granted = "session_scope" in info ? info.session_scope : null;
+          setScope(
+            granted === "owner" || granted === "member" ? granted : "read_only",
+          );
+        },
+        () => undefined,
+      );
+    }
+
     void ownDevice()
       .then((device) => {
         if (!alive) {
@@ -189,9 +228,13 @@ function OwnerApp() {
           lastSeq: 0,
           ...(device === undefined ? {} : { device }),
           onStatus: (next) => {
-            if (alive) {
-              setStatus(next);
-              if (next !== "connected") setScope("read_only");
+            if (!alive || next === connectionStatus) return;
+            connectionStatus = next;
+            generation += 1;
+            setStatus(next);
+            setScope("read_only");
+            if (next === "connected" && current !== undefined) {
+              refreshSession(current);
             }
           },
         });
@@ -204,38 +247,16 @@ function OwnerApp() {
           }
           current = connection;
           connectionRef.current = connection;
-          const refreshControl = () => {
-            void connection.call("control.get", {}).then(
-              (result) => {
-                if (alive) setControl(result.profile);
-              },
-              () => undefined,
-            );
-          };
-          refreshControl();
+          refreshSession(connection);
           connection.onEvent((event) => {
             if (!alive) {
               return;
             }
             setEvents((existing) => remember(existing, event.s, event.k));
-            if (event.k === "audit" && event.d.action === "control.set")
-              refreshControl();
+            if (event.k === "audit" && event.d.action === "control.set") {
+              refreshControl(connection, generation);
+            }
           });
-          void connection.call("system.info", {}).then(
-            (info) => {
-              if (alive) {
-                setHostId(info.host_id);
-                const granted =
-                  "session_scope" in info ? info.session_scope : null;
-                setScope(
-                  granted === "owner" || granted === "member"
-                    ? granted
-                    : "read_only",
-                );
-              }
-            },
-            () => undefined,
-          );
         },
         () => {
           if (alive) {
