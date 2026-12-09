@@ -4,18 +4,23 @@ sevn is a personal, local-first host for persistent AI bots. A bot runs one agen
 
 ## Install
 
-**Ubuntu 24.04, Debian, Omarchy and Arch Linux.** `deploy/install.sh` installs the system packages (bubblewrap, git, curl and libsecret, through `apt-get` or `pacman` and `sudo`), uv, the host wheel from the latest release (checked against its `SHA256SUMS`), a systemd `--user` service, and then runs `sevn doctor`. Omarchy takes the Arch path. Read the script, then run it as your normal user:
+Build the current host and web app from the integration branch. Start with Git, Make, uv, Node.js 22 and pnpm 11.8.0. In a fresh checkout, run:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/sevn-bot/sevn/HEAD/deploy/install.sh
-sh install.sh            # --no-service, --no-system-deps, --home PATH, --wheel PATH|URL
+git clone --branch test --single-branch https://github.com/sevn-bot/sevn.git
+cd sevn
+make setup
+make wheel
+sh deploy/install.sh --wheel dist/sevn-*-py3-none-any.whl
 ```
 
-**macOS.** The same script installs uv, the host and a launchd agent; macOS needs no system packages. `sevn service install|status|logs|restart|uninstall` manages the service on both systems.
+**Ubuntu 24.04, Debian, Omarchy and Arch Linux.** Run the installer as your normal user. It installs the system packages through apt or pacman, installs the wheel and a systemd user service, and runs `sevn doctor`.
+
+**macOS.** The same installer sets up a launchd agent. Use `sevn service install|status|logs|restart|uninstall` to manage the service on either platform.
 
 **Docker.** `docker compose -f deploy/compose.yaml up -d` runs the host on `127.0.0.1:8787` with the CLI runtimes inside the image, and its `tailscale` profile serves it on a tailnet. `deploy/Dockerfile.ubuntu` builds the same image on Ubuntu 24.04.
 
-[docs/linux.md](docs/linux.md) covers lingering, the keyring and `sevn secret migrate`, bubblewrap on Ubuntu 24.04, the sandbox in containers, and logging in to the CLIs inside the container. To build the wheel yourself, run `make wheel` and pass `--wheel dist/sevn-<version>-py3-none-any.whl`.
+[docs/linux.md](docs/linux.md) covers lingering, the keyring and `sevn secret migrate`, bubblewrap on Ubuntu 24.04, the sandbox in containers, and logging in to the CLIs inside the container.
 
 ## Quick start
 
