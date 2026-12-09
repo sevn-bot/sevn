@@ -24,8 +24,6 @@ from support.chat import (
 )
 from support.repo import repo_root
 
-pytestmark = pytest.mark.xfail(reason="green after W3", strict=False)
-
 FAKE = repo_root() / "host/tests/fakes/fake_codex_appserver.py"
 
 
