@@ -125,6 +125,7 @@ With `capture_content = true`, sevn spans also record `sevn.content.text`, and t
 
 ## Redaction
 
+- HTTP telemetry omits URL queries while retaining the path, route, method and status. This applies with either message content setting.
 - Every secret the host has read is replaced with `«redacted:<name>»` wherever it appears: span attributes, span events, status messages and log records.
 - Common key shapes are masked even when the host never read them: `sk-…`, `sk-ant-…`, `xox[abp]-…`, `ghp_…`, `AKIA…`, `Bearer …` and JWT-shaped strings.
 - The content hash is taken of the redacted text, so it cannot be used to confirm a guessed secret.

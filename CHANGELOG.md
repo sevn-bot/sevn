@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the OpenCode Go review fails without a verdict, the pull request is reviewed again through mergeCraft's OpenAI Agents SDK integration with GPT Terra, if the repository has an `OPENAI_API_KEY` secret.
 
 - Runtime install and remove commands report filesystem failures, including disk exhaustion and denied renames, as typed errors instead of uncaught exceptions.
+- Omit URL queries from exported HTTP telemetry while retaining request paths, routes, methods and statuses.
 
 - Preserve service definitions when systemd or launchd cannot stop the host during uninstall, so the error is visible and removal can be retried. Secret migration reports corrupt age ciphertext or identity files without a traceback or changing either backend.
 
