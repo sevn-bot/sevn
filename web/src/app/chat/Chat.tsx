@@ -1,5 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { type UIEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type UIEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { MethodResult, ProtocolEvent } from "../../client/connection.ts";
 import {
   createQueryClient,
@@ -78,6 +85,7 @@ function ChatView({
   const [draft, setDraft] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [routinesOpen, setRoutinesOpen] = useState(false);
+  const routinesPanelId = useId();
   const [settingsError, setSettingsError] = useState("");
   const [pendingOptions, setPendingOptions] = useState<
     Partial<Record<"notifications" | "reply_aloud", boolean>>
@@ -331,17 +339,19 @@ function ChatView({
           Provision Whisper on the host to record a message.
         </p>
       ) : null}
-      <details
-        className="rounded border border-zinc-800 px-3 py-2"
-        onToggle={(event) => setRoutinesOpen(event.currentTarget.open)}
-      >
-        <summary>Routines</summary>
-        {routinesOpen ? (
-          <div className="pt-2">
-            <RoutinesPanel botId={botId} />
-          </div>
-        ) : null}
-      </details>
+      <div className="rounded border border-zinc-800 px-3 py-2">
+        <button
+          type="button"
+          aria-controls={routinesPanelId}
+          aria-expanded={routinesOpen}
+          onClick={() => setRoutinesOpen((open) => !open)}
+        >
+          Routines
+        </button>
+        <div id={routinesPanelId} className="pt-2" hidden={!routinesOpen}>
+          {routinesOpen ? <RoutinesPanel botId={botId} /> : null}
+        </div>
+      </div>
       <details
         className="rounded border border-zinc-800 px-3 py-2"
         onToggle={(event) => {
