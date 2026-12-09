@@ -32,6 +32,8 @@ from sevn.secrets.errors import SecretBackendReadOnly, SecretNotFound, SecretsBa
 from sevn.service import ServiceError, ServiceManager, service_home, sevn_executable
 from sevn.service import manager as service_manager
 from sevn.store.db import upgrade
+from sevn.voice.chains import model_root
+from sevn.voice.provision import KOKORO, WHISPER, VoiceUnavailable, provision_assets
 
 if TYPE_CHECKING:
     from sevn.identity.devices import DeviceRecord
@@ -48,6 +50,7 @@ runtimes_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
 traces_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 routine_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+voice_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 app.add_typer(probe_app, name="probe")
 app.add_typer(contracts_app, name="contracts")
 app.add_typer(secret_app, name="secret")
@@ -59,6 +62,22 @@ devices_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 app.add_typer(devices_app, name="devices")
 app.add_typer(traces_app, name="traces")
 app.add_typer(routine_app, name="routine")
+app.add_typer(voice_app, name="voice")
+
+
+@voice_app.command("provision")
+def voice_provision(engine: Annotated[str, typer.Argument(help="whisper or kokoro")]) -> None:
+    """Download a voice model to the host cache and verify its pinned checksum."""
+    bundles = {"whisper": ("whisper-small", WHISPER), "kokoro": ("kokoro", KOKORO)}
+    if engine not in bundles:
+        raise typer.BadParameter("engine must be whisper or kokoro")
+    folder, assets = bundles[engine]
+    try:
+        asyncio.run(provision_assets(model_root() / folder, assets))
+    except VoiceUnavailable as exc:
+        typer.echo(f"voice unavailable: {exc.reason}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Provisioned {engine}")
 
 
 @routine_app.command("create")

@@ -48,6 +48,7 @@ class BotRecord(BaseModel):
     paused: bool
     can_create_bots: bool
     notifications: bool = False
+    reply_aloud: bool = False
     created_by: str
     created_at: datetime
     updated_at: datetime
@@ -73,6 +74,7 @@ class BotService:
         paused: bool = False,
         can_create_bots: bool = True,
         notifications: bool = False,
+        reply_aloud: bool = False,
         created_by: str = "user",
     ) -> BotRecord:
         bot_id = new_id("bot_")
@@ -96,6 +98,7 @@ class BotService:
             paused=paused,
             can_create_bots=can_create_bots,
             notifications=notifications,
+            reply_aloud=reply_aloud,
             created_by=created_by,
             created_at=now,
             updated_at=now,
@@ -141,6 +144,7 @@ class BotService:
         paused: bool | None = None,
         can_create_bots: bool | None = None,
         notifications: bool | None = None,
+        reply_aloud: bool | None = None,
         network: NetworkFlag | None = None,
         fields: set[str],
     ) -> tuple[BotRecord, dict[str, object]]:
@@ -165,6 +169,7 @@ class BotService:
                 paused=paused,
                 can_create_bots=can_create_bots,
                 notifications=notifications,
+                reply_aloud=reply_aloud,
                 network=network,
             )
             if applied:
@@ -209,6 +214,7 @@ def _apply(
     paused: bool | None,
     can_create_bots: bool | None,
     notifications: bool | None,
+    reply_aloud: bool | None,
     network: NetworkFlag | None,
 ) -> dict[str, object]:
     applied: dict[str, object] = {}
@@ -251,6 +257,9 @@ def _apply(
     if "can_create_bots" in fields and can_create_bots is not None:
         row.can_create_bots = can_create_bots
         applied["can_create_bots"] = can_create_bots
+    if "reply_aloud" in fields and reply_aloud is not None:
+        row.reply_aloud = reply_aloud
+        applied["reply_aloud"] = reply_aloud
     if "notifications" in fields and notifications is not None:
         row.notifications = notifications
         applied["notifications"] = notifications
@@ -279,6 +288,7 @@ def _record(row: BotRow) -> BotRecord:
         paused=row.paused,
         can_create_bots=row.can_create_bots,
         notifications=row.notifications,
+        reply_aloud=row.reply_aloud,
         created_by=row.created_by,
         created_at=row.created_at,
         updated_at=row.updated_at,

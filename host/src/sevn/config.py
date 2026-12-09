@@ -67,6 +67,10 @@ class RuntimeSettings(BaseModel):
     max_running_turns: int = 3
 
 
+class VoiceSettings(BaseModel):
+    enabled: bool = False
+
+
 class BotsSettings(BaseModel):
     """Per-bot limits from spec §5.1. Absent config keeps the defaults."""
 
@@ -198,6 +202,7 @@ class Settings(BaseSettings):
     http: HttpSettings = Field(default_factory=HttpSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     bots: BotsSettings = Field(default_factory=BotsSettings)
+    voice: VoiceSettings = Field(default_factory=VoiceSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     decisions: DecisionsSettings = Field(default_factory=DecisionsSettings)
     budgets: BudgetsSettings = Field(default_factory=BudgetsSettings)

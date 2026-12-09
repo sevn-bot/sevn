@@ -206,4 +206,19 @@ export const methods = {
     params: "TurnsSnapshotParams",
     result: "TurnsSnapshotResult",
   },
+  "voice.speak": {
+    mutating: false,
+    params: "VoiceSpeakParams",
+    result: "VoiceSpeakResult",
+  },
+  "voice.status": {
+    mutating: false,
+    params: "EmptyParams",
+    result: "VoiceStatusResult",
+  },
+  "voice.transcribe": {
+    mutating: true,
+    params: "VoiceTranscribeParams",
+    result: "VoiceTranscribeResult",
+  },
 } as const;

@@ -27,6 +27,7 @@ type ErrorCode = Literal[
     "secrets_locked",
     "secrets_unavailable",
     "rate_limited",
+    "voice_unavailable",
     "last_owner",
     "internal",
 ]

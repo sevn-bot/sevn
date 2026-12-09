@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,6 +21,10 @@ from sevn.domain.routines import MissedPolicy, RoutineRecord, TriggerKind
 from sevn.domain.shares import ShareRecord
 from sevn.identity.devices import DeviceRecord
 from sevn.memory.store import MemoryRecord
+
+
+class EmptyParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 class SystemInfoParams(BaseModel):
@@ -112,6 +117,7 @@ class BotsCreateParams(BaseModel):
     approval_policy: ApprovalPolicy | None = None
     folder_id: str | None = None
     notifications: bool = False
+    reply_aloud: bool = False
     op_id: str | None = None
 
 
@@ -150,6 +156,7 @@ class BotsUpdateParams(BaseModel):
     paused: bool | None = None
     can_create_bots: bool | None = None
     notifications: bool | None = None
+    reply_aloud: bool | None = None
     op_id: str | None = None
 
 
@@ -291,6 +298,37 @@ class TurnsSnapshotResult(BaseModel):
 
     text: str
     status: str
+
+
+class VoiceTranscribeParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stream_id: UUID
+    bot_id: str
+    agent_id: str | None = None
+    op_id: str | None = None
+
+
+class VoiceTranscribeResult(BaseModel):
+    text: str
+    job_id: str
+    agent_id: str
+
+
+class VoiceSpeakParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: str
+
+
+class VoiceSpeakResult(BaseModel):
+    stream_id: UUID
+
+
+class VoiceStatusResult(BaseModel):
+    enabled: bool
+    can_transcribe: bool
+    can_speak: bool
 
 
 class TurnsCancelParams(BaseModel):
@@ -613,5 +651,8 @@ METHODS: dict[str, MethodSpec] = {
         _spec("routines.cancel", RoutineIdParams, RoutineRecord, mutating=True),
         _spec("routines.test", RoutineIdParams, RoutineRunResult, mutating=True),
         _spec("routines.runs", RoutineRunsParams, RoutineRunsResult, mutating=False),
+        _spec("voice.transcribe", VoiceTranscribeParams, VoiceTranscribeResult, mutating=True),
+        _spec("voice.speak", VoiceSpeakParams, VoiceSpeakResult, mutating=False),
+        _spec("voice.status", EmptyParams, VoiceStatusResult, mutating=False),
     )
 }

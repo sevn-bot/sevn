@@ -38,6 +38,7 @@ import sevn.api.pairing as pairing_api
 import sevn.api.pending as pending_api
 import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
+import sevn.api.voice as voice_api
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
@@ -104,6 +105,9 @@ _REGISTERED = (
     routine_api.routines_cancel,
     routine_api.routines_test,
     routine_api.routines_runs,
+    voice_api.voice_transcribe,
+    voice_api.voice_speak,
+    voice_api.voice_status,
     share_api.shares_create,
     share_api.shares_list,
     share_api.shares_revoke,

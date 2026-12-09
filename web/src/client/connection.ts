@@ -472,6 +472,14 @@ export type MethodParams = {
   };
   "shares.list": Record<string, never>;
   "shares.revoke": { share_id: string; op_id?: string };
+  "voice.status": Record<string, never>;
+  "voice.transcribe": {
+    bot_id: string;
+    stream_id: string;
+    agent_id?: string;
+    op_id?: string;
+  };
+  "voice.speak": { message_id: string };
   "routines.list": { bot_id?: string; include_cancelled?: boolean };
   "routines.create": {
     bot_id: string;
@@ -541,6 +549,13 @@ export type MethodResult = {
   "shares.create": { share: ShareRecord; path: string };
   "shares.list": { shares: ShareRecord[] };
   "shares.revoke": ShareRecord;
+  "voice.status": {
+    enabled: boolean;
+    can_transcribe: boolean;
+    can_speak: boolean;
+  };
+  "voice.transcribe": { job_id: string; agent_id: string; text: string };
+  "voice.speak": { stream_id: string };
   "routines.list": { routines: Routine[] };
   "routines.create": Routine & { secret?: string | null };
   "routines.update": Routine;

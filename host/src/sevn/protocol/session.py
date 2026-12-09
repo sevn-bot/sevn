@@ -30,6 +30,8 @@ from sevn.contracts.frames import (
     Hello,
     PairComplete,
     Req,
+    StreamClose,
+    StreamOpen,
     Welcome,
     dump,
     parse,
@@ -48,7 +50,8 @@ from sevn.protocol.errors import (
 )
 from sevn.protocol.hub import Hub
 from sevn.protocol.registry import dispatch, error_res
-from sevn.transports.base import Connection, ConnectionClosed
+from sevn.protocol.streams import CHUNK_KIND, Streams, decode_chunk
+from sevn.transports.base import BinaryConnection, Connection, ConnectionClosed
 
 _HANDSHAKE_DEADLINE_S = 10.0
 _ORIGIN_SCHEMES = frozenset({"ws", "wss"})
@@ -110,7 +113,8 @@ class Session:
                 self._cookie_ok = True
             else:
                 self._cookie_rejected = True
-        self._pending: deque[str] = deque()
+        self._pending: deque[str | bytes] = deque()
+        self.streams = Streams()
         self._deferred: list[str] = []
         self._held: list[str] = []
         self._hold_live = False
@@ -167,6 +171,7 @@ class Session:
         self._closed = True
         self._closing = True
         self._pending.clear()
+        self.streams.clear()
         self._wake.set()
         self._flushed.set()
         attached = self._attached
@@ -208,7 +213,7 @@ class Session:
                 continue
             self.deliver(frame)
 
-    def enqueue(self, text: str) -> None:
+    def enqueue(self, text: str | bytes) -> None:
         if self._closing:
             return
         if len(self._pending) >= self._queue_limit:
@@ -218,12 +223,50 @@ class Session:
         self._pending.append(text)
         self._wake.set()
 
+    @property
+    def supports_streams(self) -> bool:
+        return isinstance(self._connection, BinaryConnection)
+
+    async def send_stream_frame(self, frame: str | bytes) -> None:
+        if not self.supports_streams:
+            raise ProtocolError(
+                "voice_unavailable", "binary streams are unavailable", {"reason": "engine_error"}
+            )
+        while len(self._pending) >= self._queue_limit and not self._closing:
+            self._flushed.clear()
+            await self._flushed.wait()
+        if self._closing:
+            raise ConnectionClosed(1000, "closed")
+        self.enqueue(frame)
+
+    async def _on_binary(self, raw: bytes) -> None:
+        if self._phase is not _Phase.READY or not raw or raw[0] != CHUNK_KIND:
+            await self.close(1002, "protocol error")
+            return
+        if self.scope != "owner":
+            return
+        decoded = decode_chunk(raw)
+        if decoded is not None:
+            stream_id, payload = decoded
+            if not self.streams.append(stream_id, payload):
+                self.enqueue(
+                    dump(StreamClose(t="stream.close", stream_id=stream_id, reason="too_large"))
+                )
+
     async def _receive_loop(self) -> None:
         while not self._closed:
             try:
-                raw = await self._connection.recv_text()
+                conn = self._connection
+                raw = (
+                    await conn.recv_frame()
+                    if isinstance(conn, BinaryConnection)
+                    else await conn.recv_text()
+                )
             except ConnectionClosed:
                 return
+            if isinstance(raw, bytes):
+                await self._on_binary(raw)
+                continue
             try:
                 frame = parse(raw)
             except FrameError:
@@ -263,6 +306,18 @@ class Session:
             return
         if self._phase is not _Phase.READY:
             await self.close(1002, "protocol error")
+            return
+        if isinstance(frame, StreamOpen) and self.supports_streams and self.scope == "owner":
+            if not self.streams.open(frame.stream_id, frame.kind, frame.meta):
+                self.enqueue(
+                    dump(
+                        StreamClose(
+                            t="stream.close", stream_id=frame.stream_id, reason="stream_limit"
+                        )
+                    )
+                )
+        elif isinstance(frame, StreamClose) and self.scope == "owner":
+            self.streams.close(frame.stream_id, frame.reason)
 
     async def _on_hello(self, hello: Hello) -> None:
         if not _compatible(hello.proto):
@@ -381,7 +436,7 @@ class Session:
             t="welcome",
             proto=PROTOCOL_VERSION,
             host_seq=host_seq,
-            caps=list(HOST_CAPS),
+            caps=[*HOST_CAPS, "stream"] if self.supports_streams else list(HOST_CAPS),
         )
         self.enqueue(dump(welcome))
 
@@ -410,7 +465,13 @@ class Session:
                 return
             text = self._pending[0]
             try:
-                await self._connection.send_text(text)
+                conn = self._connection
+                if isinstance(text, bytes):
+                    if not isinstance(conn, BinaryConnection):
+                        return
+                    await conn.send_bytes(text)
+                else:
+                    await conn.send_text(text)
             except ConnectionClosed:
                 return
             if self._pending and self._pending[0] == text:

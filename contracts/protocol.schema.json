@@ -270,6 +270,11 @@
           "title": "Paused",
           "type": "boolean"
         },
+        "reply_aloud": {
+          "default": false,
+          "title": "Reply Aloud",
+          "type": "boolean"
+        },
         "runtime": {
           "$ref": "#/$defs/RuntimeName"
         },
@@ -420,6 +425,11 @@
           ],
           "default": null,
           "title": "Op Id"
+        },
+        "reply_aloud": {
+          "default": false,
+          "title": "Reply Aloud",
+          "type": "boolean"
         },
         "runtime": {
           "anyOf": [
@@ -704,6 +714,18 @@
           ],
           "default": null,
           "title": "Paused"
+        },
+        "reply_aloud": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reply Aloud"
         },
         "runtime": {
           "anyOf": [
@@ -993,6 +1015,12 @@
       "additionalProperties": false,
       "properties": {},
       "title": "DevicesSelfParams",
+      "type": "object"
+    },
+    "EmptyParams": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "EmptyParams",
       "type": "object"
     },
     "ErrorBody": {
@@ -4233,6 +4261,63 @@
       "title": "SharesRevokeParams",
       "type": "object"
     },
+    "StreamClose": {
+      "properties": {
+        "reason": {
+          "maxLength": 120,
+          "title": "Reason",
+          "type": "string"
+        },
+        "stream_id": {
+          "format": "uuid",
+          "title": "Stream Id",
+          "type": "string"
+        },
+        "t": {
+          "const": "stream.close",
+          "title": "T",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "stream_id",
+        "reason"
+      ],
+      "title": "StreamClose",
+      "type": "object"
+    },
+    "StreamOpen": {
+      "properties": {
+        "kind": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "stream_id": {
+          "format": "uuid",
+          "title": "Stream Id",
+          "type": "string"
+        },
+        "t": {
+          "const": "stream.open",
+          "title": "T",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "stream_id",
+        "kind",
+        "meta"
+      ],
+      "title": "StreamOpen",
+      "type": "object"
+    },
     "SyncSinceParams": {
       "additionalProperties": false,
       "properties": {
@@ -4491,6 +4576,124 @@
         "status"
       ],
       "title": "TurnsSnapshotResult",
+      "type": "object"
+    },
+    "VoiceSpeakParams": {
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "title": "Message Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id"
+      ],
+      "title": "VoiceSpeakParams",
+      "type": "object"
+    },
+    "VoiceSpeakResult": {
+      "properties": {
+        "stream_id": {
+          "format": "uuid",
+          "title": "Stream Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream_id"
+      ],
+      "title": "VoiceSpeakResult",
+      "type": "object"
+    },
+    "VoiceStatusResult": {
+      "properties": {
+        "can_speak": {
+          "title": "Can Speak",
+          "type": "boolean"
+        },
+        "can_transcribe": {
+          "title": "Can Transcribe",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "can_transcribe",
+        "can_speak"
+      ],
+      "title": "VoiceStatusResult",
+      "type": "object"
+    },
+    "VoiceTranscribeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent Id"
+        },
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "stream_id": {
+          "format": "uuid",
+          "title": "Stream Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stream_id",
+        "bot_id"
+      ],
+      "title": "VoiceTranscribeParams",
+      "type": "object"
+    },
+    "VoiceTranscribeResult": {
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "job_id",
+        "agent_id"
+      ],
+      "title": "VoiceTranscribeResult",
       "type": "object"
     },
     "Welcome": {
@@ -4797,6 +5000,21 @@
       "mutating": false,
       "params": "TurnsSnapshotParams",
       "result": "TurnsSnapshotResult"
+    },
+    "voice.speak": {
+      "mutating": false,
+      "params": "VoiceSpeakParams",
+      "result": "VoiceSpeakResult"
+    },
+    "voice.status": {
+      "mutating": false,
+      "params": "EmptyParams",
+      "result": "VoiceStatusResult"
+    },
+    "voice.transcribe": {
+      "mutating": true,
+      "params": "VoiceTranscribeParams",
+      "result": "VoiceTranscribeResult"
     }
   },
   "oneOf": [
@@ -4832,6 +5050,12 @@
     },
     {
       "$ref": "#/$defs/Tick"
+    },
+    {
+      "$ref": "#/$defs/StreamOpen"
+    },
+    {
+      "$ref": "#/$defs/StreamClose"
     }
   ],
   "title": "Frame"
