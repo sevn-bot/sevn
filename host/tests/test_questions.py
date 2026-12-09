@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from fakes.models import function_model
-from support.canary import model_request_payloads, reset_model_requests
+from support.canary import canary, model_request_payloads, reset_model_requests
 from support.chat import (
     connected,
     fetch_all,
@@ -201,6 +201,43 @@ async def test_answer_a_question_with_an_option(
                 row.type == "pending.resolved" and row.payload.get("pending_id") == pending_id
                 for row in stored
             )
+    finally:
+        _clear()
+
+
+async def test_free_text_card_answer_redacts_registered_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.runtime.worker import bind
+
+    reset_model_requests()
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    _install({"question": "Which value?"})
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            worker = bind(host.hub)
+            try:
+                sent, pending_id = await _asked(client, tmp_path)
+                with canary() as probe:
+                    params = {
+                        "pending_id": pending_id,
+                        "text": f"Use {probe.value}",
+                        "op_id": mint_id("op_"),
+                    }
+                    frame, _ = await request(client, "pending.answer", params)
+                    job_id = str(ok(frame)["job_id"])
+                    await _answered_run(tmp_path, sent["agent_id"], job_id)
+                    protected = f"Use «redacted:{probe.name}»"
+                    rows = fetch_all(
+                        tmp_path, "SELECT answer FROM pending_requests WHERE id = ?", (pending_id,)
+                    )
+                    assert json.loads(rows[0]["answer"])["text"] == protected
+                    stored = fetch_all(tmp_path, "SELECT text FROM jobs WHERE id = ?", (job_id,))
+                    assert stored[0]["text"] == protected
+                    assert protected in str(model_request_payloads())
+                    probe.assert_absent(probe.value)
+            finally:
+                await worker.aclose()
     finally:
         _clear()
 

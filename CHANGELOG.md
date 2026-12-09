@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add Codex and ACP runtimes, quota failover, an MCP server registry with per-bot access and OAuth, eight bundled skills, sub-agent delegation, peer messaging, and bot-managed creation with owner review.
 
+- Document installation from the integration branch and the permissions granted by the default device pairing scope.
+
+- Redact registered secrets from incoming chat messages and question answers before storage and model execution.
+
+- Retrying a bot creation after an interrupted response returns the existing bot and preserves its creation event.
+
+- Keep older chat messages reachable when a live refresh moves the page boundary.
+- Require clients with an expired replay cursor to resync after all retained events have been pruned.
+
 - Run the CI workflow only on pushes to `main`.
 
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.
