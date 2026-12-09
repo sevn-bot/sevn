@@ -93,7 +93,7 @@ test("adds a stdio server with a secret reference and assigns it per bot", async
       },
       "mcp.add": { id: "mcp_new" },
       "mcp.allow": {},
-      "secrets.list": { secrets: [{ name: "mcp/fixture", exists: true }] },
+      "mcp.secret_refs": { secrets: [{ name: "mcp/fixture", exists: true }] },
     },
     async ({ screen, fireEvent, waitFor }, harness) => {
       fireEvent.click(

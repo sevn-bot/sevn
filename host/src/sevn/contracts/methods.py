@@ -17,6 +17,8 @@ from sevn.contracts.mcp import (
     McpListParams,
     McpListResult,
     McpMutationParams,
+    McpSecretRefsParams,
+    McpSecretRefsResult,
     McpServerParams,
     McpTestResult,
     McpUpdateParams,
@@ -228,6 +230,36 @@ class ModelsListResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     models: list[ModelInfo]
+
+
+class SkillsListParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str
+
+
+class SkillSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+    source: str
+    revision: str | None
+    enabled: bool
+    problem: str | None
+
+
+class SkillsListResult(BaseModel):
+    skills: list[SkillSummary]
+
+
+class SkillsEnableParams(SkillsListParams):
+    name: str
+    on: bool
+    op_id: str | None = None
+
+
+class SkillsResult(BaseModel):
+    ok: bool
 
 
 class MessagesSendParams(BaseModel):
@@ -646,6 +678,9 @@ METHODS: dict[str, MethodSpec] = {
         _spec("agents.get", AgentsGetParams, AgentRecord, mutating=False),
         _spec("agents.switch_runtime", AgentSwitchRuntimeParams, AgentRecord, mutating=True),
         _spec("models.list", ModelsListParams, ModelsListResult, mutating=False),
+        _spec("skills.list", SkillsListParams, SkillsListResult, mutating=False),
+        _spec("skills.enable", SkillsEnableParams, SkillsResult, mutating=True),
+        _spec("mcp.secret_refs", McpSecretRefsParams, McpSecretRefsResult, mutating=False),
         _spec("mcp.list", McpListParams, McpListResult, mutating=False),
         _spec("mcp.add", McpAddParams, ServerRecord, mutating=True),
         _spec("mcp.update", McpUpdateParams, ServerRecord, mutating=True),

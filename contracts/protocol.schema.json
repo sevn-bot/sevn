@@ -2337,6 +2337,46 @@
       "title": "McpMutationParams",
       "type": "object"
     },
+    "McpSecretRef": {
+      "properties": {
+        "exists": {
+          "default": true,
+          "title": "Exists",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "McpSecretRef",
+      "type": "object"
+    },
+    "McpSecretRefsParams": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "McpSecretRefsParams",
+      "type": "object"
+    },
+    "McpSecretRefsResult": {
+      "properties": {
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/McpSecretRef"
+          },
+          "title": "Secrets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "secrets"
+      ],
+      "title": "McpSecretRefsResult",
+      "type": "object"
+    },
     "McpServerParams": {
       "additionalProperties": false,
       "properties": {
@@ -4720,6 +4760,142 @@
       "title": "SharesRevokeParams",
       "type": "object"
     },
+    "SkillSummary": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Problem"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "source",
+        "revision",
+        "enabled",
+        "problem"
+      ],
+      "title": "SkillSummary",
+      "type": "object"
+    },
+    "SkillsEnableParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        }
+      },
+      "required": [
+        "bot_id",
+        "name",
+        "on"
+      ],
+      "title": "SkillsEnableParams",
+      "type": "object"
+    },
+    "SkillsListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "SkillsListParams",
+      "type": "object"
+    },
+    "SkillsListResult": {
+      "properties": {
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/SkillSummary"
+          },
+          "title": "Skills",
+          "type": "array"
+        }
+      },
+      "required": [
+        "skills"
+      ],
+      "title": "SkillsListResult",
+      "type": "object"
+    },
+    "SkillsResult": {
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "SkillsResult",
+      "type": "object"
+    },
     "SyncSinceParams": {
       "additionalProperties": false,
       "properties": {
@@ -5298,6 +5474,11 @@
       "params": "McpMutationParams",
       "result": "McpDone"
     },
+    "mcp.secret_refs": {
+      "mutating": false,
+      "params": "McpSecretRefsParams",
+      "result": "McpSecretRefsResult"
+    },
     "mcp.test": {
       "mutating": false,
       "params": "McpServerParams",
@@ -5437,6 +5618,16 @@
       "mutating": true,
       "params": "SharesRevokeParams",
       "result": "ShareRecord"
+    },
+    "skills.enable": {
+      "mutating": true,
+      "params": "SkillsEnableParams",
+      "result": "SkillsResult"
+    },
+    "skills.list": {
+      "mutating": false,
+      "params": "SkillsListParams",
+      "result": "SkillsListResult"
     },
     "sync.since": {
       "mutating": false,

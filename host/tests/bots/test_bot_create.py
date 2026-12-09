@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from support.chat import connected, fetch_all, mint_id
+from support.chat import connected, error_body, fetch_all, load_modules, mint_id, ok, request
 
 pytestmark = pytest.mark.xfail(reason="green after W7", strict=False)
 
@@ -169,3 +169,32 @@ async def test_first_task_becomes_first_job(tmp_path: Path, monkeypatch: pytest.
         )
         assert len(jobs) == 1 and jobs[0]["agent_id"]
         assert jobs[0]["text"] == "Review a draft"
+
+
+async def test_owner_approval_creates_one_bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.tools.bots import bot_create
+    from sevn.tools.registry import TurnDeps
+    from support.chat import insert_job, insert_turn
+
+    load_modules("sevn.api.pending")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await BotService().create("Creator", approval_policy="ask")
+        agent = await AgentService().spawn(bot.id)
+        job = await insert_job(tmp_path, bot_id=bot.id, agent_id=agent.id, text="create a bot")
+        turn = await insert_turn(
+            tmp_path, agent_id=agent.id, thread_id=agent.thread_id, job_id=job, status="running"
+        )
+        deps = TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id=turn)
+        proposal = await bot_create(deps, name="Reviewed", first_task="Build a draft")
+        assert proposal.profile.name == "Reviewed"
+        params = {"pending_id": proposal.pending_id, "answer": "approve"}
+        accepted, _ = await request(client, "pending.answer", params | {"op_id": mint_id("op_")})
+        assert ok(accepted)["status"] == "resolved"
+        repeat, _ = await request(client, "pending.answer", params | {"op_id": mint_id("op_")})
+        assert error_body(repeat)["code"] == "pending_resolved"
+        rows = fetch_all(tmp_path, "SELECT id FROM bots WHERE name = 'Reviewed'")
+        assert len(rows) == 1
+        jobs = fetch_all(tmp_path, "SELECT text FROM jobs WHERE to_bot_id = ?", (rows[0]["id"],))
+        assert [row["text"] for row in jobs] == ["Build a draft"]

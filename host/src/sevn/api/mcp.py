@@ -14,6 +14,9 @@ from sevn.contracts.mcp import (
     McpListParams,
     McpListResult,
     McpMutationParams,
+    McpSecretRef,
+    McpSecretRefsParams,
+    McpSecretRefsResult,
     McpServerParams,
     McpTestResult,
     McpTestTool,
@@ -27,12 +30,33 @@ from sevn.contracts.mcp import (
 from sevn.log import redact_string
 from sevn.mcp import oauth
 from sevn.mcp.registry import McpRegistry, valid_endpoint
+from sevn.paths import Paths
 from sevn.protocol.registry import Ctx, method
+from sevn.secrets.backends import open_backend
+from sevn.secrets.errors import SecretsBackendError
 
 
 @method("mcp.list", params=McpListParams, result=McpListResult, mutating=False, scope="owner")
 async def mcp_list(_ctx: Ctx, params: McpListParams) -> McpListResult:
     return McpListResult(servers=await McpRegistry().list(params.bot_id))
+
+
+@method(
+    "mcp.secret_refs",
+    params=McpSecretRefsParams,
+    result=McpSecretRefsResult,
+    mutating=False,
+    scope="owner",
+)
+async def mcp_secret_refs(_ctx: Ctx, _params: McpSecretRefsParams) -> McpSecretRefsResult:
+    def names() -> list[str]:
+        return open_backend(Settings.load(), Paths.from_env()).names()
+
+    try:
+        available = await asyncio.to_thread(names)
+    except SecretsBackendError as exc:
+        raise ProtocolError(exc.code, str(exc)) from exc
+    return McpSecretRefsResult(secrets=[McpSecretRef(name=name) for name in available])
 
 
 @method("mcp.add", params=McpAddParams, result=ServerRecord, mutating=True, scope="owner")

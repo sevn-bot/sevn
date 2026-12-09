@@ -39,6 +39,7 @@ import sevn.api.pairing as pairing_api
 import sevn.api.pending as pending_api
 import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
+import sevn.api.skills as skill_api
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
@@ -96,6 +97,7 @@ _REGISTERED = (
     pending_api.pending_list,
     pending_api.pending_answer,
     mcp_api.mcp_list,
+    skill_api.skills_list,
     memory_api.memories_list,
     memory_api.memories_update,
     memory_api.memories_delete,

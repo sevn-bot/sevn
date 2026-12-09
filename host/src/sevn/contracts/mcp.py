@@ -103,3 +103,16 @@ class OAuthCompleteParams(BaseModel):
 
 class McpDone(BaseModel):
     ok: bool = True
+
+
+class McpSecretRefsParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class McpSecretRef(BaseModel):
+    name: str
+    exists: bool = True
+
+
+class McpSecretRefsResult(BaseModel):
+    secrets: list[McpSecretRef]

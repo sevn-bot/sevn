@@ -203,6 +203,12 @@ async def create_bot(
             pending.resolved_at = utcnow()
             if finish is not None:
                 await finish(session, pending)
+        row.runtime = proposal.runtime or parent.runtime
+        row.model = proposal.model or parent.model
+        row.effort = parent.effort
+        row.access = proposal.access or parent.access
+        row.approval_policy = parent.approval_policy
+        row.network = proposal.network or parent.network
         row.creation_depth = parent.creation_depth + 1
         row.created_by_agent_id = deps.agent_id
         row.created_from_message_id = source_message_id or await session.scalar(
