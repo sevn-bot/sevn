@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from sevn import __version__
+from sevn.api import secrets as secret_api
 from sevn.contracts.methods import (
     METHODS,
     SyncSinceParams,
@@ -30,9 +31,21 @@ from sevn.contracts.methods import (
     SystemPingParams,
     SystemPingResult,
 )
+from sevn.genui.actions import ui_action as _ui_action
 from sevn.protocol import PROTOCOL_VERSION
 from sevn.protocol.registry import Ctx, method
+from sevn.runtime.signin import signin, signin_status
 from sevn.sandbox.policy import allow_all_enabled
+
+_REGISTERED_GENUI = (
+    _ui_action,
+    secret_api.secret_submit,
+    secret_api.secrets_list,
+    secret_api.secrets_rotate,
+    secret_api.secrets_remove,
+    signin,
+    signin_status,
+)
 
 
 @method("system.info", params=SystemInfoParams, result=SystemInfoResult, mutating=False)

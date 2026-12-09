@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -65,12 +67,25 @@ class RuntimeSettings(BaseModel):
     """Host-wide runtime caps (D7). Absent config keeps the defaults."""
 
     max_running_turns: int = 3
+    failover_cooldown: timedelta = timedelta(hours=1)
+
+    @field_validator("failover_cooldown", mode="before")
+    @classmethod
+    def _parse_cooldown(cls, value: object) -> object:
+        if isinstance(value, str) and (matched := re.fullmatch(r"([0-9]+)([smhd])", value)):
+            scale = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+            return timedelta(seconds=int(matched[1]) * scale[matched[2]])
+        return value
 
 
 class BotsSettings(BaseModel):
     """Per-bot limits from spec §5.1. Absent config keeps the defaults."""
 
     max_parallel_agents: int = 3
+    max_count: int = Field(default=50, gt=0)
+    max_creation_depth: int = Field(default=2, ge=0)
+    creations_per_hour: int = Field(default=5, gt=0)
+    fanout_timeout_seconds: int = Field(default=1800, gt=0)
 
 
 class BudgetsSettings(BaseModel):
@@ -112,6 +127,30 @@ class RuntimeInstallSettings(BaseModel):
     """One CLI runtime's resolution policy (plan 0025 D6)."""
 
     use_system: bool = True
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class CodexRuntimeSettings(RuntimeInstallSettings):
+    processes: Literal[1] = 1
+
+
+class AcpAgentSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    args: list[str] = Field(default_factory=list)
+    env_refs: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("env_refs")
+    @classmethod
+    def _secret_references(cls, refs: dict[str, str]) -> dict[str, str]:
+        if any(not value.startswith("secret://") or len(value) == 9 for value in refs.values()):
+            raise ValueError("ACP environment values require secret references")
+        return refs
+
+
+class AcpSettings(BaseModel):
+    agents: dict[str, AcpAgentSettings] = Field(default_factory=dict)
 
 
 class RuntimesSettings(BaseModel):
@@ -126,7 +165,8 @@ class RuntimesSettings(BaseModel):
     dir: Path | None = None
     claude: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
     opencode: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
-    codex: RuntimeInstallSettings = Field(default_factory=RuntimeInstallSettings)
+    codex: CodexRuntimeSettings = Field(default_factory=CodexRuntimeSettings)
+    acp: AcpSettings = Field(default_factory=AcpSettings)
     cursor_agent: RuntimeInstallSettings = Field(
         default_factory=RuntimeInstallSettings, alias="cursor-agent"
     )

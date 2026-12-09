@@ -33,6 +33,7 @@ import sevn.api.bots as bot_api
 import sevn.api.devices as device_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
+import sevn.api.mcp as mcp_api
 import sevn.api.memories as memory_api
 import sevn.api.messages as message_api
 import sevn.api.models as model_api
@@ -40,16 +41,20 @@ import sevn.api.pairing as pairing_api
 import sevn.api.pending as pending_api
 import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
+import sevn.api.skills as skill_api
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
 from sevn.config import HttpSettings, Settings
+from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
 from sevn.domain.routines import run_due
 from sevn.domain.shares import shared_snapshot
+from sevn.genui.mcp_apps import APP_FRAME, APP_HEADERS, app_attachment
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
+from sevn.mcp import oauth as mcp_oauth
 from sevn.observability import metrics as host_metrics
 from sevn.observability.setup import (
     ObservabilityHandle,
@@ -68,6 +73,7 @@ from sevn.secrets.registry import register
 from sevn.store.db import upgrade
 from sevn.store.oplog import OpLog
 from sevn.store.outbox import Outbox
+from sevn.tools.bots import recover_peer_replies, set_fanout_clock
 from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
@@ -86,6 +92,7 @@ _REGISTERED = (
     bot_api.bots_delete,
     agent_api.agents_list,
     agent_api.agents_get,
+    agent_api.agents_switch_runtime,
     model_api.models_list,
     message_api.messages_send,
     message_api.messages_reroute,
@@ -94,6 +101,8 @@ _REGISTERED = (
     message_api.turns_cancel,
     pending_api.pending_list,
     pending_api.pending_answer,
+    mcp_api.mcp_list,
+    skill_api.skills_list,
     memory_api.memories_list,
     memory_api.memories_update,
     memory_api.memories_delete,
@@ -208,6 +217,24 @@ def create_app(settings: Settings) -> ASGIApp:
         )
         return response
 
+    @app.get("/oauth/mcp/callback")
+    async def oauth_callback(request: Request) -> Response:
+        if not _loopback_request(request.scope, request.headers, state.runtime.port):
+            return PlainTextResponse("OAuth callback is loopback only", status_code=403)
+        nonce = request.query_params.get("state", "")
+        code = request.query_params.get("code", "")
+        if not nonce or not code:
+            return PlainTextResponse(
+                "MCP sign-in was not completed", status_code=400, headers=_SHARE_HEADERS
+            )
+        try:
+            await mcp_oauth.complete(nonce, code, loopback=True, device_id=None)
+        except ProtocolError:
+            return PlainTextResponse(
+                "MCP sign-in was not completed", status_code=400, headers=_SHARE_HEADERS
+            )
+        return RedirectResponse("/", status_code=303, headers=_SHARE_HEADERS)
+
     @app.get("/share/{share_id}/{secret}/data")
     async def share_data(share_id: str, secret: str) -> Response:
         """A read-only snapshot for a share link. Any failure is the same 404."""
@@ -216,6 +243,23 @@ def create_app(settings: Settings) -> ASGIApp:
         except DomainError:
             return JSONResponse({"error": "not found"}, status_code=404, headers=_SHARE_HEADERS)
         return JSONResponse(snapshot.model_dump(mode="json"), headers=_SHARE_HEADERS)
+
+    @app.get("/apps/frame")
+    async def app_frame() -> Response:
+        return Response(APP_FRAME, media_type="text/html", headers=APP_HEADERS)
+
+    @app.get("/apps/{attachment_id}")
+    async def serve_app(attachment_id: str, request: Request) -> Response:
+        # The transfer follows the loopback cookie policy before reading any stored HTML.
+        cookie = request.cookies.get("sevn_session", "")
+        if not _loopback_request(
+            request.scope, request.headers, state.runtime.port
+        ) or not check_credentials(cookie, state.token):
+            return PlainTextResponse("unauthorized", status_code=401, headers=APP_HEADERS)
+        attachment = await app_attachment(attachment_id)
+        if attachment is None:
+            return PlainTextResponse("not found", status_code=404, headers=APP_HEADERS)
+        return Response(attachment.html, media_type="text/html", headers=APP_HEADERS)
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
@@ -330,6 +374,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         state.hub = Hub(outbox, oplog)
         recovered = await recover()
         worker = bind(state.hub)
+        await recover_peer_replies()
         expiry = asyncio.create_task(_expire_loop())
         routines = asyncio.create_task(_routine_loop(state.hub))
         for item in recovered.resume:
@@ -352,6 +397,8 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
             browser = asyncio.create_task(_open_browser(state))
         yield
     finally:
+        await mcp_oauth.shutdown()
+        set_fanout_clock(None)
         if control_server is not None:
             await control_server.stop()
         retention.cancel()
@@ -525,6 +572,8 @@ def _testclient_socket(host: str, server: object) -> bool:
 
 
 def _guarded(path: str) -> bool:
+    if path == "/oauth/mcp/callback":
+        return True
     return path == "/ws" or path == "/auth" or path.startswith("/auth/")
 
 
@@ -578,6 +627,7 @@ async def _serve_socket(websocket: WebSocket, state: AppState) -> None:
         cookie=cookie,
         loopback=_loopback_request(websocket.scope, websocket.headers, state.runtime.port),
         allowed_hosts=sorted(_allowed_hosts(state.runtime.port, state.settings.http)),
+        mcp_callback_url=f"http://127.0.0.1:{state.runtime.port}/oauth/mcp/callback",
     )
     await session.run()
 

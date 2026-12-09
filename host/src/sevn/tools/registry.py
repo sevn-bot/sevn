@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import importlib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 from sevn.domain.bots import BotRecord
 
@@ -31,6 +33,7 @@ class RegisteredToolset:
     eager: set[str]
     condition: ToolsetCondition
     deferred: set[str]
+    contextual: set[str]
 
 
 def always(_bot: BotRecord) -> bool:
@@ -48,6 +51,7 @@ def register_toolset(
     condition: ToolsetCondition = always,
     *,
     deferred: set[str] | None = None,
+    contextual: set[str] | None = None,
 ) -> None:
     """Register ``factory``. A second registration of ``name`` replaces the first."""
     _toolsets[name] = RegisteredToolset(
@@ -56,6 +60,7 @@ def register_toolset(
         eager=set(eager),
         condition=condition,
         deferred=set() if deferred is None else set(deferred),
+        contextual=set() if contextual is None else set(contextual),
     )
 
 
@@ -67,3 +72,37 @@ def unregister_toolset(name: str) -> None:
 def toolsets_for(bot: BotRecord) -> list[RegisteredToolset]:
     """Toolsets whose condition accepts ``bot``, in registration order."""
     return [item for item in _toolsets.values() if item.condition(bot)]
+
+
+def tool_functions(value: object) -> list[tuple[str, Callable[..., object]]]:
+    """Names and callables from a toolset factory result."""
+    if not isinstance(value, dict):
+        return []
+    found: list[tuple[str, Callable[..., object]]] = []
+    mapping = cast("Mapping[object, object]", value)
+    for key, item in mapping.items():
+        if isinstance(key, str) and callable(item):
+            found.append((key, item))
+    return found
+
+
+def register_feature_tools() -> None:
+    """Import tool modules so ``register_toolset`` runs before a turn."""
+    for module in (
+        "sevn.tools.files",
+        "sevn.tools.user",
+        "sevn.tools.agents",
+        "sevn.tools.history",
+        "sevn.tools.shell",
+        "sevn.tools.routine",
+        "sevn.tools.metric",
+        "sevn.skills.tools",
+        "sevn.tools.bots",
+        "sevn.tools.delegate",
+        "sevn.tools.genui",
+        "sevn.tools.secrets",
+    ):
+        importlib.import_module(module)
+    from sevn.tools.shell import shell_toolset
+
+    register_toolset("shell", shell_toolset, set(), deferred={"shell"})

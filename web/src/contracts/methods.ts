@@ -11,6 +11,16 @@ export const methods = {
     params: "AgentsListParams",
     result: "AgentsListResult",
   },
+  "agents.switch_runtime": {
+    mutating: true,
+    params: "AgentSwitchRuntimeParams",
+    result: "AgentRecord",
+  },
+  "apps.read": {
+    mutating: false,
+    params: "AppsReadParams",
+    result: "AppsReadResult",
+  },
   "bots.create": {
     mutating: true,
     params: "BotsCreateParams",
@@ -85,6 +95,56 @@ export const methods = {
     mutating: true,
     params: "SandboxModeParams",
     result: "SandboxModeResult",
+  },
+  "mcp.add": {
+    mutating: true,
+    params: "McpAddParams",
+    result: "ServerRecord",
+  },
+  "mcp.allow": {
+    mutating: true,
+    params: "McpAllowParams",
+    result: "McpDone",
+  },
+  "mcp.deny": {
+    mutating: true,
+    params: "McpAllowParams",
+    result: "McpDone",
+  },
+  "mcp.list": {
+    mutating: false,
+    params: "McpListParams",
+    result: "McpListResult",
+  },
+  "mcp.oauth_complete": {
+    mutating: true,
+    params: "OAuthCompleteParams",
+    result: "McpDone",
+  },
+  "mcp.oauth_start": {
+    mutating: true,
+    params: "OAuthStartParams",
+    result: "OAuthStartResult",
+  },
+  "mcp.remove": {
+    mutating: true,
+    params: "McpMutationParams",
+    result: "McpDone",
+  },
+  "mcp.secret_refs": {
+    mutating: false,
+    params: "McpSecretRefsParams",
+    result: "McpSecretRefsResult",
+  },
+  "mcp.test": {
+    mutating: false,
+    params: "McpServerParams",
+    result: "McpTestResult",
+  },
+  "mcp.update": {
+    mutating: true,
+    params: "McpUpdateParams",
+    result: "ServerRecord",
   },
   "memories.delete": {
     mutating: true,
@@ -171,6 +231,36 @@ export const methods = {
     params: "RoutinesUpdateParams",
     result: "RoutineRecord",
   },
+  "runtime.signin": {
+    mutating: true,
+    params: "RuntimeSigninParams",
+    result: "RuntimeSigninResult",
+  },
+  "runtime.signin.status": {
+    mutating: false,
+    params: "RuntimeSigninStatusParams",
+    result: "RuntimeSigninResult",
+  },
+  "secret.submit": {
+    mutating: true,
+    params: "SecretSubmitParams",
+    result: "Receipt",
+  },
+  "secrets.list": {
+    mutating: false,
+    params: "SecretsListParams",
+    result: "SecretsListResult",
+  },
+  "secrets.remove": {
+    mutating: true,
+    params: "SecretNameParams",
+    result: "SecretRemoveResult",
+  },
+  "secrets.rotate": {
+    mutating: true,
+    params: "SecretNameParams",
+    result: "Receipt",
+  },
   "shares.create": {
     mutating: true,
     params: "SharesCreateParams",
@@ -185,6 +275,16 @@ export const methods = {
     mutating: true,
     params: "SharesRevokeParams",
     result: "ShareRecord",
+  },
+  "skills.enable": {
+    mutating: true,
+    params: "SkillsEnableParams",
+    result: "SkillsResult",
+  },
+  "skills.list": {
+    mutating: false,
+    params: "SkillsListParams",
+    result: "SkillsListResult",
   },
   "sync.since": {
     mutating: false,
@@ -210,5 +310,10 @@ export const methods = {
     mutating: false,
     params: "TurnsSnapshotParams",
     result: "TurnsSnapshotResult",
+  },
+  "ui.action": {
+    mutating: true,
+    params: "UiActionParams",
+    result: "UiActionResult",
   },
 } as const;

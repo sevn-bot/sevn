@@ -15,6 +15,34 @@ members = [
 dev = [{ name = "pre-commit" }]
 
 [[package]]
+name = "a2ui-core"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "babel" },
+    { name = "jsonschema" },
+    { name = "pydantic" },
+    { name = "referencing" },
+    { name = "regex" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d0/0d/342269425dc6371d15f8cce104740bc728bb4e9e4452639531fb44cd3c2a/a2ui_core-0.3.0.tar.gz", hash = "sha256:89319844242068447cb98036ca3305132210f0643a188ca129b1188b053d2b45", size = 224301, upload-time = "2026-10-08T16:40:32.769Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4f/be/44acceb9be2a18ced0d479e4477e5528c2861723a0ec2763a37d4b1e348a/a2ui_core-0.3.0-py3-none-any.whl", hash = "sha256:6bf3c0c84bfd21f0c3d7b073aaabfb1a8d0c743f7152080e4333e3459afcbf5b", size = 217482, upload-time = "2026-10-08T16:40:29.784Z" },
+]
+
+[[package]]
+name = "agent-client-protocol"
+version = "0.12.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9d/95/2c28ca34e545ce0282e88272aa3a8abdf8f3f926a0492f567ea11acd071b/agent_client_protocol-0.12.1.tar.gz", hash = "sha256:9963ccb590ed96d7dc542c9c023e90676fc76b1c6562e21a9ee112f4fbcb0095", size = 130605, upload-time = "2026-08-16T14:08:22.545Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/21/61/0a2186c8ca53cf464767d4c4fb7fd9e23f48ce4547c2fa0d1c83a4d52410/agent_client_protocol-0.12.1-py3-none-any.whl", hash = "sha256:aaf3cc301ed87d9e2c4ccb91adfe1cd58784355f6ce7e513f50e7ca2391862ef", size = 85929, upload-time = "2026-08-16T14:08:21.307Z" },
+]
+
+[[package]]
 name = "aiosqlite"
 version = "0.22.1"
 source = { registry = "https://pypi.org/simple" }
@@ -103,6 +131,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/9a/8e/82a0fe20a541c03148528be8cac2408564a6c9a0cc7e9171802bc1d26985/attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32", size = 952055, upload-time = "2026-03-19T14:22:25.026Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309", size = 67548, upload-time = "2026-03-19T14:22:23.645Z" },
+]
+
+[[package]]
+name = "babel"
+version = "2.19.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/32/44/744169ce3677a541439bc9506ef08bd85674e9d6e3895ebe5a87ff65fb7a/babel-2.19.0.tar.gz", hash = "sha256:fddd2cbbbac7c299af3c2880be23609c331bd94f0912baca6cb0abfe054dfc27", size = 10695455, upload-time = "2026-11-24T20:14:32.427Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/71/3b/ddf4b07be846bfa361683729b5948c9c61a87fbdf09e69540d8e586bb7c5/babel-2.19.0-py3-none-any.whl", hash = "sha256:6d49734aed1d595b2c065d012174df8c83964692f26fc461702281634dd7555b", size = 10983582, upload-time = "2026-11-24T20:14:30.163Z" },
 ]
 
 [[package]]
@@ -2163,6 +2200,8 @@ name = "sevn"
 version = "0.0.0"
 source = { editable = "host" }
 dependencies = [
+    { name = "a2ui-core" },
+    { name = "agent-client-protocol" },
     { name = "aiosqlite" },
     { name = "alembic" },
     { name = "claude-agent-sdk" },
@@ -2172,6 +2211,7 @@ dependencies = [
     { name = "keyring" },
     { name = "logfire", extra = ["fastapi", "httpx", "sqlalchemy"] },
     { name = "loguru" },
+    { name = "mcp" },
     { name = "opentelemetry-exporter-otlp-proto-grpc" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -2179,6 +2219,7 @@ dependencies = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "google", "openai"] },
     { name = "pydantic-settings" },
     { name = "pyrage" },
+    { name = "pyyaml" },
     { name = "segno" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "typer" },
@@ -2198,6 +2239,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "a2ui-core", specifier = "==0.3.0" },
+    { name = "agent-client-protocol", specifier = "==0.12.1" },
     { name = "aiosqlite", specifier = ">=0.22.1" },
     { name = "alembic", specifier = ">=1.20.0" },
     { name = "claude-agent-sdk", specifier = "==0.2.168" },
@@ -2207,6 +2250,7 @@ requires-dist = [
     { name = "keyring", specifier = ">=25.7.0" },
     { name = "logfire", extras = ["fastapi", "httpx", "sqlalchemy"], specifier = "==5.2.0" },
     { name = "loguru", specifier = ">=0.7.3" },
+    { name = "mcp", specifier = "==2.3.0" },
     { name = "opentelemetry-exporter-otlp-proto-grpc", specifier = "==1.45.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.45.1" },
     { name = "opentelemetry-sdk", specifier = "==1.45.1" },
@@ -2214,6 +2258,7 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "google"], specifier = "==2.57.0" },
     { name = "pydantic-settings", specifier = ">=2.16.0" },
     { name = "pyrage", specifier = ">=1.4.0" },
+    { name = "pyyaml", specifier = "==6.0.3" },
     { name = "segno", specifier = ">=1.6.6" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0" },
     { name = "typer", specifier = ">=0.27.3" },

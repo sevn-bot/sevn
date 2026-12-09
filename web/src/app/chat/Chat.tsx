@@ -9,20 +9,33 @@ import {
   useTicks,
 } from "../../client/hooks.ts";
 import { ApprovalCard } from "../approvals/ApprovalCard.tsx";
+import { McpServers } from "../bots/McpServers.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
+import { Provenance } from "../bots/Provenance.tsx";
+import { RuntimePicker } from "../bots/RuntimePicker.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
+import { SkillsPanel } from "../bots/SkillsPanel.tsx";
+import { SurfacePart } from "../genui/A2UISurface.tsx";
+import { McpAppFrame } from "../genui/McpAppFrame.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
+import { PasteGuard, pastedSecret } from "../secrets/PasteGuard.tsx";
+import { SecretFieldCard } from "../secrets/SecretFieldCard.tsx";
 import { ContextMeter } from "../shell/ContextMeter.tsx";
 import { useLaneHistory } from "../shell/RightPanel.tsx";
+import { FailoverChip } from "./FailoverChip.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
+import { SubAgentStep } from "./SubAgentStep.tsx";
 
 type ListedMessage = MethodResult["messages.list"]["messages"][number];
 type LaneRef = { id: string; title: string };
 
+const APP_MESSAGE_WINDOW = 200;
+
 const refreshKinds = new Set([
   "message.created",
+  "ui.surface",
   "route.corrected",
   "agent.updated",
   "pending.created",
@@ -74,21 +87,52 @@ function ChatView({
   const followTail = useRef(true);
   const [older, setOlder] = useState<ListedMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [guard, setGuard] = useState(false);
+  const [pendingSecret, setPendingSecret] = useState<{
+    value: string;
+    name?: string;
+    requestId?: string;
+  }>();
+  const [secretName, setSecretName] = useState("");
+  const [secretProblem, setSecretProblem] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const page = messagesQuery.data?.messages ?? [];
   const messages = [...older, ...chronological(page)];
   const agents = agentsQuery.data?.agents ?? [];
   const laneAgents = lanesFor(agents, aheadByAgent(events));
   const agentIds = new Set(agents.map((agent) => agent.id));
-  const pending = (pendingQuery.data?.pending ?? []).filter((item) =>
-    agentIds.has(item.agent_id),
+  const reviewSurfaces = new Set(
+    messages.flatMap((message) =>
+      message.parts
+        .filter((part) => part.type === "ui_surface")
+        .map((part) => part.surface_id),
+    ),
+  );
+  const pending = (pendingQuery.data?.pending ?? []).filter(
+    (item) =>
+      agentIds.has(item.agent_id) &&
+      !(
+        item.name === "bot.create" &&
+        reviewSurfaces.has(`bot-review-${item.id}`)
+      ),
   );
   const focused = agents.find((agent) => agent.id === agentId);
   const botName = botQuery.data?.name ?? "";
   const model = botQuery.data?.model ?? "";
+  const creatorId = botQuery.data?.created_by;
+  const turnEvents = events.filter(
+    (event) =>
+      typeof event.d.agent_id === "string" &&
+      agentIds.has(event.d.agent_id) &&
+      (agentId === null || event.d.agent_id === agentId),
+  );
   const persisted = new Set(
     messages
-      .filter((message) => message.role === "assistant")
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.parts.some((part) => part.type === "text"),
+      )
       .map((message) => message.turn_id),
   );
 
@@ -185,11 +229,16 @@ function ChatView({
     void loadOlder();
   }
 
-  async function send(): Promise<void> {
+  async function send(allowPasted = false): Promise<void> {
     const text = draft;
     if (text === "") {
       return;
     }
+    if (!allowPasted && pastedSecret(text)) {
+      setGuard(true);
+      return;
+    }
+    setGuard(false);
     setDraft("");
     try {
       await host.call(
@@ -202,6 +251,32 @@ function ChatView({
       );
     } catch {
       setDraft(text);
+    }
+  }
+
+  function movePastedSecret(): void {
+    const value = pastedSecret(draft);
+    if (!value) return;
+    setGuard(false);
+    setDraft("");
+    setSecretName("");
+    setSecretProblem(false);
+    setPendingSecret({ value });
+  }
+
+  async function namePastedSecret(): Promise<void> {
+    if (!pendingSecret || !secretName.trim()) return;
+    setSecretProblem(false);
+    try {
+      const name = secretName.trim();
+      const receipt = await host.call("secrets.rotate", { name });
+      setPendingSecret((current) =>
+        current
+          ? { ...current, name, requestId: receipt.request_id }
+          : undefined,
+      );
+    } catch {
+      setSecretProblem(true);
     }
   }
 
@@ -221,6 +296,9 @@ function ChatView({
           <h1 className="text-lg font-medium">{botName}</h1>
         ) : null}
       </div>
+      {creatorId && creatorId !== "user" ? (
+        <BotProvenance creatorId={creatorId} />
+      ) : null}
       {allowAllOn(infoQuery.data) ? (
         <p className="rounded border border-amber-700 bg-amber-950 px-3 py-2 text-sm">
           Sandbox allow all is on
@@ -233,14 +311,36 @@ function ChatView({
         className="max-h-80 space-y-2 overflow-y-auto rounded border border-zinc-800 px-3 py-2"
         onScroll={onScroll}
       >
-        {messages.map((message) => (
+        {messages.map((message, index) => (
           <MessageBody
             key={message.id}
             message={message}
             botId={botId}
             agents={laneAgents}
+            showApps={index >= messages.length - APP_MESSAGE_WINDOW}
+            paired={hostId !== null}
           />
         ))}
+        {turnEvents.map(({ s, k, d }) => {
+          if (
+            k === "turn.step" &&
+            d.kind === "subagent" &&
+            typeof d.task === "string" &&
+            typeof d.result === "string"
+          ) {
+            return <SubAgentStep key={s} task={d.task} result={d.result} />;
+          }
+          if (
+            k === "turn.failover" &&
+            typeof d.runtime === "string" &&
+            typeof d.reason === "string"
+          ) {
+            return (
+              <FailoverChip key={s} runtime={d.runtime} reason={d.reason} />
+            );
+          }
+          return null;
+        })}
         {groupedTicks(botTicks(ticks, agentIds)).map(([turnId, text]) =>
           persisted.has(turnId) ? null : <p key={turnId}>{text}</p>,
         )}
@@ -290,6 +390,52 @@ function ChatView({
       >
         Send
       </button>
+      {guard ? (
+        <PasteGuard
+          text={draft}
+          onMove={movePastedSecret}
+          onSend={() => void send(true)}
+          onCancel={() => setGuard(false)}
+        />
+      ) : null}
+      {pendingSecret?.requestId && pendingSecret.name ? (
+        <>
+          <SecretFieldCard
+            requestId={pendingSecret.requestId}
+            name={pendingSecret.name}
+            label="Secret value"
+            initialValue={pendingSecret.value}
+            onSaved={() => setPendingSecret(undefined)}
+          />
+          <button type="button" onClick={() => setPendingSecret(undefined)}>
+            Cancel
+          </button>
+        </>
+      ) : pendingSecret ? (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void namePastedSecret();
+          }}
+        >
+          <label className="grid gap-1">
+            Secret name
+            <input
+              value={secretName}
+              required
+              onChange={(event) => setSecretName(event.currentTarget.value)}
+            />
+          </label>
+          <button type="submit">Continue</button>
+          <button type="button" onClick={() => setPendingSecret(undefined)}>
+            Cancel
+          </button>
+          {secretProblem ? (
+            <p role="alert">Could not open the secret field.</p>
+          ) : null}
+        </form>
+      ) : null}
       <details
         className="rounded border border-zinc-800 px-3 py-2"
         onToggle={(event) => {
@@ -300,6 +446,17 @@ function ChatView({
         {settingsOpen ? (
           <div className="space-y-3 pt-2">
             <ModelPicker botId={botId} model={model} />
+            {botQuery.data ? (
+              <RuntimePicker
+                botId={botId}
+                model={model}
+                runtime={botQuery.data.runtime}
+                backupRuntime={botQuery.data.backup_runtime ?? null}
+                backupModel={botQuery.data.backup_model ?? null}
+              />
+            ) : null}
+            <SkillsPanel botId={botId} />
+            <McpServers botId={botId} hostId={hostId} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
           </div>
@@ -309,14 +466,23 @@ function ChatView({
   );
 }
 
+function BotProvenance({ creatorId }: { creatorId: string }) {
+  const creator = useCall("bots.get", { bot_id: creatorId });
+  return <Provenance createdBy={creator.data?.name ?? creatorId} />;
+}
+
 function MessageBody({
   message,
   botId,
   agents,
+  showApps,
+  paired,
 }: {
   message: ListedMessage;
   botId: string;
   agents: readonly LaneRef[];
+  showApps: boolean;
+  paired: boolean;
 }) {
   const text = messageText(message.parts);
   return (
@@ -328,7 +494,7 @@ function MessageBody({
       }
     >
       {text !== "" ? <p>{text}</p> : null}
-      {partViews(message, botId, agents)}
+      {partViews(message, botId, agents, showApps, paired)}
     </div>
   );
 }
@@ -337,11 +503,14 @@ function partViews(
   message: ListedMessage,
   botId: string,
   agents: readonly LaneRef[],
+  showApps: boolean,
+  paired: boolean,
 ) {
   const seen = new Map<string, number>();
   return message.parts.map((part) => {
     const base = [
       part.type,
+      part.attachment_id,
       part.intent,
       part.code,
       part.title,
@@ -357,6 +526,8 @@ function partViews(
         messageId={message.id}
         botId={botId}
         agents={agents}
+        showApps={showApps}
+        paired={paired}
       />
     );
   });
@@ -367,12 +538,28 @@ function PartView({
   messageId,
   botId,
   agents,
+  showApps,
+  paired,
 }: {
   part: Record<string, string>;
   messageId: string;
   botId: string;
   agents: readonly LaneRef[];
+  showApps: boolean;
+  paired: boolean;
 }) {
+  if (part.type === "mcp_app" && part.attachment_id && part.surface_id) {
+    return showApps ? (
+      <McpAppFrame
+        attachmentId={part.attachment_id}
+        surfaceId={part.surface_id}
+        paired={paired ? { botId, messageId } : undefined}
+      />
+    ) : null;
+  }
+  if (part.type === "ui_surface" && part.surface_id && part.messages) {
+    return <SurfacePart surfaceId={part.surface_id} encoded={part.messages} />;
+  }
   if (part.type === "routing") {
     return (
       <RoutingChip

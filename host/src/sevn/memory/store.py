@@ -91,6 +91,18 @@ class MemoryStore:
             _batch(turn_id, bot_id).inserts.append(record)
             return record
 
+    async def seed(self, session: AsyncSession, bot_id: str, memories: list[str]) -> None:
+        """Insert recall memories and their search index in the new bot's transaction."""
+        batch = _Batch(bot_id)
+        batch.inserts.extend(
+            MemoryRecord(
+                id=new_id("mem_"), bot_id=bot_id, text=body, tier="recall", origin="bot", revision=1
+            )
+            for body in memories
+            if body.strip()
+        )
+        await _apply(session, batch)
+
     async def search(self, bot_id: str, query: str, *, limit: int = 5) -> list[MemoryRecord]:
         """Committed memories whose text matches ``query``. Staged rows are hidden."""
         match = _match_query(query)

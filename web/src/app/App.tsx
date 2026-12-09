@@ -25,6 +25,11 @@ import {
   useMultiHost,
 } from "./hosts/useHosts.ts";
 import {
+  OAuthCallback,
+  oauthCallbackPath,
+  oauthHost,
+} from "./oauth/OAuthCallback.tsx";
+import {
   type PairedHost,
   type PairInput,
   PairingPage,
@@ -40,8 +45,10 @@ import {
   newBotPath,
   pairingPath,
   routeFromPath,
+  secretsPath,
   shareFromPath,
 } from "./routes.ts";
+import { SecretsSettings } from "./secrets/SecretsSettings.tsx";
 import { RightPanel } from "./shell/RightPanel.tsx";
 import { Shell } from "./shell/Shell.tsx";
 import { Sidebar } from "./shell/Sidebar.tsx";
@@ -243,10 +250,31 @@ function OwnerApp() {
     }
   }
 
+  if (path === oauthCallbackPath) {
+    const callbackHost = oauthHost();
+    if (callbackHost !== null && callbackHost !== hostId) {
+      const client = multiHost.client(callbackHost);
+      return client === null ? (
+        <p role="status">Connecting to the MCP host…</p>
+      ) : (
+        <HostClientProvider client={client}>
+          <OAuthCallback />
+        </HostClientProvider>
+      );
+    }
+    return status === "connected" ? (
+      <OAuthCallback />
+    ) : (
+      <p role="status">Connecting to the MCP host…</p>
+    );
+  }
+
   const page = isBriefPath(path) ? (
     <BriefPage />
   ) : path === devicesPath ? (
     <DevicesPage />
+  ) : path === secretsPath ? (
+    <SecretsSettings />
   ) : path === pairingPath ? (
     <PairingPage pair={pairHost} />
   ) : path === newBotPath ? (
@@ -288,6 +316,13 @@ function OwnerApp() {
         ) : null}
         {hostId !== "" ? <p className="font-mono text-sm">{hostId}</p> : null}
         <nav aria-label="Settings" className="ml-auto flex gap-3 text-sm">
+          <button
+            type="button"
+            className="text-zinc-400 underline"
+            onClick={() => go(secretsPath)}
+          >
+            Secrets
+          </button>
           <button
             type="button"
             className="text-zinc-400 underline"

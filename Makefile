@@ -78,12 +78,14 @@ db-heads:
 ci-fast: lint typecheck db-heads contracts-check
 
 contracts:
+	uv run python scripts/gen_a2ui_catalog.py
 	uv run sevn contracts export
 	uv run python scripts/gen_frame_vectors.py
 	uv run python scripts/gen_vectors.py
 	uv run python scripts/check_contracts.py --write-ts
 
 contracts-check:
+	uv run python scripts/gen_a2ui_catalog.py --check
 	uv run python scripts/check_contracts.py
 
 dev:

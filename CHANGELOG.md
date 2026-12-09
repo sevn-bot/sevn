@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add responsive navigation around the fleet dashboard and chat, with per-route panel preferences and scope-aware bot creation.
 - Show redacted tool activity, workspace file previews, bot details and measured context usage in the chat inspector.
+- Connect scoped credentials, agent-generated forms and MCP App attachments to the Codex, Claude and OpenCode runtime adapters.
+- Add Codex and ACP runtimes, quota failover, an MCP server registry with per-bot access and OAuth, eight bundled skills, sub-agent delegation, peer messaging, and bot-managed creation with owner review.
+- Render agent-generated A2UI forms and cards in chat, route interactions back to the owning agent, and negotiate AG-UI turn events with compatible clients. Accept credentials through masked forms, manage scoped references in Settings → Secrets, and render authorized MCP App attachments from the serving host or a paired host in a sandboxed frame.
 
 - Run the CI workflow only on pushes to `main`.
 

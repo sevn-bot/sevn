@@ -55,17 +55,16 @@ async def _invoke(fn: object, **kwargs: str) -> object:
     return result
 
 
-async def test_runtime_import_registers_shell_toolset(
+async def test_feature_registration_registers_shell_toolset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Importing the pydantic runtime registers the sandboxed shell toolset."""
-    from sevn.runtime.runtimes.pydantic_ai import _register_feature_tools
-    from sevn.tools.registry import toolsets_for, unregister_toolset
+    """The shared runtime registry registers the sandboxed shell toolset."""
+    from sevn.tools.registry import register_feature_tools, toolsets_for, unregister_toolset
 
     bot, _agent = await _pair(tmp_path, monkeypatch)
     unregister_toolset("shell")
     try:
-        _register_feature_tools()
+        register_feature_tools()
         names = {item.name for item in toolsets_for(bot)}
         assert "shell" in names, f"registered toolsets: {sorted(names)}"
     finally:

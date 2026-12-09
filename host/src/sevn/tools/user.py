@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sevn.contracts.errors import JsonObject
 from sevn.domain.agents import apply_lifecycle
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
@@ -112,15 +113,33 @@ def user_toolset(deps: TurnDeps) -> dict[str, object]:
         priority: str = "normal",
         due_by: str | None = None,
         blocking: bool = True,
-    ) -> str:
+        surface_id: str | None = None,
+    ) -> str | JsonObject:
         """Ask the user a question. By default the turn waits for the answer.
 
         Give ``options`` when the answer is one of a few choices; the user can
         pick one with a click. ``priority`` is low, normal or high. ``due_by``
         is an ISO 8601 time with a timezone. Set ``blocking`` to false when
         the work does not stop for the answer: the turn goes on, and the
-        answer arrives later as the user's next message.
+        answer arrives later as the user's next message. Set ``surface_id`` to
+        wait for a structured action from a previously rendered surface.
         """
+        if surface_id is not None:
+            from sevn.genui.actions import wait_for_surface_action
+            from sevn.genui.errors import SurfaceError
+            from sevn.runtime.worker import current
+
+            worker = current()
+            try:
+                return await wait_for_surface_action(
+                    worker.hub if worker is not None else None,
+                    surface_id=surface_id,
+                    agent_id=deps.agent_id,
+                    turn_id=deps.turn_id,
+                    question=question,
+                )
+            except SurfaceError as exc:
+                return f"{exc.code}: {exc.message}"
         try:
             return await ask(
                 deps.agent_id,

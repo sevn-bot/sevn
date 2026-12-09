@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.contracts.kinds import AgentStatus, RuntimeName
 from sevn.domain.errors import DomainError
@@ -46,6 +47,7 @@ class AgentRecord(BaseModel):
     status: AgentStatus
     runtime: RuntimeName
     runtime_session_ref: str | None
+    runtime_transfer_pending: bool = False
     origin_job_id: str | None
     isolation: str
     created_at: datetime
@@ -67,37 +69,7 @@ class AgentService:
             bot = await session.get(BotRow, bot_id)
             if bot is None:
                 raise DomainError("not_found", "bot not found")
-            now = utcnow()
-            agent_id = new_id("agent_")
-            thread_id = new_id("thread_")
-            agent = AgentRow(
-                id=agent_id,
-                bot_id=bot_id,
-                thread_id=thread_id,
-                title=title,
-                summary=summary,
-                status="idle",
-                runtime=bot.runtime,
-                runtime_session_ref=None,
-                origin_job_id=origin_job_id,
-                isolation="shared",
-                created_at=now,
-                last_activity_at=now,
-            )
-            apply_lifecycle(agent, "idle", now)
-            session.add(agent)
-            await session.flush()
-            session.add(
-                ThreadRow(
-                    id=thread_id,
-                    bot_id=bot_id,
-                    agent_id=agent_id,
-                    kind="agent",
-                    summary="",
-                    summary_upto=None,
-                )
-            )
-            await make_scratch(Path(bot.workspace_path), agent_id)
+            agent = await spawn_agent_row(session, bot, origin_job_id, title, summary)
             await session.commit()
             return _record(agent)
 
@@ -106,6 +78,23 @@ class AgentService:
             row = await session.get(AgentRow, agent_id)
             if row is None:
                 raise DomainError("not_found", "agent not found")
+            return _record(row)
+
+    async def switch_runtime(self, agent_id: str, runtime: RuntimeName) -> AgentRecord:
+        async with open_session() as session:
+            row = await session.get(AgentRow, agent_id)
+            if row is None:
+                raise DomainError("not_found", "agent not found")
+            if row.runtime == runtime:
+                return _record(row)
+            if row.status in {"running", "waiting"}:
+                raise DomainError(
+                    "invalid_params", "Finish the active turn before switching runtime"
+                )
+            row.runtime = runtime
+            row.runtime_session_ref = None
+            row.runtime_transfer_pending = True
+            await session.commit()
             return _record(row)
 
     async def list(self, bot_id: str) -> list[AgentRecord]:
@@ -132,6 +121,9 @@ class AgentService:
             row.last_activity_at = now
             apply_lifecycle(row, status, now)
             if status == "done" or status == "archived":
+                from sevn.secrets.refs import remove_agent_refs
+
+                await remove_agent_refs(session, agent_id)
                 await drop_locks(session, agent_id)
             await session.commit()
             return _record(row)
@@ -142,6 +134,48 @@ class AgentService:
         if agent.status == "done" or agent.status == "archived":
             return await self.set_status(agent_id, "idle")
         return agent
+
+
+async def spawn_agent_row(
+    session: AsyncSession,
+    bot: BotRow,
+    origin_job_id: str | None = None,
+    title: str = "",
+    summary: str = "",
+) -> AgentRow:
+    bot_id = bot.id
+    now = utcnow()
+    agent_id = new_id("agent_")
+    thread_id = new_id("thread_")
+    agent = AgentRow(
+        id=agent_id,
+        bot_id=bot_id,
+        thread_id=thread_id,
+        title=title,
+        summary=summary,
+        status="idle",
+        runtime=bot.runtime,
+        runtime_session_ref=None,
+        origin_job_id=origin_job_id,
+        isolation="shared",
+        created_at=now,
+        last_activity_at=now,
+    )
+    apply_lifecycle(agent, "idle", now)
+    session.add(agent)
+    await session.flush()
+    session.add(
+        ThreadRow(
+            id=thread_id,
+            bot_id=bot_id,
+            agent_id=agent_id,
+            kind="agent",
+            summary="",
+            summary_upto=None,
+        )
+    )
+    await make_scratch(Path(bot.workspace_path), agent_id)
+    return agent
 
 
 def lane_text(text: str) -> tuple[str, str]:
@@ -213,6 +247,8 @@ async def queued_agent_ids(bot_id: str) -> list[str]:
 
 async def expire_agents() -> None:
     """Idle agents become done after 24 h, and done agents archive after 7 days."""
+    from sevn.secrets.refs import remove_agent_refs
+
     now = utcnow()
     async with open_session() as session:
         rows = list(
@@ -224,6 +260,7 @@ async def expire_agents() -> None:
                 row.status = "done"
                 row.idle_since = None
                 row.last_activity_at = now
+                await remove_agent_refs(session, row.id)
                 await drop_locks(session, row.id)
             elif (
                 row.status == "done"
@@ -232,6 +269,7 @@ async def expire_agents() -> None:
             ):
                 row.status = "archived"
                 row.archived_at = now
+                await remove_agent_refs(session, row.id)
                 await drop_locks(session, row.id)
         await session.commit()
 
@@ -258,6 +296,7 @@ def _record(row: AgentRow) -> AgentRecord:
         status=_status(row.status),
         runtime=_runtime(row.runtime),
         runtime_session_ref=row.runtime_session_ref,
+        runtime_transfer_pending=row.runtime_transfer_pending,
         origin_job_id=row.origin_job_id,
         isolation=row.isolation,
         created_at=row.created_at,
@@ -278,6 +317,6 @@ def _status(value: str) -> AgentStatus:
 
 
 def _runtime(value: str) -> RuntimeName:
-    if value == "pydantic_ai" or value == "claude":
+    if value in {"pydantic_ai", "claude", "codex", "opencode"} or value.startswith("acp:"):
         return value
     raise DomainError("invalid_params", "unknown runtime")
