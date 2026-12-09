@@ -38,18 +38,20 @@ APP_HEADERS = {
 # The opaque bootstrap sends a port to its own origin. Opening its document
 # leaves the response's CSP and iframe sandbox in force for the app markup.
 APP_FRAME = """<!doctype html><meta charset="utf-8"><script>
-  const binding = location.hash.slice(1);
-  if (parent !== window && /^[0-9a-f]{32}$/.test(binding)) {
-    const channel = new MessageChannel();
-    channel.port1.onmessage = ({ data }) => {
-      channel.port1.close();
-      if (typeof data !== "string") return;
-      document.open();
-      document.write(data);
-      document.close();
-    };
-    parent.postMessage({ type: "sevn:app-frame", binding }, location.origin, [channel.port2]);
-  }
+  (() => {
+    const binding = location.hash.slice(1);
+    if (parent !== window && /^[0-9a-f]{32}$/.test(binding)) {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = ({ data }) => {
+        channel.port1.close();
+        if (typeof data !== "string") return;
+        document.open();
+        document.write(data);
+        document.close();
+      };
+      parent.postMessage({ type: "sevn:app-frame", binding }, location.origin, [channel.port2]);
+    }
+  })();
 </script>"""
 
 type AppErrorCode = Literal["app_invalid", "app_timeout", "app_too_large", "app_not_found"]
