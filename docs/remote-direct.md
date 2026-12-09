@@ -73,9 +73,7 @@ listens on loopback, and `tailscale serve` provides the TLS certificate.
 
 Pair a browser with this host:
 
-1. Run `sevn pair` on the host. Add `--scope owner` for a device that should have full control;
-   the default is `member`. You can also use **Settings → Devices** in a browser on the host
-   itself (`http://127.0.0.1:8787`).
+1. Choose a scope on the host. The default `sevn pair` issues a `member` ticket. In this release a member can send messages, approve tool calls, and manage devices with owner-level method permissions. Use `sevn pair --scope read_only` for a device that should only view data. An explicit `--scope owner` ticket requires a local owner session. The last owner device is protected from remote revocation. These options are also available under **Settings → Devices** in a browser on the host.
 2. On the new device, open `https://mac.tailnet.ts.net/pairing`. Scan the QR code, or enter
    `wss://mac.tailnet.ts.net/ws` and the short code.
 3. Done. The page reconnects with its device key.

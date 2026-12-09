@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Document installation from the integration branch and the permissions granted by the default device pairing scope.
+
 - Redact registered secrets from incoming chat messages and question answers before storage and model execution.
 
 - Retrying a bot creation after an interrupted response returns the existing bot and preserves its creation event.
