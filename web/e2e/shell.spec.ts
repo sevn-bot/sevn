@@ -5,7 +5,6 @@ import { statePath } from "./global-setup.ts";
 test("the dashboard stays accessible in a narrow shell with reversible panels", async ({
   page,
 }) => {
-  test.skip(process.env.SEVN_RUN_MARKED !== "1", "green after W2");
   const { baseURL, token } = JSON.parse(readFileSync(statePath, "utf8")) as {
     baseURL: string;
     token: string;

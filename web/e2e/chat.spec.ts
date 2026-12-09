@@ -35,9 +35,6 @@ async function runChat(page: ChatPage, expect: ExpectVisible): Promise<void> {
   await page.getByRole("textbox", { name: "Name" }).fill("Echo chat");
   await page.getByRole("button", { name: "Create" }).click();
   const message = page.getByRole("textbox", { name: "Message" });
-  if (!(await message.isVisible())) {
-    await page.getByText("Echo chat").click();
-  }
   await message.fill("hi");
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText("echo: hi")).toBeVisible({ timeout: 10_000 });

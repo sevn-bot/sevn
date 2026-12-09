@@ -14,9 +14,6 @@ test("two requests run as two lanes at once", async ({ page }) => {
   await page.getByRole("textbox", { name: "Name" }).fill("Echo lanes");
   await page.getByRole("button", { name: "Create" }).click();
   const message = page.getByRole("textbox", { name: "Message" });
-  if (!(await message.isVisible())) {
-    await page.getByText("Echo lanes").click();
-  }
   await message.fill("one-lane-marker");
   await page.getByRole("button", { name: "Send" }).click();
   await message.fill("/new two-lane-marker");
