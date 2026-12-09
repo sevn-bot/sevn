@@ -6,8 +6,6 @@ from types import SimpleNamespace
 import pytest
 from support.chat import connected, mint_id
 
-pytestmark = pytest.mark.xfail(reason="green after W6", strict=False)
-
 
 async def test_delegate_restricted_toolset_and_shared_usage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

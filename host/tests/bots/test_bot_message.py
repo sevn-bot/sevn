@@ -7,8 +7,6 @@ import pytest
 from support.chat import connected, fetch_all, insert_job, mint_id
 from support.clock import ManualClock
 
-pytestmark = pytest.mark.xfail(reason="green after W6", strict=False)
-
 
 @asynccontextmanager
 async def _peers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
