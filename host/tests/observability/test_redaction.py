@@ -369,3 +369,75 @@ def test_content_on_records_text_still_scrubbed() -> None:
     assert attributes["sevn.content.size"] == len(scrubbed.encode("utf-8"))
     assert attributes["sevn.content.sha256"] == _sha(scrubbed)
     assert value not in str(attributes)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_http_callback_span_drops_query_values(tmp_path, monkeypatch, capture):
+    from fastapi import FastAPI, Response
+    from fastapi.testclient import TestClient
+    from opentelemetry import trace
+    from sevn.observability.redact import RedactingExporter
+    from sevn.observability.setup import instrument_fastapi
+    from sevn.observability.spans import capture_content
+
+    arm_observability(monkeypatch, tmp_path, f"capture_content = {str(capture).lower()}")
+    assert capture_content() is capture
+    inner = _Recording()
+    provider = _local_provider(RedactingExporter(inner))
+    trace.set_tracer_provider(provider)
+    app = FastAPI()
+
+    @app.get("/auth/{step}")
+    async def callback(step: str) -> Response:
+        return Response(status_code=204)
+
+    instrument_fastapi(app)
+    canaries = {key: secrets.token_urlsafe(24) for key in ("token", "code", "state", "opaque")}
+    try:
+        with TestClient(app) as client:
+            response = client.get("/auth/callback", params=canaries)
+        assert response.status_code == 204
+    finally:
+        provider.shutdown()
+
+    [exported] = [span for batch in inner.batches for span in batch]
+    attrs = dict(exported.attributes)
+    assert attrs["http.url"] == "http://testserver/auth/callback"
+    assert attrs["http.route"] == "/auth/{step}"
+    assert attrs["http.method"] == "GET"
+    assert attrs["http.status_code"] == 204
+    for value in canaries.values():
+        assert value not in exported.to_json()
+
+
+def test_span_export_drops_queries_in_legacy_and_current_url_attributes():
+    from sevn.observability.redact import RedactingExporter
+
+    inner = _Recording()
+    provider = _local_provider(RedactingExporter(inner))
+    query = f"opaque={secrets.token_urlsafe(24)}"
+    url = "https://callback.invalid/path%3Fpart"
+    with provider.get_tracer("sevn.tests").start_as_current_span(
+        "callback",
+        attributes={
+            "http.url": f"{url}?{query}",
+            "http.target": f"/path%3Fpart?{query}",
+            "url.full": f"{url}?{query}",
+            "url.query": query,
+            "url.path": "/path%3Fpart",
+            "note": "An unrelated question? Keep this text.",
+        },
+    ) as span:
+        span.add_event("callback", {"url.full": f"{url}?{query}", "url.query": query})
+    provider.shutdown()
+
+    exported = inner.batches[0][0]
+    assert dict(exported.attributes) == {
+        "http.url": url,
+        "http.target": "/path%3Fpart",
+        "url.full": url,
+        "url.path": "/path%3Fpart",
+        "note": "An unrelated question? Keep this text.",
+    }
+    assert dict(exported.events[0].attributes) == {"url.full": url}
+    assert query not in exported.to_json()
