@@ -77,6 +77,33 @@ def _assert_model_invalid(frame: dict[str, object]) -> None:
     assert errors[0]["loc"] == ["model"]
 
 
+async def test_retry_after_lost_create_response_replays_one_bot_and_one_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.api.bots")
+    params = {"name": "alpha", "op_id": mint_id("op_")}
+
+    async def lose_delivery(_frame: str) -> None:
+        raise RuntimeError("interrupted publication")
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        monkeypatch.setattr(host.hub, "_fanout", lose_delivery)
+        first, _frames = await request(client, "bots.create", params)
+        assert error_body(first)["code"] == "internal"
+        (original,) = fetch_all(tmp_path, "SELECT id FROM bots")
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        replay, _frames = await request(client, "bots.create", params)
+        bot = ok(replay)
+        assert bot["id"] == original["id"]
+        _assert_workspace(bot, original["id"])
+        assert [row["id"] for row in fetch_all(tmp_path, "SELECT id FROM bots")] == [bot["id"]]
+        events = [row for row in await host.outbox.since(0) if row.type == "bot.updated"]
+        assert [event.entity for event in events] == [bot["id"]]
+        other, _frames = await request(client, "bots.create", {**params, "name": "beta"})
+        assert error_body(other)["code"] == "op_mismatch"
+
+
 async def test_create_rejects_empty_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """bots.create with model "" is invalid_params. Other ids stay selectable."""
     load_modules("sevn.api.bots")
