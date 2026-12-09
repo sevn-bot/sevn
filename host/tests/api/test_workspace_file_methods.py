@@ -5,8 +5,6 @@ from pathlib import Path
 import pytest
 from support.chat import connected, error_body, mint_id, ok, request
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
-
 
 async def test_files_list_read_and_size_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
