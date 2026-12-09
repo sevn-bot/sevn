@@ -1,14 +1,13 @@
 """The owner-visible host profile and its persistent audit trail (plan 0035)."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from support.chat import fetch_all
 from support.memory import memory_host
 from support.migrations import down_revision_of, revision_ending, script_head
 from support.pairing import call, op_id, owner_client, register_methods
-
-pytestmark = pytest.mark.xfail(reason="green after W2", strict=False)
 
 
 @pytest.mark.parametrize(
@@ -82,6 +81,125 @@ async def test_remote_widening_needs_confirmation_code(tmp_path, monkeypatch):
         assert res.e is not None and res.e.code == "confirm_required" and res.e.message
         profile = await call(await owner_client(host), "control.get", {})
         assert profile["r"]["profile"]["level"] == "restricted"
+
+
+async def test_local_confirmation_is_bound_and_single_use(tmp_path, monkeypatch):
+    from sevn.contracts.frames import Req
+    from sevn.protocol.registry import dispatch
+    from sevn.protocol.session import Session
+
+    async with memory_host(
+        tmp_path, monkeypatch, config_extra='\n[host.control]\nlevel="restricted"\n'
+    ) as host:
+        client = await owner_client(host)
+
+        async def remote_call(device, method, params):
+            remote = Session.for_test(scope="owner", loopback=False, hub=host.hub, device_id=device)
+            return await dispatch(
+                remote, Req(t="req", id=op_id(), m=method, p={**params, "op_id": op_id()})
+            )
+
+        patch = {"level": "full"}
+        issued = await remote_call("original", "control.set", {"patch": patch})
+        assert issued.e is not None and issued.e.code == "confirm_required"
+        code = issued.e.data["code"]
+        confirmed = await remote_call("original", "control.confirm", {"code": code})
+        assert confirmed.e is not None and confirmed.e.code == "forbidden"
+        denied = await remote_call(
+            "original", "control.set", {"patch": patch, "confirmation": code}
+        )
+        assert denied.e is not None and denied.e.code == "confirm_required"
+        assert (await call(client, "control.confirm", {"code": code, "op_id": op_id()}))["r"] == {
+            "confirmed": True
+        }
+        for device, attempted in [
+            ("different", patch),
+            ("original", {"level": "standard"}),
+            ("original", {"level": "full", "packages": "ask"}),
+        ]:
+            denied = await remote_call(
+                device, "control.set", {"patch": attempted, "confirmation": code}
+            )
+            assert denied.e is not None and denied.e.code == "confirm_required"
+        allowed = await remote_call(
+            "original", "control.set", {"patch": patch, "confirmation": code}
+        )
+        assert allowed.e is None
+        assert (await call(client, "control.get", {}))["r"]["profile"]["level"] == "full"
+        assert "e" not in await call(
+            client, "control.set", {"patch": {"level": "restricted"}, "op_id": op_id()}
+        )
+        replay = await remote_call(
+            "original", "control.set", {"patch": patch, "confirmation": code}
+        )
+        assert replay.e is not None and replay.e.code == "confirm_required"
+
+
+async def test_local_confirmation_expires(tmp_path, monkeypatch):
+    from sevn.contracts.frames import Req
+    from sevn.control import confirmation
+    from sevn.protocol.registry import dispatch
+    from sevn.protocol.session import Session
+
+    now = 0.0
+    monkeypatch.setattr(confirmation, "time", SimpleNamespace(monotonic=lambda: now))
+    async with memory_host(
+        tmp_path, monkeypatch, config_extra='\n[host.control]\nlevel="restricted"\n'
+    ) as host:
+        client = await owner_client(host)
+        remote = Session.for_test(
+            scope="owner", loopback=False, hub=host.hub, device_id="test-device"
+        )
+        patch = {"level": "full"}
+        issued = await dispatch(
+            remote, Req(t="req", id=op_id(), m="control.set", p={"patch": patch, "op_id": op_id()})
+        )
+        assert issued.e is not None and issued.e.code == "confirm_required"
+        code = issued.e.data["code"]
+        assert "e" not in await call(client, "control.confirm", {"code": code, "op_id": op_id()})
+        now = 300.0
+        denied = await dispatch(
+            remote,
+            Req(
+                t="req",
+                id=op_id(),
+                m="control.set",
+                p={"patch": patch, "confirmation": code, "op_id": op_id()},
+            ),
+        )
+        assert denied.e is not None and denied.e.code == "confirm_required"
+        assert (await call(client, "control.confirm", {"code": code, "op_id": op_id()}))["e"][
+            "code"
+        ] == "not_found"
+        assert (await call(client, "control.get", {}))["r"]["profile"]["level"] == "restricted"
+
+
+async def test_stale_extra_root_is_inert_and_owner_can_remove_it(tmp_path, monkeypatch):
+    home = tmp_path / "host"
+    root = tmp_path / "workspace"
+    target = tmp_path / "replacement"
+    for path in (home, root, target):
+        path.mkdir()
+    root = root.resolve()
+
+    async with memory_host(
+        home, monkeypatch, config_extra='\n[host.control]\nlevel="standard"\n'
+    ) as host:
+        client = await owner_client(host)
+        added = await call(
+            client, "control.set", {"patch": {"fs_extra_roots": [str(root)]}, "op_id": op_id()}
+        )
+        assert added["r"]["profile"]["fs_extra_roots"] == [str(root)]
+        root.rmdir()
+        removed = await call(client, "control.get", {})
+        assert removed["r"]["profile"]["fs_extra_roots"] == []
+        root.symlink_to(target, target_is_directory=True)
+        redirected = await call(client, "control.get", {})
+        assert redirected["r"]["profile"]["fs_extra_roots"] == []
+        repaired = await call(
+            client, "control.set", {"patch": {"fs_extra_roots": []}, "op_id": op_id()}
+        )
+        assert repaired["r"]["profile"]["fs_extra_roots"] == []
 
 
 async def test_control_override_preserves_config_fields_and_audit(tmp_path, monkeypatch):
