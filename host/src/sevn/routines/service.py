@@ -4,19 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.decisions.base import RouteDecision
-from sevn.domain.agents import AgentRecord, AgentService
+from sevn.domain.agents import AgentService
 from sevn.domain.bots import BotRecord
+from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.routing import RoutedMessage, RouterContext, register_source_rule, route
+from sevn.domain.workspace import make_scratch
+from sevn.log import logger
 from sevn.observability.spans import job_traceparent
 from sevn.protocol.hub import Hub
 from sevn.store.db import utcnow
-from sevn.store.models import Job, Routine, RoutineRun
+from sevn.store.models import Agent, Bot, Job, Routine, RoutineRun
 
 _SUMMARY_LIMIT = 200
 
@@ -35,6 +39,7 @@ register_source_rule("routine", _routine_rule, order=0)
 class RoutineTarget:
     agent_id: str
     bot_id: str
+    workspace: Path | None = None
 
 
 async def choose_target(
@@ -43,8 +48,8 @@ async def choose_target(
     instruction: str,
     *,
     source: str = "routine",
-) -> RoutineTarget:
-    """Resolve the scheduled source rule and authorize its agent against the routine's bot."""
+) -> str | None:
+    """Resolve the source rule before the scheduling transaction writes anything."""
     decision = await route(
         RoutedMessage(
             text=instruction,
@@ -59,30 +64,42 @@ async def choose_target(
         ),
         source,
     )
-    target_id = decision.target_agent_id
-    target: AgentRecord
-    if target_id is not None and target_id == routine.continue_agent_id:
-        target = await AgentService().get(target_id)
-        if target.bot_id == bot.id and target.status != "archived":
-            return RoutineTarget(target.id, bot.id)
-    target = await AgentService().spawn(
-        bot.id, title=routine.name, summary=routine.text[:_SUMMARY_LIMIT]
-    )
-    return RoutineTarget(target.id, bot.id)
+    if decision.target_agent_id == routine.continue_agent_id:
+        return decision.target_agent_id
+    return None
 
 
 async def stage_job(
     session: AsyncSession,
     routine: Routine,
-    target: RoutineTarget,
+    selected_agent_id: str | None,
     *,
     job_id: str,
     instruction: str,
     origin: str,
     scheduled_for: datetime,
     attachments: list[object] | None = None,
-) -> None:
-    """Stage both rows before the worker can claim the job."""
+) -> RoutineTarget:
+    """Stage the lane, job, and history together before the worker can claim them."""
+    bot = await session.get(Bot, routine.bot_id)
+    if bot is None:
+        raise DomainError("not_found", "bot not found")
+    if bot.paused:
+        raise DomainError("invalid_params", "bot is paused")
+    existing = (
+        await session.get(Agent, selected_agent_id) if selected_agent_id is not None else None
+    )
+    if existing is not None and existing.bot_id == bot.id and existing.status != "archived":
+        target = RoutineTarget(existing.id, bot.id)
+    else:
+        agent = await AgentService().stage_spawn(
+            session,
+            bot,
+            origin_job_id=job_id,
+            title=routine.name,
+            summary=routine.text[:_SUMMARY_LIMIT],
+        )
+        target = RoutineTarget(agent.id, bot.id, Path(bot.workspace_path))
     session.add(
         Job(
             id=job_id,
@@ -111,6 +128,8 @@ async def stage_job(
         )
     )
 
+    return target
+
 
 async def announce_job(hub: Hub, job_id: str, routine_id: str, target: RoutineTarget) -> None:
     payload: dict[str, object] = {
@@ -119,13 +138,22 @@ async def announce_job(hub: Hub, job_id: str, routine_id: str, target: RoutineTa
         "bot_id": target.bot_id,
         "status": "queued",
     }
-    await hub.emit("job.queued", job_id, payload)
-    await hub.emit("routine.run", routine_id, {**payload, "routine_id": routine_id})
     from sevn.runtime.worker import current
 
-    worker = current()
-    if worker is not None:
-        worker.kick(target.agent_id)
+    try:
+        if target.workspace is not None:
+            try:
+                await make_scratch(target.workspace, target.agent_id)
+            except OSError:
+                logger.warning("could not prepare routine scratch directory")
+        await hub.emit("job.queued", job_id, payload)
+        await hub.emit("routine.run", routine_id, {**payload, "routine_id": routine_id})
+    except Exception:  # noqa: BLE001 — publishing cannot undo a committed job
+        logger.exception("could not announce committed routine job")
+    finally:
+        worker = current()
+        if worker is not None:
+            worker.kick(target.agent_id)
 
 
 async def runs_for_routine(session: AsyncSession, routine_id: str, limit: int) -> list[RoutineRun]:

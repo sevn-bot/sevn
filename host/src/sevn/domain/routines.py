@@ -303,35 +303,36 @@ async def _run(hub: Hub, routine: Routine, now: datetime) -> str | None:
         if routine.silent_allowed:
             instruction += _silent_hint(bot.runtime, routine.name)
         async with open_session() as session:
-            if (
-                await session.get(JobRow, job_id) is None
-                and not bot.paused
-                and not (missed and routine.missed_policy == "skip")
-            ):
-                target = await choose_target(routine, bot, instruction)
+            exists = await session.get(JobRow, job_id) is not None
+        queue = not exists and not bot.paused and not (missed and routine.missed_policy == "skip")
+        selected_agent_id = await choose_target(routine, bot, instruction) if queue else None
+        async with open_session() as session:
             values: dict[str, object] = {
                 "next_run": chosen.following,
                 "updated_at": now,
             }
             if chosen.following is None:
                 values.update(status="paused", paused_reason=None)
-            if target is not None:
+            if queue:
                 values["last_run"] = now
             changed = await session.scalar(
                 update(Routine)
                 .where(
-                    Routine.id == routine.id, Routine.status == "active", Routine.next_run == slot
+                    Routine.id == routine.id,
+                    Routine.status == "active",
+                    Routine.next_run == slot,
+                    Routine.updated_at == routine.updated_at,
                 )
                 .values(**values)
                 .returning(Routine.id)
             )
             if changed is None:
                 return None
-            if target is not None:
-                await stage_job(
+            if queue:
+                target = await stage_job(
                     session,
                     routine,
-                    target,
+                    selected_agent_id,
                     job_id=job_id,
                     instruction=instruction,
                     origin="routine",
@@ -362,13 +363,14 @@ async def test_run(hub: Hub, routine_id: str) -> str:
     bot = await BotService().get(routine.bot_id)
     if bot.paused:
         raise DomainError("invalid_params", "bot is paused")
-    target = await choose_target(routine, bot, routine.text)
+    selected_agent_id = await choose_target(routine, bot, routine.text)
     job_id = new_id("job_")
     async with open_session() as session:
-        await stage_job(
+        current_routine = await _open(session, routine_id)
+        target = await stage_job(
             session,
-            routine,
-            target,
+            current_routine,
+            selected_agent_id,
             job_id=job_id,
             instruction=routine.text,
             origin="routine_test",

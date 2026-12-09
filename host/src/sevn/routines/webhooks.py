@@ -17,6 +17,7 @@ from sevn.config import Settings
 from sevn.decisions.base import RouteDecision, object_dict, redact_text
 from sevn.decisions.registry import screen_inbound
 from sevn.domain.bots import BotService
+from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.jobs import job_lock
 from sevn.domain.routines import MissedPolicy, RoutineRecord, RoutineService
@@ -128,7 +129,7 @@ async def accept(
                 f"<untrusted_content{attribute}>{escape(body, quote=False)}</untrusted_content>"
             ),
         }
-        target = await choose_target(routine, bot, routine.text, source="webhook")
+        selected_agent_id = await choose_target(routine, bot, routine.text, source="webhook")
         job_id = new_id("job_")
         async with open_session() as session:
             await session.execute(
@@ -142,16 +143,22 @@ async def accept(
             )
             if recorded is None:
                 return None
-            await stage_job(
-                session,
-                routine,
-                target,
-                job_id=job_id,
-                instruction=routine.text,
-                origin="webhook",
-                scheduled_for=now,
-                attachments=[attachment],
-            )
+            current = await session.get(Routine, routine.id)
+            if current is None or current.status != "active":
+                raise WebhookError(409, "routine_paused")
+            try:
+                target = await stage_job(
+                    session,
+                    current,
+                    selected_agent_id,
+                    job_id=job_id,
+                    instruction=current.text,
+                    origin="webhook",
+                    scheduled_for=now,
+                    attachments=[attachment],
+                )
+            except DomainError:
+                raise WebhookError(409, "routine_paused") from None
             await session.commit()
         await announce_job(hub, job_id, routine.id, target)
         return job_id

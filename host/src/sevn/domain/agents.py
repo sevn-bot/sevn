@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.contracts.kinds import AgentStatus, RuntimeName
 from sevn.domain.errors import DomainError
@@ -67,39 +68,58 @@ class AgentService:
             bot = await session.get(BotRow, bot_id)
             if bot is None:
                 raise DomainError("not_found", "bot not found")
-            now = utcnow()
-            agent_id = new_id("agent_")
-            thread_id = new_id("thread_")
-            agent = AgentRow(
-                id=agent_id,
-                bot_id=bot_id,
-                thread_id=thread_id,
+            agent = await self.stage_spawn(
+                session,
+                bot,
+                origin_job_id=origin_job_id,
                 title=title,
                 summary=summary,
-                status="idle",
-                runtime=bot.runtime,
-                runtime_session_ref=None,
-                origin_job_id=origin_job_id,
-                isolation="shared",
-                created_at=now,
-                last_activity_at=now,
             )
-            apply_lifecycle(agent, "idle", now)
-            session.add(agent)
-            await session.flush()
-            session.add(
-                ThreadRow(
-                    id=thread_id,
-                    bot_id=bot_id,
-                    agent_id=agent_id,
-                    kind="agent",
-                    summary="",
-                    summary_upto=None,
-                )
-            )
-            await make_scratch(Path(bot.workspace_path), agent_id)
+            await make_scratch(Path(bot.workspace_path), agent.id)
             await session.commit()
-            return _record(agent)
+            return agent
+
+    async def stage_spawn(
+        self,
+        session: AsyncSession,
+        bot: BotRow,
+        *,
+        origin_job_id: str | None = None,
+        title: str = "",
+        summary: str = "",
+    ) -> AgentRecord:
+        """Stage a new lane and its thread in the caller's transaction."""
+        now = utcnow()
+        agent_id = new_id("agent_")
+        thread_id = new_id("thread_")
+        agent = AgentRow(
+            id=agent_id,
+            bot_id=bot.id,
+            thread_id=thread_id,
+            title=title,
+            summary=summary,
+            status="idle",
+            runtime=bot.runtime,
+            runtime_session_ref=None,
+            origin_job_id=origin_job_id,
+            isolation="shared",
+            created_at=now,
+            last_activity_at=now,
+        )
+        apply_lifecycle(agent, "idle", now)
+        session.add(agent)
+        await session.flush()
+        session.add(
+            ThreadRow(
+                id=thread_id,
+                bot_id=bot.id,
+                agent_id=agent_id,
+                kind="agent",
+                summary="",
+                summary_upto=None,
+            )
+        )
+        return _record(agent)
 
     async def get(self, agent_id: str) -> AgentRecord:
         async with open_session() as session:
