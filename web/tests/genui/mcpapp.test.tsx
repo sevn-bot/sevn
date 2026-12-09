@@ -2,9 +2,8 @@
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { type ComponentType, createElement } from "react";
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { requestParams, startHarness } from "../chat/host.ts";
-import { red } from "../support/red.ts";
 
 async function iframe() {
   const path = "../../src/app/genui/McpAppFrame.tsx";
@@ -25,7 +24,6 @@ async function iframe() {
 }
 
 afterEach(cleanup);
-const test = red("W6");
 
 test("iframe has sandbox without allow-same-origin", async () => {
   const element = await iframe();

@@ -8,8 +8,6 @@ from support.http_app import running_app
 HTML = "<!doctype html><title>Fixture app</title>"
 URI = "ui://fixture/panel"
 
-pytestmark = pytest.mark.xfail(reason="green after W6", strict=False)
-
 
 async def store_fixture():
     from sevn.domain.agents import AgentService
