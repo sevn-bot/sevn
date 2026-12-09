@@ -8,8 +8,6 @@ from pathlib import Path
 import pytest
 from support.chat import connected, error_body, fetch_all, load_modules, mint_id, ok, request
 
-pytestmark = pytest.mark.xfail(reason="green after W7", strict=False)
-
 
 @asynccontextmanager
 async def _owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **settings: object):

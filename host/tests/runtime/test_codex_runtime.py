@@ -217,9 +217,11 @@ async def _failover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, backup: 
         yield client, bot["id"], first, second
 
 
-async def _send(tmp_path: Path, client: object, bot_id: str) -> str:
+async def _send(tmp_path: Path, client: object, bot_id: str, *, agent_id: str | None = None) -> str:
     response, _ = await request(
-        client, "messages.send", {"bot_id": bot_id, "text": "fixture", "op_id": mint_id("op_")}
+        client,
+        "messages.send",
+        {"bot_id": bot_id, "text": "fixture", "op_id": mint_id("op_"), "agent_id": agent_id},
     )
     job = ok(response)
     rows = await poll_rows(
@@ -269,13 +271,14 @@ async def test_main_runtime_returns_after_cooldown(tmp_path: Path, monkeypatch: 
     async with _failover(tmp_path, monkeypatch, backup=True, stop="completed") as case:
         client, bot_id, main, backup = case
         assert await _send(tmp_path, client, bot_id) == "done"
-        assert await _send(tmp_path, client, bot_id) == "done"
+        agent_id = main.turns[0].agent.id
+        assert await _send(tmp_path, client, bot_id, agent_id=agent_id) == "done"
         assert len(main.turns) == 1 and len(backup.turns) == 2
         with sqlite3.connect(tmp_path / "sevn.db") as db:
             db.execute(
                 "UPDATE turns SET finished_at = '2020-01-01' WHERE failover_from IS NOT NULL"
             )
-        assert await _send(tmp_path, client, bot_id) == "done"
+        assert await _send(tmp_path, client, bot_id, agent_id=agent_id) == "done"
         assert len(main.turns) == 2 and len(backup.turns) == 3
 
 
