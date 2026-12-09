@@ -12,8 +12,6 @@ import pytest
 from support.chat import fetch_all, ok
 from support.routines import open_rpc, rpc
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W4: voice backends and streams")
-
 
 def send_audio(ws: object) -> str:
     stream = uuid4()

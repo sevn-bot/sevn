@@ -3,10 +3,7 @@
 from importlib import import_module
 from uuid import uuid4
 
-import pytest
 from support.routines import open_rpc, rpc
-
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W4: stream framing")
 
 
 def test_stream_open_binary_close_roundtrip(host_app: tuple) -> None:
