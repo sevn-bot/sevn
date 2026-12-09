@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -268,16 +267,20 @@ async def test_backup_quota_stop_fails_turn(tmp_path: Path, monkeypatch: pytest.
 
 
 async def test_main_runtime_returns_after_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from sevn.domain.session import open_session
+    from sqlalchemy import text
+
     async with _failover(tmp_path, monkeypatch, backup=True, stop="completed") as case:
         client, bot_id, main, backup = case
         assert await _send(tmp_path, client, bot_id) == "done"
         agent_id = main.turns[0].agent.id
         assert await _send(tmp_path, client, bot_id, agent_id=agent_id) == "done"
         assert len(main.turns) == 1 and len(backup.turns) == 2
-        with sqlite3.connect(tmp_path / "sevn.db") as db:
-            db.execute(
-                "UPDATE turns SET finished_at = '2020-01-01' WHERE failover_from IS NOT NULL"
+        async with open_session() as session:
+            await session.execute(
+                text("UPDATE turns SET finished_at = '2020-01-01' WHERE failover_from IS NOT NULL")
             )
+            await session.commit()
         assert await _send(tmp_path, client, bot_id, agent_id=agent_id) == "done"
         assert len(main.turns) == 2 and len(backup.turns) == 3
 
