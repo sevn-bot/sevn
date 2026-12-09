@@ -13,7 +13,8 @@ The desktop default is `standard`. A container or a VM explicitly marked with
 Choose `restricted` to remove system tools and cap full-access Pydantic AI bots to workspace
 access. Shell commands use workspace or isolated confinement even when the owner enables
 `allow_all` for approvals. Claude's native tools and local MCP discovery are disabled in this
-build. A restricted host refuses to start Claude.
+build. A restricted host refuses to start Claude, Codex, and ACP. Named system mutations require
+the Pydantic AI approval context and are unavailable over the runtime MCP bridges.
 
 Defaults can be set in `[host.control]` in `config.toml`. Settings saved from the app override
 those fields in `SEVN_HOME/control.toml`. A paired owner device can narrow permissions immediately.

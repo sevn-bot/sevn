@@ -23,6 +23,23 @@ from sevn.contracts.host_control import (
     ProfileResult,
 )
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.contracts.mcp import (
+    McpAddParams,
+    McpAllowParams,
+    McpDone,
+    McpListParams,
+    McpListResult,
+    McpMutationParams,
+    McpSecretRefsParams,
+    McpSecretRefsResult,
+    McpServerParams,
+    McpTestResult,
+    McpUpdateParams,
+    OAuthCompleteParams,
+    OAuthStartParams,
+    OAuthStartResult,
+    ServerRecord,
+)
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.brief import FleetBrief
@@ -154,6 +171,8 @@ class BotsUpdateParams(BaseModel):
     avatar: str | None = None
     runtime: RuntimeName | None = None
     model: str | None = None
+    backup_runtime: str | None = None
+    backup_model: str | None = None
     effort: str | None = None
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
@@ -190,6 +209,14 @@ class AgentsListResult(BaseModel):
     agents: list[AgentRecord]
 
 
+class AgentSwitchRuntimeParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    runtime: RuntimeName
+    op_id: str | None = None
+
+
 class AgentsGetParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -207,11 +234,43 @@ class ModelInfo(BaseModel):
 class ModelsListParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    include_cli: bool = False
+
 
 class ModelsListResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     models: list[ModelInfo]
+
+
+class SkillsListParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str
+
+
+class SkillSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+    source: str
+    revision: str | None
+    enabled: bool
+    problem: str | None
+
+
+class SkillsListResult(BaseModel):
+    skills: list[SkillSummary]
+
+
+class SkillsEnableParams(SkillsListParams):
+    name: str
+    on: bool
+    op_id: str | None = None
+
+
+class SkillsResult(BaseModel):
+    ok: bool
 
 
 class MessagesSendParams(BaseModel):
@@ -552,7 +611,20 @@ METHODS: dict[str, MethodSpec] = {
         _spec("bots.delete", BotsDeleteParams, BotsDeleteResult, mutating=True),
         _spec("agents.list", AgentsListParams, AgentsListResult, mutating=False),
         _spec("agents.get", AgentsGetParams, AgentRecord, mutating=False),
+        _spec("agents.switch_runtime", AgentSwitchRuntimeParams, AgentRecord, mutating=True),
         _spec("models.list", ModelsListParams, ModelsListResult, mutating=False),
+        _spec("skills.list", SkillsListParams, SkillsListResult, mutating=False),
+        _spec("skills.enable", SkillsEnableParams, SkillsResult, mutating=True),
+        _spec("mcp.secret_refs", McpSecretRefsParams, McpSecretRefsResult, mutating=False),
+        _spec("mcp.list", McpListParams, McpListResult, mutating=False),
+        _spec("mcp.add", McpAddParams, ServerRecord, mutating=True),
+        _spec("mcp.update", McpUpdateParams, ServerRecord, mutating=True),
+        _spec("mcp.remove", McpMutationParams, McpDone, mutating=True),
+        _spec("mcp.allow", McpAllowParams, McpDone, mutating=True),
+        _spec("mcp.deny", McpAllowParams, McpDone, mutating=True),
+        _spec("mcp.test", McpServerParams, McpTestResult, mutating=False),
+        _spec("mcp.oauth_start", OAuthStartParams, OAuthStartResult, mutating=True),
+        _spec("mcp.oauth_complete", OAuthCompleteParams, McpDone, mutating=True),
         _spec("messages.send", MessagesSendParams, MessagesSendResult, mutating=True),
         _spec("messages.reroute", MessagesRerouteParams, MessagesRerouteResult, mutating=True),
         _spec("messages.list", MessagesListParams, MessagesListResult, mutating=False),

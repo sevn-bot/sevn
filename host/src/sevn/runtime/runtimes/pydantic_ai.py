@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import cast
 
 from opentelemetry import trace
@@ -42,6 +41,7 @@ from pydantic_ai.usage import RunUsage
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotRecord
 from sevn.log import logger
+from sevn.mcp.toolsets import toolsets_for_bot
 from sevn.memory import with_memories
 from sevn.memory.context import memory_snapshot, retain_snapshot
 from sevn.observability.spans import capture_content, tracing_on
@@ -58,7 +58,10 @@ from sevn.runtime.usage import (
     usage_record,
 )
 from sevn.sandbox.policy import allow_all_enabled
-from sevn.tools.registry import TurnDeps, register_toolset, toolsets_for
+from sevn.secrets.redact_tools import RedactToolResults
+from sevn.skills.capabilities import skill_capabilities
+from sevn.tools.peer_completion import FinishAfterPeerMessage
+from sevn.tools.registry import TurnDeps, register_feature_tools, tool_functions, toolsets_for
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
@@ -111,6 +114,9 @@ class PydanticAIRuntime:
             capabilities=[
                 _thinking(bot.effort),
                 Compaction(),
+                RedactToolResults(),
+                FinishAfterPeerMessage(),
+                *([] if turn.ephemeral else await skill_capabilities(bot)),
             ],
             tools=[]
             if turn.ephemeral
@@ -120,6 +126,7 @@ class PydanticAIRuntime:
                 turn_id=_turn_id(turn),
                 approved=turn.approvals is not None,
             ),
+            toolsets=[] if turn.ephemeral else await toolsets_for_bot(bot.id),
             deps_type=None,
         )
         instrumentation = _instrumentation()
@@ -226,7 +233,7 @@ def _tools(
     for registered in toolsets_for(bot):
         if registered.name == "core":
             continue
-        for name, fn in _tool_fns(registered.factory(deps)):
+        for name, fn in tool_functions(registered.factory(deps)):
             # Shell stays visible: approval is the gate, and a hidden tool cannot be approved.
             # Full access defers every shell call so the runtime owns the approval and
             # the tool executes only after ``pending.answer`` resumes it.
@@ -241,24 +248,12 @@ def _tools(
                 Tool(
                     fn,
                     name=name,
-                    takes_ctx=None,
+                    takes_ctx=name in registered.contextual,
                     requires_approval=needs_approval,
                     defer_loading=name in registered.deferred and not visible_shell,
                 )
             )
     return tools
-
-
-def _tool_fns(value: object) -> list[tuple[str, Callable[..., object]]]:
-    """Names and callables from a toolset factory result."""
-    if not isinstance(value, dict):
-        return []
-    found: list[tuple[str, Callable[..., object]]] = []
-    mapping = cast("Mapping[object, object]", value)
-    for key, item in mapping.items():
-        if isinstance(key, str) and callable(item):
-            found.append((key, item))
-    return found
 
 
 def _deferred(decisions: tuple[ToolDecision, ...] | None) -> DeferredToolResults | None:
@@ -503,22 +498,4 @@ for _message_cls in (ModelRequest, ModelResponse):
         _message_cls.model_dump = _message_dump  # type: ignore[attr-defined]
 
 
-def _register_feature_tools() -> None:
-    """Import tool modules so ``register_toolset`` runs before a turn."""
-    for module in (
-        "sevn.tools.files",
-        "sevn.tools.user",
-        "sevn.tools.agents",
-        "sevn.tools.history",
-        "sevn.tools.shell",
-        "sevn.tools.routine",
-        "sevn.tools.metric",
-        "sevn.tools.system",
-    ):
-        importlib.import_module(module)
-    from sevn.tools.shell import shell_toolset
-
-    register_toolset("shell", shell_toolset, set(), deferred={"shell"})
-
-
-_register_feature_tools()
+register_feature_tools()

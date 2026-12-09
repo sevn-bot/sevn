@@ -9,16 +9,22 @@ import {
   useTicks,
 } from "../../client/hooks.ts";
 import { ApprovalCard } from "../approvals/ApprovalCard.tsx";
+import { McpServers } from "../bots/McpServers.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
+import { Provenance } from "../bots/Provenance.tsx";
+import { RuntimePicker } from "../bots/RuntimePicker.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
+import { SkillsPanel } from "../bots/SkillsPanel.tsx";
 import { ControlBanner } from "../ControlBanner.tsx";
 import { AuditLog } from "../control/AuditLog.tsx";
 import { FsGrants } from "../control/FsGrants.tsx";
 import { HostControl } from "../control/HostControl.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
+import { FailoverChip } from "./FailoverChip.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
+import { SubAgentStep } from "./SubAgentStep.tsx";
 
 type ListedMessage = MethodResult["messages.list"]["messages"][number];
 type LaneRef = { id: string; title: string };
@@ -89,6 +95,13 @@ function ChatView({
   const focused = agents.find((agent) => agent.id === agentId);
   const botName = botQuery.data?.name ?? "";
   const model = botQuery.data?.model ?? "";
+  const creatorId = botQuery.data?.created_by;
+  const turnEvents = events.filter(
+    (event) =>
+      typeof event.d.agent_id === "string" &&
+      agentIds.has(event.d.agent_id) &&
+      (agentId === null || event.d.agent_id === agentId),
+  );
   const persisted = new Set(
     messages
       .filter((message) => message.role === "assistant")
@@ -213,6 +226,9 @@ function ChatView({
           <h1 className="text-lg font-medium">{botName}</h1>
         ) : null}
       </div>
+      {creatorId && creatorId !== "user" ? (
+        <BotProvenance creatorId={creatorId} />
+      ) : null}
       {allowAllOn(infoQuery.data) ? (
         <p className="rounded border border-amber-700 bg-amber-950 px-3 py-2 text-sm">
           Sandbox allow all is on
@@ -233,6 +249,26 @@ function ChatView({
             agents={laneAgents}
           />
         ))}
+        {turnEvents.map(({ s, k, d }) => {
+          if (
+            k === "turn.step" &&
+            d.kind === "subagent" &&
+            typeof d.task === "string" &&
+            typeof d.result === "string"
+          ) {
+            return <SubAgentStep key={s} task={d.task} result={d.result} />;
+          }
+          if (
+            k === "turn.failover" &&
+            typeof d.runtime === "string" &&
+            typeof d.reason === "string"
+          ) {
+            return (
+              <FailoverChip key={s} runtime={d.runtime} reason={d.reason} />
+            );
+          }
+          return null;
+        })}
         {groupedTicks(botTicks(ticks, agentIds)).map(([turnId, text]) =>
           persisted.has(turnId) ? null : <p key={turnId}>{text}</p>,
         )}
@@ -302,6 +338,17 @@ function ChatView({
         {settingsOpen ? (
           <div className="space-y-3 pt-2">
             <ModelPicker botId={botId} model={model} />
+            {botQuery.data ? (
+              <RuntimePicker
+                botId={botId}
+                model={model}
+                runtime={botQuery.data.runtime}
+                backupRuntime={botQuery.data.backup_runtime ?? null}
+                backupModel={botQuery.data.backup_model ?? null}
+              />
+            ) : null}
+            <SkillsPanel botId={botId} />
+            <McpServers botId={botId} hostId={hostId} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
             <FsGrants botId={botId} />
@@ -316,6 +363,11 @@ function ChatView({
       </details>
     </section>
   );
+}
+
+function BotProvenance({ creatorId }: { creatorId: string }) {
+  const creator = useCall("bots.get", { bot_id: creatorId });
+  return <Provenance createdBy={creator.data?.name ?? creatorId} />;
 }
 
 function MessageBody({

@@ -4,6 +4,7 @@ version = "0.0.0"
 description = "Local-first host for persistent AI bots"
 requires-python = ">=3.13"
 dependencies = [
+    "agent-client-protocol==0.12.1",
     "aiosqlite>=0.22.1",
     "alembic>=1.20.0",
     "claude-agent-sdk==0.2.168",
@@ -13,6 +14,7 @@ dependencies = [
     "keyring>=25.7.0",
     "logfire[fastapi,httpx,sqlalchemy]==5.2.0",
     "loguru>=0.7.3",
+    "mcp==2.3.0",
     "opentelemetry-exporter-otlp-proto-grpc==1.45.1",
     "opentelemetry-exporter-otlp-proto-http==1.45.1",
     "opentelemetry-sdk==1.45.1",
@@ -20,6 +22,7 @@ dependencies = [
     "pydantic-ai-slim[anthropic,openai,google]==2.57.0",
     "pydantic-settings>=2.16.0",
     "pyrage>=1.4.0",
+    "pyyaml==6.0.3",
     "segno>=1.6.6",
     "sqlalchemy[asyncio]>=2.0",
     "typer>=0.27.3",
@@ -47,3 +50,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sevn"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../skills" = "sevn/_skills"

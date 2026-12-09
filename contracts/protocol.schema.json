@@ -59,6 +59,11 @@
           ],
           "title": "Runtime Session Ref"
         },
+        "runtime_transfer_pending": {
+          "default": false,
+          "title": "Runtime Transfer Pending",
+          "type": "boolean"
+        },
         "status": {
           "$ref": "#/$defs/AgentStatus"
         },
@@ -101,6 +106,36 @@
         "archived"
       ],
       "type": "string"
+    },
+    "AgentSwitchRuntimeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "runtime": {
+          "$ref": "#/$defs/RuntimeName"
+        }
+      },
+      "required": [
+        "agent_id",
+        "runtime"
+      ],
+      "title": "AgentSwitchRuntimeParams",
+      "type": "object"
     },
     "AgentsGetParams": {
       "additionalProperties": false,
@@ -270,6 +305,14 @@
       "title": "AuditPage",
       "type": "object"
     },
+    "Auth": {
+      "enum": [
+        "none",
+        "secret_refs",
+        "oauth"
+      ],
+      "type": "string"
+    },
     "AuthDevice": {
       "properties": {
         "device_sig": {
@@ -322,6 +365,29 @@
           "title": "Avatar",
           "type": "string"
         },
+        "backup_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backup Model"
+        },
+        "backup_runtime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "can_create_bots": {
           "title": "Can Create Bots",
           "type": "boolean"
@@ -334,6 +400,35 @@
         "created_by": {
           "title": "Created By",
           "type": "string"
+        },
+        "created_by_agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created By Agent Id"
+        },
+        "created_from_message_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created From Message Id"
+        },
+        "creation_depth": {
+          "default": 0,
+          "title": "Creation Depth",
+          "type": "integer"
         },
         "effort": {
           "anyOf": [
@@ -686,6 +781,30 @@
           ],
           "default": null,
           "title": "Avatar"
+        },
+        "backup_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backup Model"
+        },
+        "backup_runtime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Backup Runtime"
         },
         "bot_id": {
           "title": "Bot Id",
@@ -2469,6 +2588,433 @@
       "title": "LoadedModel",
       "type": "object"
     },
+    "McpAddParams": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "auth": {
+          "$ref": "#/$defs/Auth",
+          "default": "none"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "env_refs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env Refs",
+          "type": "object"
+        },
+        "header_refs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Header Refs",
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "transport": {
+          "$ref": "#/$defs/Transport"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "name",
+        "transport"
+      ],
+      "title": "McpAddParams",
+      "type": "object"
+    },
+    "McpAllowParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id",
+        "bot_id"
+      ],
+      "title": "McpAllowParams",
+      "type": "object"
+    },
+    "McpDone": {
+      "properties": {
+        "ok": {
+          "default": true,
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "title": "McpDone",
+      "type": "object"
+    },
+    "McpListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bot Id"
+        }
+      },
+      "title": "McpListParams",
+      "type": "object"
+    },
+    "McpListResult": {
+      "properties": {
+        "servers": {
+          "items": {
+            "$ref": "#/$defs/ServerRecord"
+          },
+          "title": "Servers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "title": "McpListResult",
+      "type": "object"
+    },
+    "McpMutationParams": {
+      "additionalProperties": false,
+      "properties": {
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id"
+      ],
+      "title": "McpMutationParams",
+      "type": "object"
+    },
+    "McpSecretRef": {
+      "properties": {
+        "exists": {
+          "default": true,
+          "title": "Exists",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "McpSecretRef",
+      "type": "object"
+    },
+    "McpSecretRefsParams": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "McpSecretRefsParams",
+      "type": "object"
+    },
+    "McpSecretRefsResult": {
+      "properties": {
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/McpSecretRef"
+          },
+          "title": "Secrets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "secrets"
+      ],
+      "title": "McpSecretRefsResult",
+      "type": "object"
+    },
+    "McpServerParams": {
+      "additionalProperties": false,
+      "properties": {
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id"
+      ],
+      "title": "McpServerParams",
+      "type": "object"
+    },
+    "McpTestResult": {
+      "properties": {
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/McpTestTool"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tools"
+      ],
+      "title": "McpTestResult",
+      "type": "object"
+    },
+    "McpTestTool": {
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "McpTestTool",
+      "type": "object"
+    },
+    "McpUpdateParams": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Args"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Auth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enabled"
+        },
+        "env_refs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Env Refs"
+        },
+        "header_refs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Header Refs"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "server_id"
+      ],
+      "title": "McpUpdateParams",
+      "type": "object"
+    },
     "MemoriesDeleteParams": {
       "additionalProperties": false,
       "properties": {
@@ -2994,7 +3540,13 @@
     },
     "ModelsListParams": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "include_cli": {
+          "default": false,
+          "title": "Include Cli",
+          "type": "boolean"
+        }
+      },
       "title": "ModelsListParams",
       "type": "object"
     },
@@ -3021,6 +3573,143 @@
         "off"
       ],
       "type": "string"
+    },
+    "OAuthCompleteParams": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "state": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "code"
+      ],
+      "title": "OAuthCompleteParams",
+      "type": "object"
+    },
+    "OAuthStartParams": {
+      "additionalProperties": false,
+      "properties": {
+        "grant": {
+          "default": "authorization_code",
+          "enum": [
+            "authorization_code",
+            "device_code"
+          ],
+          "title": "Grant",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "redirect_uri": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Redirect Uri"
+        },
+        "server_id": {
+          "title": "Server Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_id"
+      ],
+      "title": "OAuthStartParams",
+      "type": "object"
+    },
+    "OAuthStartResult": {
+      "properties": {
+        "authorization_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authorization Url"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
+        },
+        "user_code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User Code"
+        },
+        "verification_uri": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Uri"
+        }
+      },
+      "title": "OAuthStartResult",
+      "type": "object"
     },
     "OllamaStatus": {
       "additionalProperties": false,
@@ -3854,11 +4543,21 @@
       "type": "object"
     },
     "RuntimeName": {
-      "enum": [
-        "pydantic_ai",
-        "claude"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "pydantic_ai",
+            "claude",
+            "codex",
+            "opencode"
+          ],
+          "type": "string"
+        },
+        {
+          "pattern": "^acp:[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      ]
     },
     "SandboxModeParams": {
       "additionalProperties": false,
@@ -3921,6 +4620,101 @@
         "read_only"
       ],
       "type": "string"
+    },
+    "ServerRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed": {
+          "default": false,
+          "title": "Allowed",
+          "type": "boolean"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "auth": {
+          "$ref": "#/$defs/Auth",
+          "default": "none"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "env_refs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env Refs",
+          "type": "object"
+        },
+        "header_refs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Header Refs",
+          "type": "object"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "signed_in": {
+          "default": false,
+          "title": "Signed In",
+          "type": "boolean"
+        },
+        "transport": {
+          "$ref": "#/$defs/Transport"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "name",
+        "transport",
+        "id",
+        "created_at"
+      ],
+      "title": "ServerRecord",
+      "type": "object"
     },
     "ShareRecord": {
       "additionalProperties": false,
@@ -4120,6 +4914,142 @@
       "title": "SharesRevokeParams",
       "type": "object"
     },
+    "SkillSummary": {
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Problem"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "source",
+        "revision",
+        "enabled",
+        "problem"
+      ],
+      "title": "SkillSummary",
+      "type": "object"
+    },
+    "SkillsEnableParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        }
+      },
+      "required": [
+        "bot_id",
+        "name",
+        "on"
+      ],
+      "title": "SkillsEnableParams",
+      "type": "object"
+    },
+    "SkillsListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "SkillsListParams",
+      "type": "object"
+    },
+    "SkillsListResult": {
+      "properties": {
+        "skills": {
+          "items": {
+            "$ref": "#/$defs/SkillSummary"
+          },
+          "title": "Skills",
+          "type": "array"
+        }
+      },
+      "required": [
+        "skills"
+      ],
+      "title": "SkillsListResult",
+      "type": "object"
+    },
+    "SkillsResult": {
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "SkillsResult",
+      "type": "object"
+    },
     "Source": {
       "enum": [
         "default",
@@ -4301,6 +5231,13 @@
       ],
       "type": "string"
     },
+    "Transport": {
+      "enum": [
+        "stdio",
+        "http"
+      ],
+      "type": "string"
+    },
     "TurnsCancelParams": {
       "additionalProperties": false,
       "properties": {
@@ -4462,6 +5399,9 @@
     "turn.delta": {
       "durable": false
     },
+    "turn.failover": {
+      "durable": true
+    },
     "turn.finished": {
       "durable": true
     },
@@ -4488,6 +5428,11 @@
       "mutating": false,
       "params": "AgentsListParams",
       "result": "AgentsListResult"
+    },
+    "agents.switch_runtime": {
+      "mutating": true,
+      "params": "AgentSwitchRuntimeParams",
+      "result": "AgentRecord"
     },
     "audit.list": {
       "mutating": false,
@@ -4583,6 +5528,56 @@
       "mutating": true,
       "params": "SandboxModeParams",
       "result": "SandboxModeResult"
+    },
+    "mcp.add": {
+      "mutating": true,
+      "params": "McpAddParams",
+      "result": "ServerRecord"
+    },
+    "mcp.allow": {
+      "mutating": true,
+      "params": "McpAllowParams",
+      "result": "McpDone"
+    },
+    "mcp.deny": {
+      "mutating": true,
+      "params": "McpAllowParams",
+      "result": "McpDone"
+    },
+    "mcp.list": {
+      "mutating": false,
+      "params": "McpListParams",
+      "result": "McpListResult"
+    },
+    "mcp.oauth_complete": {
+      "mutating": true,
+      "params": "OAuthCompleteParams",
+      "result": "McpDone"
+    },
+    "mcp.oauth_start": {
+      "mutating": true,
+      "params": "OAuthStartParams",
+      "result": "OAuthStartResult"
+    },
+    "mcp.remove": {
+      "mutating": true,
+      "params": "McpMutationParams",
+      "result": "McpDone"
+    },
+    "mcp.secret_refs": {
+      "mutating": false,
+      "params": "McpSecretRefsParams",
+      "result": "McpSecretRefsResult"
+    },
+    "mcp.test": {
+      "mutating": false,
+      "params": "McpServerParams",
+      "result": "McpTestResult"
+    },
+    "mcp.update": {
+      "mutating": true,
+      "params": "McpUpdateParams",
+      "result": "ServerRecord"
     },
     "memories.delete": {
       "mutating": true,
@@ -4683,6 +5678,16 @@
       "mutating": true,
       "params": "SharesRevokeParams",
       "result": "ShareRecord"
+    },
+    "skills.enable": {
+      "mutating": true,
+      "params": "SkillsEnableParams",
+      "result": "SkillsResult"
+    },
+    "skills.list": {
+      "mutating": false,
+      "params": "SkillsListParams",
+      "result": "SkillsListResult"
     },
     "sync.since": {
       "mutating": false,

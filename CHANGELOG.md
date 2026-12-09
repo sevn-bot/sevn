@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Add owner-managed host permission profiles, remote confirmation, audited named system operations, and host control settings in the web app.
+- Add Codex and ACP runtimes, quota failover, an MCP server registry with per-bot access and OAuth, eight bundled skills, sub-agent delegation, peer messaging, and bot-managed creation with owner review.
 
 - Run the CI workflow only on pushes to `main`.
 

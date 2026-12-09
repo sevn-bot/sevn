@@ -306,4 +306,10 @@ def toolset(deps: TurnDeps) -> dict[str, object]:
     return {"system.info": info, "system.install": install_tool, "system.service": service_tool}
 
 
-register_toolset("system", toolset, {"system.info"}, condition=_visibility)
+register_toolset(
+    "system",
+    toolset,
+    {"system.info"},
+    condition=_visibility,
+    contextual={"system.install", "system.service"},
+)

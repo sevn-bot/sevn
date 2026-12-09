@@ -25,6 +25,10 @@ class TurnError(Exception):
         super().__init__(message)
 
 
+class QuotaStop(TurnError):
+    """The provider exhausted a quota or rate limit."""
+
+
 type InstallErrorCode = Literal[
     "unknown_runtime",
     "unsupported_platform",

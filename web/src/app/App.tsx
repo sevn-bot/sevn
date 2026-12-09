@@ -31,6 +31,11 @@ import {
   useMultiHost,
 } from "./hosts/useHosts.ts";
 import {
+  OAuthCallback,
+  oauthCallbackPath,
+  oauthHost,
+} from "./oauth/OAuthCallback.tsx";
+import {
   type PairedHost,
   type PairInput,
   PairingPage,
@@ -248,6 +253,25 @@ function OwnerApp() {
     } catch {
       // The event row is also appended when the evt frame is delivered.
     }
+  }
+
+  if (path === oauthCallbackPath) {
+    const callbackHost = oauthHost();
+    if (callbackHost !== null && callbackHost !== hostId) {
+      const client = multiHost.client(callbackHost);
+      return client === null ? (
+        <p role="status">Connecting to the MCP host…</p>
+      ) : (
+        <HostClientProvider client={client}>
+          <OAuthCallback />
+        </HostClientProvider>
+      );
+    }
+    return status === "connected" ? (
+      <OAuthCallback />
+    ) : (
+      <p role="status">Connecting to the MCP host…</p>
+    );
   }
 
   const page = isBriefPath(path) ? (

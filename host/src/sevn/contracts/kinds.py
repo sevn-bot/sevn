@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-type RuntimeName = Literal["pydantic_ai", "claude"]
+from pydantic import StringConstraints
+
+type RuntimeName = (
+    Literal["pydantic_ai", "claude", "codex", "opencode"]
+    | Annotated[str, StringConstraints(pattern=r"^acp:[a-z0-9][a-z0-9-]{0,62}$")]
+)
 type AccessName = Literal["workspace", "full", "isolated"]
 type ApprovalPolicy = Literal["ask", "auto", "allow_all"]
 type NetworkFlag = Literal["on", "off"]

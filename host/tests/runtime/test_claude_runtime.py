@@ -248,7 +248,6 @@ async def test_restart_marks_waiting_claude_turn_interrupted(
             "messages.send",
             {"bot_id": created["id"], "text": "ls", "op_id": mint_id("op_")},
         )
-        await asyncio.wait_for(fake.permission_started.wait(), timeout=2)
         await poll_rows(
             tmp_path,
             "SELECT id FROM pending_requests WHERE status = 'waiting'",

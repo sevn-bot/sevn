@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
@@ -11,6 +11,7 @@ from typing import Protocol
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.contracts.kinds import RuntimeName
 from sevn.control import profile
 from sevn.decisions.base import DEFAULT_PROFILE, ContextProfile
 from sevn.decisions.registry import begin_inbound, end_inbound, inbound_hits
@@ -21,7 +22,7 @@ from sevn.domain.jobs import job_lock
 from sevn.domain.pending import PendingService
 from sevn.domain.session import open_session
 from sevn.domain.workspace import drop_locks
-from sevn.log import logger
+from sevn.log import logger, redact_string
 from sevn.memory.context import capture_after_turn
 from sevn.memory.store import MemoryStore
 from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, turn_span
@@ -31,10 +32,11 @@ from sevn.runtime.approvals import (
     pending_row,
     question_message,
 )
-from sevn.runtime.base import Runtime, ToolDecision, TurnContext
+from sevn.runtime.base import Runtime, ToolDecision, TurnContext, requested_model
 from sevn.runtime.context_selection import select_history, turn_profile
-from sevn.runtime.errors import TurnError
+from sevn.runtime.errors import QuotaStop, TurnError
 from sevn.runtime.events import ApprovalCall, RuntimeEvent
+from sevn.runtime.transfer import transfer_for
 from sevn.runtime.turn_end import (
     failure_text,
 )
@@ -54,9 +56,11 @@ from sevn.runtime.turn_store import (
 from sevn.runtime.usage import combine as combine_usage
 from sevn.runtime.usage import interrupted_usage
 from sevn.store.db import utcnow
+from sevn.store.models import Agent as AgentRow
 from sevn.store.models import DecisionLog, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import Turn as TurnRow
+from sevn.tools.bots import complete_peer_job
 from sevn.tools.routine import is_silent_reply, mark_jobs_silent
 
 
@@ -101,13 +105,39 @@ class _Loaded:
     status: str
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeSelection:
+    name: RuntimeName
+    model: str
+    adapter: Runtime
+    transfer: bool = True
+
+    def apply(self, agent: AgentRecord, bot: BotRecord) -> tuple[AgentRecord, BotRecord]:
+        updates: dict[str, object] = {"runtime": self.name}
+        if self.transfer:
+            updates.update(runtime_session_ref=None, runtime_transfer_pending=True)
+        return agent.model_copy(update=updates), bot.model_copy(update={"model": self.model})
+
+
 class TurnRunner:
     """Drive one runtime turn and persist it in a single end transaction."""
 
-    def __init__(self, hub: Hub, runtime: Runtime, watch: TurnWatch | None = None) -> None:
+    def __init__(
+        self,
+        hub: Hub,
+        runtime: Runtime,
+        watch: TurnWatch | None = None,
+        *,
+        selection: RuntimeSelection | None = None,
+        backup: RuntimeSelection | None = None,
+        on_runtime: Callable[[Runtime], None] | None = None,
+    ) -> None:
         self._hub = hub
         self._runtime = runtime
         self._watch = watch
+        self._selection = selection
+        self._backup = backup
+        self._on_runtime = on_runtime
 
     async def run(self, job_id: str, *, agent_id: str | None = None) -> None:
         async with job_lock(job_id):
@@ -123,6 +153,8 @@ class TurnRunner:
             agent = await AgentService().get(job.agent_id)
             bot = await BotService().get(job.bot_id)
             history = await _previous_messages(agent.id)
+            if self._selection is not None:
+                agent, bot = self._selection.apply(agent, bot)
             started = utcnow()
             stored = False
             existing = await _queued_turn_id(job.id)
@@ -165,12 +197,15 @@ class TurnRunner:
             turn_id=turn_id,
         ):
             logger.info("turn resumed")
+            agent, bot = loaded.agent, loaded.bot
+            if self._selection is not None:
+                agent, bot = self._selection.apply(agent, bot)
             await self._finish(
                 turn_id,
                 loaded.started,
                 loaded.job,
-                loaded.agent,
-                loaded.bot,
+                agent,
+                bot,
                 loaded.history,
                 decisions,
                 stored=True,
@@ -233,12 +268,32 @@ class TurnRunner:
                             "message": "Restricted host profile: workspace access only.",
                         },
                     )
-            await self._runtime.open(agent)
+            await self._open(agent, bot)
             try:
                 # Usage of the drives that finished, kept if a later one stops.
                 spent: dict[str, object] = {}
                 try:
-                    outcome = await self._drive(turn_id, agent, bot, job, history, decisions)
+                    try:
+                        outcome = await self._drive(turn_id, agent, bot, job, history, decisions)
+                    except QuotaStop as exc:
+                        backup = self._backup
+                        if backup is None or (
+                            self._watch is not None and self._watch.cancelled(turn_id)
+                        ):
+                            raise
+                        self._backup = None
+                        await MemoryStore().rollback(turn_id)
+                        await self._runtime.close(agent.id)
+                        await self._record_failover(turn_id, agent, backup, exc)
+                        agent, bot = backup.apply(agent, bot)
+                        self._runtime = backup.adapter
+                        if self._on_runtime is not None:
+                            self._on_runtime(backup.adapter)
+                        await self._open(agent, bot)
+                        outcome = await self._drive(turn_id, agent, bot, job, None, None)
+                        outcome = replace(
+                            outcome, usage=combine_usage(exc.usage or {}, outcome.usage)
+                        )
                     # Under ``auto`` a low-risk shell command does not need the user.
                     # Approve the whole batch only when every call is low risk; a
                     # mixed batch still asks so the risky call is visible.
@@ -329,6 +384,37 @@ class TurnRunner:
             turn_profile.reset(profile_token)
             end_inbound(token)
 
+    async def _open(self, agent: AgentRecord, bot: BotRecord) -> None:
+        token = requested_model.set(bot.model)
+        try:
+            await self._runtime.open(agent)
+        finally:
+            requested_model.reset(token)
+
+    async def _record_failover(
+        self, turn_id: str, agent: AgentRecord, backup: RuntimeSelection, error: QuotaStop
+    ) -> None:
+        payload = {
+            "turn_id": turn_id,
+            "agent_id": agent.id,
+            "from": agent.runtime,
+            "runtime": backup.name,
+            "reason": error.message,
+        }
+        async with open_session() as session:
+            row = await session.get(TurnRow, turn_id)
+            if row is not None:
+                row.failover_from = agent.runtime
+                row.failover_reason = error.message
+                row.runtime = backup.name
+                row.model = backup.model
+            event = Event(
+                type="turn.failover", entity=turn_id, payload=payload, created_at=utcnow()
+            )
+            session.add(event)
+            await session.commit()
+        await self._hub.relay(event)
+
     async def _drive(
         self,
         turn_id: str,
@@ -339,11 +425,16 @@ class TurnRunner:
         decisions: tuple[ToolDecision, ...] | None,
     ) -> _Outcome:
         selected = select_history(history, job.profile, resuming=decisions is not None)
+        text = job.text
+        if agent.runtime_transfer_pending and decisions is None:
+            packet = await transfer_for(agent, bot)
+            text = f"Runtime handoff\n{packet}\n\nCurrent request\n{job.text}"
+            selected = None
         context = TurnContext(
             agent=agent,
             bot=bot,
             job_id=job.id,
-            text=job.text,
+            text=text,
             turn_id=turn_id,
             message_history=selected,
             approvals=decisions,
@@ -364,10 +455,20 @@ class TurnRunner:
                     {"turn_id": turn_id, "agent_id": agent.id, "text": event.text},
                 )
             elif event.kind == "turn_finished":
+                if event.stop == "quota":
+                    raise QuotaStop(
+                        redact_string(event.reason or "Runtime quota reached"), usage=event.usage
+                    )
                 finished = event
             elif event.kind == "error" and error_code is None:
                 error_code = event.code if event.code else "error"
                 error_usage = event.usage
+        if (
+            finished is not None
+            and finished.stop == "completed"
+            and finished.model_messages is None
+        ):
+            finished.model_messages = []
         if finished is None or finished.model_messages is None:
             if self._watch is not None and self._watch.cancelled(turn_id):
                 stopped = error_usage if error_usage is not None else interrupted_usage()
@@ -416,6 +517,10 @@ class TurnRunner:
                 await MemoryStore().rollback(turn_id)
                 return
             await MemoryStore().write(session, turn_id)
+            if agent.runtime_transfer_pending:
+                record = await session.get(AgentRow, agent.id)
+                if record is not None and record.runtime == agent.runtime:
+                    record.runtime_transfer_pending = False
             await _bind_turn(
                 session,
                 stored=stored,
@@ -461,6 +566,7 @@ class TurnRunner:
             await capture_after_turn(agent.id, job.text)
             for event in events:
                 await self._hub.relay(event)
+        await complete_peer_job(job.id, agent.id, bot.id, outcome.text)
 
     async def _persist_waiting(
         self,
@@ -590,7 +696,7 @@ def _user_message(turn_id: str, started: datetime, job: _Job, agent: AgentRecord
         turn_id=turn_id,
         agent_id=agent.id,
         role="user",
-        author="user",
+        author="bot" if job.origin == "bot" else "user",
         parts=text_parts(job.text),
         created_at=started,
     )
@@ -733,6 +839,7 @@ async def _bind_turn(
             raise TurnError("turn not found")
         row.status = status
         row.model = bot.model
+        row.runtime = agent.runtime
         # A resumed turn already stored the usage of its runs before the pause.
         row.usage = combine_usage(row.usage or {}, usage)
         row.model_messages = model_messages
@@ -746,6 +853,7 @@ async def _bind_turn(
         job_ids=[job.id],
         status=status,
         model=bot.model,
+        runtime=agent.runtime,
         usage=usage,
         model_messages=model_messages,
         started_at=started,
