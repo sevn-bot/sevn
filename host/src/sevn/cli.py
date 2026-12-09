@@ -42,6 +42,10 @@ service_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 runtimes_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
 traces_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+control_app = typer.Typer(no_args_is_help=True)
+audit_app = typer.Typer(no_args_is_help=True)
+app.add_typer(control_app, name="control")
+app.add_typer(audit_app, name="audit")
 app.add_typer(probe_app, name="probe")
 app.add_typer(contracts_app, name="contracts")
 app.add_typer(secret_app, name="secret")
@@ -153,6 +157,35 @@ def contracts_export(
     export_contracts(Path.cwd() if root is None else root)
 
 
+@control_app.command("confirm")
+def control_confirm(code: str, home: Annotated[Path | None, typer.Option("--home")] = None) -> None:
+    """Authorize the pending host-permission change displayed on a paired device."""
+    from sevn.domain.ids import new_id
+
+    _apply_home(home)
+    try:
+        _run(call_method("control.confirm", {"code": code.strip().upper(), "op_id": new_id("op_")}))
+    except ProbeError as exc:
+        _fail(exc)
+    typer.echo("Permission change confirmed. Retry the change on the paired device.")
+
+
+@audit_app.command("export")
+def audit_export(home: Annotated[Path | None, typer.Option("--home")] = None) -> None:
+    """Write the local host's permission audit to stdout as JSON Lines."""
+    from sevn.control.audit import page
+
+    _apply_home(home)
+    after = 0
+    while True:
+        result = _run(page(after, 200))
+        for entry in result.rows:
+            typer.echo(entry.model_dump_json())
+            after = entry.id
+        if len(result.rows) < 200:
+            break
+
+
 @app.command()
 def doctor(
     as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -195,6 +228,13 @@ def doctor(
             opencode[1] if opencode is not None and opencode[0] == 0 else None
         )
 
+    from sevn.control.profile import effective
+    from sevn.domain.errors import DomainError
+
+    try:
+        payload["host_control"] = effective().model_dump(mode="json")
+    except DomainError as exc:
+        payload["host_control"] = {"error": exc.message}
     payload.update(doctor_fields(settings, check=check))
     if as_json:
         typer.echo(json.dumps(payload))

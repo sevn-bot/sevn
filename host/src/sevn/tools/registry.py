@@ -96,6 +96,7 @@ def register_feature_tools() -> None:
         "sevn.tools.shell",
         "sevn.tools.routine",
         "sevn.tools.metric",
+        "sevn.tools.system",
         "sevn.skills.tools",
         "sevn.tools.bots",
         "sevn.tools.delegate",

@@ -34,6 +34,8 @@ from sevn.contracts.frames import (
     dump,
     parse,
 )
+from sevn.control import profile
+from sevn.domain.errors import DomainError
 from sevn.identity import devices, handshake, pairing
 from sevn.log import logger
 from sevn.protocol import HOST_CAPS, PROTOCOL_VERSION
@@ -375,6 +377,10 @@ class Session:
             self.scope = "owner"
         self._phase = _Phase.READY
         host_seq = await self.hub.host_seq()
+        try:
+            level = (await asyncio.to_thread(profile.effective)).profile.level
+        except DomainError:
+            level = "restricted"
         if self._closed:
             # Revoked while authenticating: never attach a closed session.
             return
@@ -384,7 +390,7 @@ class Session:
             t="welcome",
             proto=PROTOCOL_VERSION,
             host_seq=host_seq,
-            caps=list(HOST_CAPS),
+            caps=[*HOST_CAPS, f"control:{level}"],
         )
         self.enqueue(dump(welcome))
 

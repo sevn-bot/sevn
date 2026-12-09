@@ -359,6 +359,31 @@ export type FleetOverview = {
   activity: FleetDay[];
 };
 
+export type HostProfile = {
+  level: "restricted" | "standard" | "full";
+  packages: "never" | "ask" | "allow";
+  services: "never" | "ask" | "allow";
+  sudo: "never" | "ask" | "allow";
+  docker_socket: boolean;
+  fs_extra_roots: string[];
+};
+export type HostProfileResult = {
+  profile: HostProfile;
+  sources: Record<keyof HostProfile, "default" | "config" | "control.toml">;
+};
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor: "owner" | "bot" | "host";
+  action: string;
+  outcome: string;
+  device_id: string | null;
+  session_id: string | null;
+  bot_id: string | null;
+  detail: Record<string, unknown>;
+};
+type FsGrant = { path: string; mode: "ro" | "rw" };
+
 export type McpConfig = {
   name: string;
   transport: "stdio" | "http";
@@ -381,6 +406,22 @@ export type McpServer = McpConfig & {
 type McpServerOperation = { server_id: string; op_id?: string };
 
 export type MethodParams = {
+  "bots.fs_list": { bot_id: string };
+  "bots.fs_grant": {
+    bot_id: string;
+    path: string;
+    mode: FsGrant["mode"];
+    op_id?: string;
+  };
+  "bots.fs_revoke": { bot_id: string; path: string; op_id?: string };
+  "control.get": Record<string, never>;
+  "control.set": {
+    patch: Partial<HostProfile>;
+    confirmation?: string;
+    op_id?: string;
+  };
+  "control.confirm": { code: string; op_id?: string };
+  "audit.list": { after?: number; limit?: number };
   "system.info": Record<string, never>;
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
@@ -535,6 +576,13 @@ export type MethodParams = {
 };
 
 export type MethodResult = {
+  "bots.fs_list": { grants: FsGrant[] };
+  "bots.fs_grant": FsGrant;
+  "bots.fs_revoke": { path: string };
+  "control.get": HostProfileResult;
+  "control.set": HostProfileResult;
+  "control.confirm": { confirmed: boolean };
+  "audit.list": { rows: AuditEntry[] };
   "system.info": {
     host_id: string;
     version: string;

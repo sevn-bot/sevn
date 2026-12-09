@@ -581,6 +581,28 @@ class PairingAttempt(Base):
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
 
 
+class AuditRow(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor: Mapped[str] = mapped_column(String)
+    session_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    device_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    bot_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    action: Mapped[str] = mapped_column(String)
+    detail: Mapped[dict[str, object]] = mapped_column(JSON)
+    outcome: Mapped[str] = mapped_column(String)
+
+
+class BotFsGrant(Base):
+    __tablename__ = "bot_fs_grants"
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(String, primary_key=True)
+    mode: Mapped[str] = mapped_column(String)
+    device: Mapped[str] = mapped_column(String)
+    inode: Mapped[str] = mapped_column(String)
+
+
 class McpServer(Base):
     __tablename__ = "mcp_servers"
 

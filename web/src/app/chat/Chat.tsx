@@ -15,6 +15,10 @@ import { Provenance } from "../bots/Provenance.tsx";
 import { RuntimePicker } from "../bots/RuntimePicker.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
 import { SkillsPanel } from "../bots/SkillsPanel.tsx";
+import { ControlBanner } from "../ControlBanner.tsx";
+import { AuditLog } from "../control/AuditLog.tsx";
+import { FsGrants } from "../control/FsGrants.tsx";
+import { HostControl } from "../control/HostControl.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
 import { FailoverChip } from "./FailoverChip.tsx";
@@ -77,6 +81,8 @@ function ChatView({
   const pendingQuery = useCall("pending.list", {});
   const botQuery = useCall("bots.get", { bot_id: botId });
   const infoQuery = useCall("system.info", {});
+  const controlQuery = useCall("control.get", {});
+  const control = controlQuery.data?.profile;
   const ticks = useTicks("turn.delta");
   const events = useEvents();
   const seenEvents = useRef(0);
@@ -136,13 +142,27 @@ function ChatView({
     ) {
       void infoQuery.refetch();
     }
+    if (
+      fresh.some(
+        (event) => event.k === "audit" && event.d.action === "control.set",
+      )
+    ) {
+      void controlQuery.refetch();
+    }
     if (!fresh.some((event) => refreshKinds.has(event.k))) {
       return;
     }
     void messagesQuery.refetch();
     void agentsQuery.refetch();
     void pendingQuery.refetch();
-  }, [agentsQuery, events, infoQuery, messagesQuery, pendingQuery]);
+  }, [
+    agentsQuery,
+    controlQuery,
+    events,
+    infoQuery,
+    messagesQuery,
+    pendingQuery,
+  ]);
 
   function onScroll(event: UIEvent<HTMLDivElement>): void {
     const node = event.currentTarget;
@@ -283,6 +303,17 @@ function ChatView({
       >
         Send
       </button>
+      {hostId && control ? (
+        <ControlBanner
+          level={control.level}
+          dockerSocket={control.docker_socket}
+        />
+      ) : null}
+      {control?.level === "restricted" && botQuery.data?.access === "full" ? (
+        <p role="status" className="text-sm text-amber-200">
+          Restricted host profile limits this bot to workspace access.
+        </p>
+      ) : null}
       <details
         className="rounded border border-zinc-800 px-3 py-2"
         onToggle={(event) => {
@@ -306,6 +337,13 @@ function ChatView({
             <McpServers botId={botId} hostId={hostId} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
+            <FsGrants botId={botId} />
+            {hostId ? (
+              <>
+                <HostControl />
+                <AuditLog />
+              </>
+            ) : null}
           </div>
         ) : null}
       </details>

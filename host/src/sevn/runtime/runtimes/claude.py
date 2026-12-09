@@ -38,6 +38,7 @@ from claude_agent_sdk.types import (
 )
 from opentelemetry import trace
 
+from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotService
 from sevn.domain.ids import new_id
@@ -117,6 +118,9 @@ class SdkClaudeClient:
             cwd=cwd,
             resume=resume if isinstance(resume, str) and resume != "" else None,
             permission_mode="default",
+            tools=[],
+            setting_sources=[],
+            strict_mcp_config=True,
             can_use_tool=_sdk_hook(can_use_tool),
             include_partial_messages=True,
             system_prompt=_preset_prompt(system_prompt),
@@ -230,6 +234,7 @@ class ClaudeRuntime:
 
     async def open(self, agent: AgentRecord) -> SessionRef:
         bot = await BotService().get(agent.bot_id)
+        await require_native_access("Claude")
         if bot.access != "full" or bot.network != "on":
             raise TurnError(
                 "Claude requires full access and network on; "
@@ -265,6 +270,7 @@ class ClaudeRuntime:
         return SessionRef(agent_id=agent.id, session_ref=agent.runtime_session_ref)
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
+        await require_native_access("Claude")
         agent_id = turn.agent.id
         self._turns[agent_id] = turn
         client = self._client_for(agent_id)
@@ -312,6 +318,8 @@ class ClaudeRuntime:
         return found
 
     async def _ask(self, agent_id: str, tool: str, args: object, request_id: object) -> str:
+        if await restricted_host():
+            return "deny"
         turn = self._turns.get(agent_id)
         turn_id = None if turn is None else turn.turn_id
         if turn_id is None or not await _turn_exists(turn_id):
@@ -354,7 +362,7 @@ class ClaudeRuntime:
         finally:
             wait.delivered.set()
             _waits.pop(pending_id, None)
-        if decision == "approve":
+        if decision == "approve" and not await restricted_host():
             return "approve"
         return "deny"
 

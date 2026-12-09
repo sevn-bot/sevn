@@ -86,6 +86,23 @@ async def test_http_bridge_requires_session_bearer(
                 assert result.status_code == 401
 
 
+async def test_native_mcp_bridge_excludes_host_admin_mutations(tmp_path, monkeypatch):
+    from sevn.domain.agents import AgentService
+
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client, "Registry")
+        agent = await AgentService().spawn(bot["id"])
+        async with _bridge(agent, mint_id("turn_")) as bridge, _mcp_session(bridge) as session:
+            names = {tool.name for tool in (await session.list_tools()).tools}
+            assert "system.info" in names
+            assert {"system.install", "system.service"}.isdisjoint(names)
+            result = await session.call_tool(
+                "system.install", {"manager": "pip", "packages": ["fixture"], "approved": True}
+            )
+            assert result.is_error
+            assert "Unknown sevn tool" in result.model_dump_json()
+
+
 async def test_bridge_lists_bot_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sevn.domain.agents import AgentService
 
@@ -239,7 +256,8 @@ async def test_bridge_payloads_canary(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_migrations_single_head() -> None:
-    assert script_head() == revision_ending(MCP_SUFFIX)
+    assert down_revision_of(revision_ending("_host_control")) == revision_ending(MCP_SUFFIX)
+    assert script_head()
 
 
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:
