@@ -163,9 +163,6 @@ def test_injection_flag_on_payload(
     ).replace('\\"', '"')
 
 
-@pytest.mark.xfail(
-    strict=False, reason="green after WV F3: failed job does not leave an empty lane"
-)
 def test_receipt_and_job_atomic(webhook: tuple, tmp_path: Path) -> None:
     import sqlite3
 

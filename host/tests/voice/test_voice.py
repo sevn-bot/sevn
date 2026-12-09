@@ -49,9 +49,6 @@ def test_transcribe_stream_to_message(tmp_path: Path, monkeypatch: pytest.Monkey
         assert row["text"] == "Voice check passed."
 
 
-@pytest.mark.xfail(
-    strict=False, reason="green after WV F2: redact voice transcript before dispatch"
-)
 def test_transcript_redacts_registered_secret_before_delivery_and_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

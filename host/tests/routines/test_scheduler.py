@@ -65,7 +65,6 @@ async def test_due_routine_creates_job_new_agent(routines_session: tuple, tmp_pa
     assert await tick(host) == []
 
 
-@pytest.mark.xfail(strict=False, reason="green after WV F3: a lost slot never leaves an empty lane")
 async def test_paused_during_route_selection_leaves_no_lane(
     routines_session: tuple,
     tmp_path: Path,
