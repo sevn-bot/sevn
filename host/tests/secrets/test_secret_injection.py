@@ -16,8 +16,6 @@ from support.genui import (
     submit,
 )
 
-pytestmark = pytest.mark.xfail(reason="green after W4", strict=False)
-
 
 async def test_tool_output_redacted_before_model(tmp_path, monkeypatch):
     value = secrets.token_urlsafe(24)
@@ -61,6 +59,7 @@ async def test_tool_output_redacted_before_model(tmp_path, monkeypatch):
         assert_absent(value, receipt, results)
 
 
+@pytest.mark.xfail(reason="green after W4: requires the 0030 ACP runtime", strict=False)
 async def test_env_injection_at_spawn(tmp_path, monkeypatch):
     import hashlib
     import json

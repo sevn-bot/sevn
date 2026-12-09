@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import secrets
 
-import pytest
 from pydantic import BaseModel, field_validator
 from support.canary import canary, note_model_request
 from support.chat import connected, drain, error_body, fetch_all, mint_id, ok, poll_rows, request
@@ -15,8 +14,6 @@ from support.genui import (
     start_turn,
     submit,
 )
-
-pytestmark = pytest.mark.xfail(reason="green after W4", strict=False)
 
 
 async def test_value_absent_everywhere(tmp_path, monkeypatch):

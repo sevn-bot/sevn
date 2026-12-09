@@ -18,8 +18,6 @@ from support.genui import (
     wait_for_event,
 )
 
-pytestmark = pytest.mark.xfail(reason="green after W4", strict=False)
-
 
 async def test_request_creates_secretfield_surface_and_waits(tmp_path, monkeypatch):
     async with connected(tmp_path, monkeypatch) as (host, client):
@@ -153,6 +151,7 @@ async def test_secrets_list_never_has_values(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("runtime_name", ["claude", "codex", "opencode"])
+@pytest.mark.xfail(reason="green after W4: requires the 0030 runtime bridge", strict=False)
 async def test_secret_request_available_to_cli_via_bridge(tmp_path, monkeypatch, runtime_name):
     import asyncio
 
