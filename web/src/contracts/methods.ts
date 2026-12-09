@@ -111,6 +111,11 @@ export const methods = {
     params: "McpMutationParams",
     result: "McpDone",
   },
+  "mcp.secret_refs": {
+    mutating: false,
+    params: "McpSecretRefsParams",
+    result: "McpSecretRefsResult",
+  },
   "mcp.test": {
     mutating: false,
     params: "McpServerParams",
@@ -220,6 +225,16 @@ export const methods = {
     mutating: true,
     params: "SharesRevokeParams",
     result: "ShareRecord",
+  },
+  "skills.enable": {
+    mutating: true,
+    params: "SkillsEnableParams",
+    result: "SkillsResult",
+  },
+  "skills.list": {
+    mutating: false,
+    params: "SkillsListParams",
+    result: "SkillsListResult",
   },
   "sync.since": {
     mutating: false,

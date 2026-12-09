@@ -48,11 +48,15 @@ type Bot = {
   paused: boolean;
   can_create_bots: boolean;
   created_by: string;
+  created_by_agent_id?: string | null;
+  created_from_message_id?: string | null;
+  creation_depth?: number;
   created_at: string;
   updated_at: string;
 };
 
 type ModelInfo = {
+  runtime?: RuntimeName;
   id: string;
   provider: string;
   name: string;
@@ -430,6 +434,14 @@ export type MethodParams = {
     op_id?: string;
   };
   "models.list": { include_cli?: boolean };
+  "skills.list": { bot_id: string };
+  "skills.enable": {
+    bot_id: string;
+    name: string;
+    on: boolean;
+    op_id?: string;
+  };
+  "mcp.secret_refs": Record<string, never>;
   "mcp.list": { bot_id?: string };
   "mcp.add": McpConfig & { op_id?: string };
   "mcp.update": Partial<McpConfig> & McpServerOperation;
@@ -542,6 +554,16 @@ export type MethodResult = {
   "agents.get": Agent;
   "agents.switch_runtime": Agent;
   "models.list": { models: ModelInfo[] };
+  "skills.list": {
+    skills: {
+      name: string;
+      enabled: boolean;
+      problem?: string | null;
+      description?: string;
+    }[];
+  };
+  "skills.enable": { ok: boolean };
+  "mcp.secret_refs": { secrets: { name: string; exists: boolean }[] };
   "mcp.list": { servers: McpServer[] };
   "mcp.add": McpServer;
   "mcp.update": McpServer;
