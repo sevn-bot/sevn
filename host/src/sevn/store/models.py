@@ -22,6 +22,8 @@ from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.sql.sqltypes import NullType
 
+from sevn.contracts.errors import JsonValue
+
 
 class Base(DeclarativeBase):
     pass
@@ -204,6 +206,20 @@ class Message(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # Orders a flush so a new turn row exists before its messages.
     turn: Mapped[Turn] = relationship(foreign_keys=[turn_id])
+
+
+class UiSurface(Base):
+    __tablename__ = "ui_surfaces"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    agent_id: Mapped[str] = mapped_column(
+        String, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[str] = mapped_column(
+        String, ForeignKey("messages.id", ondelete="CASCADE"), nullable=False
+    )
+    state: Mapped[list[dict[str, JsonValue]]] = mapped_column(JSON, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Job(Base):

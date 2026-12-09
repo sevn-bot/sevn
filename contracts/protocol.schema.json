@@ -3903,6 +3903,77 @@
       "title": "TurnsSnapshotResult",
       "type": "object"
     },
+    "UiActionParams": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:/-]+$",
+          "title": "Action",
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "surface_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Surface Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "surface_id",
+        "action",
+        "data"
+      ],
+      "title": "UiActionParams",
+      "type": "object"
+    },
+    "UiActionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Job Id"
+        },
+        "seq": {
+          "title": "Seq",
+          "type": "integer"
+        },
+        "surface_id": {
+          "title": "Surface Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "surface_id",
+        "job_id",
+        "seq"
+      ],
+      "title": "UiActionResult",
+      "type": "object"
+    },
     "Welcome": {
       "properties": {
         "caps": {
@@ -3938,6 +4009,39 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "events": {
+    "CUSTOM": {
+      "durable": true
+    },
+    "RUN_FINISHED": {
+      "durable": true
+    },
+    "RUN_STARTED": {
+      "durable": true
+    },
+    "STATE_DELTA": {
+      "durable": true
+    },
+    "STATE_SNAPSHOT": {
+      "durable": true
+    },
+    "TEXT_MESSAGE_CONTENT": {
+      "durable": false
+    },
+    "TEXT_MESSAGE_END": {
+      "durable": false
+    },
+    "TEXT_MESSAGE_START": {
+      "durable": false
+    },
+    "TOOL_CALL_ARGS": {
+      "durable": false
+    },
+    "TOOL_CALL_END": {
+      "durable": false
+    },
+    "TOOL_CALL_START": {
+      "durable": false
+    },
     "agent.updated": {
       "durable": true
     },
@@ -4197,6 +4301,11 @@
       "mutating": false,
       "params": "TurnsSnapshotParams",
       "result": "TurnsSnapshotResult"
+    },
+    "ui.action": {
+      "mutating": true,
+      "params": "UiActionParams",
+      "result": "UiActionResult"
     }
   },
   "oneOf": [

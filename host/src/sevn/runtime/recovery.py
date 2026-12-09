@@ -64,6 +64,15 @@ async def recover() -> Recovery:
         if len(jobs) > 0:
             turns = list(await session.scalars(select(TurnRow)))
             pendings = list(await session.scalars(select(PendingRow)))
+            abandoned = {
+                row.turn_id
+                for row in pendings
+                if row.status == "waiting" and row.kind == "ui_action"
+            }
+            for row in pendings:
+                if row.turn_id in abandoned and row.kind == "ui_action" and row.status == "waiting":
+                    row.status = "cancelled"
+                    row.resolved_at = utcnow()
             waiting_ids = {row.turn_id for row in pendings if row.status == "waiting"}
             now = utcnow()
             for job in jobs:
@@ -74,6 +83,10 @@ async def recover() -> Recovery:
                 if len(ready) > 0:
                     answered.extend(ready)
                     continue
+                for turn in related:
+                    if turn.status == "waiting" and turn.id in abandoned - waiting_ids:
+                        # A surface tool's in-process waiter cannot survive a restart.
+                        turn.status = "running"
                 if any(turn.status == "waiting" for turn in related):
                     continue
                 if len(related) > 0 and all(turn.status == "cancelled" for turn in related):

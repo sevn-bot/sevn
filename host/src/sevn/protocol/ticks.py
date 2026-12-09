@@ -43,6 +43,10 @@ class TickCoalescer:
             return
         self._buckets[slot] = _merge(current, data)
 
+    def pop(self, kind: str, key: str) -> TickPayload | None:
+        """Take a queued payload before a later boundary event is published."""
+        return self._buckets.pop((kind, key), None)
+
     def _arm(self, slot: tuple[str, str]) -> None:
         if slot in self._armed:
             return

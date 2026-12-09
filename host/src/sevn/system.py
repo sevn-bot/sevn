@@ -29,9 +29,12 @@ from sevn.contracts.methods import (
     SystemPingParams,
     SystemPingResult,
 )
+from sevn.genui.actions import ui_action as _ui_action
 from sevn.protocol import PROTOCOL_VERSION
 from sevn.protocol.registry import Ctx, method
 from sevn.sandbox.policy import allow_all_enabled
+
+_REGISTERED_GENUI = (_ui_action,)
 
 
 @method("system.info", params=SystemInfoParams, result=SystemInfoResult, mutating=False)

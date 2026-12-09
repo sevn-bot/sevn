@@ -352,6 +352,12 @@ export type MethodParams = {
   "system.info": Record<string, never>;
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
+  "ui.action": {
+    surface_id: string;
+    action: string;
+    data: Record<string, unknown>;
+    op_id?: string;
+  };
   "host.set_sandbox_mode": {
     mode: "allow_all" | "enforced";
     confirm: string;
@@ -485,6 +491,7 @@ export type MethodResult = {
   };
   "system.ping": { seq: number };
   "sync.since": { host_seq: number; next_seq: number; more: boolean };
+  "ui.action": { surface_id: string; job_id: string | null; seq: number };
   "host.set_sandbox_mode": { mode: "allow_all" | "enforced" };
   "bots.create": Bot;
   "bots.list": { bots: Bot[] };

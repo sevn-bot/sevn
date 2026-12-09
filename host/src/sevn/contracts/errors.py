@@ -13,6 +13,8 @@ type ErrorCode = Literal[
     "confirm_required",
     "method_not_found",
     "invalid_params",
+    "invalid_ui",
+    "surface_closed",
     "not_found",
     "op_id_required",
     "op_in_progress",

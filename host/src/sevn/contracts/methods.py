@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from sevn.contracts.errors import JsonObject
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
@@ -499,6 +500,23 @@ class MemoriesPinParams(BaseModel):
     op_id: str | None = None
 
 
+class UiActionParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    surface_id: str = Field(min_length=1, max_length=160)
+    action: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9._:/-]+$")
+    data: JsonObject
+    op_id: str | None = None
+
+
+class UiActionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    surface_id: str
+    job_id: str | None
+    seq: int
+
+
 @dataclass(frozen=True, slots=True)
 class MethodSpec:
     name: str
@@ -524,6 +542,7 @@ METHODS: dict[str, MethodSpec] = {
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),
+        _spec("ui.action", UiActionParams, UiActionResult, mutating=True),
         _spec("bots.create", BotsCreateParams, BotRecord, mutating=True),
         _spec("bots.list", BotsListParams, BotsListResult, mutating=False),
         _spec("bots.get", BotsGetParams, BotRecord, mutating=False),

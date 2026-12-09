@@ -196,4 +196,9 @@ export const methods = {
     params: "TurnsSnapshotParams",
     result: "TurnsSnapshotResult",
   },
+  "ui.action": {
+    mutating: true,
+    params: "UiActionParams",
+    result: "UiActionResult",
+  },
 } as const;
