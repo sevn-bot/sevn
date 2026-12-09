@@ -46,7 +46,7 @@ from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
 from sevn.domain.routines import run_due
 from sevn.domain.shares import shared_snapshot
-from sevn.genui.mcp_apps import APP_HEADERS, app_attachment
+from sevn.genui.mcp_apps import APP_FRAME, APP_HEADERS, app_attachment
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
 from sevn.observability import metrics as host_metrics
@@ -212,6 +212,10 @@ def create_app(settings: Settings) -> ASGIApp:
         except DomainError:
             return JSONResponse({"error": "not found"}, status_code=404, headers=_SHARE_HEADERS)
         return JSONResponse(snapshot.model_dump(mode="json"), headers=_SHARE_HEADERS)
+
+    @app.get("/apps/frame")
+    async def app_frame() -> Response:
+        return Response(APP_FRAME, media_type="text/html", headers=APP_HEADERS)
 
     @app.get("/apps/{attachment_id}")
     async def serve_app(attachment_id: str, request: Request) -> Response:

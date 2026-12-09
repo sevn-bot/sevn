@@ -384,6 +384,7 @@ export type MethodParams = {
   "runtime.signin.status": { request_id: string };
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
+  "apps.read": { bot_id: string; message_id: string; attachment_id: string };
   "ui.action": {
     surface_id: string;
     action: string;
@@ -529,6 +530,7 @@ export type MethodResult = {
   };
   "system.ping": { seq: number };
   "sync.since": { host_seq: number; next_seq: number; more: boolean };
+  "apps.read": { html: string };
   "ui.action": { surface_id: string; job_id: string | null; seq: number };
   "host.set_sandbox_mode": { mode: "allow_all" | "enforced" };
   "bots.create": Bot;

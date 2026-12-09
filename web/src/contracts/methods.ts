@@ -11,6 +11,11 @@ export const methods = {
     params: "AgentsListParams",
     result: "AgentsListResult",
   },
+  "apps.read": {
+    mutating: false,
+    params: "AppsReadParams",
+    result: "AppsReadResult",
+  },
   "bots.create": {
     mutating: true,
     params: "BotsCreateParams",

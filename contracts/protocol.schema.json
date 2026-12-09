@@ -155,6 +155,50 @@
       ],
       "type": "string"
     },
+    "AppsReadParams": {
+      "additionalProperties": false,
+      "properties": {
+        "attachment_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Attachment Id",
+          "type": "string"
+        },
+        "bot_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "message_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Message Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id",
+        "message_id",
+        "attachment_id"
+      ],
+      "title": "AppsReadParams",
+      "type": "object"
+    },
+    "AppsReadResult": {
+      "additionalProperties": false,
+      "properties": {
+        "html": {
+          "title": "Html",
+          "type": "string"
+        }
+      },
+      "required": [
+        "html"
+      ],
+      "title": "AppsReadResult",
+      "type": "object"
+    },
     "AuthDevice": {
       "properties": {
         "device_sig": {
@@ -4433,6 +4477,11 @@
       "mutating": false,
       "params": "AgentsListParams",
       "result": "AgentsListResult"
+    },
+    "apps.read": {
+      "mutating": false,
+      "params": "AppsReadParams",
+      "result": "AppsReadResult"
     },
     "bots.create": {
       "mutating": true,

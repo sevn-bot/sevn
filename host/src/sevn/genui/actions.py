@@ -14,6 +14,7 @@ from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.genui.errors import SurfaceError
 from sevn.genui.validate import contains_credentials
+from sevn.protocol.errors import scope_allows
 from sevn.protocol.hub import Hub
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.turn_store import pending_event
@@ -25,7 +26,7 @@ _waiters: dict[str, asyncio.Future[JsonObject]] = {}
 
 async def can_view_bot(ctx: Ctx, _bot_id: str) -> bool:
     """Owner sessions can read and act on every bot served by this host."""
-    return ctx.scope == "owner"
+    return scope_allows(ctx.scope, "owner")
 
 
 @method("ui.action", params=UiActionParams, result=UiActionResult, mutating=True, scope="owner")
