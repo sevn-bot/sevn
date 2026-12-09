@@ -46,7 +46,7 @@ def argv(
     command: str | list[str],
     *,
     workspace: Path,
-    shared: Path,
+    shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
 ) -> list[str]:
@@ -62,7 +62,7 @@ def argv(
         "-D",
         f"WORKSPACE={workspace}",
         "-D",
-        f"SHARED={shared}",
+        f"SHARED={shared or workspace}",
         "-D",
         f"GIT_METADATA={git_metadata or workspace}",
         "-D",

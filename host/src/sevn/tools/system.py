@@ -22,6 +22,7 @@ from sevn.domain.errors import DomainError
 from sevn.domain.session import open_session
 from sevn.paths import Paths
 from sevn.sandbox.env import child_env
+from sevn.sandbox.paths import directory
 from sevn.sandbox.policy import workspace_argv
 from sevn.tools.registry import TurnDeps, register_toolset
 from sevn.tools.shell import ProcessResult, ShellResult, run_process, tool_output
@@ -134,8 +135,19 @@ def _privileged(sudo: Permission) -> None:
     raise DomainError("sudo_unavailable", "the private host sudo broker is unavailable")
 
 
+def _package_home(bot_id: str) -> Path:
+    return Paths.from_env().home / "packages" / bot_id
+
+
+def _make_package_home(path: Path) -> None:
+    with directory(path, create=True):
+        pass
+
+
 async def _run(argv: list[str], cwd: Path, env: dict[str, str]) -> ProcessResult:
-    command = await asyncio.to_thread(workspace_argv, argv, root=cwd, network=True)
+    command = await asyncio.to_thread(
+        workspace_argv, argv, root=cwd, network=True, include_shared=False
+    )
     return await run_process(command, cwd, env)
 
 
@@ -179,9 +191,13 @@ async def _dispatch(
                 _privileged(selected.sudo)
             if field == "packages" and argv[0] not in _WORKSPACE_PACKAGES:
                 raise DomainError("over_ceiling", "this manager needs an unavailable host broker")
+            if os.geteuid() == 0:
+                raise DomainError("over_ceiling", "system tools require an unprivileged host user")
             if not approved:
                 raise ApprovalRequired()
-            cwd = Path(bot.workspace_path)
+            cwd = _package_home(bot.id) if field == "packages" else Paths.from_env().home
+            if field == "packages":
+                await asyncio.to_thread(_make_package_home, cwd)
             env = _environment()
             executable = await asyncio.to_thread(_manager, argv[0], env["PATH"])
             task = operations.start(field, _execute([executable, *argv[1:]], cwd, env, field))
@@ -223,7 +239,7 @@ async def _execute(
     if field == "services":
         env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
         return await run_process(argv, cwd, env)
-    base = cwd / ".sevn-system"
+    base = cwd
     env.update(
         HOME=str(base),
         PYTHONUSERBASE=str(base),
@@ -242,8 +258,7 @@ async def _execute(
 async def install(
     deps: TurnDeps, manager: PackageManager, packages: list[str], *, approved: bool
 ) -> str:
-    bot = await BotService().get(deps.bot_id)
-    argv = package_command(manager, packages, prefix=Path(bot.workspace_path) / ".sevn-system")
+    argv = package_command(manager, packages, prefix=_package_home(deps.bot_id))
     return await _dispatch(
         deps, argv, field="packages", privileged=manager in _SYSTEM_PACKAGES, approved=approved
     )
@@ -272,7 +287,7 @@ def toolset(deps: TurnDeps) -> dict[str, object]:
     async def install_tool(
         ctx: RunContext[None], manager: PackageManager, packages: list[str]
     ) -> str:
-        """Install named registry packages in this bot's workspace after owner approval."""
+        """Install named registry packages in this bot's managed directory after approval."""
         try:
             return await install(deps, manager, packages, approved=ctx.tool_call_approved)
         except DomainError as exc:

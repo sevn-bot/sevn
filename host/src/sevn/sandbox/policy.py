@@ -47,14 +47,20 @@ def shared_dir() -> Path:
 
 
 def workspace_argv(
-    command: str | list[str], *, root: Path, network: bool, git_metadata: Path | None = None
+    command: str | list[str],
+    *,
+    root: Path,
+    network: bool,
+    git_metadata: Path | None = None,
+    include_shared: bool = True,
 ) -> list[str]:
     """Seatbelt on macOS, bubblewrap on Linux. Other platforms do not run the command."""
     workspace = root.absolute()
     with directory(workspace):
         pass
-    shared = shared_dir()
-    shared.mkdir(parents=True, exist_ok=True)
+    shared = shared_dir() if include_shared else None
+    if shared is not None:
+        shared.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
         return seatbelt_argv(
             command, workspace=workspace, shared=shared, network=network, git_metadata=git_metadata

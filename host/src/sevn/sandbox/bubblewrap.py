@@ -36,7 +36,7 @@ def argv(
     command: str | list[str],
     *,
     workspace: Path,
-    shared: Path,
+    shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
 ) -> list[str]:
@@ -89,15 +89,14 @@ def argv(
             "--bind",
             str(workspace),
             str(workspace),
-            "--bind",
-            str(shared),
-            str(shared),
             "--dev",
             "/dev",
             "--proc",
             "/proc",
         ]
     )
+    if shared is not None:
+        args.extend(["--bind", str(shared), str(shared)])
     if git_metadata is not None:
         args.extend(["--bind", str(git_metadata), str(git_metadata)])
     # The host home holds the database, the secret store, the age key and the
