@@ -25,8 +25,6 @@ from support.genui import (
 )
 from support.migrations import revision_ending, script_head
 
-red_w2 = pytest.mark.xfail(reason="green after W2", strict=False)
-
 
 def render_call(payload):
     return ("render_ui", {"surface_id": "example", "messages": payload})
@@ -46,7 +44,6 @@ async def action(client, name="confirm", data=None):
     return (await request(client, "ui.action", params))[0]
 
 
-@red_w2
 async def test_valid_surface_stored_and_emitted(tmp_path, monkeypatch):
     expected = messages()
     async with connected(tmp_path, monkeypatch) as (host, client):
@@ -63,7 +60,6 @@ async def test_valid_surface_stored_and_emitted(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("bad_kind", ["unknown_component", "component_limit_200"])
-@red_w2
 async def test_invalid_component_rejected_with_paths(tmp_path, monkeypatch, bad_kind):
     payload = messages(count=201 if bad_kind == "component_limit_200" else 2)
     if bad_kind == "unknown_component":
@@ -80,7 +76,6 @@ async def test_invalid_component_rejected_with_paths(tmp_path, monkeypatch, bad_
         assert not fetch_all(tmp_path, "SELECT id FROM ui_surfaces")
 
 
-@red_w2
 async def test_incremental_update_bumps_version(tmp_path, monkeypatch):
     update = messages("Updated")[1:]
     async with connected(tmp_path, monkeypatch) as (host, client):
@@ -98,7 +93,6 @@ async def test_incremental_update_bumps_version(tmp_path, monkeypatch):
         assert "Updated" in json.dumps(json.loads(row["state"]))
 
 
-@red_w2
 async def test_ui_action_creates_job_for_owner(tmp_path, monkeypatch):
     async with connected(tmp_path, monkeypatch) as (host, client):
         with scripted_turn(render_call(messages())):
@@ -115,7 +109,6 @@ async def test_ui_action_creates_job_for_owner(tmp_path, monkeypatch):
         assert json.loads(data) == {"choice": 3}
 
 
-@red_w2
 async def test_ui_action_resolves_waiting_tool(tmp_path, monkeypatch):
     call = ("user.ask", {"question": "Choose", "surface_id": "example"})
     async with connected(tmp_path, monkeypatch) as (host, client):
@@ -139,7 +132,6 @@ async def test_ui_action_resolves_waiting_tool(tmp_path, monkeypatch):
             ["agui_events"],
             ("RUN_STARTED", "RUN_FINISHED"),
             ("turn.started", "turn.finished"),
-            marks=red_w2,
         ),
     ],
     ids=["old_event_names_without_agui_cap", "new_names_with_agui_cap"],
@@ -161,7 +153,6 @@ async def test_events_use_agui_names(tmp_path, monkeypatch, caps, expected, excl
         assert set(expected) <= {frame["k"] for frame in replayed if "k" in frame}
 
 
-@red_w2
 async def test_ui_action_on_archived_surface_closed(tmp_path, monkeypatch):
     async with connected(tmp_path, monkeypatch) as (host, client):
         with scripted_turn(render_call(messages())):
@@ -177,12 +168,10 @@ async def test_ui_action_on_archived_surface_closed(tmp_path, monkeypatch):
         assert "closed" in error["message"].lower()
 
 
-@red_w2
 def test_migrations_single_head():
     assert script_head() == revision_ending("genui_secrets")
 
 
-@red_w2
 async def test_ui_action_forbidden_for_other_bot(tmp_path, monkeypatch):
     async def can_view_owned_bot(_session, _bot_id):
         return False
@@ -198,7 +187,6 @@ async def test_ui_action_forbidden_for_other_bot(tmp_path, monkeypatch):
         assert not fetch_all(tmp_path, "SELECT id FROM jobs WHERE origin=?", ("ui",))
 
 
-@red_w2
 async def test_upgrade_from_previous_head(tmp_path, monkeypatch):
     import asyncio
 
@@ -223,7 +211,7 @@ async def test_upgrade_from_previous_head(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("runtime_name", ["claude", "codex", "opencode"])
-@red_w2
+@pytest.mark.xfail(reason="green after W2: requires the 0030 runtime bridge", strict=False)
 async def test_render_ui_available_to_cli_via_bridge(tmp_path, monkeypatch, runtime_name):
     from sevn.domain.agents import AgentService
     from sevn.domain.bots import BotService
