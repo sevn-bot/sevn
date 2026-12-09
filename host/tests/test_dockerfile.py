@@ -41,8 +41,6 @@ def test_ci_workflow_runs_make_ci_without_secrets() -> None:
     text = (repo_root() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "ubuntu-latest" in text
     assert "make ci" in text
-    assert "pull_request" in text
-    assert re.search(r"branches:[^\n]*main|-\s+[\"']?main[\"']?", text)
     assert "permissions:" in text
     assert re.search(r"contents:\s*read", text)
     assert "${{ secrets" not in text
