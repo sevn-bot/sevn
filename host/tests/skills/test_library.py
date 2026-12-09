@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from support.chat import connected
 
 pytestmark = pytest.mark.xfail(reason="green after W5", strict=False)
 
@@ -29,18 +30,23 @@ def test_spec_validation(tmp_path: Path, folder: str, name: str, description: st
     assert "name" in result.problem.lower() or "description" in result.problem.lower()
 
 
-async def test_revisions_immutable_and_expected_revision_checked(tmp_path: Path) -> None:
+async def test_revisions_immutable_and_expected_revision_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sevn.domain.errors import DomainError
     from sevn.skills.library import SkillLibrary
 
-    library = SkillLibrary(root=tmp_path)
-    original = await library.create("fixture", "Read a fixture", "first")
-    revision = await library.revise("fixture", expected_revision=original.revision, body="second")
-    assert original.revision != revision.revision
-    assert "first" in (original.path / "SKILL.md").read_text()
-    assert "second" in (revision.path / "SKILL.md").read_text()
-    assert original.sha256 != revision.sha256
-    with pytest.raises(DomainError, match="revision") as caught:
-        await library.revise("fixture", expected_revision=original.revision, body="stale")
-    assert caught.value.code == "revision_conflict"
-    assert "second" in (revision.path / "SKILL.md").read_text()
+    async with connected(tmp_path, monkeypatch):
+        library = SkillLibrary(root=tmp_path / "Skills")
+        original = await library.create("fixture", "Read a fixture", "first")
+        revision = await library.revise(
+            "fixture", expected_revision=original.revision, body="second"
+        )
+        assert original.revision != revision.revision
+        assert "first" in (original.path / "SKILL.md").read_text()
+        assert "second" in (revision.path / "SKILL.md").read_text()
+        assert original.sha256 != revision.sha256
+        with pytest.raises(DomainError, match="revision") as caught:
+            await library.revise("fixture", expected_revision=original.revision, body="stale")
+        assert caught.value.code == "revision_conflict"
+        assert "second" in (revision.path / "SKILL.md").read_text()

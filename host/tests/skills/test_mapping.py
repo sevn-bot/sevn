@@ -32,9 +32,12 @@ async def test_pydantic_ai_gets_deferred_capability_per_skill(
     from sevn.domain.agents import AgentService
     from sevn.runtime.base import TurnContext
     from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
+    from sevn.skills.tools import list_bot_skills
 
     async with connected(tmp_path, monkeypatch):
         bot, _ = await _enabled()
+        listed = await list_bot_skills(bot.id)
+        assert any(row["id"] == f"skill:{SKILL_NAME}" for row in listed)
         agent = await AgentService().spawn(bot.id)
         name = f"w1-skill-{load}"
         steps = [[{"kind": "text", "text": "finished"}]]
@@ -45,7 +48,7 @@ async def test_pydantic_ai_gets_deferred_capability_per_skill(
                     {
                         "kind": "tool",
                         "name": "load_capability",
-                        "args": {"capability_id": f"skill:{SKILL_NAME}"},
+                        "args": {"id": f"skill-{SKILL_NAME}"},
                     }
                 ],
             )
@@ -54,7 +57,7 @@ async def test_pydantic_ai_gets_deferred_capability_per_skill(
         assert "turn_finished" in [event.kind async for event in runtime.run_turn(ctx)]
         requests = [item for item in model_request_payloads() if item["model_name"] == name]
         first = repr(requests[0])
-        assert f"skill:{SKILL_NAME}" in first and "A distinctive fixture" in first
+        assert f"skill-{SKILL_NAME}" in first and "A distinctive fixture" in first
         assert SKILL_BODY not in first
         assert (SKILL_BODY in repr(requests[1:])) is load
 
