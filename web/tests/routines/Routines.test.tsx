@@ -5,16 +5,14 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, vi } from "vitest";
-import { red } from "../support/red.ts";
+import { afterEach, expect, test, vi } from "vitest";
 
 afterEach(cleanup);
 
 const editorPath = "../../src/app/routines/Editor.tsx";
 const listPath = "../../src/app/routines/List.tsx";
-const run = red("W5");
 
-run("routines editor presets and timezone", async () => {
+test("routines editor presets and timezone", async () => {
   const { Editor } = await import(editorPath);
   const onSave = vi.fn().mockResolvedValue({});
   render(<Editor botId="bot_fixture" onSave={onSave} />);
@@ -44,7 +42,7 @@ run("routines editor presets and timezone", async () => {
   });
 });
 
-run("run now queues the selected routine", async () => {
+test("run now queues the selected routine", async () => {
   const { List } = await import(listPath);
   const onRun = vi.fn().mockResolvedValue("job_fixture");
   render(
@@ -57,7 +55,7 @@ run("run now queues the selected routine", async () => {
   expect(onRun).toHaveBeenCalledWith("rtn_fixture");
 });
 
-run("webhook secret reveal once", async () => {
+test("webhook secret reveal once", async () => {
   const { Editor } = await import(editorPath);
   const secret = globalThis.crypto.randomUUID();
   const onSave = vi.fn().mockResolvedValue({ route_id: "new_route", secret });

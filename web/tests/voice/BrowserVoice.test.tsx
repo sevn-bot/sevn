@@ -5,8 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, expect, vi } from "vitest";
-import { red } from "../support/red.ts";
+import { afterEach, expect, test, vi } from "vitest";
 
 afterEach(() => {
   cleanup();
@@ -17,9 +16,8 @@ afterEach(() => {
 const recorderPath = "../../src/app/voice/PushToTalk.tsx";
 const playerPath = "../../src/app/voice/Player.tsx";
 const notifyPath = "../../src/app/notify.ts";
-const run = red("W5");
 
-run("push-to-talk sends Opus and shows the transcript", async () => {
+test("push-to-talk sends Opus and shows the transcript", async () => {
   const { PushToTalk } = await import(recorderPath);
   const stop = vi.fn();
   const request = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
@@ -54,7 +52,7 @@ run("push-to-talk sends Opus and shows the transcript", async () => {
   expect(stop).toHaveBeenCalled();
 });
 
-run("missing input device displays mic unavailable", async () => {
+test("missing input device displays mic unavailable", async () => {
   const { PushToTalk } = await import(recorderPath);
   const getUserMedia = vi
     .fn()
@@ -69,7 +67,7 @@ run("missing input device displays mic unavailable", async () => {
   expect(transcribe).not.toHaveBeenCalled();
 });
 
-run("player plays reply audio", async () => {
+test("player plays reply audio", async () => {
   const { Player } = await import(playerPath);
   const play = vi
     .spyOn(HTMLMediaElement.prototype, "play")
@@ -90,7 +88,7 @@ run("player plays reply audio", async () => {
   expect(speak).toHaveBeenCalledWith("msg_fixture");
 });
 
-run("notification permission prompt and urgent delivery", async () => {
+test("notification permission prompt and urgent delivery", async () => {
   const { requestNotificationPermission, showNotification } = await import(
     notifyPath
   );
