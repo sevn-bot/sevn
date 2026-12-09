@@ -217,6 +217,7 @@ class Message(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_peer_root", "root_job_id", "reply_to_agent_id"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     to_bot_id: Mapped[str] = mapped_column(
@@ -233,6 +234,8 @@ class Job(Base):
     origin: Mapped[str] = mapped_column(String, nullable=False)
     text: Mapped[str] = mapped_column(String, nullable=False)
     attachments: Mapped[list[object]] = mapped_column(JSON, nullable=False)
+    root_job_id: Mapped[str | None] = mapped_column(String)
+    reply_to_agent_id: Mapped[str | None] = mapped_column(String)
     reply_to: Mapped[str | None] = mapped_column(String, nullable=True)
     expects_reply: Mapped[bool] = mapped_column(Boolean, nullable=False)
     hop: Mapped[int] = mapped_column(Integer, nullable=False)

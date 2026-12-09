@@ -33,6 +33,7 @@ class RegisteredToolset:
     eager: set[str]
     condition: ToolsetCondition
     deferred: set[str]
+    contextual: set[str]
 
 
 def always(_bot: BotRecord) -> bool:
@@ -50,6 +51,7 @@ def register_toolset(
     condition: ToolsetCondition = always,
     *,
     deferred: set[str] | None = None,
+    contextual: set[str] | None = None,
 ) -> None:
     """Register ``factory``. A second registration of ``name`` replaces the first."""
     _toolsets[name] = RegisteredToolset(
@@ -58,6 +60,7 @@ def register_toolset(
         eager=set(eager),
         condition=condition,
         deferred=set() if deferred is None else set(deferred),
+        contextual=set() if contextual is None else set(contextual),
     )
 
 
@@ -94,6 +97,8 @@ def register_feature_tools() -> None:
         "sevn.tools.routine",
         "sevn.tools.metric",
         "sevn.skills.tools",
+        "sevn.tools.bots",
+        "sevn.tools.delegate",
     ):
         importlib.import_module(module)
     from sevn.tools.shell import shell_toolset

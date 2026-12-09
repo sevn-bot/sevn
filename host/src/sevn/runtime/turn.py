@@ -59,6 +59,7 @@ from sevn.store.models import Agent as AgentRow
 from sevn.store.models import DecisionLog, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import Turn as TurnRow
+from sevn.tools.bots import complete_peer_job
 from sevn.tools.routine import is_silent_reply, mark_jobs_silent
 
 
@@ -550,6 +551,7 @@ class TurnRunner:
             await capture_after_turn(agent.id, job.text)
             for event in events:
                 await self._hub.relay(event)
+        await complete_peer_job(job.id, agent.id, bot.id, outcome.text)
 
     async def _persist_waiting(
         self,
@@ -679,7 +681,7 @@ def _user_message(turn_id: str, started: datetime, job: _Job, agent: AgentRecord
         turn_id=turn_id,
         agent_id=agent.id,
         role="user",
-        author="user",
+        author="bot" if job.origin == "bot" else "user",
         parts=text_parts(job.text),
         created_at=started,
     )

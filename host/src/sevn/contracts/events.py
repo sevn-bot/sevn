@@ -14,6 +14,7 @@ _DURABLE = (
     "turn.started",
     "turn.failover",
     "turn.step",
+    "turn.step",
     "turn.waiting",
     "turn.finished",
     "message.created",

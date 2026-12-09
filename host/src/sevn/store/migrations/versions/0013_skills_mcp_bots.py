@@ -12,6 +12,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column("jobs", sa.Column("root_job_id", sa.String(), nullable=True))
+    op.add_column("jobs", sa.Column("reply_to_agent_id", sa.String(), nullable=True))
+    op.create_index("ix_jobs_peer_root", "jobs", ["root_job_id", "reply_to_agent_id"])
     op.add_column("bots", sa.Column("backup_runtime", sa.String(), nullable=True))
     op.add_column("bots", sa.Column("backup_model", sa.String(), nullable=True))
     op.add_column(
@@ -78,6 +81,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index("ix_jobs_peer_root", table_name="jobs")
+    op.drop_column("jobs", "reply_to_agent_id")
+    op.drop_column("jobs", "root_job_id")
     op.drop_table("bot_skills")
     op.drop_table("skill_revisions")
     op.drop_table("skills")

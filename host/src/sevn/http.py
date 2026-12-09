@@ -69,6 +69,7 @@ from sevn.secrets.registry import register
 from sevn.store.db import upgrade
 from sevn.store.oplog import OpLog
 from sevn.store.outbox import Outbox
+from sevn.tools.bots import recover_peer_replies, set_fanout_clock
 from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
@@ -348,6 +349,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         state.hub = Hub(outbox, oplog)
         recovered = await recover()
         worker = bind(state.hub)
+        await recover_peer_replies()
         expiry = asyncio.create_task(_expire_loop())
         routines = asyncio.create_task(_routine_loop(state.hub))
         for item in recovered.resume:
@@ -371,6 +373,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         yield
     finally:
         await mcp_oauth.shutdown()
+        set_fanout_clock(None)
         if control_server is not None:
             await control_server.stop()
         retention.cancel()

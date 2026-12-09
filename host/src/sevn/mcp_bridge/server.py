@@ -62,6 +62,7 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
             for item in toolsets_for(bot)
             if item.name != "core"
             for name, fn in tool_functions(item.factory(deps))
+            if name not in item.contextual
         }
 
     async def list_tools(

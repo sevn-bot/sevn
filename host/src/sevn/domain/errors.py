@@ -13,6 +13,9 @@ type DomainCode = Literal[
     "revision_conflict",
     "path_outside_workspace",
     "path_locked",
+    "hop_limit",
+    "sender_loop",
+    "delegate_depth",
 ]
 
 

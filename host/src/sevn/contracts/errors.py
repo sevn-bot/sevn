@@ -29,6 +29,9 @@ type ErrorCode = Literal[
     "rate_limited",
     "invalid_oauth_state",
     "oauth_failed",
+    "hop_limit",
+    "sender_loop",
+    "delegate_depth",
     "last_owner",
     "internal",
 ]

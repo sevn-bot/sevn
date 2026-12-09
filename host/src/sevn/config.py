@@ -82,6 +82,7 @@ class BotsSettings(BaseModel):
     """Per-bot limits from spec §5.1. Absent config keeps the defaults."""
 
     max_parallel_agents: int = 3
+    fanout_timeout_seconds: int = Field(default=1800, gt=0)
 
 
 class BudgetsSettings(BaseModel):
