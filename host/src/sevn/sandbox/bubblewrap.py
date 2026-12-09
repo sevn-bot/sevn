@@ -33,10 +33,10 @@ _HOME_READABLE = (
 
 
 def argv(
-    command: str,
+    command: str | list[str],
     *,
     workspace: Path,
-    shared: Path,
+    shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
 ) -> list[str]:
@@ -89,15 +89,14 @@ def argv(
             "--bind",
             str(workspace),
             str(workspace),
-            "--bind",
-            str(shared),
-            str(shared),
             "--dev",
             "/dev",
             "--proc",
             "/proc",
         ]
     )
+    if shared is not None:
+        args.extend(["--bind", str(shared), str(shared)])
     if git_metadata is not None:
         args.extend(["--bind", str(git_metadata), str(git_metadata)])
     # The host home holds the database, the secret store, the age key and the
@@ -123,7 +122,7 @@ def argv(
     ):
         args.extend(["--ro-bind", str(resolver), str(resolver)])
     args.extend(["--chdir", str(workspace)])
-    args.extend([_SHELL, "-c", command])
+    args.extend([_SHELL, "-c", command] if isinstance(command, str) else command)
     return args
 
 

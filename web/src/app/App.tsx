@@ -1,4 +1,7 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { HostProfile } from "../client/connection.ts";
+import { createQueryClient } from "../client/hooks.ts";
 import {
   type Connection,
   cancelConnect,
@@ -8,7 +11,10 @@ import {
 } from "../client/index.ts";
 import { pairDevice } from "../client/pairing.ts";
 import { BotList } from "./bots/BotList.tsx";
+import { ControlBanner } from "./ControlBanner.tsx";
 import { Chat } from "./chat/Chat.tsx";
+import { AuditLog } from "./control/AuditLog.tsx";
+import { HostControl } from "./control/HostControl.tsx";
 import { DevicesPage } from "./devices/DevicesPage.tsx";
 import { BriefPage } from "./fleet/BriefPage.tsx";
 import { Dashboard } from "./fleet/Dashboard.tsx";
@@ -41,6 +47,7 @@ import {
   fleetPath,
   go,
   hostBotPath,
+  hostControlPath,
   isBriefPath,
   pairingPath,
   routeFromPath,
@@ -109,6 +116,8 @@ function OwnerApp() {
   const [status, setStatus] = useState<Status>("connecting");
   const ownProblem = problemText(status, null);
   const [hostId, setHostId] = useState("");
+  const [control, setControl] = useState<HostProfile>();
+  const [settingsClient] = useState(createQueryClient);
   const [forgetError, setForgetError] = useState<string | null>(null);
   const [events, setEvents] = useState<ShownEvent[]>([]);
   const [path, setPath] = useState(() => window.location.pathname);
@@ -191,11 +200,22 @@ function OwnerApp() {
           }
           current = connection;
           connectionRef.current = connection;
+          const refreshControl = () => {
+            void connection.call("control.get", {}).then(
+              (result) => {
+                if (alive) setControl(result.profile);
+              },
+              () => undefined,
+            );
+          };
+          refreshControl();
           connection.onEvent((event) => {
             if (!alive) {
               return;
             }
             setEvents((existing) => remember(existing, event.s, event.k));
+            if (event.k === "audit" && event.d.action === "control.set")
+              refreshControl();
           });
           void connection.call("system.info", {}).then(
             (info) => {
@@ -263,6 +283,13 @@ function OwnerApp() {
     <DevicesPage />
   ) : path === secretsPath ? (
     <SecretsSettings />
+  ) : path === hostControlPath ? (
+    <QueryClientProvider client={settingsClient}>
+      <div className="space-y-6">
+        <HostControl />
+        <AuditLog />
+      </div>
+    </QueryClientProvider>
   ) : path === pairingPath ? (
     <PairingPage pair={pairHost} />
   ) : path === fleetPath ? (
@@ -308,6 +335,13 @@ function OwnerApp() {
             onClick={() => go(secretsPath)}
           >
             Secrets
+          </button>
+          <button
+            type="button"
+            className="text-zinc-400 underline"
+            onClick={() => go(hostControlPath)}
+          >
+            Host control
           </button>
           <button
             type="button"
@@ -382,6 +416,12 @@ function OwnerApp() {
             <p role="alert" className="text-red-300">
               {forgetError}
             </p>
+          ) : null}
+          {control ? (
+            <ControlBanner
+              level={control.level}
+              dockerSocket={control.docker_socket}
+            />
           ) : null}
           {page}
           <ul className="space-y-1 font-mono text-sm">

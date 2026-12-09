@@ -8,8 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Connect scoped credentials, agent-generated forms and MCP App attachments to the Codex, Claude and OpenCode runtime adapters.
-- Add Codex and ACP runtimes, quota failover, an MCP server registry with per-bot access and OAuth, eight bundled skills, sub-agent delegation, peer messaging, and bot-managed creation with owner review.
 - Render agent-generated A2UI forms and cards in chat, route interactions back to the owning agent, and negotiate AG-UI turn events with compatible clients. Accept credentials through masked forms, manage scoped references in Settings → Secrets, and render authorized MCP App attachments from the serving host or a paired host in a sandboxed frame.
+- Add owner-managed host permission profiles, remote confirmation, audited named system operations, and host control settings in the web app.
+- Add Codex and ACP runtimes, quota failover, an MCP server registry with per-bot access and OAuth, eight bundled skills, sub-agent delegation, peer messaging, and bot-managed creation with owner review.
+
+- Document installation from the integration branch and the permissions granted by the default device pairing scope.
+
+- Redact registered secrets from incoming chat messages and question answers before storage and model execution.
+
+- Retrying a bot creation after an interrupted response returns the existing bot and preserves its creation event.
+
+- Keep older chat messages reachable when a live refresh moves the page boundary.
+- Require clients with an expired replay cursor to resync after all retained events have been pruned.
 
 - Run the CI workflow only on pushes to `main`.
 
@@ -17,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the OpenCode Go review fails without a verdict, the pull request is reviewed again through mergeCraft's OpenAI Agents SDK integration with GPT Terra, if the repository has an `OPENAI_API_KEY` secret.
 
 - Runtime install and remove commands report filesystem failures, including disk exhaustion and denied renames, as typed errors instead of uncaught exceptions.
+- Omit URL queries from exported HTTP telemetry while retaining request paths, routes, methods and statuses.
 
 - Preserve service definitions when systemd or launchd cannot stop the host during uninstall, so the error is visible and removal can be retried. Secret migration reports corrupt age ciphertext or identity files without a traceback or changing either backend.
 

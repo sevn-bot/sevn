@@ -8,6 +8,9 @@ primary_region = "iad"
 [build]
 dockerfile = "deploy/Dockerfile"
 
+[env]
+SEVN_HOST_KIND = "vm"
+
 [mounts]
 source = "sevn_data"
 destination = "/data"

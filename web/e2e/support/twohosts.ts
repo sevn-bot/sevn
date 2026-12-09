@@ -166,7 +166,13 @@ export function stopHost(host: Host | undefined): void {
   } catch {
     // Already gone.
   }
-  rmSync(host.home, { recursive: true, force: true });
+  // The host can still close SQLite sidecars as its process group exits.
+  rmSync(host.home, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
 }
 
 export function sevn(host: Host, args: string[]): string {

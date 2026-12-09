@@ -9,6 +9,7 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from typing import cast
 
+from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotService
 from sevn.domain.session import open_session
@@ -196,6 +197,7 @@ class CodexRuntime:
         return models
 
     async def open(self, agent: AgentRecord) -> SessionRef:
+        await require_native_access("Codex")
         lane = self._lanes.get(agent.id)
         if lane is not None:
             return SessionRef(agent.id, lane.thread_id)
@@ -251,6 +253,7 @@ class CodexRuntime:
         return SessionRef(agent.id, thread_id)
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
+        await require_native_access("Codex")
         lane = self._lanes.get(turn.agent.id)
         process = self._process
         if lane is None or process is None:
@@ -293,6 +296,10 @@ class CodexRuntime:
             request_id = message.get("id")
             if isinstance(request_id, str | int):
                 if method in _APPROVAL_METHODS:
+                    if await restricted_host():
+                        result = _approval_response(method, params, approve=False)
+                        await process.send({"id": request_id, "result": result})
+                        continue
                     name = method.split("/")[1]
                     async with live_approval(turn, self._hub, name, params) as (pending_id, future):
                         yield RuntimeEvent(
@@ -304,7 +311,8 @@ class CodexRuntime:
                         if future not in done:
                             raise TurnError("Codex disconnected during approval")
                         decision = future.result()
-                        result = _approval_response(method, params, approve=decision == "approve")
+                        approved = decision == "approve" and not await restricted_host()
+                        result = _approval_response(method, params, approve=approved)
                         await process.send({"id": request_id, "result": result})
                 else:
                     await process.send(

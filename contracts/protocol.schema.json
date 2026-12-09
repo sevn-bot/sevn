@@ -234,6 +234,121 @@
       "title": "AppsReadResult",
       "type": "object"
     },
+    "AuditEntry": {
+      "properties": {
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "actor": {
+          "enum": [
+            "owner",
+            "bot",
+            "host"
+          ],
+          "title": "Actor",
+          "type": "string"
+        },
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "bot_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Bot Id"
+        },
+        "detail": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "device_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Device Id"
+        },
+        "id": {
+          "title": "Id",
+          "type": "integer"
+        },
+        "outcome": {
+          "title": "Outcome",
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Session Id"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "actor",
+        "session_id",
+        "device_id",
+        "bot_id",
+        "action",
+        "outcome",
+        "detail"
+      ],
+      "title": "AuditEntry",
+      "type": "object"
+    },
+    "AuditListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "default": 0,
+          "minimum": 0,
+          "title": "After",
+          "type": "integer"
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "title": "AuditListParams",
+      "type": "object"
+    },
+    "AuditPage": {
+      "properties": {
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/AuditEntry"
+          },
+          "title": "Rows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "title": "AuditPage",
+      "type": "object"
+    },
     "Auth": {
       "enum": [
         "none",
@@ -989,6 +1104,84 @@
       "title": "Challenge",
       "type": "object"
     },
+    "ControlConfirmParams": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "^[0-9A-F]{12}$",
+          "title": "Code",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "ControlConfirmParams",
+      "type": "object"
+    },
+    "ControlConfirmResult": {
+      "properties": {
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "confirmed"
+      ],
+      "title": "ControlConfirmResult",
+      "type": "object"
+    },
+    "ControlSetParams": {
+      "additionalProperties": false,
+      "properties": {
+        "confirmation": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirmation"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "patch": {
+          "$ref": "#/$defs/HostControlSettings"
+        }
+      },
+      "required": [
+        "patch"
+      ],
+      "title": "ControlSetParams",
+      "type": "object"
+    },
     "DeviceRecord": {
       "additionalProperties": false,
       "description": "A paired device as the owner sees it. Keys are not part of the record.",
@@ -1134,6 +1327,43 @@
       "additionalProperties": false,
       "properties": {},
       "title": "DevicesSelfParams",
+      "type": "object"
+    },
+    "EffectiveProfile": {
+      "properties": {
+        "docker_socket": {
+          "default": false,
+          "title": "Docker Socket",
+          "type": "boolean"
+        },
+        "fs_extra_roots": {
+          "items": {
+            "format": "path",
+            "type": "string"
+          },
+          "title": "Fs Extra Roots",
+          "type": "array"
+        },
+        "level": {
+          "$ref": "#/$defs/HostLevel"
+        },
+        "packages": {
+          "$ref": "#/$defs/Permission"
+        },
+        "services": {
+          "$ref": "#/$defs/Permission"
+        },
+        "sudo": {
+          "$ref": "#/$defs/Permission"
+        }
+      },
+      "required": [
+        "level",
+        "packages",
+        "services",
+        "sudo"
+      ],
+      "title": "EffectiveProfile",
       "type": "object"
     },
     "ErrorBody": {
@@ -2057,6 +2287,143 @@
       "title": "FleetWaiting",
       "type": "object"
     },
+    "FsGrant": {
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/FsGrantMode"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "mode"
+      ],
+      "title": "FsGrant",
+      "type": "object"
+    },
+    "FsGrantList": {
+      "properties": {
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/FsGrant"
+          },
+          "title": "Grants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "grants"
+      ],
+      "title": "FsGrantList",
+      "type": "object"
+    },
+    "FsGrantListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "FsGrantListParams",
+      "type": "object"
+    },
+    "FsGrantMode": {
+      "enum": [
+        "ro",
+        "rw"
+      ],
+      "type": "string"
+    },
+    "FsGrantParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/FsGrantMode"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id",
+        "path",
+        "mode"
+      ],
+      "title": "FsGrantParams",
+      "type": "object"
+    },
+    "FsRevokeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id",
+        "path"
+      ],
+      "title": "FsRevokeParams",
+      "type": "object"
+    },
+    "FsRevokeResult": {
+      "properties": {
+        "path": {
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "FsRevokeResult",
+      "type": "object"
+    },
     "Hello": {
       "properties": {
         "caps": {
@@ -2115,6 +2482,79 @@
       ],
       "title": "Hello",
       "type": "object"
+    },
+    "HostControlSettings": {
+      "additionalProperties": false,
+      "description": "Owner-supplied values. Omitted fields inherit the selected level's defaults.",
+      "properties": {
+        "docker_socket": {
+          "default": false,
+          "title": "Docker Socket",
+          "type": "boolean"
+        },
+        "fs_extra_roots": {
+          "items": {
+            "format": "path",
+            "type": "string"
+          },
+          "title": "Fs Extra Roots",
+          "type": "array"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "packages": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Permission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "services": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Permission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sudo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Permission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "HostControlSettings",
+      "type": "object"
+    },
+    "HostLevel": {
+      "enum": [
+        "restricted",
+        "standard",
+        "full"
+      ],
+      "type": "string"
     },
     "IssueKind": {
       "enum": [
@@ -3751,6 +4191,14 @@
       "title": "PendingRecord",
       "type": "object"
     },
+    "Permission": {
+      "enum": [
+        "never",
+        "ask",
+        "allow"
+      ],
+      "type": "string"
+    },
     "Priority": {
       "enum": [
         "low",
@@ -3758,6 +4206,26 @@
         "high"
       ],
       "type": "string"
+    },
+    "ProfileResult": {
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/EffectiveProfile"
+        },
+        "sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Source"
+          },
+          "title": "Sources",
+          "type": "object"
+        }
+      },
+      "required": [
+        "profile",
+        "sources"
+      ],
+      "title": "ProfileResult",
+      "type": "object"
     },
     "Receipt": {
       "additionalProperties": false,
@@ -4940,6 +5408,14 @@
       "title": "SkillsResult",
       "type": "object"
     },
+    "Source": {
+      "enum": [
+        "default",
+        "config",
+        "control.toml"
+      ],
+      "type": "string"
+    },
     "SyncSinceParams": {
       "additionalProperties": false,
       "properties": {
@@ -5428,6 +5904,11 @@
       "params": "AppsReadParams",
       "result": "AppsReadResult"
     },
+    "audit.list": {
+      "mutating": false,
+      "params": "AuditListParams",
+      "result": "AuditPage"
+    },
     "bots.create": {
       "mutating": true,
       "params": "BotsCreateParams",
@@ -5437,6 +5918,21 @@
       "mutating": true,
       "params": "BotsDeleteParams",
       "result": "BotsDeleteResult"
+    },
+    "bots.fs_grant": {
+      "mutating": true,
+      "params": "FsGrantParams",
+      "result": "FsGrant"
+    },
+    "bots.fs_list": {
+      "mutating": false,
+      "params": "FsGrantListParams",
+      "result": "FsGrantList"
+    },
+    "bots.fs_revoke": {
+      "mutating": true,
+      "params": "FsRevokeParams",
+      "result": "FsRevokeResult"
     },
     "bots.get": {
       "mutating": false,
@@ -5452,6 +5948,21 @@
       "mutating": true,
       "params": "BotsUpdateParams",
       "result": "BotRecord"
+    },
+    "control.confirm": {
+      "mutating": true,
+      "params": "ControlConfirmParams",
+      "result": "ControlConfirmResult"
+    },
+    "control.get": {
+      "mutating": false,
+      "params": "SystemInfoParams",
+      "result": "ProfileResult"
+    },
+    "control.set": {
+      "mutating": true,
+      "params": "ControlSetParams",
+      "result": "ProfileResult"
     },
     "devices.list": {
       "mutating": false,

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")
 _MARKER = "«redacted»"
+_HTTP_URL_ATTRIBUTES = frozenset({"http.url", "http.target", "url.full"})
 
 CONTENT_SIZE = "sevn.content.size"
 CONTENT_SHA256 = "sevn.content.sha256"
@@ -54,9 +55,17 @@ def scrub[T](value: T) -> T:
 
 def scrub_attributes(attributes: Attributes) -> dict[str, AttributeValue]:
     """A scrubbed copy of an OTel attribute mapping."""
-    if not attributes:
-        return {}
-    return {key: scrub(value) for key, value in attributes.items()}
+    clean: dict[str, AttributeValue] = {}
+    for key, value in (attributes or {}).items():
+        if key == "url.query":
+            continue
+        if key in _HTTP_URL_ATTRIBUTES:
+            if not isinstance(value, str):
+                continue
+            # A callback can carry credentials unknown to the secret registry.
+            value = value.partition("?")[0]
+        clean[key] = scrub(value)
+    return clean
 
 
 def content_attributes(text: str, *, capture: bool) -> dict[str, str | int]:

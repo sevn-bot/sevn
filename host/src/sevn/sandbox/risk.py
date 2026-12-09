@@ -1,7 +1,7 @@
 """approval.risk: score one shell command for the ``full`` access level (D15).
 
-Under approval policy ``auto`` only ``low`` runs without asking, and ``full``
-runs it with no confinement. So ``low`` is an allowlist: every command in the
+Under approval policy ``auto`` only ``low`` runs without asking. The low-risk
+classification uses an allowlist: every command in the
 line must be a known read-only program, with no output redirect, no command
 substitution, and no argument that makes it write or run something. A line the
 scorer cannot parse, or a program it does not know, is at least ``medium``.

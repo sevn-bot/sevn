@@ -87,6 +87,29 @@ async def test_resync_required_when_pruned(tmp_path: Path, monkeypatch: pytest.M
         assert response["e"]["data"]["min_seq"] >= 1
 
 
+async def test_sync_after_full_prune_requires_snapshot_only_for_stale_cursor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with memory_host(tmp_path, monkeypatch) as host:
+        client, _session = host.open()
+        await handshake(client, host.token)
+        await send_req(client, "empty", "sync.since", {"seq": 0})
+        assert (await recv_frame(client))["r"]["next_seq"] == 0
+        event = await host.hub.emit("system.ping", "system", {})
+        assert (await recv_frame(client))["s"] == event.seq
+        await host.outbox.prune(max_age=timedelta(days=7), max_rows=0)
+
+        await send_req(client, "stale", "sync.since", {"seq": 0})
+        error = (await recv_frame(client))["e"]
+        assert error["code"] == "resync_required"
+        assert error["data"]["min_seq"] == event.seq + 1
+
+        await send_req(client, "current", "sync.since", {"seq": event.seq})
+        current = (await recv_frame(client))["r"]
+        assert current["next_seq"] == event.seq
+        assert current["more"] is False
+
+
 async def test_sync_since_pages_and_reports_the_real_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -29,6 +29,7 @@ async def bots_create(ctx: Ctx, params: BotsCreateParams) -> BotRecord:
     try:
         bot = await BotService().create(
             params.name,
+            hub=ctx.hub,
             title=_text(params.title),
             scope=_text(params.scope),
             instructions=_text(params.instructions),
@@ -42,7 +43,6 @@ async def bots_create(ctx: Ctx, params: BotsCreateParams) -> BotRecord:
         )
     except DomainError as exc:
         raise_protocol(exc)
-    await ctx.hub.emit("bot.updated", bot.id, _created_payload(bot))
     return bot
 
 
@@ -171,15 +171,3 @@ def _access(value: AccessName | None) -> AccessName:
 
 def _policy(value: ApprovalPolicy | None) -> ApprovalPolicy:
     return "ask" if value is None else value
-
-
-def _created_payload(bot: BotRecord) -> JsonObject:
-    return {
-        "bot_id": bot.id,
-        "name": bot.name,
-        "title": bot.title,
-        "runtime": bot.runtime,
-        "model": bot.model,
-        "access": bot.access,
-        "approval_policy": bot.approval_policy,
-    }

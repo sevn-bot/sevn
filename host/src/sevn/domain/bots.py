@@ -14,16 +14,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
+from sevn.control import profile
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.domain.workspace import purge_worktrees
 from sevn.paths import Paths
+from sevn.protocol.hub import Hub
 from sevn.secrets.backends import open_backend
 from sevn.secrets.errors import SecretNotFound
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
+from sevn.store.models import Event
 
 _PROVIDERS = ("anthropic", "openai", "google", "openrouter")
 
@@ -80,8 +83,10 @@ class BotService:
         can_create_bots: bool = True,
         created_by: str = "user",
         network: NetworkFlag = "off",
+        hub: Hub | None = None,
         prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> BotRecord:
+        await _check_access(access)
         bot_id = new_id("bot_")
         workspace = _workspace(bot_id)
         chosen_model = model if model is not None else await asyncio.to_thread(_default_model)
@@ -107,6 +112,7 @@ class BotService:
             updated_at=now,
             network=network,
         )
+        event: Event | None = None
         await asyncio.to_thread(_make_workspace, workspace)
         try:
             async with open_session() as session:
@@ -114,11 +120,32 @@ class BotService:
                     await session.execute(text("BEGIN IMMEDIATE"))
                     await prepare(session, row)
                 session.add(row)
+                await session.flush()
+                record = _record(row)
+                if hub is not None:
+                    event = Event(
+                        type="bot.updated",
+                        entity=bot_id,
+                        created_at=now,
+                        payload={
+                            "bot_id": bot_id,
+                            "name": record.name,
+                            "title": record.title,
+                            "runtime": record.runtime,
+                            "model": record.model,
+                            "access": record.access,
+                            "approval_policy": record.approval_policy,
+                        },
+                    )
+                    session.add(event)
+                    hub.stage_op_result(session, record.model_dump(mode="json"))
                 await session.commit()
         except Exception:
             await asyncio.to_thread(_remove_workspace, workspace)
             raise
-        return _record(row)
+        if hub is not None and event is not None:
+            await hub.relay(event)
+        return record
 
     async def get(self, bot_id: str) -> BotRecord:
         async with open_session() as session:
@@ -155,6 +182,8 @@ class BotService:
         fields: set[str],
         prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> tuple[BotRecord, dict[str, object]]:
+        if "access" in fields:
+            await _check_access(access)
         async with open_session() as session:
             if prepare is not None:
                 await session.execute(text("BEGIN IMMEDIATE"))
@@ -362,3 +391,11 @@ def _default_model() -> str:
     if echo_enabled():
         return ECHO_ID
     return ""
+
+
+async def _check_access(access: AccessName | None) -> None:
+    if (
+        access == "full"
+        and (await asyncio.to_thread(profile.effective)).profile.level == "restricted"
+    ):
+        raise DomainError("over_ceiling", "full bot access requires a host above restricted")

@@ -21,6 +21,7 @@ from sevn.contracts.events import (
     AGUI_TOOL_START,
 )
 from sevn.contracts.kinds import RuntimeName
+from sevn.control import profile
 from sevn.decisions.base import DEFAULT_PROFILE, ContextProfile
 from sevn.decisions.registry import begin_inbound, end_inbound, inbound_hits
 from sevn.domain.agents import AgentRecord, AgentService
@@ -262,6 +263,20 @@ class TurnRunner:
         token = begin_inbound()
         profile_token = turn_profile.set(job.profile)
         try:
+            if bot.access == "full":
+                control = (await asyncio.to_thread(profile.effective)).profile
+                if control.level == "restricted" and agent.runtime == "pydantic_ai":
+                    bot = bot.model_copy(update={"access": "workspace"})
+                    await self._hub.emit(
+                        "turn.notice",
+                        turn_id,
+                        {
+                            "turn_id": turn_id,
+                            "agent_id": agent.id,
+                            "code": "host_access_downgraded",
+                            "message": "Restricted host profile: workspace access only.",
+                        },
+                    )
             await self._open(agent, bot)
             try:
                 # Usage of the drives that finished, kept if a later one stops.
@@ -487,15 +502,15 @@ class TurnRunner:
             elif event.kind == "error" and error_code is None:
                 error_code = event.code if event.code else "error"
                 error_usage = event.usage
+        if parts:
+            await self._hub.flush_tick("turn.delta", turn_id)
+            await self._hub.tick_now(AGUI_TEXT_END, {"messageId": turn_id})
         if (
             finished is not None
             and finished.stop == "completed"
             and finished.model_messages is None
         ):
             finished.model_messages = []
-        if parts:
-            await self._hub.flush_tick("turn.delta", turn_id)
-            await self._hub.tick_now(AGUI_TEXT_END, {"messageId": turn_id})
         if finished is None or finished.model_messages is None:
             if self._watch is not None and self._watch.cancelled(turn_id):
                 stopped = error_usage if error_usage is not None else interrupted_usage()
