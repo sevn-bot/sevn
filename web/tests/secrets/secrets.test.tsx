@@ -178,3 +178,62 @@ test("signin card shows code and link and completes", async () => {
   await screen.findByText(/signed in/i);
   expect(screen.queryByText("FIXTURE-A1")).toBeNull();
 });
+
+test("runtime sign-in shows terminal choices and keeps terminal choices separate from browser flows", async () => {
+  const harness = await startHarness({
+    "secrets.list": { secrets: [] },
+    "runtime.signin": {
+      request_id: "fixture-signin",
+      runtime: "codex",
+      status: "failed",
+    },
+  });
+  try {
+    const Settings = await component(
+      "../../src/app/secrets/SecretsSettings.tsx",
+      "SecretsSettings",
+    );
+    render(createElement(Settings));
+    const chooser = screen.getByLabelText("Runtime");
+    for (const [provider, command] of [["claude", "claude auth login"]]) {
+      fireEvent.change(chooser, { target: { value: provider } });
+      expect(screen.getByText(command)).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Sign in to Codex" }),
+      ).toBeNull();
+    }
+    expect(requestParams(harness.requests, "runtime.signin")).toHaveLength(0);
+    fireEvent.change(chooser, { target: { value: "opencode" } });
+    expect(screen.getByText("opencode auth login")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in to OpenAI for OpenCode" }),
+    );
+    await waitFor(() =>
+      expect(requestParams(harness.requests, "runtime.signin")).toEqual([
+        expect.objectContaining({ runtime: "opencode" }),
+      ]),
+    );
+    fireEvent.change(chooser, { target: { value: "cursor-agent" } });
+    expect(
+      screen.getByText("NO_OPEN_BROWSER=1 cursor-agent login"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Cursor" }));
+    await waitFor(() =>
+      expect(requestParams(harness.requests, "runtime.signin")).toEqual([
+        expect.objectContaining({ runtime: "opencode" }),
+        expect.objectContaining({ runtime: "cursor-agent" }),
+      ]),
+    );
+    fireEvent.change(chooser, { target: { value: "codex" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    await waitFor(() =>
+      expect(requestParams(harness.requests, "runtime.signin")).toEqual([
+        expect.objectContaining({ runtime: "opencode" }),
+        expect.objectContaining({ runtime: "cursor-agent" }),
+        expect.objectContaining({ runtime: "codex" }),
+      ]),
+    );
+  } finally {
+    harness.stop();
+  }
+});
