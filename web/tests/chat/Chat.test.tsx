@@ -192,6 +192,47 @@ test("can scroll back when a live update pushes a message onto a new page", asyn
   }
 });
 
+test("refetches an already loaded older page from the new live boundary", async () => {
+  const ids = Array.from({ length: 51 }, (_, index) => index);
+  const harness = await startHarness({
+    "agents.list": { agents: [] },
+    "pending.list": { pending: [] },
+    "messages.list": ({ cursor }) => {
+      const newest = [...ids].reverse();
+      const start =
+        typeof cursor === "string"
+          ? newest.findIndex((id) => `msg_${id}` === cursor) + 1
+          : 0;
+      const batch = newest.slice(start, start + 50);
+      return {
+        messages: batch.map((id) => textMessage(`msg_${id}`, `entry ${id}`)),
+        next_cursor:
+          start + batch.length < newest.length ? `msg_${batch.at(-1)}` : null,
+      };
+    },
+  });
+  const testing = await import("@testing-library/react");
+  try {
+    const Chat = await loadChat();
+    testing.render(createElement(Chat, { botId }));
+    await testing.screen.findByText("entry 50");
+    const log = await testing.screen.findByRole("log");
+    testing.fireEvent.scroll(log);
+    await testing.screen.findByText("entry 0");
+    ids.push(51);
+    harness.event("message.created", { bot_id: botId });
+    await testing.waitFor(() => {
+      expect(logTexts(log)).toEqual(ids.map((id) => `entry ${id}`));
+    });
+    expect(
+      requestParams(harness.requests, "messages.list").map((p) => p.cursor),
+    ).toContain("msg_2");
+  } finally {
+    testing.cleanup();
+    harness.stop();
+  }
+});
+
 test("shows newest-first pages oldest-first and prepends older pages", async () => {
   const harness = await startHarness({
     "agents.list": { agents: [] },
