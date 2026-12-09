@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Redact registered secrets from incoming chat messages and question answers before storage and model execution.
+
 - Retrying a bot creation after an interrupted response returns the existing bot and preserves its creation event.
 
 - Keep older chat messages reachable when a live refresh moves the page boundary.
