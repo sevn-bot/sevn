@@ -25,13 +25,14 @@ async def test_request_creates_secretfield_surface_and_waits(tmp_path, monkeypat
     async with connected(tmp_path, monkeypatch) as (host, client):
         observer = await caps_session(host, [])
         with scripted_turn(secret_call()):
-            _bot, job = await start_turn(host, client)
+            await start_turn(host, client)
             request_id = await pending_secret(tmp_path)
             frame = await wait_for_event(observer, "ui.surface")
             [row] = await poll_rows(
                 tmp_path,
-                "SELECT status FROM turns WHERE job_id=?",
-                (job,),
+                "SELECT status FROM turns "
+                "WHERE id=(SELECT turn_id FROM secret_requests WHERE id=?)",
+                (request_id,),
                 lambda rows: bool(rows) and rows[0]["status"] == "waiting",
             )
             assert row["status"] == "waiting"
