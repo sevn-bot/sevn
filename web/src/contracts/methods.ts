@@ -16,6 +16,11 @@ export const methods = {
     params: "AgentSwitchRuntimeParams",
     result: "AgentRecord",
   },
+  "apps.read": {
+    mutating: false,
+    params: "AppsReadParams",
+    result: "AppsReadResult",
+  },
   "bots.create": {
     mutating: true,
     params: "BotsCreateParams",

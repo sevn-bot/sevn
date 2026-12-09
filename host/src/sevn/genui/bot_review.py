@@ -12,6 +12,7 @@ from sevn.contracts.kinds import RuntimeName
 from sevn.domain.errors import DomainError
 from sevn.genui.catalog import SEVN_CATALOG_ID
 from sevn.genui.surfaces import BOT_REVIEW_PREFIX, stage_surface
+from sevn.protocol.errors import scope_allows
 from sevn.protocol.registry import Ctx
 from sevn.store.db import utcnow
 from sevn.store.models import Agent, Event, PendingRequest, UiSurface
@@ -58,7 +59,7 @@ async def decide_review(
     surface_id: str | None = None,
     data: JsonObject | None = None,
 ) -> int | None:
-    if surface_id is not None and ctx.scope != "owner":
+    if surface_id is not None and not scope_allows(ctx.scope, "owner"):
         raise DomainError("forbidden", "bot review requires an owner")
     if decision not in ("approve", "deny") or (decision == "deny" and data):
         raise DomainError("invalid_params", "bot review takes approve or deny")

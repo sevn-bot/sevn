@@ -561,6 +561,20 @@ class MemoriesPinParams(BaseModel):
     op_id: str | None = None
 
 
+class AppsReadParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=160)
+    message_id: str = Field(min_length=1, max_length=160)
+    attachment_id: str = Field(min_length=1, max_length=160)
+
+
+class AppsReadResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    html: str
+
+
 class UiActionParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -660,6 +674,7 @@ METHODS: dict[str, MethodSpec] = {
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),
+        _spec("apps.read", AppsReadParams, AppsReadResult, mutating=False),
         _spec("ui.action", UiActionParams, UiActionResult, mutating=True),
         _spec("secret.submit", SecretSubmitParams, Receipt, mutating=True),
         _spec("secrets.list", SecretsListParams, SecretsListResult, mutating=False),

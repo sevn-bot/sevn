@@ -277,9 +277,8 @@ function ChatView({
             message={message}
             botId={botId}
             agents={laneAgents}
-            showApps={
-              hostId === null && index >= messages.length - APP_MESSAGE_WINDOW
-            }
+            showApps={index >= messages.length - APP_MESSAGE_WINDOW}
+            paired={hostId !== null}
           />
         ))}
         {turnEvents.map(({ s, k, d }) => {
@@ -436,17 +435,19 @@ function MessageBody({
   botId,
   agents,
   showApps,
+  paired,
 }: {
   message: ListedMessage;
   botId: string;
   agents: readonly LaneRef[];
   showApps: boolean;
+  paired: boolean;
 }) {
   const text = messageText(message.parts);
   return (
     <div>
       {text !== "" ? <p>{text}</p> : null}
-      {partViews(message, botId, agents, showApps)}
+      {partViews(message, botId, agents, showApps, paired)}
     </div>
   );
 }
@@ -456,11 +457,13 @@ function partViews(
   botId: string,
   agents: readonly LaneRef[],
   showApps: boolean,
+  paired: boolean,
 ) {
   const seen = new Map<string, number>();
   return message.parts.map((part) => {
     const base = [
       part.type,
+      part.attachment_id,
       part.intent,
       part.code,
       part.title,
@@ -477,6 +480,7 @@ function partViews(
         botId={botId}
         agents={agents}
         showApps={showApps}
+        paired={paired}
       />
     );
   });
@@ -488,18 +492,21 @@ function PartView({
   botId,
   agents,
   showApps,
+  paired,
 }: {
   part: Record<string, string>;
   messageId: string;
   botId: string;
   agents: readonly LaneRef[];
   showApps: boolean;
+  paired: boolean;
 }) {
   if (part.type === "mcp_app" && part.attachment_id && part.surface_id) {
     return showApps ? (
       <McpAppFrame
         attachmentId={part.attachment_id}
         surfaceId={part.surface_id}
+        paired={paired ? { botId, messageId } : undefined}
       />
     ) : null;
   }
