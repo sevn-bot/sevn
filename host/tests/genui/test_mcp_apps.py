@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 
 import pytest
 from support.http_app import running_app
@@ -82,3 +83,91 @@ async def test_apps_resource_fetch_timeout_and_size_limit(tmp_path, monkeypatch,
             )
         assert caught.value.code == ("app_timeout" if problem == "timeout" else "app_too_large")
         assert problem in str(caught.value).lower() or "large" in str(caught.value).lower()
+
+
+@pytest.mark.xfail(strict=False, reason="green after paired attachment delivery")
+async def test_attachment_read_checks_session_message_and_bot(tmp_path, monkeypatch):
+    from sevn.contracts.frames import Req
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.domain.session import open_session
+    from sevn.genui.mcp_apps import store_ui_resource
+    from sevn.protocol.registry import dispatch
+    from sevn.protocol.session import Session
+    from sevn.secrets.registry import scoped_secret
+    from sevn.store.db import utcnow
+    from sevn.store.models import McpAppAttachment, Turn, UiSurface
+
+    with running_app(tmp_path, monkeypatch):
+        bot = await BotService().create("Paired app fixture")
+        agent = await AgentService().spawn(bot.id)
+        async with open_session() as session:
+            session.add(
+                Turn(
+                    id="turn_fixture",
+                    agent_id=agent.id,
+                    thread_id=agent.thread_id,
+                    job_ids=[],
+                    status="done",
+                    model="test",
+                    usage={},
+                    started_at=utcnow(),
+                )
+            )
+            await session.commit()
+
+        async def read_resource(_uri: str) -> str:
+            return HTML
+
+        attachment = await store_ui_resource(
+            uri=URI, agent_id=agent.id, read_resource=read_resource, turn_id="turn_fixture"
+        )
+        async with open_session() as session:
+            surface = await session.get(UiSurface, attachment.id)
+            assert surface is not None
+            message_id = surface.message_id
+
+        async def read(scope="member", **overrides):
+            ctx = Session.for_test(scope=scope, loopback=False, device_id="device_fixture")
+            return await dispatch(
+                ctx,
+                Req(
+                    t="req",
+                    id="app_read",
+                    m="apps.read",
+                    p={
+                        "bot_id": bot.id,
+                        "message_id": message_id,
+                        "attachment_id": attachment.id,
+                        **overrides,
+                    },
+                ),
+            )
+
+        assert (await read()).r == {"html": HTML}
+        denied = await read("read_only")
+        assert denied.e is not None and denied.e.code == denied.e.message == "forbidden"
+        for overrides in ({"bot_id": "wrong"}, {"message_id": "wrong"}, {"attachment_id": "wrong"}):
+            missing = await read(**overrides)
+            assert missing.e is not None
+            assert (missing.e.code, missing.e.message) == ("app_not_found", "MCP App not found")
+        orphan = await store_fixture()
+        missing = await read(attachment_id=orphan.id)
+        assert missing.e is not None and missing.e.code == "app_not_found"
+
+        async def replace_html(value):
+            async with open_session() as session:
+                stored = await session.get(McpAppAttachment, attachment.id)
+                assert stored is not None
+                stored.html = value
+                await session.commit()
+
+        await replace_html("日" * 700_000)
+        oversized = await read()
+        assert oversized.e is not None and oversized.e.code == "app_too_large"
+        canary = secrets.token_urlsafe(24)
+        await replace_html(canary)
+        with scoped_secret("canary", canary):
+            denied = await read()
+        assert denied.e is not None and denied.e.code == "app_invalid"
+        assert canary not in denied.model_dump_json()
