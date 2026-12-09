@@ -19,8 +19,6 @@ from support.chat import connected, error_body, fetch_all, load_modules, mint_id
 from support.migrations import down_revision_of, revision_ending, script_head
 from support.repo import repo_root
 
-pytestmark = pytest.mark.xfail(reason="green after W2", strict=False)
-
 FAKE = repo_root() / "host/tests/fakes/fake_mcp_0030.py"
 MCP_SUFFIX = "_skills_mcp_bots"
 
