@@ -11,6 +11,7 @@ import {
 import { ApprovalCard } from "../approvals/ApprovalCard.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 import { SandboxSettings } from "../bots/SandboxSettings.tsx";
+import { SurfacePart } from "../genui/A2UISurface.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
@@ -21,6 +22,7 @@ type LaneRef = { id: string; title: string };
 
 const refreshKinds = new Set([
   "message.created",
+  "ui.surface",
   "route.corrected",
   "agent.updated",
   "pending.created",
@@ -85,7 +87,11 @@ function ChatView({
   const model = botQuery.data?.model ?? "";
   const persisted = new Set(
     messages
-      .filter((message) => message.role === "assistant")
+      .filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.parts.some((part) => part.type === "text"),
+      )
       .map((message) => message.turn_id),
   );
 
@@ -338,6 +344,9 @@ function PartView({
   botId: string;
   agents: readonly LaneRef[];
 }) {
+  if (part.type === "ui_surface" && part.surface_id && part.messages) {
+    return <SurfacePart surfaceId={part.surface_id} encoded={part.messages} />;
+  }
   if (part.type === "routing") {
     return (
       <RoutingChip

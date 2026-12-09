@@ -955,7 +955,7 @@ function start(
             device: device.id,
             origin: originOf(url),
             last_seq: lastSeq,
-            caps: [],
+            caps: ["agui_events"],
           }),
         );
         return;
@@ -967,7 +967,7 @@ function start(
           client: "web",
           device: "dev_web",
           last_seq: lastSeq,
-          caps: [],
+          caps: ["agui_events"],
         }),
       );
       if (token) {
@@ -1159,7 +1159,7 @@ function start(
     if (seq > nextSeq) {
       void catchUp(lastSeq).catch(() => undefined);
     }
-    buffered.set(seq, { s: seq, k: kind, d: data });
+    buffered.set(seq, normalizeEvent({ s: seq, k: kind, d: data }));
     if (buffered.size > EVENT_BUFFER_CAP) {
       buffered.clear();
       void catchUp(lastSeq).catch(() => undefined);
@@ -1185,7 +1185,8 @@ function start(
     if (typeof kind !== "string" || !isRecord(data)) {
       return;
     }
-    for (const handler of tickHandlers.get(kind) ?? []) {
+    const legacy = kind === "TEXT_MESSAGE_CONTENT" ? "turn.delta" : kind;
+    for (const handler of tickHandlers.get(legacy) ?? []) {
       handler(data);
     }
   }
@@ -1288,6 +1289,26 @@ function uuidv7(): string {
     byte.toString(16).padStart(2, "0"),
   ).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function normalizeEvent(event: ProtocolEvent): ProtocolEvent {
+  if (event.k === "RUN_STARTED" || event.k === "RUN_FINISHED") {
+    return {
+      ...event,
+      k: event.k === "RUN_STARTED" ? "turn.started" : "turn.finished",
+    };
+  }
+  if (event.k === "STATE_SNAPSHOT" || event.k === "STATE_DELTA") {
+    return { ...event, k: "ui.surface" };
+  }
+  if (
+    event.k === "CUSTOM" &&
+    typeof event.d.name === "string" &&
+    isRecord(event.d.value)
+  ) {
+    return { ...event, k: event.d.name, d: event.d.value };
+  }
+  return event;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
