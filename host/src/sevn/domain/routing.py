@@ -23,7 +23,7 @@ from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.jobs import JobService, job_lock, park_job
 from sevn.domain.session import open_session
-from sevn.log import logger
+from sevn.log import logger, redact_string
 from sevn.observability.spans import job_span
 from sevn.protocol.hub import Hub
 from sevn.store.db import utcnow
@@ -502,13 +502,13 @@ def _question_answer(
     if (option_id is None) == (text is None):
         raise DomainError("invalid_params", "give option_id or text")
     if text is not None:
-        cleaned = text.strip()
+        cleaned = redact_string(text).strip()
         if cleaned == "":
             raise DomainError("invalid_params", "the answer is empty")
         return cleaned, {"text": cleaned}
     for option in _question_options(payload):
         if option.get("id") == option_id:
-            label = option.get("label", "")
+            label = redact_string(option.get("label", ""))
             return label, {"option_id": option_id, "text": label}
     raise DomainError("invalid_params", "unknown option")
 

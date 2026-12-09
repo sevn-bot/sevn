@@ -6,13 +6,7 @@ in Docker. `sevn doctor` reports each of these on the host it runs on.
 
 ## Install
 
-`deploy/install.sh` is a POSIX `sh` script. Read it first, then run it as your normal user:
-
-```bash
-curl -fsSLO https://raw.githubusercontent.com/sevn-bot/sevn/HEAD/deploy/install.sh
-less install.sh
-sh install.sh
-```
+Follow the [source installation instructions](../README.md#install) to check out `test`, build the web app and wheel, and run `deploy/install.sh` as your normal user. To inspect the installer before running it, open `deploy/install.sh` in the same checkout.
 
 It runs these steps in order and stops at the first failure:
 
@@ -45,13 +39,6 @@ It runs these steps in order and stops at the first failure:
 The script sends no telemetry. When `~/.local/bin` is not on `PATH` and you run it from a
 terminal, it asks before running `uv tool update-shell`, the only change it makes to a shell
 profile. Piped or non-interactive runs never touch a profile; they print the directory to add.
-
-From a checkout, build the wheel with the web app inside and install that:
-
-```bash
-make wheel                                    # dist/sevn-<version>-py3-none-any.whl + dist/SHA256SUMS
-sh deploy/install.sh --wheel dist/sevn-*-py3-none-any.whl
-```
 
 On Arch, `pacman -S` fails with a 404 when the package databases are stale. Run
 `sudo pacman -Syu` and start the script again.

@@ -35,6 +35,14 @@ _active_op: ContextVar[tuple[str, str, asyncio.Task[object] | None] | None] = Co
 )
 
 
+def _current_op() -> tuple[str, str] | None:
+    active = _active_op.get()
+    # Background tasks inherit context variables but do not own the request.
+    if active is not None and active[2] is asyncio.current_task():
+        return active[0], active[1]
+    return None
+
+
 class Peer(Protocol):
     def deliver(self, frame: str) -> None: ...
 
@@ -125,17 +133,18 @@ class Hub:
         logger.info("closed {} session(s) of revoked device {}", len(peers), device_id)
 
     async def emit(self, type: str, entity: str, payload: Mapping[str, object]) -> Event:
-        active = _active_op.get()
-        # Background tasks inherit ContextVars but are not part of the request
-        # transaction. They must not race its result with a late pending marker.
-        op = (
-            (active[0], active[1])
-            if active is not None and active[2] is asyncio.current_task()
-            else None
-        )
-        event = await self.outbox.append(type, entity, payload, op=op)
+        event = await self.outbox.append(type, entity, payload, op=_current_op())
         await self._fanout(_event_frame(event))
         return event
+
+    def stage_op_result(self, session: AsyncSession, result: Mapping[str, object]) -> None:
+        """Save the current request's replay result in its domain transaction."""
+        op = _current_op()
+        if op is not None:
+            op_id, method = op
+            session.add(
+                OpLogEntry(op_id=op_id, method=method, result=dict(result), created_at=utcnow())
+            )
 
     async def relay(self, event: Event) -> None:
         """Fan out an event that was already committed with the turn."""
@@ -176,19 +185,6 @@ class Hub:
     async def host_seq(self) -> int:
         return await self.outbox.head()
 
-    def stage_op_result(self, session: AsyncSession, result: Mapping[str, object]) -> None:
-        """Store a response inside the transaction that performed the operation."""
-        active = _active_op.get()
-        if active is not None and active[2] is asyncio.current_task():
-            session.add(
-                OpLogEntry(
-                    op_id=active[0],
-                    method=active[1],
-                    result=dict(result),
-                    created_at=utcnow(),
-                )
-            )
-
     async def claim_op(
         self,
         op_id: str,
@@ -226,7 +222,7 @@ class Hub:
             saved = await self.oplog.lookup(op_id)
             if saved is None:
                 await self.oplog.record(op_id, stored_method, kept)
-            else:
+            elif saved.result.get("_pending") is True:
                 await self.oplog.replace_result(op_id, kept)
             return result
 
