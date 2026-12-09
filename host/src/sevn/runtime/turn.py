@@ -23,9 +23,11 @@ from sevn.domain.workspace import drop_locks
 from sevn.log import logger
 from sevn.memory.context import capture_after_turn
 from sevn.memory.store import MemoryStore
+from sevn.notify import publish_turn_notification
 from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, turn_span
 from sevn.protocol.hub import Hub
 from sevn.routines.outcomes import assess_silence, finish_run, silence_allowed, start_run, wait_run
+from sevn.routines.webhooks import model_text
 from sevn.runtime.approvals import (
     auto_low,
     pending_row,
@@ -457,6 +459,15 @@ class TurnRunner:
             await capture_after_turn(agent.id, job.text)
             for event in events:
                 await self._hub.relay(event)
+        await publish_turn_notification(
+            self._hub,
+            bot_id=bot.id,
+            agent_id=agent.id,
+            title=agent.title or bot.name,
+            body=outcome.text,
+            enabled=bot.notifications,
+            silent=hidden,
+        )
 
     async def _persist_waiting(
         self,
@@ -616,7 +627,7 @@ async def _mark_started(job_id: str, *, agent_id: str | None = None) -> _Job | N
             id=row.id,
             bot_id=row.to_bot_id,
             agent_id=row.agent_id,
-            text=row.text,
+            text=model_text(row.text, row.attachments) if row.origin == "webhook" else row.text,
             origin=row.origin,
             trace_parent=row.trace_parent,
             profile=await _job_profile(session, row),
@@ -698,7 +709,9 @@ async def _load_resume(turn_id: str) -> _Loaded:
             id=job_row.id,
             bot_id=job_row.to_bot_id,
             agent_id=job_row.agent_id,
-            text=job_row.text,
+            text=model_text(job_row.text, job_row.attachments)
+            if job_row.origin == "webhook"
+            else job_row.text,
             origin=job_row.origin,
             trace_parent=job_row.trace_parent,
             profile=await _job_profile(session, job_row),

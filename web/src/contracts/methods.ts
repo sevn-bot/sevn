@@ -134,7 +134,7 @@ export const methods = {
   "routines.create": {
     mutating: true,
     params: "RoutinesCreateParams",
-    result: "RoutineRecord",
+    result: "RoutinesCreateResult",
   },
   "routines.list": {
     mutating: false,

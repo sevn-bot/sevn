@@ -41,6 +41,7 @@ import sevn.api.shares as share_api
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
+from sevn.api.hooks import hooks_router
 from sevn.config import HttpSettings, Settings
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
@@ -180,6 +181,7 @@ def create_app(settings: Settings) -> ASGIApp:
     app = FastAPI(lifespan=_lifespan)
     app.state.sevn = state
     app.add_middleware(OriginGuard, state=state)
+    app.include_router(hooks_router(lambda: _require_hub(state)))
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -512,7 +514,7 @@ def _testclient_socket(host: str, server: object) -> bool:
 
 
 def _guarded(path: str) -> bool:
-    return path == "/ws" or path == "/auth" or path.startswith("/auth/")
+    return path in {"/ws", "/auth", "/hooks"} or path.startswith(("/auth/", "/hooks/"))
 
 
 _OUTBOX_AGE = timedelta(days=7)

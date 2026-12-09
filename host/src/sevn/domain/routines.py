@@ -88,6 +88,7 @@ class RoutineRecord(BaseModel):
     enabled: bool = True
     last_run_at: datetime | None = None
     last_useful_at: datetime | None = None
+    route_id: str | None = None
 
 
 class RoutineService:
@@ -107,6 +108,7 @@ class RoutineService:
         missed_policy: MissedPolicy = "run_once",
         continue_agent_id: str | None = None,
         silent_allowed: bool = True,
+        route_id: str | None = None,
     ) -> RoutineRecord:
         cleaned_name = _name(name)
         cleaned_text = _text(text)
@@ -127,6 +129,7 @@ class RoutineService:
                 missed_policy=missed_policy,
                 continue_agent_id=continue_agent_id,
                 silent_allowed=silent_allowed,
+                route_id=route_id,
                 timezone=timezone,
                 text=cleaned_text,
                 status="active",
@@ -186,6 +189,12 @@ class RoutineService:
                 value is not None
                 for value in (schedule, timezone, trigger_kind, interval_s, once_at)
             ):
+                if (
+                    trigger_kind is not None
+                    and trigger_kind != row.trigger_kind
+                    and (trigger_kind == "webhook" or row.trigger_kind == "webhook")
+                ):
+                    raise DomainError("invalid_params", "create a webhook routine to issue its key")
                 row.trigger_kind = trigger_kind or row.trigger_kind
                 row.timezone = timezone if timezone is not None else row.timezone
                 if interval_s is not None:
@@ -517,4 +526,5 @@ def _record(row: Routine) -> RoutineRecord:
         enabled=row.status == "active",
         last_run_at=row.last_run_at,
         last_useful_at=row.last_useful_at,
+        route_id=row.route_id,
     )

@@ -13,6 +13,7 @@ from sevn.domain.session import open_session
 from sevn.domain.workspace import drop_locks
 from sevn.log import logger
 from sevn.memory.store import MemoryStore
+from sevn.notify import publish_turn_notification
 from sevn.protocol.hub import Hub
 from sevn.routines.outcomes import finish_run
 from sevn.runtime.errors import ModelError, TurnError
@@ -31,7 +32,7 @@ from sevn.runtime.usage import combine as combine_usage
 from sevn.runtime.usage import interrupted_usage
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
-from sevn.store.models import Event, Message
+from sevn.store.models import Bot, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import PendingRequest as PendingRow
 from sevn.store.models import Turn as TurnRow
@@ -107,6 +108,19 @@ async def record_turn_failure(
                 await hub.relay(event)
             except Exception:  # noqa: BLE001 — the row is committed; delivery can fail alone
                 logger.exception("turn failure event was not delivered")
+        if job is not None and job.status == "failed" and agent_id is not None:
+            bot = await session.get(Bot, job.to_bot_id)
+            if bot is not None:
+                await publish_turn_notification(
+                    hub,
+                    bot_id=bot.id,
+                    agent_id=agent_id,
+                    title=bot.name,
+                    body=notice,
+                    enabled=bot.notifications,
+                    silent=False,
+                    failed_routine=job.routine_id is not None,
+                )
 
 
 def _failure_notice(exc: BaseException) -> str:

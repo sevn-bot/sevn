@@ -47,6 +47,7 @@ class BotRecord(BaseModel):
     folder_id: str | None
     paused: bool
     can_create_bots: bool
+    notifications: bool = False
     created_by: str
     created_at: datetime
     updated_at: datetime
@@ -71,6 +72,7 @@ class BotService:
         folder_id: str | None = None,
         paused: bool = False,
         can_create_bots: bool = True,
+        notifications: bool = False,
         created_by: str = "user",
     ) -> BotRecord:
         bot_id = new_id("bot_")
@@ -93,6 +95,7 @@ class BotService:
             folder_id=folder_id,
             paused=paused,
             can_create_bots=can_create_bots,
+            notifications=notifications,
             created_by=created_by,
             created_at=now,
             updated_at=now,
@@ -137,6 +140,7 @@ class BotService:
         folder_id: str | None = None,
         paused: bool | None = None,
         can_create_bots: bool | None = None,
+        notifications: bool | None = None,
         network: NetworkFlag | None = None,
         fields: set[str],
     ) -> tuple[BotRecord, dict[str, object]]:
@@ -160,6 +164,7 @@ class BotService:
                 folder_id=folder_id,
                 paused=paused,
                 can_create_bots=can_create_bots,
+                notifications=notifications,
                 network=network,
             )
             if applied:
@@ -203,6 +208,7 @@ def _apply(
     folder_id: str | None,
     paused: bool | None,
     can_create_bots: bool | None,
+    notifications: bool | None,
     network: NetworkFlag | None,
 ) -> dict[str, object]:
     applied: dict[str, object] = {}
@@ -245,6 +251,9 @@ def _apply(
     if "can_create_bots" in fields and can_create_bots is not None:
         row.can_create_bots = can_create_bots
         applied["can_create_bots"] = can_create_bots
+    if "notifications" in fields and notifications is not None:
+        row.notifications = notifications
+        applied["notifications"] = notifications
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
@@ -269,6 +278,7 @@ def _record(row: BotRow) -> BotRecord:
         folder_id=row.folder_id,
         paused=row.paused,
         can_create_bots=row.can_create_bots,
+        notifications=row.notifications,
         created_by=row.created_by,
         created_at=row.created_at,
         updated_at=row.updated_at,

@@ -111,6 +111,7 @@ class BotsCreateParams(BaseModel):
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
     folder_id: str | None = None
+    notifications: bool = False
     op_id: str | None = None
 
 
@@ -148,6 +149,7 @@ class BotsUpdateParams(BaseModel):
     folder_id: str | None = None
     paused: bool | None = None
     can_create_bots: bool | None = None
+    notifications: bool | None = None
     op_id: str | None = None
 
 
@@ -437,6 +439,12 @@ class RoutinesCreateParams(BaseModel):
     op_id: str | None = None
 
 
+class RoutinesCreateResult(RoutineRecord):
+    """Owner-only create response. The op log removes the one-time signing secret."""
+
+    secret: str | None = None
+
+
 class RoutinesUpdateParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -598,7 +606,7 @@ METHODS: dict[str, MethodSpec] = {
         _spec("devices.revoke", DevicesRevokeParams, DeviceRecord, mutating=True),
         _spec("devices.self", DevicesSelfParams, DeviceRecord, mutating=False),
         _spec("routines.list", RoutinesListParams, RoutinesListResult, mutating=False),
-        _spec("routines.create", RoutinesCreateParams, RoutineRecord, mutating=True),
+        _spec("routines.create", RoutinesCreateParams, RoutinesCreateResult, mutating=True),
         _spec("routines.update", RoutinesUpdateParams, RoutineRecord, mutating=True),
         _spec("routines.pause", RoutineIdParams, RoutineRecord, mutating=True),
         _spec("routines.resume", RoutineIdParams, RoutineRecord, mutating=True),

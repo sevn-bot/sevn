@@ -206,6 +206,7 @@ export type Routine = {
   enabled?: boolean;
   last_run_at?: string | null;
   last_useful_at?: string | null;
+  route_id?: string | null;
 } & RoutineSchedule;
 
 export type FleetRoutine = {
@@ -541,7 +542,7 @@ export type MethodResult = {
   "shares.list": { shares: ShareRecord[] };
   "shares.revoke": ShareRecord;
   "routines.list": { routines: Routine[] };
-  "routines.create": Routine;
+  "routines.create": Routine & { secret?: string | null };
   "routines.update": Routine;
   "routines.pause": Routine;
   "routines.resume": Routine;

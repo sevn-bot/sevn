@@ -12,6 +12,7 @@ from sevn.contracts.methods import (
     RoutineRunsParams,
     RoutineRunsResult,
     RoutinesCreateParams,
+    RoutinesCreateResult,
     RoutinesListParams,
     RoutinesListResult,
     RoutinesUpdateParams,
@@ -22,6 +23,7 @@ from sevn.domain.session import open_session
 from sevn.protocol.registry import Ctx, method
 from sevn.routines.scheduler import wake
 from sevn.routines.service import runs_for_routine
+from sevn.routines.webhooks import create_webhook
 
 
 @method("routines.list", params=RoutinesListParams, result=RoutinesListResult, mutating=False)
@@ -30,15 +32,34 @@ async def routines_list(_ctx: Ctx, params: RoutinesListParams) -> RoutinesListRe
     return RoutinesListResult(routines=found)
 
 
+def _without_secret(result: dict[str, object]) -> dict[str, object]:
+    return {name: value for name, value in result.items() if name != "secret"}
+
+
 @method(
     "routines.create",
     params=RoutinesCreateParams,
-    result=RoutineRecord,
+    result=RoutinesCreateResult,
     mutating=True,
     scope="owner",
+    stored=_without_secret,
 )
-async def routines_create(ctx: Ctx, params: RoutinesCreateParams) -> RoutineRecord:
-    return await _changed(
+async def routines_create(ctx: Ctx, params: RoutinesCreateParams) -> RoutinesCreateResult:
+    if params.trigger_kind == "webhook":
+        try:
+            record, secret = await create_webhook(
+                params.bot_id,
+                name=params.name,
+                text=params.text,
+                timezone=params.timezone,
+                missed_policy=params.missed_policy,
+                continue_agent_id=params.continue_agent_id,
+            )
+        except DomainError as exc:
+            raise_protocol(exc)
+        await ctx.hub.emit("routine.updated", record.id, routine_event(record))
+        return RoutinesCreateResult(**record.model_dump(), secret=secret)
+    record = await _changed(
         ctx,
         RoutineService().create(
             params.bot_id,
@@ -54,6 +75,7 @@ async def routines_create(ctx: Ctx, params: RoutinesCreateParams) -> RoutineReco
             silent_allowed=params.silent_allowed,
         ),
     )
+    return RoutinesCreateResult(**record.model_dump())
 
 
 @method(

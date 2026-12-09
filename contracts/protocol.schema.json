@@ -261,6 +261,11 @@
         "network": {
           "$ref": "#/$defs/NetworkFlag"
         },
+        "notifications": {
+          "default": false,
+          "title": "Notifications",
+          "type": "boolean"
+        },
         "paused": {
           "title": "Paused",
           "type": "boolean"
@@ -398,6 +403,11 @@
         "name": {
           "title": "Name",
           "type": "string"
+        },
+        "notifications": {
+          "default": false,
+          "title": "Notifications",
+          "type": "boolean"
         },
         "op_id": {
           "anyOf": [
@@ -658,6 +668,18 @@
             }
           ],
           "default": null
+        },
+        "notifications": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notifications"
         },
         "op_id": {
           "anyOf": [
@@ -3257,6 +3279,18 @@
           ],
           "title": "Paused Reason"
         },
+        "route_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Route Id"
+        },
         "schedule": {
           "title": "Schedule",
           "type": "string"
@@ -3543,6 +3577,207 @@
         "text"
       ],
       "title": "RoutinesCreateParams",
+      "type": "object"
+    },
+    "RoutinesCreateResult": {
+      "additionalProperties": false,
+      "description": "Owner-only create response. The op log removes the one-time signing secret.",
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "continue_agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Continue Agent Id"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "interval_s": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interval S"
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Run"
+        },
+        "last_run_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Run At"
+        },
+        "last_useful_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Useful At"
+        },
+        "missed_policy": {
+          "default": "run_once",
+          "title": "Missed Policy",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "next_run": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Next Run"
+        },
+        "once_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Once At"
+        },
+        "paused_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Paused Reason"
+        },
+        "route_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Route Id"
+        },
+        "schedule": {
+          "title": "Schedule",
+          "type": "string"
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secret"
+        },
+        "silent_allowed": {
+          "default": true,
+          "title": "Silent Allowed",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/RoutineStatus"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "timezone": {
+          "title": "Timezone",
+          "type": "string"
+        },
+        "trigger_kind": {
+          "default": "cron",
+          "title": "Trigger Kind",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "bot_id",
+        "name",
+        "schedule",
+        "timezone",
+        "text",
+        "status",
+        "paused_reason",
+        "next_run",
+        "last_run",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "RoutinesCreateResult",
       "type": "object"
     },
     "RoutinesListParams": {
@@ -4491,7 +4726,7 @@
     "routines.create": {
       "mutating": true,
       "params": "RoutinesCreateParams",
-      "result": "RoutineRecord"
+      "result": "RoutinesCreateResult"
     },
     "routines.list": {
       "mutating": false,

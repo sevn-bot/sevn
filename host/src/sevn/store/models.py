@@ -103,6 +103,9 @@ class Bot(Base):
     folder_id: Mapped[str | None] = mapped_column(String, nullable=True)
     paused: Mapped[bool] = mapped_column(Boolean, nullable=False)
     can_create_bots: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    notifications: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
     created_by: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -281,6 +284,7 @@ class Routine(Base):
     )
     last_run_at: Mapped[datetime | None] = mapped_column(_IsoDateTime)
     last_useful_at: Mapped[datetime | None] = mapped_column(_IsoDateTime)
+    route_id: Mapped[str | None] = mapped_column(String, index=True, unique=True)
 
 
 class RoutineRun(Base):

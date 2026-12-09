@@ -13,6 +13,11 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column(
+        "bots", sa.Column("notifications", sa.Boolean(), nullable=False, server_default="0")
+    )
+    op.add_column("routines", sa.Column("route_id", sa.String(), nullable=True))
+    op.create_index("ix_routines_route_id", "routines", ["route_id"], unique=True)
+    op.add_column(
         "routines", sa.Column("trigger_kind", sa.String(), nullable=False, server_default="cron")
     )
     op.add_column("routines", sa.Column("interval_s", sa.Integer(), nullable=True))
@@ -94,7 +99,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_column("bots", "notifications")
     op.drop_table("webhook_receipts")
+    op.drop_index("ix_routines_route_id", table_name="routines")
+    op.drop_column("routines", "route_id")
     op.drop_table("budgets")
     op.drop_table("routine_runs")
     op.drop_column("messages", "hidden")

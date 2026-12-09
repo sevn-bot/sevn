@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Coroutine
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn, cast
 
@@ -19,14 +20,18 @@ import sevn.secrets
 import sevn.system
 from sevn import __version__
 from sevn.config import Settings
+from sevn.domain.errors import DomainError
+from sevn.domain.routines import RoutineService, TriggerKind
 from sevn.errors import ConfigError
 from sevn.http import AppState, create_app, web_dist_path
 from sevn.paths import Paths
 from sevn.probe import ProbeError, call_method, events_since, parse_params
+from sevn.routines.webhooks import create_webhook
 from sevn.secrets.backends import SecretBackend, backend_named, open_backend
 from sevn.secrets.errors import SecretBackendReadOnly, SecretNotFound, SecretsBackendError
 from sevn.service import ServiceError, ServiceManager, service_home, sevn_executable
 from sevn.service import manager as service_manager
+from sevn.store.db import upgrade
 
 if TYPE_CHECKING:
     from sevn.identity.devices import DeviceRecord
@@ -42,6 +47,7 @@ service_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 runtimes_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
 traces_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+routine_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 app.add_typer(probe_app, name="probe")
 app.add_typer(contracts_app, name="contracts")
 app.add_typer(secret_app, name="secret")
@@ -52,6 +58,56 @@ app.add_typer(runtimes_app, name="runtimes", help="Install pinned copies of the 
 devices_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 app.add_typer(devices_app, name="devices")
 app.add_typer(traces_app, name="traces")
+app.add_typer(routine_app, name="routine")
+
+
+@routine_app.command("create")
+def routine_create(
+    bot: Annotated[str, typer.Option(help="Bot id")],
+    name: Annotated[str, typer.Option(help="Routine name")],
+    text: Annotated[str, typer.Option(help="Instruction")],
+    trigger_kind: Annotated[str, typer.Option(help="cron, interval, once, or webhook")] = "cron",
+    schedule: Annotated[str, typer.Option(help="Cron expression or preset")] = "",
+    timezone: Annotated[str, typer.Option(help="IANA timezone")] = "UTC",
+    interval_s: Annotated[int | None, typer.Option(help="Interval in seconds")] = None,
+    once_at: Annotated[datetime | None, typer.Option(help="Time for a one-off routine")] = None,
+    show_secret: Annotated[
+        bool, typer.Option(help="Reveal the webhook secret to redirected stdout")
+    ] = False,
+) -> None:
+    """Create a host-local routine. A webhook key is generated and revealed once."""
+    kinds: dict[str, TriggerKind] = {kind: kind for kind in ("cron", "interval", "once", "webhook")}
+    kind = kinds.get(trigger_kind)
+    if kind is None:
+        raise typer.BadParameter("trigger kind must be cron, interval, once, or webhook")
+
+    async def create() -> dict[str, object]:
+        await upgrade(f"sqlite+aiosqlite:///{Paths.from_env().db}")
+        if kind == "webhook":
+            record, secret = await create_webhook(bot, name=name, text=text, timezone=timezone)
+            result = record.model_dump(mode="json")
+            if show_secret or sys.stdout.isatty():
+                result["secret"] = secret
+            return result
+        record = await RoutineService().create(
+            bot,
+            name=name,
+            text=text,
+            schedule=schedule,
+            timezone=timezone,
+            trigger_kind=kind,
+            interval_s=interval_s,
+            once_at=once_at,
+        )
+        return record.model_dump(mode="json")
+
+    try:
+        result = asyncio.run(create())
+    except (DomainError, SecretsBackendError) as exc:
+        typer.echo(exc.message, err=True)
+        raise typer.Exit(1) from None
+    typer.echo(json.dumps(result))
+
 
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _ANY_ADDRESS = frozenset({"0.0.0.0", "::", "[::]"})  # noqa: S104 — names, not a bind
