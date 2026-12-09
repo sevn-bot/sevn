@@ -8,14 +8,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
+from sevn.contracts.kinds import AccessName, NetworkFlag, RuntimeName
 from sevn.decisions.base import RouteDecision
 from sevn.decisions.log import last_decision_id
 from sevn.domain.agents import AgentService
-from sevn.domain.bots import BotService
+from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.routing import RoutedMessage, RouterContext, register_source_rule, route
@@ -24,6 +25,7 @@ from sevn.log import logger, redact_string
 from sevn.observability.spans import job_traceparent
 from sevn.store.db import utcnow
 from sevn.store.models import Agent, Job, Turn
+from sevn.tools.bot_profiles import BotProposal, ProposedCreation, caller, create_bot
 from sevn.tools.registry import TurnDeps, register_toolset
 
 _HOP_LIMIT = 8
@@ -76,7 +78,7 @@ async def _parent(session: AsyncSession, deps: TurnDeps, parent_job_id: str | No
     return parent
 
 
-def _job(
+def new_peer_job(
     bot_id: str,
     agent_id: str,
     body: str,
@@ -114,7 +116,7 @@ def _result(row: Job) -> PeerJob:
     return PeerJob(row.id, row.to_bot_id, row.agent_id)
 
 
-async def _notify(row: Job) -> None:
+async def notify_peer_job(row: Job) -> None:
     from sevn.runtime.worker import current
 
     worker = current()
@@ -204,7 +206,7 @@ async def bot_message(
     target = await agents.get(decision.target_agent_id) if decision.target_agent_id else None
     if target is None or target.bot_id != bot.id or target.status in {"done", "archived"}:
         target = await agents.spawn(bot.id, title=body[:60])
-    row = _job(
+    row = new_peer_job(
         bot.id,
         target.id,
         body,
@@ -219,7 +221,7 @@ async def bot_message(
         await session.commit()
     if expects_reply:
         _schedule((root, deps.agent_id), _delay(row.created_at))
-    await _notify(row)
+    await notify_peer_job(row)
     return _result(row)
 
 
@@ -255,7 +257,7 @@ async def _reply(deps: TurnDeps, bot_id: str, body: str, request_id: str) -> Pee
         )
         if prior is not None:
             return _result(prior)
-        held = _job(
+        held = new_peer_job(
             bot_id,
             receiver.id,
             _format_reply(body),
@@ -332,7 +334,7 @@ async def _deliver_group(group: Group, *, expired: bool = False) -> None:
         )
         if decision is None or decision.target_agent_id is None:
             return
-        result = _job(
+        result = new_peer_job(
             receiver_row.bot_id,
             decision.target_agent_id,
             body,
@@ -349,7 +351,7 @@ async def _deliver_group(group: Group, *, expired: bool = False) -> None:
     handle = _timers.pop(group, None)
     if handle is not None:
         handle.cancel()
-    await _notify(result)
+    await notify_peer_job(result)
 
 
 async def settle_peer_replies(job_id: str, agent_id: str) -> None:
@@ -421,3 +423,173 @@ def _bot_tools(deps: TurnDeps) -> dict[str, object]:
 
 
 register_toolset("bot_messages", _bot_tools, {"bot.message"})
+
+
+async def bot_create(
+    deps: TurnDeps,
+    *,
+    name: str,
+    title: str = "",
+    scope: str = "",
+    instructions: str = "",
+    runtime: RuntimeName | None = None,
+    model: str | None = None,
+    access: AccessName | None = None,
+    network: NetworkFlag | None = None,
+    computer_use: bool = False,
+    folder_id: str | None = None,
+    first_task: str | None = None,
+    source_message_id: str | None = None,
+) -> BotRecord | ProposedCreation:
+    """Create a bot, or propose it for the owner to review."""
+    return await create_bot(
+        deps,
+        BotProposal(
+            name=name,
+            title=title,
+            scope=scope,
+            instructions=instructions,
+            runtime=runtime,
+            model=model,
+            access=access,
+            network=network,
+            computer_use=computer_use,
+            folder_id=folder_id,
+            first_task=first_task,
+        ),
+        source_message_id,
+    )
+
+
+async def _managed_bot(deps: TurnDeps, bot_id: str) -> BotRecord:
+    creator = await caller(deps)
+    bot = await BotService().get(bot_id)
+    if creator.id != bot.created_by:
+        raise DomainError("not_creator", "bot can only manage bots it created")
+    return bot
+
+
+async def bot_retire(deps: TurnDeps, *, bot_id: str) -> BotRecord:
+    from sevn.runtime.worker import current
+
+    await _managed_bot(deps, bot_id)
+    child, changed = await BotService().update(bot_id, paused=True, fields={"paused"})
+    worker = current()
+    if worker is not None and changed:
+        await worker.hub.emit("bot.updated", bot_id, {"bot_id": bot_id, **changed})
+    for agent in await AgentService().list(bot_id):
+        if worker is not None:
+            await worker.cancel_agent(agent.id)
+        await AgentService().set_status(agent.id, "archived")
+    async with open_session() as session:
+        await session.execute(
+            update(Job)
+            .where(
+                Job.to_bot_id == bot_id,
+                Job.status.in_(("queued", "waiting")),
+            )
+            .values(status="cancelled")
+        )
+        await session.commit()
+    return child
+
+
+def _profile(record: BotRecord) -> dict[str, object]:
+    return record.model_dump(mode="json", exclude={"workspace_path"})
+
+
+def _bot_admin_tools(deps: TurnDeps) -> dict[str, object]:
+    async def create(
+        name: str,
+        title: str = "",
+        scope: str = "",
+        instructions: str = "",
+        runtime: RuntimeName | None = None,
+        model: str | None = None,
+        access: AccessName | None = None,
+        network: NetworkFlag | None = None,
+        computer_use: bool = False,
+        folder_id: str | None = None,
+        first_task: str | None = None,
+    ) -> dict[str, object]:
+        """Create a child bot with these defaults or propose it for owner approval."""
+        result = await bot_create(
+            deps,
+            name=name,
+            title=title,
+            scope=scope,
+            instructions=instructions,
+            runtime=runtime,
+            model=model,
+            access=access,
+            network=network,
+            computer_use=computer_use,
+            folder_id=folder_id,
+            first_task=first_task,
+        )
+        return _profile(result) if isinstance(result, BotRecord) else result.model_dump(mode="json")
+
+    async def get(bot_id: str) -> dict[str, object]:
+        """Show a bot that you created."""
+        return _profile(await _managed_bot(deps, bot_id))
+
+    async def list_bots() -> list[dict[str, object]]:
+        """List the bots you created."""
+        creator = await caller(deps)
+        return [_profile(bot) for bot in await BotService().list() if bot.created_by == creator.id]
+
+    async def update_bot(
+        bot_id: str,
+        name: str | None = None,
+        title: str | None = None,
+        scope: str | None = None,
+        instructions: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, object]:
+        """Update the profile of a bot you created."""
+        from sevn.runtime.worker import current
+
+        await _managed_bot(deps, bot_id)
+        fields = {
+            key: redact_string(value)
+            for key, value in {
+                "name": name,
+                "title": title,
+                "scope": scope,
+                "instructions": instructions,
+                "model": model,
+            }.items()
+            if value is not None
+        }
+        record, changed = await BotService().update(
+            bot_id,
+            fields=set(fields),
+            name=fields.get("name"),
+            title=fields.get("title"),
+            scope=fields.get("scope"),
+            instructions=fields.get("instructions"),
+            model=fields.get("model"),
+        )
+        worker = current()
+        if worker is not None and changed:
+            await worker.hub.emit("bot.updated", bot_id, {"bot_id": bot_id, **changed})
+        return _profile(record)
+
+    async def retire(bot_id: str) -> dict[str, object]:
+        """Stop and archive a bot you created. Its workspace is preserved."""
+        return _profile(await bot_retire(deps, bot_id=bot_id))
+
+    return {
+        "bot.create": create,
+        "bot.get": get,
+        "bot.list": list_bots,
+        "bot.update": update_bot,
+        "bot.retire": retire,
+    }
+
+
+register_toolset(
+    "bot_provisioning",
+    _bot_admin_tools,
+    {"bot.create", "bot.get", "bot.list", "bot.update", "bot.retire"},
+)

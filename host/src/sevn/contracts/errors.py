@@ -32,6 +32,10 @@ type ErrorCode = Literal[
     "hop_limit",
     "sender_loop",
     "delegate_depth",
+    "access_widening",
+    "bot_count_limit",
+    "creation_depth_limit",
+    "not_creator",
     "last_owner",
     "internal",
 ]

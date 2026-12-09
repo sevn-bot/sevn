@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.contracts.kinds import AgentStatus, RuntimeName
 from sevn.domain.errors import DomainError
@@ -68,37 +69,7 @@ class AgentService:
             bot = await session.get(BotRow, bot_id)
             if bot is None:
                 raise DomainError("not_found", "bot not found")
-            now = utcnow()
-            agent_id = new_id("agent_")
-            thread_id = new_id("thread_")
-            agent = AgentRow(
-                id=agent_id,
-                bot_id=bot_id,
-                thread_id=thread_id,
-                title=title,
-                summary=summary,
-                status="idle",
-                runtime=bot.runtime,
-                runtime_session_ref=None,
-                origin_job_id=origin_job_id,
-                isolation="shared",
-                created_at=now,
-                last_activity_at=now,
-            )
-            apply_lifecycle(agent, "idle", now)
-            session.add(agent)
-            await session.flush()
-            session.add(
-                ThreadRow(
-                    id=thread_id,
-                    bot_id=bot_id,
-                    agent_id=agent_id,
-                    kind="agent",
-                    summary="",
-                    summary_upto=None,
-                )
-            )
-            await make_scratch(Path(bot.workspace_path), agent_id)
+            agent = await spawn_agent_row(session, bot, origin_job_id, title, summary)
             await session.commit()
             return _record(agent)
 
@@ -160,6 +131,48 @@ class AgentService:
         if agent.status == "done" or agent.status == "archived":
             return await self.set_status(agent_id, "idle")
         return agent
+
+
+async def spawn_agent_row(
+    session: AsyncSession,
+    bot: BotRow,
+    origin_job_id: str | None = None,
+    title: str = "",
+    summary: str = "",
+) -> AgentRow:
+    bot_id = bot.id
+    now = utcnow()
+    agent_id = new_id("agent_")
+    thread_id = new_id("thread_")
+    agent = AgentRow(
+        id=agent_id,
+        bot_id=bot_id,
+        thread_id=thread_id,
+        title=title,
+        summary=summary,
+        status="idle",
+        runtime=bot.runtime,
+        runtime_session_ref=None,
+        origin_job_id=origin_job_id,
+        isolation="shared",
+        created_at=now,
+        last_activity_at=now,
+    )
+    apply_lifecycle(agent, "idle", now)
+    session.add(agent)
+    await session.flush()
+    session.add(
+        ThreadRow(
+            id=thread_id,
+            bot_id=bot_id,
+            agent_id=agent_id,
+            kind="agent",
+            summary="",
+            summary_upto=None,
+        )
+    )
+    await make_scratch(Path(bot.workspace_path), agent_id)
+    return agent
 
 
 def lane_text(text: str) -> tuple[str, str]:

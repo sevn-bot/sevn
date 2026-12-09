@@ -105,6 +105,9 @@ class Bot(Base):
     paused: Mapped[bool] = mapped_column(Boolean, nullable=False)
     can_create_bots: Mapped[bool] = mapped_column(Boolean, nullable=False)
     created_by: Mapped[str] = mapped_column(String, nullable=False)
+    created_by_agent_id: Mapped[str | None] = mapped_column(String)
+    created_from_message_id: Mapped[str | None] = mapped_column(String)
+    creation_depth: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     network: Mapped[str] = mapped_column(

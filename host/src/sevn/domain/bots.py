@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
 from sevn.contracts.kinds import AccessName, ApprovalPolicy, NetworkFlag, RuntimeName
@@ -50,6 +52,9 @@ class BotRecord(BaseModel):
     paused: bool
     can_create_bots: bool
     created_by: str
+    created_by_agent_id: str | None = None
+    created_from_message_id: str | None = None
+    creation_depth: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -74,6 +79,8 @@ class BotService:
         paused: bool = False,
         can_create_bots: bool = True,
         created_by: str = "user",
+        network: NetworkFlag = "off",
+        prepare: Callable[[AsyncSession, BotRow], Awaitable[None]] | None = None,
     ) -> BotRecord:
         bot_id = new_id("bot_")
         workspace = _workspace(bot_id)
@@ -98,11 +105,14 @@ class BotService:
             created_by=created_by,
             created_at=now,
             updated_at=now,
-            network="off",
+            network=network,
         )
         await asyncio.to_thread(_make_workspace, workspace)
         try:
             async with open_session() as session:
+                if prepare is not None:
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                    await prepare(session, row)
                 session.add(row)
                 await session.commit()
         except Exception:
@@ -288,6 +298,9 @@ def _record(row: BotRow) -> BotRecord:
         paused=row.paused,
         can_create_bots=row.can_create_bots,
         created_by=row.created_by,
+        created_by_agent_id=row.created_by_agent_id,
+        created_from_message_id=row.created_from_message_id,
+        creation_depth=row.creation_depth,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
