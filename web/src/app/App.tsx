@@ -39,8 +39,11 @@ import {
   isBriefPath,
   pairingPath,
   routeFromPath,
+  secretsPath,
   shareFromPath,
 } from "./routes.ts";
+
+import { SecretsSettings } from "./secrets/SecretsSettings.tsx";
 
 type ShownEvent = {
   seq: number;
@@ -234,6 +237,8 @@ function OwnerApp() {
     <BriefPage />
   ) : path === devicesPath ? (
     <DevicesPage />
+  ) : path === secretsPath ? (
+    <SecretsSettings />
   ) : path === pairingPath ? (
     <PairingPage pair={pairHost} />
   ) : path === fleetPath ? (
@@ -273,6 +278,13 @@ function OwnerApp() {
         ) : null}
         {hostId !== "" ? <p className="font-mono text-sm">{hostId}</p> : null}
         <nav aria-label="Settings" className="ml-auto flex gap-3 text-sm">
+          <button
+            type="button"
+            className="text-zinc-400 underline"
+            onClick={() => go(secretsPath)}
+          >
+            Secrets
+          </button>
           <button
             type="button"
             className="text-zinc-400 underline"

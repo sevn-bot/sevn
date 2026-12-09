@@ -156,6 +156,16 @@ export const methods = {
     params: "RoutinesUpdateParams",
     result: "RoutineRecord",
   },
+  "runtime.signin": {
+    mutating: true,
+    params: "RuntimeSigninParams",
+    result: "RuntimeSigninResult",
+  },
+  "runtime.signin.status": {
+    mutating: false,
+    params: "RuntimeSigninStatusParams",
+    result: "RuntimeSigninResult",
+  },
   "secret.submit": {
     mutating: true,
     params: "SecretSubmitParams",

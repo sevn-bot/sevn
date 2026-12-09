@@ -14,6 +14,8 @@ import { SandboxSettings } from "../bots/SandboxSettings.tsx";
 import { SurfacePart } from "../genui/A2UISurface.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
+import { PasteGuard, pastedSecret } from "../secrets/PasteGuard.tsx";
+import { SecretFieldCard } from "../secrets/SecretFieldCard.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
 
@@ -73,6 +75,14 @@ function ChatView({
   const followTail = useRef(true);
   const [older, setOlder] = useState<ListedMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [guard, setGuard] = useState(false);
+  const [pendingSecret, setPendingSecret] = useState<{
+    value: string;
+    name?: string;
+    requestId?: string;
+  }>();
+  const [secretName, setSecretName] = useState("");
+  const [secretProblem, setSecretProblem] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const page = messagesQuery.data?.messages ?? [];
   const messages = [...older, ...chronological(page)];
@@ -163,11 +173,16 @@ function ChatView({
     void loadOlder();
   }
 
-  async function send(): Promise<void> {
+  async function send(allowPasted = false): Promise<void> {
     const text = draft;
     if (text === "") {
       return;
     }
+    if (!allowPasted && pastedSecret(text)) {
+      setGuard(true);
+      return;
+    }
+    setGuard(false);
     setDraft("");
     try {
       await host.call(
@@ -180,6 +195,32 @@ function ChatView({
       );
     } catch {
       setDraft(text);
+    }
+  }
+
+  function movePastedSecret(): void {
+    const value = pastedSecret(draft);
+    if (!value) return;
+    setGuard(false);
+    setDraft("");
+    setSecretName("");
+    setSecretProblem(false);
+    setPendingSecret({ value });
+  }
+
+  async function namePastedSecret(): Promise<void> {
+    if (!pendingSecret || !secretName.trim()) return;
+    setSecretProblem(false);
+    try {
+      const name = secretName.trim();
+      const receipt = await host.call("secrets.rotate", { name });
+      setPendingSecret((current) =>
+        current
+          ? { ...current, name, requestId: receipt.request_id }
+          : undefined,
+      );
+    } catch {
+      setSecretProblem(true);
     }
   }
 
@@ -267,6 +308,52 @@ function ChatView({
       >
         Send
       </button>
+      {guard ? (
+        <PasteGuard
+          text={draft}
+          onMove={movePastedSecret}
+          onSend={() => void send(true)}
+          onCancel={() => setGuard(false)}
+        />
+      ) : null}
+      {pendingSecret?.requestId && pendingSecret.name ? (
+        <>
+          <SecretFieldCard
+            requestId={pendingSecret.requestId}
+            name={pendingSecret.name}
+            label="Secret value"
+            initialValue={pendingSecret.value}
+            onSaved={() => setPendingSecret(undefined)}
+          />
+          <button type="button" onClick={() => setPendingSecret(undefined)}>
+            Cancel
+          </button>
+        </>
+      ) : pendingSecret ? (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void namePastedSecret();
+          }}
+        >
+          <label className="grid gap-1">
+            Secret name
+            <input
+              value={secretName}
+              required
+              onChange={(event) => setSecretName(event.currentTarget.value)}
+            />
+          </label>
+          <button type="submit">Continue</button>
+          <button type="button" onClick={() => setPendingSecret(undefined)}>
+            Cancel
+          </button>
+          {secretProblem ? (
+            <p role="alert">Could not open the secret field.</p>
+          ) : null}
+        </form>
+      ) : null}
       <details
         className="rounded border border-zinc-800 px-3 py-2"
         onToggle={(event) => {

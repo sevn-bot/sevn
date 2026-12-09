@@ -133,6 +133,9 @@ def _messages(row: SecretRequest, *, start: bool) -> list[JsonObject]:
         "name": row.name,
         "label": row.label,
         "status": row.status,
+        "kind": row.kind,
+        "scope": row.scope,
+        "ownerId": row.owner_id,
     }
     if row.help:
         component["help"] = row.help

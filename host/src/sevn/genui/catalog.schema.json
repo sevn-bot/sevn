@@ -195,6 +195,15 @@
           "minLength": 1,
           "type": "string"
         },
+        "kind": {
+          "enum": [
+            "api_key",
+            "token",
+            "password",
+            "otp",
+            "oauth"
+          ]
+        },
         "label": {
           "description": "Field label.",
           "minLength": 1,
@@ -210,9 +219,20 @@
           "minLength": 1,
           "type": "string"
         },
+        "ownerId": {
+          "minLength": 1,
+          "type": "string"
+        },
         "requestId": {
           "minLength": 1,
           "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "host",
+            "bot",
+            "agent"
+          ]
         },
         "status": {
           "enum": [

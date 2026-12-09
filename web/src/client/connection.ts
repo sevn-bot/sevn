@@ -366,12 +366,22 @@ type SecretNameParams = {
 };
 type SecretReceipt = { request_id: string; name: string; status: string };
 
+export type SigninAttempt = {
+  request_id: string;
+  runtime: string;
+  status: "pending" | "complete" | "failed";
+  url?: string | null;
+  code?: string | null;
+};
+
 export type MethodParams = {
   "system.info": Record<string, never>;
   "secret.submit": { request_id: string; value: string; op_id?: string };
   "secrets.list": Record<string, never>;
   "secrets.rotate": SecretNameParams;
   "secrets.remove": SecretNameParams;
+  "runtime.signin": { runtime: string; op_id?: string };
+  "runtime.signin.status": { request_id: string };
   "system.ping": { note: string; op_id?: string };
   "sync.since": { seq: number; limit?: number };
   "ui.action": {
@@ -508,6 +518,8 @@ export type MethodResult = {
   "secrets.list": { secrets: SecretMetadata[] };
   "secrets.rotate": SecretReceipt;
   "secrets.remove": { name: string; status: "removed" };
+  "runtime.signin": SigninAttempt;
+  "runtime.signin.status": SigninAttempt;
   "system.info": {
     host_id: string;
     version: string;

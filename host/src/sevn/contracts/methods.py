@@ -553,6 +553,29 @@ class SecretRemoveResult(BaseModel):
     status: Literal["removed"] = "removed"
 
 
+class RuntimeSigninParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtime: str = Field(min_length=1, max_length=80)
+    op_id: str | None = None
+
+
+class RuntimeSigninStatusParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(min_length=1, max_length=160)
+
+
+class RuntimeSigninResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str
+    runtime: str
+    status: Literal["pending", "complete", "failed"]
+    url: str | None = None
+    code: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class MethodSpec:
     name: str
@@ -583,6 +606,10 @@ METHODS: dict[str, MethodSpec] = {
         _spec("secrets.list", SecretsListParams, SecretsListResult, mutating=False),
         _spec("secrets.rotate", SecretNameParams, Receipt, mutating=True),
         _spec("secrets.remove", SecretNameParams, SecretRemoveResult, mutating=True),
+        _spec("runtime.signin", RuntimeSigninParams, RuntimeSigninResult, mutating=True),
+        _spec(
+            "runtime.signin.status", RuntimeSigninStatusParams, RuntimeSigninResult, mutating=False
+        ),
         _spec("bots.create", BotsCreateParams, BotRecord, mutating=True),
         _spec("bots.list", BotsListParams, BotsListResult, mutating=False),
         _spec("bots.get", BotsGetParams, BotRecord, mutating=False),

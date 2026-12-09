@@ -3416,6 +3416,103 @@
       ],
       "type": "string"
     },
+    "RuntimeSigninParams": {
+      "additionalProperties": false,
+      "properties": {
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "runtime": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Runtime",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime"
+      ],
+      "title": "RuntimeSigninParams",
+      "type": "object"
+    },
+    "RuntimeSigninResult": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "runtime": {
+          "title": "Runtime",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "complete",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        }
+      },
+      "required": [
+        "request_id",
+        "runtime",
+        "status"
+      ],
+      "title": "RuntimeSigninResult",
+      "type": "object"
+    },
+    "RuntimeSigninStatusParams": {
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "title": "RuntimeSigninStatusParams",
+      "type": "object"
+    },
     "SandboxModeParams": {
       "additionalProperties": false,
       "description": "Owner confirm phrase for ``host.set_sandbox_mode`` (D14).",
@@ -4481,6 +4578,16 @@
       "mutating": true,
       "params": "RoutinesUpdateParams",
       "result": "RoutineRecord"
+    },
+    "runtime.signin": {
+      "mutating": true,
+      "params": "RuntimeSigninParams",
+      "result": "RuntimeSigninResult"
+    },
+    "runtime.signin.status": {
+      "mutating": false,
+      "params": "RuntimeSigninStatusParams",
+      "result": "RuntimeSigninResult"
     },
     "secret.submit": {
       "mutating": true,

@@ -7,22 +7,12 @@ import {
 } from "@a2ui/web_core/v0_9";
 import { z } from "zod";
 import { useHostClient } from "../../../client/hooks.ts";
+import { SignInCard } from "../../chat/SignInCard.tsx";
+import { SecretFieldCard } from "../../secrets/SecretFieldCard.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 
 function surfaceId(context: ComponentContext): string {
   return context.dataContext.surface?.id ?? "";
-}
-
-function safeLink(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "https:" || url.protocol === "http:"
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 const approvalSchema = z.object({
@@ -207,22 +197,12 @@ const Secret = createComponentImplementation(
       link: z.string().optional(),
       requestId: z.string().optional(),
       status: z.enum(["pending", "saved", "cancelled"]).optional(),
+      kind: z.enum(["api_key", "token", "password", "otp", "oauth"]).optional(),
+      scope: z.enum(["host", "bot", "agent"]).optional(),
+      ownerId: z.string().optional(),
     }),
   },
-  ({ props }) => {
-    const link = safeLink(props.link);
-    return (
-      <section>
-        <p>{props.label}</p>
-        {props.help ? <p>{props.help}</p> : null}
-        {link ? (
-          <a href={link} target="_blank" rel="noreferrer">
-            Provider help
-          </a>
-        ) : null}
-      </section>
-    );
-  },
+  ({ props }) => <SecretFieldCard {...props} />,
 );
 
 const SignIn = createComponentImplementation(
@@ -235,22 +215,7 @@ const SignIn = createComponentImplementation(
       status: z.enum(["pending", "complete", "failed"]),
     }),
   },
-  ({ props }) => {
-    const link = safeLink(props.url);
-    return (
-      <section>
-        <p>{props.runtime}</p>
-        {link ? (
-          <a href={link} target="_blank" rel="noreferrer">
-            Sign in
-          </a>
-        ) : null}
-        {props.code && props.status === "pending" ? (
-          <code>{props.code}</code>
-        ) : null}
-      </section>
-    );
-  },
+  ({ props }) => <SignInCard {...props} />,
 );
 
 const components = [
