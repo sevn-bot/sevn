@@ -43,7 +43,9 @@ async def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, generic: boo
             ),
         )
     async with connected(tmp_path, monkeypatch) as (host, _):
-        bot = await BotService().create("ACP lane", runtime=name)
+        bots = BotService()
+        bot = await bots.create("ACP lane", runtime=name, access="full")
+        bot, _changed = await bots.update(bot.id, network="on", fields={"network"})
         agent = await AgentService().spawn(bot.id)
         runtime = AcpRuntime(hub=host.hub, **({} if generic else {"command": command}))
         try:
@@ -123,6 +125,27 @@ async def test_generic_acp_agent_from_config(tmp_path: Path, monkeypatch: pytest
         assert any(server["name"] == "sevn" and server["has_bearer"] for server in servers)
 
 
+@pytest.mark.parametrize(("access", "network"), [("workspace", "on"), ("full", "off")])
+async def test_restricted_acp_refuses_to_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, access: str, network: str
+):
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.runtime.errors import TurnError
+    from sevn.runtime.runtimes.acp import AcpRuntime
+
+    log = tmp_path / "should-not-launch.jsonl"
+    async with connected(tmp_path, monkeypatch) as (host, _):
+        bots = BotService()
+        bot = await bots.create("Restricted ACP", runtime="opencode", access=access)
+        await bots.update(bot.id, network=network, fields={"network"})
+        agent = await AgentService().spawn(bot.id)
+        runtime = AcpRuntime(hub=host.hub, command=(sys.executable, str(FAKE), str(log)))
+        with pytest.raises(TurnError, match="requires full access and network on"):
+            await runtime.open(agent)
+        assert not log.exists()
+
+
 @pytest.mark.live
 async def test_live_opencode_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from sevn.domain.agents import AgentService
@@ -130,7 +153,9 @@ async def test_live_opencode_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     from sevn.runtime.runtimes.acp import AcpRuntime
 
     async with connected(tmp_path, monkeypatch) as (host, _):
-        bot = await BotService().create("OpenCode live proof", runtime="opencode")
+        bots = BotService()
+        bot = await bots.create("OpenCode live proof", runtime="opencode", access="full")
+        bot, _changed = await bots.update(bot.id, network="on", fields={"network"})
         agent = await AgentService().spawn(bot.id)
         runtime = AcpRuntime(hub=host.hub)
         try:
