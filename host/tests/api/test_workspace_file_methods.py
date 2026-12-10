@@ -3,13 +3,13 @@
 from pathlib import Path
 
 import pytest
-from support.chat import connected, error_body, mint_id, ok, request
+from support.chat import connected, error_body, load_modules, mint_id, ok, request
 
 
 async def test_files_list_read_and_size_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa: F401
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         created, _ = await request(
@@ -35,7 +35,7 @@ async def test_files_list_read_and_size_cap(
 async def test_files_refuses_workspace_escapes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
 ) -> None:
-    import sevn.http  # noqa: F401
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         created, _ = await request(
@@ -55,8 +55,9 @@ async def test_files_refuses_workspace_escapes(
 async def test_files_preview_redacts_registered_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa: F401
     from support.canary import canary
+
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         created, _ = await request(
@@ -73,3 +74,38 @@ async def test_files_preview_redacts_registered_secret(
             text = str(ok(preview)["text"])
             assert text.startswith("value=") and probe.value not in text
             probe.assert_absent(probe.value)
+
+
+async def test_files_hides_private_names_regardless_of_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        created, _ = await request(
+            client, "bots.create", {"name": "Files", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        workspace = Path(str(bot["workspace_path"]))
+        private = workspace / ".SeVn"
+        private.mkdir(exist_ok=True)
+        (private / "note.md").write_text("private fixture", encoding="utf-8")
+        for name in (".EnV", ".ENV.LoCaL"):
+            (workspace / name).write_text("private fixture", encoding="utf-8")
+        (workspace / "Visible.md").write_text("visible fixture", encoding="utf-8")
+
+        listing, _ = await request(client, "files.list", {"bot_id": bot["id"], "path": ""})
+        names = {entry["name"].casefold() for entry in ok(listing)["entries"]}
+        assert "visible.md" in names
+        assert {".sevn", ".env", ".env.local"}.isdisjoint(names)
+
+        for method, path in (
+            ("files.list", ".SeVn"),
+            ("files.read", ".SeVn/note.md"),
+            ("files.read", ".EnV"),
+            ("files.read", ".ENV.LoCaL"),
+        ):
+            frame, _ = await request(client, method, {"bot_id": bot["id"], "path": path})
+            error = error_body(frame)
+            assert error["code"] == "path_outside_workspace"
+            assert error["message"] == "path is outside the workspace"

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from support.chat import connected, error_body, mint_id, ok, request
+from support.chat import connected, error_body, load_modules, mint_id, ok, request
 
 pytestmark = pytest.mark.xfail(strict=False, reason="green after W5")
 
@@ -11,7 +11,7 @@ pytestmark = pytest.mark.xfail(strict=False, reason="green after W5")
 async def test_channel_membership_lead_and_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa:F401
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         lead, _ = await request(client, "bots.create", {"name": "Lead", "op_id": mint_id("op_")})
