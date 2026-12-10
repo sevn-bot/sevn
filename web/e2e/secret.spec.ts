@@ -110,7 +110,9 @@ test("save a bot-requested secret without publishing the value", async ({
     await page.getByRole("button", { name: "Create" }).click();
     const message = page.getByRole("textbox", { name: "Message" });
     if (!(await message.isVisible()))
-      await page.getByText("Secret fixture bot").click();
+      await page
+        .getByRole("button", { name: "Secret fixture bot", exact: true })
+        .click();
     await message.fill("Ask me for a key");
     await page.getByRole("button", { name: "Send" }).click();
     await expect(page.getByLabel("Demo key")).toBeVisible({ timeout: 5000 });
