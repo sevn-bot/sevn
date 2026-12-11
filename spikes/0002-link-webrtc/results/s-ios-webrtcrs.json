@@ -1,0 +1,7 @@
+{
+  "scenario": "s-ios",
+  "lib": "webrtcrs",
+  "skipped": true,
+  "reason": "no live gate",
+  "detail": "private Wi-Fi visit logged spike-peer: browser connected; no channels open time. Cellular half not run"
+}
