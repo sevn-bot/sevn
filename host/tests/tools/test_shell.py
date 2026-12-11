@@ -8,6 +8,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from support.botcore import arm_configured, upgrade_home
@@ -515,7 +516,6 @@ async def test_network_on_cannot_reach_a_local_unix_service(tmp_path, monkeypatc
 
     bot, agent = await _pair(tmp_path, monkeypatch)
     _network(tmp_path, str(bot.id), "on")
-    socket = tmp_path / "svc.sock"
     calls = []
 
     async def accept(reader, writer):
@@ -523,9 +523,12 @@ async def test_network_on_cannot_reach_a_local_unix_service(tmp_path, monkeypatc
         writer.close()
         await writer.wait_closed()
 
-    async with await asyncio.start_unix_server(accept, path=socket):
-        result = await execute(
-            bot.id, agent.id, f'curl --max-time 1 --unix-socket "{socket}" http://localhost/'
-        )
+    # Darwin's Unix socket limit is shorter than some pytest temporary roots.
+    with TemporaryDirectory(prefix="sevn-sock-", dir="/private/tmp") as socket_dir:
+        socket = Path(socket_dir) / "svc.sock"
+        async with await asyncio.start_unix_server(accept, path=socket):
+            result = await execute(
+                bot.id, agent.id, f'curl --max-time 1 --unix-socket "{socket}" http://localhost/'
+            )
     assert result.returncode != 0
     assert not calls

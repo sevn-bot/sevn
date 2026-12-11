@@ -34,8 +34,12 @@ from sevn.domain.workspace import drop_locks
 from sevn.log import logger, redact_string
 from sevn.memory.context import capture_after_turn
 from sevn.memory.store import MemoryStore
+from sevn.notify import publish_turn_notification
 from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, turn_span
 from sevn.protocol.hub import Hub
+from sevn.routines.outcomes import assess_silence, finish_run, silence_allowed, start_run, wait_run
+from sevn.routines.webhooks import model_text
+from sevn.runtime.activity import context_sample, record_action
 from sevn.runtime.approvals import (
     auto_low,
     pending_row,
@@ -70,7 +74,7 @@ from sevn.store.models import DecisionLog, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import Turn as TurnRow
 from sevn.tools.bots import complete_peer_job
-from sevn.tools.routine import is_silent_reply, mark_jobs_silent
+from sevn.tools.routine import mark_jobs_silent
 
 
 class TurnWatch(Protocol):
@@ -94,6 +98,7 @@ class _Job:
     origin: str = "user"
     trace_parent: str | None = None
     profile: ContextProfile = DEFAULT_PROFILE
+    routine_silence: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,6 +444,13 @@ class TurnRunner:
             packet = await transfer_for(agent, bot)
             text = f"Runtime handoff\n{packet}\n\nCurrent request\n{job.text}"
             selected = None
+        reported = False
+
+        async def sample(used: int | None, window: int | None, compacted: bool) -> None:
+            nonlocal reported
+            await context_sample(self._hub, bot.id, agent.id, turn_id, used, window, compacted)
+            reported = True
+
         context = TurnContext(
             agent=agent,
             bot=bot,
@@ -448,30 +460,36 @@ class TurnRunner:
             message_history=selected,
             approvals=decisions,
             ephemeral=job.origin == "chit_chat",
+            routine_silence=job.routine_silence,
+            report_context=sample,
         )
         parts: list[str] = []
         tool_calls: dict[str, deque[str]] = defaultdict(deque)
         finished: RuntimeEvent | None = None
         error_code: str | None = None
         error_usage: dict[str, object] | None = None
+        calls: dict[str, RuntimeEvent] = {}
         async for event in _traced_tools(agent.runtime, self._runtime.run_turn(context)):
             if event.kind == "text_delta" and event.text:
-                if not parts:
+                if not parts and not job.routine_silence:
                     await self._hub.tick_now(
                         AGUI_TEXT_START, {"messageId": turn_id, "role": "assistant"}
                     )
                 parts.append(event.text)
-                if self._watch is not None:
-                    self._watch.append(turn_id, event.text)
-                self._hub.tick(
-                    "turn.delta",
-                    turn_id,
-                    {"turn_id": turn_id, "agent_id": agent.id, "text": event.text},
-                )
+                if not job.routine_silence:
+                    if self._watch is not None:
+                        self._watch.append(turn_id, event.text)
+                    self._hub.tick(
+                        "turn.delta",
+                        turn_id,
+                        {"turn_id": turn_id, "agent_id": agent.id, "text": event.text},
+                    )
             elif event.kind == "tool_call_started":
                 name = event.name or event.tool or "tool"
                 tool_call_id = event.request_id or new_id("call_")
                 tool_calls[name].append(tool_call_id)
+                if event.name:
+                    calls[event.request_id or event.name] = event
                 await self._hub.tick_now(
                     AGUI_TOOL_START,
                     {
@@ -489,11 +507,17 @@ class TurnRunner:
                     )
             elif event.kind == "tool_call_finished":
                 name = event.name or event.tool or "tool"
-                calls = tool_calls.get(name)
-                if calls:
-                    tool_call_id = calls.popleft()
+                queued = tool_calls.get(name)
+                if queued:
+                    tool_call_id = queued.popleft()
                     await self._hub.tick_now(AGUI_TOOL_END, {"toolCallId": tool_call_id})
+                if event.name:
+                    previous = calls.pop(event.request_id or event.name, None)
+                    await record_action(self._hub, bot.id, agent.id, turn_id, event, previous)
             elif event.kind == "turn_finished":
+                if not reported:
+                    # CLI aggregate billing usage does not measure the occupied context window.
+                    await sample(None, None, False)
                 if event.stop == "quota":
                     raise QuotaStop(
                         redact_string(event.reason or "Runtime quota reached"), usage=event.usage
@@ -502,7 +526,7 @@ class TurnRunner:
             elif event.kind == "error" and error_code is None:
                 error_code = event.code if event.code else "error"
                 error_usage = event.usage
-        if parts:
+        if parts and not job.routine_silence:
             await self._hub.flush_tick("turn.delta", turn_id)
             await self._hub.tick_now(AGUI_TEXT_END, {"messageId": turn_id})
         if (
@@ -553,6 +577,7 @@ class TurnRunner:
         stored: bool,
         noted: list[str] | None = None,
     ) -> None:
+        judged_silent = job.routine_silence and await assess_silence(outcome.text)
         finished_at = utcnow()
         async with open_session() as session:
             if await _is_cancelled(session, turn_id):
@@ -576,11 +601,17 @@ class TurnRunner:
                 model_messages=outcome.model_messages,
                 finished_at=finished_at,
             )
+            if judged_silent:
+                await mark_jobs_silent(session, [job.id])
+            stored_job = await session.get(JobRow, job.id)
+            hidden = job.routine_silence and stored_job is not None and stored_job.silent
             events: list[Event] = []
             if not await has_user_message(session, turn_id):
                 user = _user_message(turn_id, started, job, agent)
+                user.hidden = hidden
                 session.add(user)
-                events.append(message_event(user))
+                if not hidden:
+                    events.append(message_event(user))
             extra = [{"type": "injection", "text": item} for item in noted or []]
             assistant = assistant_message(
                 turn_id,
@@ -590,12 +621,12 @@ class TurnRunner:
                 outcome.text,
                 extra=extra or None,
             )
+            assistant.hidden = hidden
             session.add(assistant)
-            events.append(message_event(assistant))
+            if not hidden:
+                events.append(message_event(assistant))
             await finish_job(session, job.id, "done", finished_at)
-            if is_silent_reply(outcome.text):
-                # A Claude routine run has no routine.silent tool; its reply says it.
-                await mark_jobs_silent(session, [job.id])
+            events.extend(await finish_run(session, job.id, status="done", when=finished_at))
             agent_status = "done" if job.origin == "chit_chat" else "idle"
             await set_agent(session, agent.id, agent_status, finished_at)
             events.append(turn_event("turn.finished", turn_id, agent.id, "done"))
@@ -608,6 +639,15 @@ class TurnRunner:
             await capture_after_turn(agent.id, job.text)
             for event in events:
                 await self._hub.relay(event)
+        await publish_turn_notification(
+            self._hub,
+            bot_id=bot.id,
+            agent_id=agent.id,
+            title=agent.title or bot.name,
+            body=outcome.text,
+            enabled=bot.notifications,
+            silent=hidden,
+        )
         await complete_peer_job(job.id, agent.id, bot.id, outcome.text)
 
     async def _persist_waiting(
@@ -650,6 +690,8 @@ class TurnRunner:
             if asked is not None:
                 session.add(asked)
                 events.append(message_event(asked))
+            if job.origin in {"routine", "routine_test", "webhook"}:
+                await wait_run(session, [job.id], waiting=True)
             await set_agent(session, agent.id, "waiting", utcnow())
             events.append(turn_event("turn.waiting", turn_id, agent.id, "waiting"))
             events.append(agent_event(agent.id, "waiting"))
@@ -693,6 +735,7 @@ class TurnRunner:
                 session.add(user)
                 events.append(message_event(user))
             await finish_job(session, job.id, "cancelled", finished_at)
+            events.extend(await finish_run(session, job.id, status="cancelled", when=finished_at))
             await set_agent(session, agent.id, "idle", finished_at)
             events.append(turn_event("turn.finished", turn_id, agent.id, "cancelled"))
             events.append(job_event("job.done", job.id, agent.id, "cancelled"))
@@ -757,15 +800,19 @@ async def _mark_started(job_id: str, *, agent_id: str | None = None) -> _Job | N
             return None
         if row.agent_id is None:
             raise TurnError("job has no agent")
+        routine_silence = row.origin == "routine" and await silence_allowed(session, job_id)
+        if row.routine_id is not None and row.started_at is not None:
+            await start_run(session, job_id, row.started_at)
         await session.commit()
         return _Job(
             id=row.id,
             bot_id=row.to_bot_id,
             agent_id=row.agent_id,
-            text=row.text,
+            text=model_text(row.text, row.attachments) if row.origin == "webhook" else row.text,
             origin=row.origin,
             trace_parent=row.trace_parent,
             profile=await _job_profile(session, row),
+            routine_silence=routine_silence,
         )
 
 
@@ -825,6 +872,7 @@ async def _mark_running(turn_id: str) -> None:
         if row is None or row.status != "waiting":
             return
         row.status = "running"
+        await wait_run(session, row.job_ids, waiting=False)
         await set_agent(session, row.agent_id, "running", utcnow())
         await session.commit()
 
@@ -842,10 +890,14 @@ async def _load_resume(turn_id: str) -> _Loaded:
             id=job_row.id,
             bot_id=job_row.to_bot_id,
             agent_id=job_row.agent_id,
-            text=job_row.text,
+            text=model_text(job_row.text, job_row.attachments)
+            if job_row.origin == "webhook"
+            else job_row.text,
             origin=job_row.origin,
             trace_parent=job_row.trace_parent,
             profile=await _job_profile(session, job_row),
+            routine_silence=job_row.origin == "routine"
+            and await silence_allowed(session, job_row.id),
         )
         agent_id = turn.agent_id
         bot_id = job_row.to_bot_id

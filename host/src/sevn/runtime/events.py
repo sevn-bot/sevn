@@ -36,6 +36,7 @@ class RuntimeEvent:
     name: str | None = None
     args: dict[str, object] | None = None
     ok: bool | None = None
+    exit_code: int | None = None
     tool: str | None = None
     request_id: str | None = None
     usage: dict[str, object] | None = None

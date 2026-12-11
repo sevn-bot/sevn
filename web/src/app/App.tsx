@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { HostProfile } from "../client/connection.ts";
+import type { DeviceScope, HostProfile } from "../client/connection.ts";
 import { createQueryClient } from "../client/hooks.ts";
 import {
   type Connection,
@@ -21,7 +21,6 @@ import { Dashboard } from "./fleet/Dashboard.tsx";
 import { SharePage } from "./fleet/SharePage.tsx";
 import { Approvals } from "./hosts/Approvals.tsx";
 import { type HostClient, HostClientProvider } from "./hosts/HostClient.tsx";
-import { HostSidebar } from "./hosts/HostSidebar.tsx";
 import { Inbox } from "./hosts/Inbox.tsx";
 import {
   type HostView,
@@ -30,6 +29,7 @@ import {
   sameOrigin,
   useMultiHost,
 } from "./hosts/useHosts.ts";
+import { showHostNotification } from "./notify.ts";
 import {
   OAuthCallback,
   oauthCallbackPath,
@@ -49,13 +49,16 @@ import {
   hostBotPath,
   hostControlPath,
   isBriefPath,
+  newBotPath,
   pairingPath,
   routeFromPath,
   secretsPath,
   shareFromPath,
 } from "./routes.ts";
-
 import { SecretsSettings } from "./secrets/SecretsSettings.tsx";
+import { RightPanel } from "./shell/RightPanel.tsx";
+import { Shell } from "./shell/Shell.tsx";
+import { Sidebar } from "./shell/Sidebar.tsx";
 
 type ShownEvent = {
   seq: number;
@@ -115,6 +118,7 @@ export default function App() {
 function OwnerApp() {
   const [status, setStatus] = useState<Status>("connecting");
   const ownProblem = problemText(status, null);
+  const [scope, setScope] = useState<DeviceScope>("read_only");
   const [hostId, setHostId] = useState("");
   const [control, setControl] = useState<HostProfile>();
   const [settingsClient] = useState(createQueryClient);
@@ -135,7 +139,7 @@ function OwnerApp() {
     profilesVersion,
     reloadProfiles,
   );
-  const multi = multiHost.views.length > 0;
+  const multi = multiHost.remotes.length > 0;
 
   async function pairHost(input: PairInput): Promise<PairedHost> {
     const profile = await pairDevice({
@@ -188,6 +192,7 @@ function OwnerApp() {
           onStatus: (next) => {
             if (alive) {
               setStatus(next);
+              if (next !== "connected") setScope("read_only");
             }
           },
         });
@@ -213,6 +218,7 @@ function OwnerApp() {
             if (!alive) {
               return;
             }
+            if (event.k === "notify") showHostNotification(event.d);
             setEvents((existing) => remember(existing, event.s, event.k));
             if (event.k === "audit" && event.d.action === "control.set")
               refreshControl();
@@ -221,6 +227,13 @@ function OwnerApp() {
             (info) => {
               if (alive) {
                 setHostId(info.host_id);
+                const granted =
+                  "session_scope" in info ? info.session_scope : null;
+                setScope(
+                  granted === "owner" || granted === "member"
+                    ? granted
+                    : "read_only",
+                );
               }
             },
             () => undefined,
@@ -292,6 +305,8 @@ function OwnerApp() {
     </QueryClientProvider>
   ) : path === pairingPath ? (
     <PairingPage pair={pairHost} />
+  ) : path === newBotPath ? (
+    <BotList createOpen canCreate={scope !== "read_only"} />
   ) : path === fleetPath ? (
     <Dashboard />
   ) : route.botId !== null &&
@@ -310,11 +325,11 @@ function OwnerApp() {
   ) : route.botId !== null ? (
     <Chat key={route.botId} botId={route.botId} agentId={route.agentId} />
   ) : multi ? (
-    <MultiHostHome views={multiHost.views} />
+    <MultiHostHome views={multiHost.views} canCreate={scope !== "read_only"} />
   ) : (
     <>
       <Dashboard />
-      <BotList />
+      <BotList canCreate={scope !== "read_only"} />
     </>
   );
 
@@ -363,10 +378,16 @@ function OwnerApp() {
           </button>
         </nav>
       </header>
-      <div className={multi ? "md:flex" : undefined}>
-        {multi ? (
-          <aside className="border-b border-zinc-800 px-4 py-4 md:w-60 md:shrink-0 md:border-r md:border-b-0">
-            <HostSidebar
+      {isBriefPath(path) ? (
+        page
+      ) : (
+        <Shell
+          key={path}
+          path={path}
+          sidebar={
+            <Sidebar
+              scope={scope}
+              channels={[]}
               hosts={multiHost.views.map((view) => ({
                 host_id: view.host_id,
                 name: view.name,
@@ -399,9 +420,24 @@ function OwnerApp() {
                   });
               }}
             />
-          </aside>
-        ) : null}
-        <main className="min-w-0 flex-1 space-y-4 px-4 py-4">
+          }
+          panel={
+            route.botId === null ? (
+              <p className="text-sm text-zinc-400">
+                Select a bot to see its details.
+              </p>
+            ) : route.hostId !== null && route.hostId !== hostId ? (
+              <RemoteInspector
+                hostId={route.hostId}
+                botId={route.botId}
+                agentId={route.agentId}
+                client={multiHost.client(route.hostId)}
+              />
+            ) : (
+              <RightPanel botId={route.botId} agentId={route.agentId} />
+            )
+          }
+        >
           <button
             type="button"
             className="rounded bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-950 disabled:opacity-40"
@@ -429,9 +465,33 @@ function OwnerApp() {
               <li key={event.seq}>{`event #${event.seq} — ${event.kind}`}</li>
             ))}
           </ul>
-        </main>
-      </div>
+        </Shell>
+      )}
     </div>
+  );
+}
+
+function RemoteInspector({
+  hostId,
+  botId,
+  agentId,
+  client,
+}: {
+  hostId: string;
+  botId: string;
+  agentId: string | null;
+  client: HostClient | null;
+}) {
+  if (client === null) return <p>Connecting to host…</p>;
+  return (
+    <HostClientProvider client={client}>
+      <RightPanel
+        key={`${hostId}|${botId}`}
+        hostId={hostId}
+        botId={botId}
+        agentId={agentId}
+      />
+    </HostClientProvider>
   );
 }
 
@@ -469,7 +529,13 @@ function RemoteChat({
 }
 
 /** Home with paired hosts (plan 0055 D9): one Inbox and one Approvals across hosts. */
-function MultiHostHome({ views }: { views: HostView[] }) {
+function MultiHostHome({
+  views,
+  canCreate,
+}: {
+  views: HostView[];
+  canCreate: boolean;
+}) {
   const hosts = views.map((view) => ({
     host_id: view.host_id,
     name: view.name,
@@ -499,7 +565,7 @@ function MultiHostHome({ views }: { views: HostView[] }) {
       >
         This host's dashboard
       </button>
-      <BotList />
+      <BotList canCreate={canCreate} />
     </>
   );
 }

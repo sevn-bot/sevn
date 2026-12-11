@@ -27,10 +27,12 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket
 
+import sevn.api.activity as activity_api
 import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
 import sevn.api.control as control_api
 import sevn.api.devices as device_api
+import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
 import sevn.api.mcp as mcp_api
 import sevn.api.memories as memory_api
@@ -41,14 +43,15 @@ import sevn.api.pending as pending_api
 import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
 import sevn.api.skills as skill_api
+import sevn.api.voice as voice_api
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
+from sevn.api.hooks import hooks_router
 from sevn.config import HttpSettings, Settings
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
-from sevn.domain.routines import run_due
 from sevn.domain.shares import shared_snapshot
 from sevn.genui.mcp_apps import APP_FRAME, APP_HEADERS, app_attachment
 from sevn.identity import HostIdentity, load_or_create
@@ -65,6 +68,7 @@ from sevn.observability.setup import (
 from sevn.paths import Paths
 from sevn.protocol.hub import Hub
 from sevn.protocol.session import Session
+from sevn.routines.scheduler import Scheduler, recover_interrupted
 from sevn.runtime.recovery import recover
 from sevn.runtime.worker import Worker, bind
 from sevn.secrets.backends import open_backend
@@ -77,6 +81,9 @@ from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
 _REGISTERED = (
+    activity_api.read_history,
+    files_api.list_files,
+    files_api.read_file,
     system.system_info,
     system.system_ping,
     system.sync_since,
@@ -118,6 +125,11 @@ _REGISTERED = (
     routine_api.routines_pause,
     routine_api.routines_resume,
     routine_api.routines_cancel,
+    routine_api.routines_test,
+    routine_api.routines_runs,
+    voice_api.voice_transcribe,
+    voice_api.voice_speak,
+    voice_api.voice_status,
     share_api.shares_create,
     share_api.shares_list,
     share_api.shares_revoke,
@@ -128,11 +140,11 @@ _REGISTERED = (
     device_api.devices_self,
 )
 
-_ROUTINE_TICK_S = 30
 _SHARE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 CSP = (
-    "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; media-src 'self' blob:"
 )
 _FORBIDDEN_ORIGIN = "forbidden origin"
 _FORBIDDEN_HOST = "forbidden host"
@@ -196,6 +208,7 @@ def create_app(settings: Settings) -> ASGIApp:
     app = FastAPI(lifespan=_lifespan)
     app.state.sevn = state
     app.add_middleware(OriginGuard, state=state)
+    app.include_router(hooks_router(lambda: _require_hub(state)))
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -284,16 +297,6 @@ async def _expire_loop() -> None:
         await asyncio.sleep(600)
 
 
-async def _routine_loop(hub: Hub) -> None:
-    """Run due routines while the host runs."""
-    while True:
-        try:
-            await run_due(hub)
-        except Exception:  # noqa: BLE001 — one failed sweep must not stop the loop
-            logger.exception("routine sweep failed")
-        await asyncio.sleep(_ROUTINE_TICK_S)
-
-
 @asynccontextmanager
 async def _lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     """Telemetry wraps the host: it starts before the store opens and flushes last (D2)."""
@@ -375,11 +378,12 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     retention = asyncio.create_task(_retain_loop(outbox, oplog))
     try:
         state.hub = Hub(outbox, oplog)
+        await recover_interrupted(state.hub)
         recovered = await recover()
         worker = bind(state.hub)
         await recover_peer_replies()
         expiry = asyncio.create_task(_expire_loop())
-        routines = asyncio.create_task(_routine_loop(state.hub))
+        routines = asyncio.create_task(Scheduler(state.hub).run())
         for item in recovered.resume:
             logger.info("resuming answered turn {turn_id}", turn_id=item.turn_id)
             resumes.append(
@@ -575,9 +579,9 @@ def _testclient_socket(host: str, server: object) -> bool:
 
 
 def _guarded(path: str) -> bool:
-    if path == "/oauth/mcp/callback":
-        return True
-    return path == "/ws" or path == "/auth" or path.startswith("/auth/")
+    return path in {"/ws", "/auth", "/hooks", "/oauth/mcp/callback"} or path.startswith(
+        ("/auth/", "/hooks/")
+    )
 
 
 _OUTBOX_AGE = timedelta(days=7)

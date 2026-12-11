@@ -179,6 +179,13 @@ export function createHosts(options: {
     }
     const made: HostClient = {
       call: (method, params) => api.call(hostId, method, params),
+      transcribe: (botId, audio, agentId) =>
+        entries.get(hostId)?.connection?.transcribe(botId, audio, agentId) ??
+        Promise.reject(new Error("not connected")),
+      speak: (messageId) =>
+        entries.get(hostId)?.connection?.speak(messageId) ??
+        Promise.reject(new Error("not connected")),
+
       onEvent: (handler) =>
         api.onEvent((from, event) => {
           if (from === hostId) {

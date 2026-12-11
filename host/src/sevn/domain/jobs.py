@@ -121,7 +121,7 @@ async def page_messages(bot_id: str, cursor: str | None) -> MessagePage:
         stmt = (
             select(Message)
             .join(ThreadRow, Message.thread_id == ThreadRow.id)
-            .where(ThreadRow.bot_id == bot_id)
+            .where(ThreadRow.bot_id == bot_id, Message.hidden.is_(False))
         )
         if cursor is not None:
             anchor = await session.get(Message, cursor)

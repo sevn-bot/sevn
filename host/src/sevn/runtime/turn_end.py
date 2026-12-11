@@ -13,7 +13,9 @@ from sevn.domain.session import open_session
 from sevn.domain.workspace import drop_locks
 from sevn.log import logger
 from sevn.memory.store import MemoryStore
+from sevn.notify import publish_turn_notification
 from sevn.protocol.hub import Hub
+from sevn.routines.outcomes import finish_run
 from sevn.runtime.errors import ModelError, QuotaStop, TurnError
 from sevn.runtime.turn_store import (
     agent_event,
@@ -30,7 +32,7 @@ from sevn.runtime.usage import combine as combine_usage
 from sevn.runtime.usage import interrupted_usage
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
-from sevn.store.models import Event, Message
+from sevn.store.models import Bot, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import PendingRequest as PendingRow
 from sevn.store.models import Turn as TurnRow
@@ -94,14 +96,36 @@ async def record_turn_failure(
             status = await _sync_agent_status(session, agent_id, failed_id, now)
             if status is not None:
                 events.append(agent_event(agent_id, status))
-        for event in events:
-            session.add(event)
+        if job is not None and job.status == "failed":
+            events.extend(
+                await finish_run(
+                    session,
+                    job.id,
+                    status="failed",
+                    when=now,
+                    error={"code": "routine_failed", "message": notice},
+                )
+            )
+        session.add_all(events)
         await session.commit()
         for event in events:
             try:
                 await hub.relay(event)
             except Exception:  # noqa: BLE001 — the row is committed; delivery can fail alone
                 logger.exception("turn failure event was not delivered")
+        if job is not None and job.status == "failed" and agent_id is not None:
+            bot = await session.get(Bot, job.to_bot_id)
+            if bot is not None:
+                await publish_turn_notification(
+                    hub,
+                    bot_id=bot.id,
+                    agent_id=agent_id,
+                    title=bot.name,
+                    body=notice,
+                    enabled=bot.notifications,
+                    silent=False,
+                    failed_routine=job.routine_id is not None,
+                )
 
 
 def _failure_notice(exc: BaseException) -> str:
@@ -238,6 +262,7 @@ async def persist_running_cancel(hub: Hub, turn_id: str) -> bool:
             events.append(message_event(user))
         for owned_id in turn.job_ids:
             await finish_job(session, owned_id, "cancelled", finished_at)
+            await finish_run(session, owned_id, status="cancelled", when=finished_at)
         await set_agent(session, turn.agent_id, "idle", finished_at)
         await drop_locks(session, turn.agent_id)
         events.append(turn_event("turn.finished", turn.id, turn.agent_id, "cancelled"))
@@ -270,6 +295,7 @@ async def persist_queued_cancel(hub: Hub, turn_id: str) -> bool:
         events = [turn_event("turn.finished", turn.id, turn.agent_id, "cancelled")]
         for owned_id in turn.job_ids:
             await finish_job(session, owned_id, "cancelled", finished_at)
+            await finish_run(session, owned_id, status="cancelled", when=finished_at)
             events.append(job_event("job.done", owned_id, turn.agent_id, "cancelled"))
         for event in events:
             session.add(event)
@@ -311,6 +337,7 @@ async def close_question_turns(session: AsyncSession, agent_id: str, now: dateti
             if job is not None and job.status in ("queued", "started"):
                 job.status = "done"
                 job.finished_at = now
+                await finish_run(session, job_id, status="done", when=now)
 
 
 async def cancel_persisted_waiting(hub: Hub, turn_id: str) -> bool:
@@ -334,6 +361,7 @@ async def cancel_persisted_waiting(hub: Hub, turn_id: str) -> bool:
         turn.model_messages = None
         for job_id in turn.job_ids:
             await finish_job(session, job_id, "cancelled", finished_at)
+            await finish_run(session, job_id, status="cancelled", when=finished_at)
         await set_agent(session, turn.agent_id, "idle", finished_at)
         await drop_locks(session, turn.agent_id)
         events: list[Event] = [

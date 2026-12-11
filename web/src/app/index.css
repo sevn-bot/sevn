@@ -1,1 +1,138 @@
 @import "tailwindcss";
+
+.sevn-shell {
+  display: grid;
+  --sidebar: 260px;
+  --details: 360px;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr) var(--details);
+  align-items: start;
+}
+.sevn-shell[data-sidebar="closed"] {
+  --sidebar: 0px;
+}
+.sevn-shell[data-panel="closed"] {
+  --details: 0px;
+}
+.shell-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  padding: 0.45rem 1rem;
+  border-bottom: 1px solid #27272a;
+}
+.shell-bar button,
+.shell-section a,
+.shell-section button {
+  min-height: 2rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 0.35rem;
+}
+.shell-bar button:hover,
+.shell-section a:hover {
+  background: #27272a;
+}
+.shell-sidebar,
+.shell-panel {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  padding: 1rem;
+  background: #111113;
+}
+.shell-sidebar {
+  grid-column: 1;
+  border-right: 1px solid #27272a;
+}
+.shell-panel {
+  grid-column: 3;
+  border-left: 1px solid #27272a;
+}
+.shell-main {
+  grid-column: 2;
+  min-width: 0;
+  padding: 1rem;
+}
+.shell-main > * + * {
+  margin-top: 1rem;
+}
+.shell-dashboard {
+  font-weight: 650;
+}
+.shell-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 1.5rem 0 0.65rem;
+  font-size: 0.875rem;
+  color: #d4d4d8;
+}
+.shell-section h2 {
+  font-weight: 600;
+}
+.shell-bot-state {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 100%;
+  background: #71717a;
+}
+.shell-bot-state[data-state="running"] {
+  background: #34d399;
+}
+.shell-bot-state[data-state="waiting"] {
+  background: #fbbf24;
+}
+.shell-waiting {
+  margin-left: auto;
+  color: #fbbf24;
+}
+.shell-shade {
+  display: none;
+}
+@media (min-width: 640px) and (max-width: 899px) {
+  .sevn-shell {
+    --sidebar: 205px;
+    --details: 270px;
+  }
+}
+@media (max-width: 639px) {
+  .sevn-shell {
+    display: block;
+  }
+  .shell-sidebar,
+  .shell-panel {
+    position: fixed;
+    z-index: 20;
+  }
+  .shell-sidebar {
+    inset: 0 auto 0 0;
+    width: min(85vw, 260px);
+  }
+  .shell-panel {
+    inset: auto 0 0;
+    height: min(65dvh, 38rem);
+    border-radius: 0.75rem 0.75rem 0 0;
+    border-top: 1px solid #52525b;
+  }
+  .shell-shade {
+    display: block;
+    position: fixed;
+    z-index: 10;
+    inset: 0;
+    background: rgb(0 0 0 / 55%);
+  }
+}
+
+.shell-rail {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+  border-right: 1px solid #27272a;
+  min-height: 100dvh;
+}
+.sevn-shell[data-sidebar="closed"]:has(.shell-rail) {
+  --sidebar: 3rem;
+}

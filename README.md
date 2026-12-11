@@ -22,6 +22,12 @@ sh deploy/install.sh --wheel dist/sevn-*-py3-none-any.whl
 
 [docs/linux.md](docs/linux.md) covers lingering, the keyring and `sevn secret migrate`, bubblewrap on Ubuntu 24.04, the sandbox in containers, and logging in to the CLIs inside the container.
 
+## Using the app
+
+Open the dashboard at `/` or select a bot in the sidebar to see its chat and lanes. The sidebar groups paired hosts separately. Use the menu on narrow screens. Press `[` for navigation, `]` for the right panel, or `g d` to return to the dashboard.
+
+In a chat, **Actions** shows recent tool activity and links to the associated turn. **Files** previews text files up to 1 MiB in that bot’s workspace. **Details** shows the bot profile and supported host features. The meter next to the composer uses reported token counts and shows “unknown” when the runtime omits its context information.
+
 ## Quick start
 
 Set a provider key, start the host, and open the chat. `sevn secret set` reads the value with no echo and stores it in the secret backend. The value is never printed.
@@ -44,6 +50,46 @@ Each agent owns one thread. Statuses are `running`, `waiting`, `idle`, `done`, a
 Every agent gets its own `tasks/<agent_id>/` folder inside the bot workspace. The folder stays when the agent is archived. A write outside that folder takes an advisory lock for ten minutes, refreshed on each write. A second agent that writes the same path gets `path_locked`, with the holder's id and title. Locks are released when the turn finishes and when the agent is done. Writes inside the agent's own scratch folder are not locked.
 
 New agents start with isolation `shared`, so file tools and the shell use the bot workspace. When an agent's isolation is `worktree` and that workspace is a git repository, those tools use a git worktree at `<sevn-home>/worktrees/<agent_id>` on branch `sevn/<agent_id>`. Its parent is host-managed, outside bot-writable workspaces, so a sibling cannot replace the checkout root. A workspace that is not a git repository stays on the scratch folder.
+
+## Routines
+
+Open **Routines** in a bot’s chat to schedule work. Choose a cron preset or expression, an interval, a one-time run, or a signed webhook. Cron schedules use the routine’s IANA timezone. On a missed schedule, sevn can run the latest missed slot once or skip to the next future slot.
+
+A run starts a new agent unless you supply a continued agent. Run history shows the latest outcome, including silent results and failures. Scheduled work can report no update, which keeps the run in history and suppresses its chat message and notification. **Run now** always reports its result. Enable **Browser notifications** in the bot’s settings and grant browser permission to receive updates. Urgent notifications stay open where the browser supports that behavior.
+
+## Webhooks
+
+Choose **Webhook** when creating a routine. Copy the signing secret from the one-time reveal and keep it alongside the webhook sender’s configuration. The endpoint is `POST /hooks/<route-id>` on the sevn host. It checks an HMAC-SHA256 signature of the exact request body, accepts at most one job per delivery ID within seven days, and caps the body at 1 MiB. The routine receives the body as untrusted input.
+
+```bash
+body='{"event":"build.finished"}'
+signature=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$SEVN_HOOK_SECRET" -r | awk '{print $1}')
+curl --data-binary "$body" \
+  -H 'Content-Type: application/json' \
+  -H "X-Sevn-Signature: sha256=$signature" \
+  -H 'X-Sevn-Delivery: build-42' \
+  "http://127.0.0.1:8787/hooks/$SEVN_ROUTE_ID"
+```
+
+To create a webhook from a terminal, run `sevn routine create --bot <bot-id> --name Builds --text 'Check the build result.' --trigger-kind webhook`. By default, the CLI reveals the secret only when standard output is a terminal. Add `--show-secret` for an intentional redirected reveal.
+
+## Voice
+
+Voice is optional and disabled by default. From a source checkout, use the `voice` extra and provision the models you want on the host:
+
+```bash
+uv run --package sevn --extra voice sevn voice provision whisper
+uv run --package sevn --extra voice sevn voice provision kokoro
+```
+
+Enable voice in `$SEVN_HOME/config.toml`:
+
+```toml
+[voice]
+enabled = true
+```
+
+Run the host with the voice extra (`uv run --package sevn --extra voice sevn serve`). In chat, select **Start recording**, grant microphone permission, and stop recording to transcribe and send your message. **Play reply** synthesizes an answer, and **Speak new replies** in bot settings asks the browser to play new answers as they arrive. Microphone capture requires a secure browser context, such as localhost or HTTPS. The host verifies model downloads and stores them under `$SEVN_HOME/models/`.
 
 ## Host control
 

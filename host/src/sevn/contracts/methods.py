@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -41,18 +42,23 @@ from sevn.contracts.mcp import (
     OAuthStartResult,
     ServerRecord,
 )
+from sevn.contracts.panel import FilePreview, FilesList, HistoryParams, HistoryResult, WorkspacePath
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.brief import FleetBrief
 from sevn.domain.fleet import FleetOverview
 from sevn.domain.jobs import MessageRecord
 from sevn.domain.pending import PendingRecord
-from sevn.domain.routines import RoutineRecord
+from sevn.domain.routines import MissedPolicy, RoutineRecord, TriggerKind
 from sevn.domain.shares import ShareRecord
 from sevn.identity.devices import DeviceRecord
 from sevn.memory.store import MemoryRecord
 from sevn.secrets.refs import NAME_PATTERN, SecretMetadata, SecretScope
 from sevn.secrets.requests import Receipt
+
+
+class EmptyParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 class SystemInfoParams(BaseModel):
@@ -65,6 +71,7 @@ class SystemCaps(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     allow_all: bool
+    panel_methods: list[str] = Field(default_factory=list)
 
 
 class SystemInfoResult(BaseModel):
@@ -75,6 +82,7 @@ class SystemInfoResult(BaseModel):
     proto: int
     caps: SystemCaps
     host_pubkey_fp: str
+    session_scope: Literal["owner", "member", "read_only"] = "read_only"
 
 
 class SystemPingParams(BaseModel):
@@ -144,6 +152,8 @@ class BotsCreateParams(BaseModel):
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
     folder_id: str | None = None
+    notifications: bool = False
+    reply_aloud: bool = False
     op_id: str | None = None
 
 
@@ -183,6 +193,8 @@ class BotsUpdateParams(BaseModel):
     folder_id: str | None = None
     paused: bool | None = None
     can_create_bots: bool | None = None
+    notifications: bool | None = None
+    reply_aloud: bool | None = None
     op_id: str | None = None
 
 
@@ -366,6 +378,37 @@ class TurnsSnapshotResult(BaseModel):
     status: str
 
 
+class VoiceTranscribeParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stream_id: UUID
+    bot_id: str
+    agent_id: str | None = None
+    op_id: str | None = None
+
+
+class VoiceTranscribeResult(BaseModel):
+    text: str
+    job_id: str
+    agent_id: str
+
+
+class VoiceSpeakParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: str
+
+
+class VoiceSpeakResult(BaseModel):
+    stream_id: UUID
+
+
+class VoiceStatusResult(BaseModel):
+    enabled: bool
+    can_transcribe: bool
+    can_speak: bool
+
+
 class TurnsCancelParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -500,10 +543,22 @@ class RoutinesCreateParams(BaseModel):
 
     bot_id: str
     name: str
-    schedule: str
+    schedule: str = ""
     timezone: str = "UTC"
     text: str
+    trigger_kind: TriggerKind = "cron"
+    interval_s: int | None = None
+    once_at: datetime | None = None
+    missed_policy: MissedPolicy = "run_once"
+    continue_agent_id: str | None = None
+    silent_allowed: bool = True
     op_id: str | None = None
+
+
+class RoutinesCreateResult(RoutineRecord):
+    """Owner-only create response. The op log removes the one-time signing secret."""
+
+    secret: str | None = None
 
 
 class RoutinesUpdateParams(BaseModel):
@@ -514,7 +569,44 @@ class RoutinesUpdateParams(BaseModel):
     schedule: str | None = None
     timezone: str | None = None
     text: str | None = None
+    trigger_kind: TriggerKind | None = None
+    interval_s: int | None = None
+    once_at: datetime | None = None
+    missed_policy: MissedPolicy | None = None
+    continue_agent_id: str | None = None
+    silent_allowed: bool | None = None
     op_id: str | None = None
+
+
+class RoutineRunResult(BaseModel):
+    job_id: str
+
+
+class RoutineRunRecord(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    routine_id: str
+    job_id: str
+    agent_id: str
+    scheduled_for: datetime
+    started_at: datetime | None
+    status: str
+    silent: bool
+    useful: bool
+    cost_usd: float | None
+    error: JsonObject | None
+
+
+class RoutineRunsParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    routine_id: str
+    limit: int = Field(default=30, ge=1, le=100)
+
+
+class RoutineRunsResult(BaseModel):
+    runs: list[RoutineRunRecord]
 
 
 class RoutineIdParams(BaseModel):
@@ -692,6 +784,9 @@ METHODS: dict[str, MethodSpec] = {
         _spec("control.set", ControlSetParams, ProfileResult, mutating=True),
         _spec("audit.list", AuditListParams, AuditPage, mutating=False),
         _spec("system.info", SystemInfoParams, SystemInfoResult, mutating=False),
+        _spec("files.read", WorkspacePath, FilePreview, mutating=False),
+        _spec("files.list", WorkspacePath, FilesList, mutating=False),
+        _spec("history.read", HistoryParams, HistoryResult, mutating=False),
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),
@@ -748,10 +843,15 @@ METHODS: dict[str, MethodSpec] = {
         _spec("devices.revoke", DevicesRevokeParams, DeviceRecord, mutating=True),
         _spec("devices.self", DevicesSelfParams, DeviceRecord, mutating=False),
         _spec("routines.list", RoutinesListParams, RoutinesListResult, mutating=False),
-        _spec("routines.create", RoutinesCreateParams, RoutineRecord, mutating=True),
+        _spec("routines.create", RoutinesCreateParams, RoutinesCreateResult, mutating=True),
         _spec("routines.update", RoutinesUpdateParams, RoutineRecord, mutating=True),
         _spec("routines.pause", RoutineIdParams, RoutineRecord, mutating=True),
         _spec("routines.resume", RoutineIdParams, RoutineRecord, mutating=True),
         _spec("routines.cancel", RoutineIdParams, RoutineRecord, mutating=True),
+        _spec("routines.test", RoutineIdParams, RoutineRunResult, mutating=True),
+        _spec("routines.runs", RoutineRunsParams, RoutineRunsResult, mutating=False),
+        _spec("voice.transcribe", VoiceTranscribeParams, VoiceTranscribeResult, mutating=True),
+        _spec("voice.speak", VoiceSpeakParams, VoiceSpeakResult, mutating=False),
+        _spec("voice.status", EmptyParams, VoiceStatusResult, mutating=False),
     )
 }

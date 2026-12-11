@@ -73,6 +73,18 @@ class AgentService:
             await session.commit()
             return _record(agent)
 
+    async def stage_spawn(
+        self,
+        session: AsyncSession,
+        bot: BotRow,
+        *,
+        origin_job_id: str | None = None,
+        title: str = "",
+        summary: str = "",
+    ) -> AgentRecord:
+        """Stage a new lane and its thread in the caller's transaction."""
+        return _record(await _stage_agent_row(session, bot, origin_job_id, title, summary))
+
     async def get(self, agent_id: str) -> AgentRecord:
         async with open_session() as session:
             row = await session.get(AgentRow, agent_id)
@@ -143,6 +155,18 @@ async def spawn_agent_row(
     title: str = "",
     summary: str = "",
 ) -> AgentRow:
+    agent = await _stage_agent_row(session, bot, origin_job_id, title, summary)
+    await make_scratch(Path(bot.workspace_path), agent.id)
+    return agent
+
+
+async def _stage_agent_row(
+    session: AsyncSession,
+    bot: BotRow,
+    origin_job_id: str | None,
+    title: str,
+    summary: str,
+) -> AgentRow:
     bot_id = bot.id
     now = utcnow()
     agent_id = new_id("agent_")
@@ -174,7 +198,6 @@ async def spawn_agent_row(
             summary_upto=None,
         )
     )
-    await make_scratch(Path(bot.workspace_path), agent_id)
     return agent
 
 

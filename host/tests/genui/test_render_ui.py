@@ -190,6 +190,7 @@ async def test_ui_action_forbidden_for_other_bot(tmp_path, monkeypatch):
 
 async def test_upgrade_from_previous_head(tmp_path, monkeypatch):
     import asyncio
+    import sqlite3
 
     from alembic import command
     from alembic.config import Config
@@ -204,9 +205,18 @@ async def test_upgrade_from_previous_head(tmp_path, monkeypatch):
     config.set_main_option("sqlalchemy.url", f"sqlite:///{tmp_path / 'sevn.db'}")
     parent = down_revision_of(revision_ending("genui_secrets"))
     await asyncio.to_thread(command.upgrade, config, parent)
-    bot = await BotService().create("Migration fixture")
+    # The current ORM expects routines columns that this historical schema lacks.
+    with sqlite3.connect(tmp_path / "sevn.db") as connection:
+        connection.execute("""
+            INSERT INTO bots (id, name, title, scope, instructions, avatar, runtime, model, access,
+                approval_policy, workspace_path, paused, can_create_bots, created_by,
+                created_at, updated_at)
+            VALUES ('bot_genui_fixture', 'Migration fixture', '', '', '', '', 'pydantic_ai', '',
+                'workspace', 'ask', 'bots/fixture', 0, 0, 'owner',
+                '2026-01-01 09:00:00', '2026-01-01 09:00:00')
+            """)
     await upgrade(f"sqlite+aiosqlite:///{tmp_path / 'sevn.db'}")
-    assert (await BotService().get(bot.id)).name == "Migration fixture"
+    assert (await BotService().get("bot_genui_fixture")).name == "Migration fixture"
     tables = fetch_all(tmp_path, "SELECT name FROM sqlite_master WHERE type=?", ("table",))
     assert "ui_surfaces" in {row["name"] for row in tables}
 

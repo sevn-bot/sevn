@@ -1,4 +1,5 @@
 import { methods } from "../contracts/methods.ts";
+import type { PanelMethods, PanelParams } from "./activity.ts";
 import {
   CspBlocked,
   HostIdentityChanged,
@@ -8,6 +9,7 @@ import {
 } from "./errors.ts";
 import { fingerprint, signAuth, verifyChallenge } from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
+import { uploadVoice, VoiceFrames } from "./voice.ts";
 
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
@@ -47,6 +49,8 @@ type Bot = {
   folder_id: string | null;
   paused: boolean;
   can_create_bots: boolean;
+  notifications?: boolean;
+  reply_aloud?: boolean;
   created_by: string;
   created_by_agent_id?: string | null;
   created_from_message_id?: string | null;
@@ -176,6 +180,31 @@ export type FleetKpi = {
 
 export type RoutineStatus = "active" | "paused" | "cancelled";
 
+export type RoutineTrigger = "cron" | "interval" | "once" | "webhook";
+
+export type RoutineSchedule = {
+  trigger_kind?: RoutineTrigger;
+  interval_s?: number | null;
+  once_at?: string | null;
+  missed_policy?: "run_once" | "skip";
+  continue_agent_id?: string | null;
+  silent_allowed?: boolean;
+};
+
+export type RoutineRun = {
+  id: string;
+  routine_id: string;
+  job_id: string;
+  agent_id: string;
+  scheduled_for: string;
+  started_at: string | null;
+  status: string;
+  silent: boolean;
+  useful: boolean;
+  cost_usd: number | null;
+  error: Record<string, unknown> | null;
+};
+
 export type Routine = {
   id: string;
   bot_id: string;
@@ -189,7 +218,11 @@ export type Routine = {
   last_run: string | null;
   created_at: string;
   updated_at: string;
-};
+  enabled?: boolean;
+  last_run_at?: string | null;
+  last_useful_at?: string | null;
+  route_id?: string | null;
+} & RoutineSchedule;
 
 export type FleetRoutine = {
   id: string;
@@ -431,7 +464,7 @@ export type McpServer = McpConfig & {
 
 type McpServerOperation = { server_id: string; op_id?: string };
 
-export type MethodParams = {
+export type MethodParams = PanelParams & {
   "bots.fs_list": { bot_id: string };
   "bots.fs_grant": {
     bot_id: string;
@@ -481,6 +514,8 @@ export type MethodParams = {
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
     folder_id?: string;
+    notifications?: boolean;
+    reply_aloud?: boolean;
     op_id?: string;
   };
   "bots.list": Record<string, never>;
@@ -503,6 +538,8 @@ export type MethodParams = {
     folder_id?: string;
     paused?: boolean;
     can_create_bots?: boolean;
+    notifications?: boolean;
+    reply_aloud?: boolean;
     op_id?: string;
   };
   "bots.delete": { bot_id: string; purge?: boolean; op_id?: string };
@@ -582,15 +619,23 @@ export type MethodParams = {
   };
   "shares.list": Record<string, never>;
   "shares.revoke": { share_id: string; op_id?: string };
+  "voice.status": Record<string, never>;
+  "voice.transcribe": {
+    bot_id: string;
+    stream_id: string;
+    agent_id?: string;
+    op_id?: string;
+  };
+  "voice.speak": { message_id: string };
   "routines.list": { bot_id?: string; include_cancelled?: boolean };
   "routines.create": {
     bot_id: string;
     name: string;
-    schedule: string;
+    schedule?: string;
     timezone?: string;
     text: string;
     op_id?: string;
-  };
+  } & RoutineSchedule;
   "routines.update": {
     routine_id: string;
     name?: string;
@@ -598,10 +643,12 @@ export type MethodParams = {
     timezone?: string;
     text?: string;
     op_id?: string;
-  };
+  } & RoutineSchedule;
   "routines.pause": { routine_id: string; op_id?: string };
   "routines.resume": { routine_id: string; op_id?: string };
   "routines.cancel": { routine_id: string; op_id?: string };
+  "routines.test": { routine_id: string; op_id?: string };
+  "routines.runs": { routine_id: string; limit?: number };
   "pairing.start": {
     name?: string | null;
     scope?: DeviceScope;
@@ -614,7 +661,7 @@ export type MethodParams = {
   "devices.self": Record<string, never>;
 };
 
-export type MethodResult = {
+export type MethodResult = PanelMethods & {
   "secret.submit": SecretReceipt;
   "secrets.list": { secrets: SecretMetadata[] };
   "secrets.rotate": SecretReceipt;
@@ -632,7 +679,8 @@ export type MethodResult = {
     host_id: string;
     version: string;
     proto: number;
-    caps: { allow_all: boolean };
+    caps: { allow_all: boolean; panel_methods?: string[] };
+    session_scope?: DeviceScope;
     host_pubkey_fp: string;
   };
   "system.ping": { seq: number };
@@ -689,12 +737,21 @@ export type MethodResult = {
   "shares.create": { share: ShareRecord; path: string };
   "shares.list": { shares: ShareRecord[] };
   "shares.revoke": ShareRecord;
+  "voice.status": {
+    enabled: boolean;
+    can_transcribe: boolean;
+    can_speak: boolean;
+  };
+  "voice.transcribe": { job_id: string; agent_id: string; text: string };
+  "voice.speak": { stream_id: string };
   "routines.list": { routines: Routine[] };
-  "routines.create": Routine;
+  "routines.create": Routine & { secret?: string | null };
   "routines.update": Routine;
   "routines.pause": Routine;
   "routines.resume": Routine;
   "routines.cancel": Routine;
+  "routines.test": { job_id: string };
+  "routines.runs": { runs: RoutineRun[] };
   "pairing.start": {
     ticket: string;
     qr_uri: string;
@@ -722,7 +779,16 @@ export type ProtocolEvent = {
   d: Record<string, unknown>;
 };
 
-export type Connection = {
+type VoiceMethods = {
+  transcribe: (
+    botId: string,
+    audio: Blob,
+    agentId?: string,
+  ) => Promise<MethodResult["voice.transcribe"]>;
+  speak: (messageId: string) => Promise<Blob>;
+};
+
+export type Connection = VoiceMethods & {
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -745,7 +811,7 @@ export type Connection = {
  * One host's protocol surface as the app uses it (plan 0055 W6 follow-up): the serving
  * host's module-level connection, or one paired host's direct connection.
  */
-export type HostClient = {
+export type HostClient = VoiceMethods & {
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -841,6 +907,17 @@ export function call<M extends MethodName>(
   return active.call(method, params);
 }
 
+export function transcribe(botId: string, audio: Blob, agentId?: string) {
+  return (
+    active?.transcribe(botId, audio, agentId) ??
+    Promise.reject(new Error("not connected"))
+  );
+}
+
+export function speak(messageId: string) {
+  return active?.speak(messageId) ?? Promise.reject(new Error("not connected"));
+}
+
 /**
  * Connect the app's one host connection: `call`, `onEvent` and `onTick` at module level go
  * to it. This is the single-host API; {@link openConnection} opens one of many.
@@ -887,6 +964,7 @@ function start(
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
+  const voice = new VoiceFrames();
   const eventHandlers: Array<(event: ProtocolEvent) => void> = [];
   const statusHandlers: Array<(next: Status) => void> =
     options.onStatus === undefined ? [] : [options.onStatus];
@@ -909,6 +987,25 @@ function start(
   const connection: Connection = {
     call(method, params) {
       return request(method, params);
+    },
+    async transcribe(botId, audio, agentId) {
+      const current = socket;
+      if (current === null || status !== "connected")
+        throw new Error("not connected");
+      const stream_id = uuidv7();
+      await uploadVoice(current, stream_id, audio);
+      if (current !== socket) throw new Error("Voice upload was interrupted.");
+      return request("voice.transcribe", {
+        bot_id: botId,
+        stream_id,
+        ...(agentId === undefined ? {} : { agent_id: agentId }),
+      });
+    },
+    async speak(messageId) {
+      const { stream_id } = await request("voice.speak", {
+        message_id: messageId,
+      });
+      return voice.finish(stream_id);
     },
     onEvent(handler) {
       eventHandlers.push(handler);
@@ -1101,6 +1198,7 @@ function start(
       return;
     }
     socket = next;
+    next.binaryType = "arraybuffer";
     if (connectTimer !== undefined) {
       clearTimeout(connectTimer);
     }
@@ -1148,6 +1246,10 @@ function start(
     });
     next.addEventListener("message", (event) => {
       if (socket !== next) {
+        return;
+      }
+      if (event.data instanceof ArrayBuffer) {
+        if (status === "connected") voice.append(event.data);
         return;
       }
       onMessage(next, messageText(event));
@@ -1211,6 +1313,13 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
+      return;
+    }
+    if (
+      (frame.t === "stream.open" || frame.t === "stream.close") &&
+      status === "connected"
+    ) {
+      voice.control(frame);
       return;
     }
     if (frame.t === "res") {
@@ -1417,6 +1526,7 @@ function start(
   }
 
   function rejectPending(error: Error): void {
+    voice.clear();
     const waiting = pending;
     pending = new Map();
     for (const waiter of waiting.values()) {
