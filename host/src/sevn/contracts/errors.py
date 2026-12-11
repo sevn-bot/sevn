@@ -28,6 +28,7 @@ type ErrorCode = Literal[
     "revision_conflict",
     "path_outside_workspace",
     "path_locked",
+    "file_too_large",
     "over_ceiling",
     "sudo_disabled",
     "sudo_unavailable",

@@ -36,6 +36,7 @@ from sevn.memory.context import capture_after_turn
 from sevn.memory.store import MemoryStore
 from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, turn_span
 from sevn.protocol.hub import Hub
+from sevn.runtime.activity import context_sample, record_action
 from sevn.runtime.approvals import (
     auto_low,
     pending_row,
@@ -439,6 +440,13 @@ class TurnRunner:
             packet = await transfer_for(agent, bot)
             text = f"Runtime handoff\n{packet}\n\nCurrent request\n{job.text}"
             selected = None
+        reported = False
+
+        async def sample(used: int | None, window: int | None, compacted: bool) -> None:
+            nonlocal reported
+            await context_sample(self._hub, bot.id, agent.id, turn_id, used, window, compacted)
+            reported = True
+
         context = TurnContext(
             agent=agent,
             bot=bot,
@@ -448,12 +456,14 @@ class TurnRunner:
             message_history=selected,
             approvals=decisions,
             ephemeral=job.origin == "chit_chat",
+            report_context=sample,
         )
         parts: list[str] = []
         tool_calls: dict[str, deque[str]] = defaultdict(deque)
         finished: RuntimeEvent | None = None
         error_code: str | None = None
         error_usage: dict[str, object] | None = None
+        calls: dict[str, RuntimeEvent] = {}
         async for event in _traced_tools(agent.runtime, self._runtime.run_turn(context)):
             if event.kind == "text_delta" and event.text:
                 if not parts:
@@ -472,6 +482,8 @@ class TurnRunner:
                 name = event.name or event.tool or "tool"
                 tool_call_id = event.request_id or new_id("call_")
                 tool_calls[name].append(tool_call_id)
+                if event.name:
+                    calls[event.request_id or event.name] = event
                 await self._hub.tick_now(
                     AGUI_TOOL_START,
                     {
@@ -489,11 +501,17 @@ class TurnRunner:
                     )
             elif event.kind == "tool_call_finished":
                 name = event.name or event.tool or "tool"
-                calls = tool_calls.get(name)
-                if calls:
-                    tool_call_id = calls.popleft()
+                queued = tool_calls.get(name)
+                if queued:
+                    tool_call_id = queued.popleft()
                     await self._hub.tick_now(AGUI_TOOL_END, {"toolCallId": tool_call_id})
+                if event.name:
+                    previous = calls.pop(event.request_id or event.name, None)
+                    await record_action(self._hub, bot.id, agent.id, turn_id, event, previous)
             elif event.kind == "turn_finished":
+                if not reported:
+                    # CLI aggregate billing usage does not measure the occupied context window.
+                    await sample(None, None, False)
                 if event.stop == "quota":
                     raise QuotaStop(
                         redact_string(event.reason or "Runtime quota reached"), usage=event.usage

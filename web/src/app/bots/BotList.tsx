@@ -6,18 +6,30 @@ import { go } from "../routes.ts";
 
 type RuntimeName = "pydantic_ai" | "claude";
 
-export function BotList() {
+export function BotList({
+  canCreate = true,
+  createOpen = false,
+}: {
+  canCreate?: boolean;
+  createOpen?: boolean;
+} = {}) {
   const [client] = useState(() => createQueryClient());
   return (
     <QueryClientProvider client={client}>
-      <BotListView />
+      <BotListView canCreate={canCreate} createOpen={createOpen} />
     </QueryClientProvider>
   );
 }
 
-function BotListView() {
+function BotListView({
+  canCreate,
+  createOpen,
+}: {
+  canCreate: boolean;
+  createOpen: boolean;
+}) {
   const list = useCall("bots.list", {});
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(createOpen);
   const [name, setName] = useState("");
   const [runtime, setRuntime] = useState<RuntimeName>("pydantic_ai");
   const [error, setError] = useState("");
@@ -41,7 +53,7 @@ function BotListView() {
     <section className="space-y-3">
       <div className="flex items-center justify-between">
         <h1 className="text-lg font-medium">Bots</h1>
-        {open ? null : (
+        {open || !canCreate ? null : (
           <button
             type="button"
             className="rounded bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-950"
@@ -68,7 +80,7 @@ function BotListView() {
           </li>
         ))}
       </ul>
-      {open ? (
+      {open && canCreate ? (
         <div className="space-y-3 rounded border border-zinc-800 p-3">
           <label className="block text-sm">
             Name

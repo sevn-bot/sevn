@@ -1,4 +1,4 @@
-import { test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 
 const socketUrl = "ws://localhost:3000/ws";
 const hostId = "host_example";
@@ -14,7 +14,7 @@ type MockServer = {
   stop: () => void;
 };
 
-function speak(socket: MockSocket): void {
+function speak(socket: MockSocket, scope: "member" | "read_only"): void {
   let welcomed = false;
   const welcome = () => {
     if (welcomed) {
@@ -38,7 +38,13 @@ function speak(socket: MockSocket): void {
         JSON.stringify({
           t: "res",
           id: frame.id,
-          r: { host_id: hostId, version: "0.0.0", proto: 1, caps: [] },
+          r: {
+            host_id: hostId,
+            version: "0.0.0",
+            proto: 1,
+            caps: [],
+            session_scope: scope,
+          },
         }),
       );
     }
@@ -54,7 +60,7 @@ function speak(socket: MockSocket): void {
   });
 }
 
-async function mount(): Promise<{
+async function mount(scope: "member" | "read_only" = "read_only"): Promise<{
   server: MockServer;
   screen: {
     findByText: (
@@ -100,7 +106,7 @@ async function mount(): Promise<{
   const sockets: MockSocket[] = [];
   server.on("connection", (socket) => {
     sockets.push(socket);
-    speak(socket);
+    speak(socket, scope);
   });
   const { createElement } = await import("react");
   testing.render(createElement(app.default));
@@ -133,21 +139,25 @@ test("Ping shows the returned event seq", async () => {
   }
 });
 
-test("shows reconnecting then connected after a drop", async () => {
-  const mounted = await mount();
+test("restores member creation controls after a reconnect", async () => {
+  const mounted = await mount("member");
   try {
     await mounted.screen.findByText("connected");
+    const newBot = { name: "New bot" };
+    await mounted.screen.findByRole("link", newBot);
     mounted.sockets.at(-1)?.close();
     await mounted.screen.findByText(
       "reconnecting",
       { exact: true },
       { timeout: 2000 },
     );
+    expect(document.querySelector('a[aria-label="New bot"]')).toBeNull();
     await mounted.screen.findByText(
       "connected",
       { exact: true },
       { timeout: 4000 },
     );
+    await mounted.screen.findByRole("link", newBot);
   } finally {
     mounted.cleanup();
     mounted.server.stop();

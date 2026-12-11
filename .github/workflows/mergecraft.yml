@@ -78,7 +78,7 @@ jobs:
         with:
           prompt: >
             ${{ github.event_name == 'pull_request'
-                && 'Review this pull request.'
+                && 'Review this pull request using the available repository and CI evidence. The runner is noninteractive. Do not request Web Search or user input. Record any evidence limitations and finish the review with a verdict.'
                 || github.event.inputs.prompt }}
           model: opencode-go/deepseek-v4.1-flash
           ignore_paths: |

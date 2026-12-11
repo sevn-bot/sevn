@@ -1,4 +1,5 @@
 import { methods } from "../contracts/methods.ts";
+import type { PanelMethods, PanelParams } from "./activity.ts";
 import {
   CspBlocked,
   HostIdentityChanged,
@@ -431,7 +432,7 @@ export type McpServer = McpConfig & {
 
 type McpServerOperation = { server_id: string; op_id?: string };
 
-export type MethodParams = {
+export type MethodParams = PanelParams & {
   "bots.fs_list": { bot_id: string };
   "bots.fs_grant": {
     bot_id: string;
@@ -614,7 +615,7 @@ export type MethodParams = {
   "devices.self": Record<string, never>;
 };
 
-export type MethodResult = {
+export type MethodResult = PanelMethods & {
   "secret.submit": SecretReceipt;
   "secrets.list": { secrets: SecretMetadata[] };
   "secrets.rotate": SecretReceipt;
@@ -632,7 +633,8 @@ export type MethodResult = {
     host_id: string;
     version: string;
     proto: number;
-    caps: { allow_all: boolean };
+    caps: { allow_all: boolean; panel_methods?: string[] };
+    session_scope?: DeviceScope;
     host_pubkey_fp: string;
   };
   "system.ping": { seq: number };

@@ -27,10 +27,12 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocket
 
+import sevn.api.activity as activity_api
 import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
 import sevn.api.control as control_api
 import sevn.api.devices as device_api
+import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
 import sevn.api.mcp as mcp_api
 import sevn.api.memories as memory_api
@@ -77,6 +79,9 @@ from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
 _REGISTERED = (
+    activity_api.read_history,
+    files_api.list_files,
+    files_api.read_file,
     system.system_info,
     system.system_ping,
     system.sync_since,

@@ -45,6 +45,7 @@ from sevn.mcp.toolsets import toolsets_for_bot
 from sevn.memory import with_memories
 from sevn.memory.context import memory_snapshot, retain_snapshot
 from sevn.observability.spans import capture_content, tracing_on
+from sevn.runtime.activity import safe_output
 from sevn.runtime.base import PendingAnswer, SessionRef, ToolDecision, TurnContext
 from sevn.runtime.compaction import Compaction
 from sevn.runtime.context_selection import turn_profile
@@ -113,7 +114,7 @@ class PydanticAIRuntime:
             output_type=[str, DeferredToolRequests],
             capabilities=[
                 _thinking(bot.effort),
-                Compaction(),
+                Compaction(report=turn.report_context),
                 RedactToolResults(),
                 FinishAfterPeerMessage(),
                 *([] if turn.ephemeral else await skill_capabilities(bot)),
@@ -397,7 +398,15 @@ def _from_tool_call(part: object) -> RuntimeEvent | None:
 def _from_tool_result(part: object) -> RuntimeEvent | None:
     if not isinstance(part, ToolReturnPart) or part.tool_name == "":
         return None
-    return RuntimeEvent(kind="tool_call_finished", name=part.tool_name, ok=True)
+    output, code = safe_output(part.content)
+    return RuntimeEvent(
+        kind="tool_call_finished",
+        name=part.tool_name,
+        ok=True,
+        request_id=part.tool_call_id,
+        text=output,
+        exit_code=code,
+    )
 
 
 def _from_result(event: AgentRunResultEvent[object]) -> RuntimeEvent:

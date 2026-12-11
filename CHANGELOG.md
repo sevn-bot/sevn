@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Hide private workspace paths from file listings and previews regardless of filename case.
+
+- Add responsive navigation around the fleet dashboard and chat, with per-route panel preferences and scope-aware bot creation.
+- Show redacted tool activity, workspace file previews, bot details and measured context usage in the chat inspector.
 - Connect scoped credentials, agent-generated forms and MCP App attachments to the Codex, Claude and OpenCode runtime adapters.
 - Render agent-generated A2UI forms and cards in chat, route interactions back to the owning agent, and negotiate AG-UI turn events with compatible clients. Accept credentials through masked forms, manage scoped references in Settings → Secrets, and render authorized MCP App attachments from the serving host or a paired host in a sandboxed frame.
 - Add owner-managed host permission profiles, remote confirmation, audited named system operations, and host control settings in the web app.

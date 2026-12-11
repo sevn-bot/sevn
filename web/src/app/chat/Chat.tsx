@@ -25,6 +25,8 @@ import { ModelPicker } from "../models/ModelPicker.tsx";
 import { botPath, go } from "../routes.ts";
 import { PasteGuard, pastedSecret } from "../secrets/PasteGuard.tsx";
 import { SecretFieldCard } from "../secrets/SecretFieldCard.tsx";
+import { ContextMeter } from "../shell/ContextMeter.tsx";
+import { useLaneHistory } from "../shell/RightPanel.tsx";
 import { FailoverChip } from "./FailoverChip.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
@@ -74,6 +76,7 @@ function ChatView({
   hostId: string | null;
 }) {
   const host = useHostClient();
+  const laneHistory = useLaneHistory({ botId, agentId });
   const messagesQuery = useInfiniteQuery({
     queryKey: ["chat-history", hostId, botId],
     initialPageParam: null as string | null,
@@ -193,6 +196,44 @@ function ChatView({
     infoQuery,
     messagesQuery,
     pendingQuery,
+  ]);
+
+  const lastAnchor = useRef("");
+  const messageCount = messages.length;
+  const {
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+  } = messagesQuery;
+  useEffect(() => {
+    function reveal() {
+      const hash = window.location.hash;
+      if (
+        !hash.startsWith("#turn-") ||
+        lastAnchor.current === hash ||
+        messageCount === 0
+      ) {
+        return;
+      }
+      const target = document.getElementById(hash.slice(1));
+      followTail.current = false;
+      if (target) {
+        lastAnchor.current = hash;
+        target.scrollIntoView?.({ block: "center" });
+      } else if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) {
+        void fetchNextPage({ cancelRefetch: false });
+      }
+    }
+    reveal();
+    window.addEventListener("hashchange", reveal);
+    return () => window.removeEventListener("hashchange", reveal);
+  }, [
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    messageCount,
   ]);
 
   function onScroll(event: UIEvent<HTMLDivElement>): void {
@@ -348,6 +389,7 @@ function ChatView({
           </button>
         </div>
       ) : null}
+      <ContextMeter usage={laneHistory.data?.context ?? null} />
       <label className="block text-sm">
         Message
         <input
@@ -481,7 +523,13 @@ function MessageBody({
 }) {
   const text = messageText(message.parts);
   return (
-    <div>
+    <div
+      id={
+        message.turn_id && message.role === "assistant"
+          ? `turn-${message.turn_id}`
+          : undefined
+      }
+    >
       {text !== "" ? <p>{text}</p> : null}
       {partViews(message, botId, agents, showApps, paired)}
     </div>
