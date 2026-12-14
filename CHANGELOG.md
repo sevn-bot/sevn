@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let a browser act as a device: turn Camera, Location, Notifications and Files on under Settings → This device, approve each bot from a card in the chat, revoke grants from the bot's Details tab, and see a banner while a capability is in use. Photos, clips and picked files are uploaded in chunks of up to 512 KiB (10 MiB in total) and stored in the bot's workspace.
 - Record the device capabilities a paired device advertises, and let the owner grant or revoke a bot's use of each capability per device; revoking a device revokes its grants.
 - Let bots call a paired device's capabilities through `device.*` tools routed to its newest live session: offline devices fail at once, a first call asks the owner (allow once, always allow, deny), shell commands and file reads always ask unless the host allows all, and every call is audited without its arguments or results.
+- Start the Linux desktop app (`apps/linux/`, Tauri 2): the command surface the shared web UI may call, and `make test-linux-app`.
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.
 - Hide private workspace paths from file listings and previews regardless of filename case.
 

@@ -38,3 +38,37 @@ export function showHostNotification(data: Record<string, unknown>): void {
     return;
   showNotification({ title, body, priority });
 }
+
+import type { NativeNotice, NoticeActionEvent } from "../client/platform.ts";
+// Native notifications in the Linux app (plan 0072 D5). Implemented in W3.
+import type { DeviceScope } from "../client/profiles.ts";
+
+export type HostEvent = { k: string; d: Record<string, unknown> };
+
+export type NoticeActionDeps = {
+  scopeFor(hostId: string): DeviceScope | undefined;
+  answer(
+    hostId: string,
+    pendingId: string,
+    decision: "approve" | "deny",
+  ): Promise<void>;
+  open(hostId: string): void;
+};
+
+export type NoticeActionResult = "answered" | "opened" | "ignored";
+
+export function nativeNoticeFor(
+  _hostId: string,
+  _hostName: string,
+  _scope: DeviceScope,
+  _event: HostEvent,
+): NativeNotice | null {
+  throw new Error("not implemented");
+}
+
+export function handleNoticeAction(
+  _event: NoticeActionEvent,
+  _deps: NoticeActionDeps,
+): Promise<NoticeActionResult> {
+  return Promise.reject(new Error("not implemented"));
+}
