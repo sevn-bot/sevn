@@ -20,11 +20,10 @@ import {
   type HostStatus,
   type Hosts,
 } from "../../client/hosts.ts";
+import { platform } from "../../client/platform.ts";
 import {
   deleteProfile,
   type HostProfile,
-  memoryProfileStore,
-  openProfileStore,
   type ProfileStore,
 } from "../../client/profiles.ts";
 
@@ -61,17 +60,12 @@ const REFRESH_KINDS = new Set([
 ]);
 const POLL_MS = 30_000;
 
-let shared: ProfileStore | null = null;
-
-/** The browser's profile store: IndexedDB when the browser has it, else memory. */
+/**
+ * This device's profile store: IndexedDB when the browser has it, else memory; the Secret
+ * Service in the Linux app (plan 0072).
+ */
 export function profileStore(): ProfileStore {
-  if (shared === null) {
-    shared =
-      typeof indexedDB === "undefined"
-        ? memoryProfileStore()
-        : openProfileStore(indexedDB);
-  }
-  return shared;
+  return platform().profiles;
 }
 
 /** Whether two WebSocket URLs have the same origin (a malformed URL matches nothing). */

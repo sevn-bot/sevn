@@ -133,11 +133,15 @@ wheel: build-web
 	cat dist/SHA256SUMS
 
 # Linux desktop app (plan 0072). Linux only: Tauri needs WebKitGTK, and the tests need a
-# Secret Service, so they run on a private D-Bus with an unlocked gnome-keyring. Live tests
-# carry `live` in their name and stay excluded under RUN_MARKED=1.
+# Secret Service, so they run on a private D-Bus with an unlocked gnome-keyring. Its keyrings
+# live in a test-only XDG_DATA_HOME under the crate's (ignored) target directory, so the login
+# collection (the `default` alias) exists, is unlocked with a fixed test password, and the
+# developer's own keyrings are never touched. Live tests carry `live` in their name and stay
+# excluded under RUN_MARKED=1.
 .PHONY: test-linux-app
 
 LINUX_APP_MANIFEST := apps/linux/src-tauri/Cargo.toml
+LINUX_APP_KEYRINGS := $(CURDIR)/apps/linux/src-tauri/target/test-keyrings
 LINUX_APP_TEST_FLAGS :=
 ifeq ($(RUN_MARKED),1)
 LINUX_APP_TEST_FLAGS := -- --include-ignored --skip live
@@ -147,4 +151,5 @@ test-linux-app:
 	@if [ ! -d apps/linux/src-tauri ]; then echo "skip: linux-app not present"; exit 0; fi; \
 	if [ "$$(uname -s)" != "Linux" ]; then echo "skip: linux-app needs Linux"; exit 0; fi; \
 	if [ ! -f web/dist/index.html ]; then pnpm --dir web build || exit $$?; fi; \
-	dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --manifest-path $(LINUX_APP_MANIFEST) $(LINUX_APP_TEST_FLAGS)'
+	mkdir -p "$(LINUX_APP_KEYRINGS)" && \
+	XDG_DATA_HOME="$(LINUX_APP_KEYRINGS)" dbus-run-session -- sh -c 'printf "sevn-test-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --no-fail-fast --manifest-path $(LINUX_APP_MANIFEST) $(LINUX_APP_TEST_FLAGS)'

@@ -13,7 +13,12 @@ pub mod profiles;
 pub mod secret;
 pub mod tray;
 
-use error::{AppError, AppResult};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use tauri::State;
+
+use error::{AppError, AppResult, ErrorCode};
+use secret::SecretStore;
 
 /// The only commands the webview may invoke. `build.rs` and `capabilities/default.json` list the
 /// same names; a test keeps the three in step.
@@ -50,39 +55,57 @@ pub fn launch_action(_args: &[String]) -> LaunchAction {
     LaunchAction::Focus
 }
 
-#[tauri::command(rename_all = "snake_case")]
-async fn keys_create(key_id: String) -> AppResult<String> {
-    let _ = key_id;
-    Err(AppError::not_implemented())
+/// The Secret Service session, opened on the first command that needs it and shared after.
+/// A failed connect is not cached, so the next command retries (the keyring may start later).
+#[derive(Default)]
+struct Store(tokio::sync::OnceCell<SecretStore>);
+
+impl Store {
+    async fn get(&self) -> AppResult<&SecretStore> {
+        self.0.get_or_try_init(SecretStore::connect).await
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn keys_sign(key_id: String, message_b64: String) -> AppResult<String> {
-    let _ = (key_id, message_b64);
-    Err(AppError::not_implemented())
+async fn keys_create(store: State<'_, Store>, key_id: String) -> AppResult<String> {
+    keys::create(store.get().await?, &key_id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn keys_delete(key_id: String) -> AppResult<()> {
-    let _ = key_id;
-    Err(AppError::not_implemented())
+async fn keys_sign(
+    store: State<'_, Store>,
+    key_id: String,
+    message_b64: String,
+) -> AppResult<String> {
+    let message = URL_SAFE_NO_PAD
+        .decode(message_b64.as_bytes())
+        .map_err(|_| {
+            AppError::new(
+                ErrorCode::InvalidInput,
+                "message_b64 must be base64url without padding",
+            )
+        })?;
+    keys::sign(store.get().await?, &key_id, &message).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn profiles_list() -> AppResult<Vec<serde_json::Value>> {
-    Err(AppError::not_implemented())
+async fn keys_delete(store: State<'_, Store>, key_id: String) -> AppResult<()> {
+    keys::delete(store.get().await?, &key_id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn profiles_put(profile: serde_json::Value) -> AppResult<()> {
-    let _ = profile;
-    Err(AppError::not_implemented())
+async fn profiles_list(store: State<'_, Store>) -> AppResult<Vec<serde_json::Value>> {
+    profiles::list(store.get().await?).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn profiles_delete(host_id: String) -> AppResult<()> {
-    let _ = host_id;
-    Err(AppError::not_implemented())
+async fn profiles_put(store: State<'_, Store>, profile: serde_json::Value) -> AppResult<()> {
+    profiles::put(store.get().await?, profile).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn profiles_delete(store: State<'_, Store>, host_id: String) -> AppResult<()> {
+    profiles::delete(store.get().await?, &host_id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -166,6 +189,7 @@ async fn portal_location_get(accuracy: portals::Accuracy) -> AppResult<portals::
 /// Builds and runs the app. Exits the process when the last window closes.
 pub fn run() {
     tauri::Builder::default()
+        .manage(Store::default())
         .invoke_handler(tauri::generate_handler![
             keys_create,
             keys_sign,
