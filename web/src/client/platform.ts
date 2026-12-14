@@ -4,12 +4,29 @@
  * the private key never reaches the webview. Native-only features are optional fields: the
  * shared UI hides what the platform lacks instead of forking screens.
  */
-import type { ProfileStore } from "./profiles.ts";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import { KeyringLocked, NativeError } from "./errors.ts";
+import {
+  type DeviceKey,
+  exportPublicKey,
+  generateDeviceKey,
+  isNativeKey,
+  type NativeKey,
+  signWithCryptoKey,
+  toBase64Url,
+} from "./keys.ts";
+import {
+  assertSameIdentity,
+  type HostProfile,
+  memoryProfileStore,
+  openProfileStore,
+  type ProfileStore,
+  sameProfileOrigin,
+} from "./profiles.ts";
 
 /** A device key: a non-extractable WebCrypto key (web) or a handle to a Secret Service item. */
-export type DeviceKey =
-  | CryptoKey
-  | { readonly native: true; readonly key_id: string };
+export type { DeviceKey } from "./keys.ts";
 
 export type PlatformKeys = {
   create(): Promise<{ key: DeviceKey; pubkey: string }>;
@@ -108,33 +125,217 @@ export type Listen = (
 
 export type WebPlatformOptions = { idb?: IDBFactory | null };
 
-function notImplemented(): never {
-  throw new Error("not implemented");
+// ---- web ---------------------------------------------------------------------------------
+
+/**
+ * The browser: 0055's non-extractable WebCrypto keys, kept inside the profile rows of the
+ * IndexedDB store (`idb: null`, or a browser without IndexedDB, keeps them in memory).
+ */
+export function webPlatform(options: WebPlatformOptions = {}): Platform {
+  const factory =
+    options.idb === undefined
+      ? typeof indexedDB === "undefined"
+        ? null
+        : indexedDB
+      : options.idb;
+  return {
+    kind: "web",
+    keys: {
+      create: async () => {
+        const pair = await generateDeviceKey();
+        return {
+          key: pair.privateKey,
+          pubkey: await exportPublicKey(pair.publicKey),
+        };
+      },
+      sign: async (key, message) => {
+        if (isNativeKey(key)) {
+          throw new Error(
+            "a key held by the Linux app cannot sign in a browser",
+          );
+        }
+        return signWithCryptoKey(key, message);
+      },
+      // The key lives in its profile row and goes with it.
+      delete: async () => undefined,
+    },
+    profiles:
+      factory === null ? memoryProfileStore() : openProfileStore(factory),
+  };
 }
 
-export function webPlatform(_options?: WebPlatformOptions): Platform {
-  return notImplemented();
-}
+// ---- tauri (the Linux app) ------------------------------------------------------------------
 
-export function tauriPlatform(_invoke: Invoke, _listen?: Listen): Platform {
-  return notImplemented();
-}
-
-export function detectPlatform(_scope?: {
-  __TAURI_INTERNALS__?: unknown;
-}): Platform {
-  return notImplemented();
-}
-
-export function platform(): Platform {
-  return notImplemented();
-}
-
-export function setPlatformForTest(_platform: Platform | null): void {
-  notImplemented();
-}
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+const KEY_ID_TOKEN = 26;
 
 /** A new native key id: `dk_` and 26 base32 characters. */
 export function newKeyId(): string {
-  return notImplemented();
+  const bytes = crypto.getRandomValues(new Uint8Array(KEY_ID_TOKEN));
+  let token = "";
+  for (const byte of bytes) {
+    // 256 is a multiple of 32, so every character is equally likely.
+    token += BASE32[byte % BASE32.length];
+  }
+  return `dk_${token}`;
+}
+
+/** An `invoke` rejection as a typed error: `{code, message}` from Rust, or a bare string. */
+function nativeError(error: unknown): Error {
+  if (typeof error === "object" && error !== null) {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    if (typeof code === "string" && typeof message === "string") {
+      return code === "keyring_locked"
+        ? new KeyringLocked(message)
+        : new NativeError(code, message);
+    }
+  }
+  return new NativeError(
+    "internal",
+    typeof error === "string" ? error : String(error),
+  );
+}
+
+function nativeKey(key: DeviceKey): NativeKey {
+  if (!isNativeKey(key)) {
+    throw new Error("the Linux app signs only with keys it holds itself");
+  }
+  return key;
+}
+
+/** The wire form of a profile: `device_key_id` instead of the key handle. */
+function toWire(profile: HostProfile): Record<string, unknown> {
+  const { device_key, ...rest } = profile;
+  return { ...rest, device_key_id: nativeKey(device_key).key_id };
+}
+
+function fromWire(row: unknown): HostProfile | null {
+  if (typeof row !== "object" || row === null) {
+    return null;
+  }
+  const { device_key_id, ...rest } = row as Record<string, unknown>;
+  if (typeof device_key_id !== "string" || typeof rest.host_id !== "string") {
+    return null;
+  }
+  return {
+    ...rest,
+    device_key: { native: true, key_id: device_key_id },
+  } as HostProfile;
+}
+
+/**
+ * The Linux app: keys and profiles in the Secret Service through the D3 commands. The webview
+ * holds only `{ native: true, key_id }` handles; Rust signs.
+ */
+export function tauriPlatform(invoke: Invoke, _listen?: Listen): Platform {
+  async function call<T>(
+    cmd: string,
+    args?: Record<string, unknown>,
+  ): Promise<T> {
+    try {
+      return await invoke<T>(cmd, args);
+    } catch (error) {
+      throw nativeError(error);
+    }
+  }
+
+  async function list(): Promise<HostProfile[]> {
+    const rows = await call<unknown[]>("profiles_list");
+    return rows.flatMap((row) => {
+      const profile = fromWire(row);
+      return profile === null ? [] : [profile];
+    });
+  }
+
+  const profiles: ProfileStore = {
+    get: async (hostId) =>
+      (await list()).find((profile) => profile.host_id === hostId),
+    // The same rules as the browser stores: refuse an identity change, and replace older
+    // profiles at this origin (their keys go with them).
+    put: async (profile) => {
+      const existing = await list();
+      const previous = existing.find((old) => old.host_id === profile.host_id);
+      assertSameIdentity(previous, profile);
+      const keyId = nativeKey(profile.device_key).key_id;
+      await call<null>("profiles_put", { profile: toWire(profile) });
+      for (const old of existing) {
+        if (old !== previous && sameProfileOrigin(old, profile)) {
+          await call<null>("profiles_delete", { host_id: old.host_id });
+        }
+      }
+      if (
+        previous !== undefined &&
+        isNativeKey(previous.device_key) &&
+        previous.device_key.key_id !== keyId
+      ) {
+        await call<null>("keys_delete", {
+          key_id: previous.device_key.key_id,
+        });
+      }
+    },
+    delete: async (hostId) => {
+      await call<null>("profiles_delete", { host_id: hostId });
+    },
+    list,
+  };
+
+  return {
+    kind: "tauri",
+    keys: {
+      create: async () => {
+        const key: NativeKey = { native: true, key_id: newKeyId() };
+        const pubkey = await call<string>("keys_create", {
+          key_id: key.key_id,
+        });
+        return { key, pubkey };
+      },
+      sign: (key, message) =>
+        call<string>("keys_sign", {
+          key_id: nativeKey(key).key_id,
+          message_b64: toBase64Url(message),
+        }),
+      delete: async (key) => {
+        if (isNativeKey(key)) {
+          await call<null>("keys_delete", { key_id: key.key_id });
+        }
+      },
+    },
+    profiles,
+  };
+}
+
+// ---- detection --------------------------------------------------------------------------------
+
+/** `tauri` when the Tauri bridge is present (the Linux app's webview), else `web`. */
+export function detectPlatform(
+  scope: { __TAURI_INTERNALS__?: unknown } = globalThis as {
+    __TAURI_INTERNALS__?: unknown;
+  },
+): Platform {
+  if (
+    scope.__TAURI_INTERNALS__ === undefined ||
+    scope.__TAURI_INTERNALS__ === null
+  ) {
+    return webPlatform();
+  }
+  return tauriPlatform(
+    (cmd, args) => tauriInvoke(cmd, args),
+    (event, callback) =>
+      tauriListen(event, (delivered) => {
+        callback(delivered.payload);
+      }),
+  );
+}
+
+let current: Platform | null = null;
+
+/** The platform this page runs on, detected once. */
+export function platform(): Platform {
+  current ??= detectPlatform();
+  return current;
+}
+
+/** Replace the detected platform (tests); `null` detects again on the next call. */
+export function setPlatformForTest(next: Platform | null): void {
+  current = next;
 }

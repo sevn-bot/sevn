@@ -10,6 +10,7 @@ import {
   type Status,
 } from "../client/index.ts";
 import { pairDevice } from "../client/pairing.ts";
+import { platform } from "../client/platform.ts";
 import { BotList } from "./bots/BotList.tsx";
 import { ControlBanner } from "./ControlBanner.tsx";
 import { Chat } from "./chat/Chat.tsx";
@@ -145,8 +146,12 @@ function OwnerApp() {
     const profile = await pairDevice({
       url: input.url,
       ticket: input.code,
-      deviceName: `Browser at ${window.location.host}`,
-      platform: "web",
+      ...(platform().kind === "tauri"
+        ? { deviceName: "Linux app", platform: "linux" }
+        : {
+            deviceName: `Browser at ${window.location.host}`,
+            platform: "web",
+          }),
       store: profileStore(),
       allowPlainWs: input.allowPlainWs,
       ...(input.privateNetworks === undefined

@@ -4,13 +4,15 @@
  * A profile pins one host: its id, public key and fingerprint, the direct URL, and this
  * browser's device id and non-extractable Ed25519 key for that host. Profiles live in the
  * IndexedDB store `sevn` / `profiles`; the CryptoKey is stored as-is (structured clone), so
- * the private key never leaves the browser's key store.
+ * the private key never leaves the browser's key store. The Linux app (plan 0072) keeps
+ * profiles and keys in the Secret Service instead; `platform().profiles` picks the store.
  */
 import {
   type DirectUrlReason,
   HostIdentityChanged,
   ProtocolError,
 } from "./errors.ts";
+import { type DeviceKey, isNativeKey } from "./keys.ts";
 
 export type { DirectUrlReason } from "./errors.ts";
 
@@ -28,8 +30,11 @@ export type HostProfile = {
   private_networks?: string[];
   allow_plain_ws: boolean;
   device_id: string;
-  /** Non-extractable Ed25519 private key, one per host. */
-  device_key: CryptoKey;
+  /**
+   * One key per host: a non-extractable Ed25519 WebCrypto key (web), or a handle to the key
+   * the Linux app holds in the Secret Service.
+   */
+  device_key: DeviceKey;
   scope: DeviceScope;
 };
 
@@ -213,11 +218,15 @@ export function openProfileStore(
   };
 }
 
-function sameProfileOrigin(left: HostProfile, right: HostProfile): boolean {
+export function sameProfileOrigin(
+  left: HostProfile,
+  right: HostProfile,
+): boolean {
   return new URL(left.direct_url).origin === new URL(right.direct_url).origin;
 }
 
-function assertSameIdentity(
+/** Refuse a profile whose host key or origin differs from the stored one for that host. */
+export function assertSameIdentity(
   existing: HostProfile | undefined,
   profile: HostProfile,
 ): void {
@@ -232,12 +241,19 @@ function assertSameIdentity(
   }
 }
 
-/** Store a profile. Refuses a device key that is extractable or not an Ed25519 private key. */
+/**
+ * Store a profile. Refuses a WebCrypto device key that is extractable or not an Ed25519
+ * private key; a native key handle holds no key material and is stored as is.
+ */
 export async function saveProfile(
   store: ProfileStore,
   profile: HostProfile,
 ): Promise<void> {
   const key = profile.device_key;
+  if (isNativeKey(key)) {
+    await store.put(profile);
+    return;
+  }
   if (key.extractable) {
     throw new Error("device_key must not be extractable");
   }

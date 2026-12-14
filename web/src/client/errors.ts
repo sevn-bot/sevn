@@ -74,3 +74,51 @@ export class CspBlocked extends Error {
     this.origin = origin;
   }
 }
+
+/**
+ * A Linux app command failed (plan 0072 D3). Carries the Rust `{code, message}` unchanged.
+ */
+export class NativeError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "NativeError";
+    this.code = code;
+  }
+}
+
+/**
+ * The Secret Service collection that holds this app's keys and profiles is locked. The app
+ * never unlocks it from a background call; the user unlocks the login keyring and retries.
+ */
+export class KeyringLocked extends NativeError {
+  constructor(
+    message = "The login keyring is locked: unlock it (for example in Seahorse) and try again",
+  ) {
+    super("keyring_locked", message);
+    this.name = "KeyringLocked";
+  }
+}
+
+/** The config line that lets a host accept a page or app at `origin` (plan 0072 D4). */
+export function allowedOriginsLine(origin: string): string {
+  return `http.allowed_origins = ["${origin}"]`;
+}
+
+/**
+ * The host closed a pairing socket before it opened, as a host's Origin guard does for an
+ * origin it does not know (plan 0072 D4). Raised only in the app, whose origin
+ * (`tauri://localhost`) no host allows by default.
+ */
+export class AppOriginRefused extends Error {
+  readonly origin: string;
+
+  constructor(origin: string) {
+    super(
+      `The host refused the connection. If it does not allow this app yet, add ${allowedOriginsLine(origin)} to its config.toml, restart it, and try again.`,
+    );
+    this.name = "AppOriginRefused";
+    this.origin = origin;
+  }
+}

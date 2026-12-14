@@ -7,7 +7,12 @@ import {
   ProtocolError,
   Unauthorized,
 } from "./errors.ts";
-import { fingerprint, signAuth, verifyChallenge } from "./keys.ts";
+import {
+  type DeviceKey,
+  fingerprint,
+  signAuth,
+  verifyChallenge,
+} from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
 import { uploadVoice, VoiceFrames } from "./voice.ts";
 
@@ -829,8 +834,11 @@ export type HostClient = VoiceMethods & {
  */
 export type DeviceAuth = {
   id: string;
-  /** Non-extractable Ed25519 private key; it signs in place. */
-  key: CryptoKey;
+  /**
+   * The device key: a non-extractable WebCrypto key (web) or a handle to the Linux app's
+   * Secret Service key. It signs through `platform().keys`, never leaving its store.
+   */
+  key: DeviceKey;
   /** The pinned host public key (base64url) and its fingerprint (`host_pubkey_fp`). */
   hostPubkey: string;
   hostFp: string;
