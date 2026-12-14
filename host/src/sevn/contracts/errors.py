@@ -36,6 +36,7 @@ type ErrorCode = Literal[
     "secrets_locked",
     "secrets_unavailable",
     "rate_limited",
+    "voice_unavailable",
     "invalid_oauth_state",
     "oauth_failed",
     "hop_limit",

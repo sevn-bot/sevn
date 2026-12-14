@@ -1,5 +1,12 @@
 import { QueryClientProvider, useInfiniteQuery } from "@tanstack/react-query";
-import { type UIEvent, useEffect, useRef, useState } from "react";
+import {
+  type UIEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { MethodResult, ProtocolEvent } from "../../client/connection.ts";
 import {
   createQueryClient,
@@ -22,11 +29,15 @@ import { HostControl } from "../control/HostControl.tsx";
 import { SurfacePart } from "../genui/A2UISurface.tsx";
 import { McpAppFrame } from "../genui/McpAppFrame.tsx";
 import { ModelPicker } from "../models/ModelPicker.tsx";
+import { requestNotificationPermission } from "../notify.ts";
 import { botPath, go } from "../routes.ts";
+import { RoutinesPanel } from "../routines/RoutinesPanel.tsx";
 import { PasteGuard, pastedSecret } from "../secrets/PasteGuard.tsx";
 import { SecretFieldCard } from "../secrets/SecretFieldCard.tsx";
 import { ContextMeter } from "../shell/ContextMeter.tsx";
 import { useLaneHistory } from "../shell/RightPanel.tsx";
+import { Player } from "../voice/Player.tsx";
+import { PushToTalk } from "../voice/PushToTalk.tsx";
 import { FailoverChip } from "./FailoverChip.tsx";
 import { type LaneAgent, Lanes, toLane } from "./Lanes.tsx";
 import { AskChips, RoutingChip } from "./RoutingChip.tsx";
@@ -91,6 +102,7 @@ function ChatView({
   const pendingQuery = useCall("pending.list", {});
   const botQuery = useCall("bots.get", { bot_id: botId });
   const infoQuery = useCall("system.info", {});
+  const voice = useCall("voice.status", {});
   const controlQuery = useCall("control.get", {});
   const control = controlQuery.data?.profile;
   const ticks = useTicks("turn.delta");
@@ -108,6 +120,21 @@ function ChatView({
   const [secretName, setSecretName] = useState("");
   const [secretProblem, setSecretProblem] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [routinesOpen, setRoutinesOpen] = useState(false);
+  const routinesPanelId = useId();
+  const [settingsError, setSettingsError] = useState("");
+  const [pendingOptions, setPendingOptions] = useState<
+    Partial<Record<"notifications" | "reply_aloud", boolean>>
+  >({});
+  const record = useCallback(
+    (id: string, audio: Blob) =>
+      host.transcribe(id, audio, agentId ?? undefined),
+    [host, agentId],
+  );
+  const speak = useCallback(
+    (messageId: string) => host.speak(messageId),
+    [host],
+  );
   const messages =
     messagesQuery.data?.pages.flatMap((page) => page.messages).reverse() ?? [];
   const agents = agentsQuery.data?.agents ?? [];
@@ -131,6 +158,15 @@ function ChatView({
   const focused = agents.find((agent) => agent.id === agentId);
   const botName = botQuery.data?.name ?? "";
   const model = botQuery.data?.model ?? "";
+  const newest = messages.at(-1);
+  const spoken =
+    newest?.role === "assistant" &&
+    events.some(
+      (event) =>
+        event.k === "message.created" && event.d.message_id === newest.id,
+    )
+      ? newest.id
+      : null;
   const creatorId = botQuery.data?.created_by;
   const turnEvents = events.filter(
     (event) =>
@@ -248,6 +284,35 @@ function ChatView({
     }
   }
 
+  async function setBotOption(
+    option: "notifications" | "reply_aloud",
+    value: boolean,
+  ): Promise<void> {
+    setSettingsError("");
+    setPendingOptions((current) => ({ ...current, [option]: value }));
+    try {
+      if (value && option === "notifications") {
+        const permission = await requestNotificationPermission();
+        if (permission !== "granted")
+          setSettingsError("Browser notifications are unavailable.");
+      }
+      await host.call("bots.update", { bot_id: botId, [option]: value });
+      await botQuery.refetch();
+    } catch (caught) {
+      setSettingsError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not update bot settings.",
+      );
+    } finally {
+      setPendingOptions((current) => {
+        const next = { ...current };
+        delete next[option];
+        return next;
+      });
+    }
+  }
+
   async function send(allowPasted = false): Promise<void> {
     const text = draft;
     if (text === "") {
@@ -331,14 +396,24 @@ function ChatView({
         onScroll={onScroll}
       >
         {messages.map((message, index) => (
-          <MessageBody
-            key={message.id}
-            message={message}
-            botId={botId}
-            agents={laneAgents}
-            showApps={index >= messages.length - APP_MESSAGE_WINDOW}
-            paired={hostId !== null}
-          />
+          <div key={message.id}>
+            <MessageBody
+              message={message}
+              botId={botId}
+              agents={laneAgents}
+              showApps={index >= messages.length - APP_MESSAGE_WINDOW}
+              paired={hostId !== null}
+            />
+            {voice.data?.can_speak && message.role === "assistant" ? (
+              <Player
+                messageId={message.id}
+                speak={speak}
+                playOnArrival={
+                  botQuery.data?.reply_aloud === true && spoken === message.id
+                }
+              />
+            ) : null}
+          </div>
         ))}
         {turnEvents.map(({ s, k, d }) => {
           if (
@@ -409,6 +484,26 @@ function ChatView({
       >
         Send
       </button>
+      {voice.data?.can_transcribe ? (
+        <PushToTalk enabled botId={botId} transcribe={record} />
+      ) : voice.data?.enabled ? (
+        <p className="text-sm text-zinc-400">
+          Provision Whisper on the host to record a message.
+        </p>
+      ) : null}
+      <div className="rounded border border-zinc-800 px-3 py-2">
+        <button
+          type="button"
+          aria-controls={routinesPanelId}
+          aria-expanded={routinesOpen}
+          onClick={() => setRoutinesOpen((open) => !open)}
+        >
+          Routines
+        </button>
+        <div id={routinesPanelId} className="pt-2" hidden={!routinesOpen}>
+          {routinesOpen ? <RoutinesPanel botId={botId} /> : null}
+        </div>
+      </div>
       {guard ? (
         <PasteGuard
           text={draft}
@@ -489,6 +584,41 @@ function ChatView({
             <McpServers botId={botId} hostId={hostId} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={
+                  pendingOptions.notifications ??
+                  botQuery.data?.notifications ??
+                  false
+                }
+                disabled={pendingOptions.notifications !== undefined}
+                onChange={(event) => {
+                  void setBotOption("notifications", event.target.checked);
+                }}
+              />
+              Browser notifications
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={
+                  pendingOptions.reply_aloud ??
+                  botQuery.data?.reply_aloud ??
+                  false
+                }
+                disabled={pendingOptions.reply_aloud !== undefined}
+                onChange={(event) => {
+                  void setBotOption("reply_aloud", event.target.checked);
+                }}
+              />
+              Speak new replies
+            </label>
+            {settingsError ? (
+              <p role="alert" className="text-sm text-red-300">
+                {settingsError}
+              </p>
+            ) : null}
             <FsGrants botId={botId} />
             {hostId ? (
               <>

@@ -18,7 +18,8 @@ from starlette.testclient import TestClient, WebSocketTestSession
 
 INDEX_HTML = "<!doctype html><title>sevn</title>\n"
 CSP = (
-    "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; media-src 'self' blob:"
 )
 
 

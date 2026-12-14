@@ -310,10 +310,23 @@ def _directives(policy: str) -> dict[str, list[str]]:
 
 
 def test_default_csp_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Control: with no remote config the SPA keeps 0001's policy (green now, stays green)."""
+    """With no remote config the SPA returns the full base policy."""
     with running_app(_config(tmp_path), monkeypatch) as (_app, _token, client):
         response = client.get("/")
         assert response.headers["content-security-policy"] == CSP
+
+
+def test_csp_allows_local_blob_audio_without_expanding_script_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with running_app(_config(tmp_path), monkeypatch) as (_app, _token, client):
+        response = client.get("/")
+    policy = _directives(response.headers["content-security-policy"])
+    assert policy["media-src"] == ["'self'", "blob:"]
+    assert policy["default-src"] == ["'self'"]
+    assert policy["connect-src"] == ["'self'"]
+    assert "blob:" not in policy.get("script-src", [])
 
 
 def test_csp_connect_src_lists_allowed_hosts_and_config(
@@ -336,7 +349,7 @@ def test_csp_connect_src_lists_allowed_hosts_and_config(
     }
     assert policy["connect-src"][0] == "'self'"
     baseline = _directives(CSP)
-    for name in ("default-src", "img-src", "style-src"):
+    for name in ("default-src", "img-src", "style-src", "media-src"):
         assert policy[name] == baseline[name]
 
 

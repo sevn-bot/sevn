@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 
 class ConnectionClosed(Exception):
@@ -20,3 +20,12 @@ class Connection(Protocol):
     async def recv_text(self) -> str: ...
 
     async def close(self, code: int, reason: str) -> None: ...
+
+
+@runtime_checkable
+class BinaryConnection(Protocol):
+    """Optional binary framing on a transport that also supports the text handshake."""
+
+    async def recv_frame(self) -> str | bytes: ...
+
+    async def send_bytes(self, data: bytes) -> None: ...

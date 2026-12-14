@@ -18,6 +18,7 @@ class TurnDeps:
     agent_id: str = ""
     turn_id: str = ""
     approved: bool = False
+    routine_silence: bool = False
 
 
 type ToolsetFactory = Callable[[TurnDeps], object]
@@ -94,7 +95,7 @@ def register_feature_tools() -> None:
         "sevn.tools.agents",
         "sevn.tools.history",
         "sevn.tools.shell",
-        "sevn.tools.routine",
+        "sevn.routines.tools",
         "sevn.tools.metric",
         "sevn.tools.system",
         "sevn.tools.genui",

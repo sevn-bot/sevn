@@ -6,7 +6,19 @@
  */
 
 export type Frame =
-  Hello | Challenge | AuthToken | AuthDevice | PairComplete | Paired | Welcome | Req | Res | Evt | Tick;
+  | Hello
+  | Challenge
+  | AuthToken
+  | AuthDevice
+  | PairComplete
+  | Paired
+  | Welcome
+  | Req
+  | Res
+  | Evt
+  | Tick
+  | StreamOpen
+  | StreamClose;
 export type Caps = string[];
 export type Client = string;
 export type Device = string;
@@ -62,6 +74,12 @@ export type S = number;
 export type T9 = "evt";
 export type K1 = string;
 export type T10 = "tick";
+export type Kind = string;
+export type StreamId = string;
+export type T11 = "stream.open";
+export type Reason = string;
+export type StreamId1 = string;
+export type T12 = "stream.close";
 
 export interface Hello {
   caps: Caps;
@@ -146,4 +164,15 @@ export interface Tick {
   d: JsonObject;
   k: K1;
   t: T10;
+}
+export interface StreamOpen {
+  kind: Kind;
+  meta: JsonObject;
+  stream_id: StreamId;
+  t: T11;
+}
+export interface StreamClose {
+  reason: Reason;
+  stream_id: StreamId1;
+  t: T12;
 }

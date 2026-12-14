@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Protocol, cast
 
-from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy
+from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy, Score
 
 from sevn.config import DecisionsSettings, DecisionThresholds, Settings
 from sevn.decisions.base import (
@@ -87,6 +87,33 @@ async def noul_score(name: str, instructions: str, state: str) -> float | None:
         logger.warning("jev noul failed")
         return None
     return _noul(response, name)
+
+
+async def score_value(
+    name: str,
+    instructions: str,
+    criteria: tuple[str, ...],
+    state: str,
+) -> float | None:
+    """Ask for an ordered rubric score, falling back when no judge is available."""
+    client = await _resolve_client()
+    if client is None:
+        return None
+    try:
+        response = await client.system_one(
+            redact_text(state),
+            {name: Score(instructions=instructions, criteria=criteria)},
+            model=Settings.load().decisions.jev_model,
+        )
+    except Exception:  # noqa: BLE001 — no score means ordinary notification priority
+        logger.warning("jev score failed")
+        return None
+    scores = object_dict(getattr(response, "scores", None))
+    answer = scores.get(name) if scores is not None else None
+    value = getattr(answer, "score", None)
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    return float(value) if 0 <= value <= len(criteria) - 1 else None
 
 
 def use_client(client: _Jev | None) -> None:

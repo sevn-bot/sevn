@@ -40,6 +40,8 @@ async def bots_create(ctx: Ctx, params: BotsCreateParams) -> BotRecord:
             access=_access(params.access),
             approval_policy=_policy(params.approval_policy),
             folder_id=params.folder_id,
+            notifications=params.notifications,
+            reply_aloud=params.reply_aloud,
         )
     except DomainError as exc:
         raise_protocol(exc)
@@ -81,6 +83,8 @@ async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
             folder_id=params.folder_id,
             paused=params.paused,
             can_create_bots=params.can_create_bots,
+            notifications=params.notifications,
+            reply_aloud=params.reply_aloud,
             network=params.network,
             fields=params.model_fields_set,
             backup_runtime=backup,

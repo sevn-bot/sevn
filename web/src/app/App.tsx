@@ -29,6 +29,7 @@ import {
   sameOrigin,
   useMultiHost,
 } from "./hosts/useHosts.ts";
+import { showHostNotification } from "./notify.ts";
 import {
   OAuthCallback,
   oauthCallbackPath,
@@ -252,6 +253,7 @@ function OwnerApp() {
             if (!alive) {
               return;
             }
+            if (event.k === "notify") showHostNotification(event.d);
             setEvents((existing) => remember(existing, event.s, event.k));
             if (event.k === "audit" && event.d.action === "control.set") {
               refreshControl(connection, generation);

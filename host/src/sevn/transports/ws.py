@@ -37,7 +37,26 @@ class WsConnection:
             self._mark(1006, "closed")
             raise ConnectionClosed(self._code, self._reason) from exc
 
+    async def send_bytes(self, data: bytes) -> None:
+        if self._closed:
+            raise ConnectionClosed(self._code, self._reason)
+        try:
+            await self._ws.send_bytes(data)
+        except WebSocketDisconnect as exc:
+            self._mark(exc.code, exc.reason or "")
+            raise ConnectionClosed(self._code, self._reason) from exc
+        except RuntimeError as exc:
+            self._mark(1006, "closed")
+            raise ConnectionClosed(self._code, self._reason) from exc
+
     async def recv_text(self) -> str:
+        payload = await self.recv_frame()
+        if isinstance(payload, bytes):
+            await self.close(1002, "protocol error")
+            raise ConnectionClosed(1002, "protocol error")
+        return payload
+
+    async def recv_frame(self) -> str | bytes:
         if self._closed:
             raise ConnectionClosed(self._code, self._reason)
         try:
@@ -60,9 +79,6 @@ class WsConnection:
         if _nbytes(payload) > _MAX_FRAME:
             await self.close(_CLOSE_TOO_BIG, _REASON_TOO_BIG)
             raise ConnectionClosed(_CLOSE_TOO_BIG, _REASON_TOO_BIG)
-        if isinstance(payload, bytes):
-            await self.close(1002, "protocol error")
-            raise ConnectionClosed(1002, "protocol error")
         return payload
 
     async def close(self, code: int, reason: str) -> None:

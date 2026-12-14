@@ -399,7 +399,7 @@ async def test_a_run_can_say_it_was_silent(tmp_path: Path, monkeypatch: pytest.M
     from sevn.runtime.worker import bind
 
     load_modules(*_MODULES)
-    use_client(FakeJev(answers={}))
+    use_client(FakeJev(answers={"routine.silent": 1.0}))
     use_model(
         function_model(
             [

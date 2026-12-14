@@ -244,7 +244,7 @@ export const methods = {
   "routines.create": {
     mutating: true,
     params: "RoutinesCreateParams",
-    result: "RoutineRecord",
+    result: "RoutinesCreateResult",
   },
   "routines.list": {
     mutating: false,
@@ -260,6 +260,16 @@ export const methods = {
     mutating: true,
     params: "RoutineIdParams",
     result: "RoutineRecord",
+  },
+  "routines.runs": {
+    mutating: false,
+    params: "RoutineRunsParams",
+    result: "RoutineRunsResult",
+  },
+  "routines.test": {
+    mutating: true,
+    params: "RoutineIdParams",
+    result: "RoutineRunResult",
   },
   "routines.update": {
     mutating: true,
@@ -350,5 +360,20 @@ export const methods = {
     mutating: true,
     params: "UiActionParams",
     result: "UiActionResult",
+  },
+  "voice.speak": {
+    mutating: false,
+    params: "VoiceSpeakParams",
+    result: "VoiceSpeakResult",
+  },
+  "voice.status": {
+    mutating: false,
+    params: "EmptyParams",
+    result: "VoiceStatusResult",
+  },
+  "voice.transcribe": {
+    mutating: true,
+    params: "VoiceTranscribeParams",
+    result: "VoiceTranscribeResult",
   },
 } as const;

@@ -49,6 +49,7 @@ class TurnContext:
     message_history: list[object] | None = None
     approvals: tuple[ToolDecision, ...] | None = None
     ephemeral: bool = False
+    routine_silence: bool = False
     report_context: Callable[[int | None, int | None, bool], Awaitable[None]] | None = None
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Annotated, Literal, cast
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -122,6 +123,19 @@ class Tick(_Frame):
     d: JsonObject
 
 
+class StreamOpen(_Frame):
+    t: Literal["stream.open"]
+    stream_id: UUID
+    kind: str = Field(min_length=1, max_length=80)
+    meta: JsonObject
+
+
+class StreamClose(_Frame):
+    t: Literal["stream.close"]
+    stream_id: UUID
+    reason: str = Field(max_length=120)
+
+
 def _frame_tag(value: object) -> str:
     if isinstance(value, AuthToken):
         return "auth_token"
@@ -159,7 +173,9 @@ Frame = Annotated[
     | Annotated[Req, Tag("req")]
     | Annotated[Res, Tag("res")]
     | Annotated[Evt, Tag("evt")]
-    | Annotated[Tick, Tag("tick")],
+    | Annotated[Tick, Tag("tick")]
+    | Annotated[StreamOpen, Tag("stream.open")]
+    | Annotated[StreamClose, Tag("stream.close")],
     Discriminator(_frame_tag),
 ]
 
@@ -175,6 +191,8 @@ FRAME_MODELS: tuple[type[BaseModel], ...] = (
     Res,
     Evt,
     Tick,
+    StreamOpen,
+    StreamClose,
 )
 
 _ADAPTER: TypeAdapter[Frame] = TypeAdapter(Frame)

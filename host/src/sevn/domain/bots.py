@@ -54,6 +54,8 @@ class BotRecord(BaseModel):
     folder_id: str | None
     paused: bool
     can_create_bots: bool
+    notifications: bool = False
+    reply_aloud: bool = False
     created_by: str
     created_by_agent_id: str | None = None
     created_from_message_id: str | None = None
@@ -81,6 +83,8 @@ class BotService:
         folder_id: str | None = None,
         paused: bool = False,
         can_create_bots: bool = True,
+        notifications: bool = False,
+        reply_aloud: bool = False,
         created_by: str = "user",
         network: NetworkFlag = "off",
         hub: Hub | None = None,
@@ -107,6 +111,8 @@ class BotService:
             folder_id=folder_id,
             paused=paused,
             can_create_bots=can_create_bots,
+            notifications=notifications,
+            reply_aloud=reply_aloud,
             created_by=created_by,
             created_at=now,
             updated_at=now,
@@ -176,6 +182,8 @@ class BotService:
         folder_id: str | None = None,
         paused: bool | None = None,
         can_create_bots: bool | None = None,
+        notifications: bool | None = None,
+        reply_aloud: bool | None = None,
         network: NetworkFlag | None = None,
         backup_runtime: RuntimeName | None = None,
         backup_model: str | None = None,
@@ -206,6 +214,8 @@ class BotService:
                 folder_id=folder_id,
                 paused=paused,
                 can_create_bots=can_create_bots,
+                notifications=notifications,
+                reply_aloud=reply_aloud,
                 network=network,
                 backup_runtime=backup_runtime,
                 backup_model=backup_model,
@@ -253,6 +263,8 @@ def _apply(
     folder_id: str | None,
     paused: bool | None,
     can_create_bots: bool | None,
+    notifications: bool | None,
+    reply_aloud: bool | None,
     network: NetworkFlag | None,
     backup_runtime: RuntimeName | None,
     backup_model: str | None,
@@ -297,6 +309,12 @@ def _apply(
     if "can_create_bots" in fields and can_create_bots is not None:
         row.can_create_bots = can_create_bots
         applied["can_create_bots"] = can_create_bots
+    if "reply_aloud" in fields and reply_aloud is not None:
+        row.reply_aloud = reply_aloud
+        applied["reply_aloud"] = reply_aloud
+    if "notifications" in fields and notifications is not None:
+        row.notifications = notifications
+        applied["notifications"] = notifications
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
@@ -331,6 +349,8 @@ def _record(row: BotRow) -> BotRecord:
         folder_id=row.folder_id,
         paused=row.paused,
         can_create_bots=row.can_create_bots,
+        notifications=row.notifications,
+        reply_aloud=row.reply_aloud,
         created_by=row.created_by,
         created_by_agent_id=row.created_by_agent_id,
         created_from_message_id=row.created_from_message_id,
