@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from support.chat import connected, mint_id, ok, request
+from support.chat import connected, load_modules, mint_id, ok, request
 
 pytestmark = pytest.mark.xfail(strict=False, reason="green after W5")
 
@@ -23,7 +23,7 @@ async def test_migrations_single_head_with_channel_tables(tmp_path: Path) -> Non
 async def test_channel_history_pages_without_duplicates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa: F401
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         bot, _ = await request(client, "bots.create", {"name": "Lead", "op_id": mint_id("op_")})

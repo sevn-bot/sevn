@@ -19,7 +19,8 @@ _PRIVATE = {".git", ".sevn", ".sevn-git-backup", ".env"}
 
 
 def _visible(name: str) -> bool:
-    return name not in _PRIVATE and not name.startswith(".env.")
+    folded = name.casefold()
+    return folded not in _PRIVATE and not folded.startswith(".env.")
 
 
 def _path(workspace: Path, raw: str) -> Path:

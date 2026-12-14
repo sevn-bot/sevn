@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.
+- Hide private workspace paths from file listings and previews regardless of filename case.
+
 - Add responsive navigation around the fleet dashboard and chat, with per-route panel preferences and scope-aware bot creation.
 - Show redacted tool activity, workspace file previews, bot details and measured context usage in the chat inspector.
 - Connect scoped credentials, agent-generated forms and MCP App attachments to the Codex, Claude and OpenCode runtime adapters.
@@ -42,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add a Secret Service backend for Linux desktops (`secrets.backend = "secret-service"`), picked when no backend is configured, a session bus answers and the collection is unlocked, while hosts with an existing `secrets.age` keep it. `sevn serve` refuses to start with `secrets_locked` or `secrets_unavailable` instead of falling back, and `sevn secret migrate --to secret-service|age-file` copies and verifies every secret before switching. `sevn doctor` adds `platform`, `service`, `bubblewrap`, `display`, `portals`, `linger` and `runtimes`, each bounded at 2 seconds.
 
+- Add offline macOS packaging, hardened signing, and an operator notarization workflow for the embedded Python and Rust helper spike.
+
 - Add `sevn service install|uninstall|status|logs|restart`: a launchd agent on macOS and a systemd `--user` unit on Linux, idempotent installs that replace a different unit only with `--force`, `status --json` states, and a `loginctl enable-linger` hint that sevn never runs itself.
 
 - A keyring that locks or goes away while the host runs no longer turns calls into `internal` errors: `models.list`, `bots.create` and the `sevn secret` commands answer `secrets_locked` or `secrets_unavailable`, and jev routing and the compaction model pick fall through with a warning that names the code, never a value. Re-running `sevn service install` (or `install.sh`) with an unchanged unit restarts a running service so an upgrade takes effect. `sevn doctor` reports a derivative distro by its known family (`arch` on Omarchy and EndeavourOS, `ubuntu` on Pop!_OS, `debian` on Kali). `sevn runtimes install` and `remove` on a read-only root stop with `read_only_root` and the path, before any download or change.
@@ -51,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep pairing scopes consistent with displayed tickets, disable device revocation until the browser's identity is known, and let read-only profiles be forgotten with a remote-revocation warning. Native loopback pairing refusals now explain how to log in, while Docker pairing through localhost remains supported.
 
 - Fix direct-host review findings: verify QR host identities and loopback addresses, prevent profile collisions, reset pairing options between hosts, stop retrying refused or revoked sessions, preserve profiles when revocation is refused, retain fleet data during refresh, honor pairing ticket names, and accept IPv4-mapped loopback peers. Make two-host browser tests verify server ownership before using an allocated port.
+
+- Verify both WebRTC spike candidates compile for ARM64 iOS devices and simulators. The physical iPhone transport gate remains pending.
 
 - Pair devices and reach several hosts over a tailnet without the edge. `sevn pair` or Settings → Devices issues a one-time ticket (QR or 8-character code, 10-minute TTL, stored only as SHA-256) with a scope; a paired device keeps its own non-extractable Ed25519 key per host and, from outside the host, must answer a host-signed challenge over a fresh nonce and the origin it dialled. A bad signature, an unknown or revoked device, an origin outside `http.allowed_hosts`, or a reused nonce closes with 4001; revoking a device (`devices.revoke` or `sevn devices revoke`) closes its live sessions with 4003 within a second. See `docs/remote-direct.md` for Tailscale `serve`, Headscale, NetBird, ZeroTier, WireGuard and containers.
 

@@ -1,0 +1,42 @@
+{
+  "verdict": "blocked",
+  "choice": "Use the inside-out signing and stapled ZIP workflow as the candidate for live validation.",
+  "report": "REPORT.md",
+  "sha": "9e09c32afa41b9c9aedec9957d4574454649ec58",
+  "entitlements": [],
+  "size_mb": 26.91,
+  "start_to_health_s": 0.771,
+  "measurement": "direct bundled launcher on an ephemeral loopback port",
+  "tcc": {
+    "app_child": {
+      "pass": false,
+      "outcome": "skipped"
+    },
+    "launch_agent": {
+      "pass": false,
+      "outcome": "skipped"
+    }
+  },
+  "gates": {
+    "developer-id": {
+      "outcome": "skipped",
+      "reason": "Operator Developer ID signing was not exercised; local validation used hardened ad-hoc signing.",
+      "evidence": []
+    },
+    "notary-profile": {
+      "outcome": "skipped",
+      "reason": "No live submission or stapling was performed.",
+      "evidence": []
+    },
+    "clean-account": {
+      "outcome": "skipped",
+      "reason": "No clean-account Gatekeeper run was performed.",
+      "evidence": []
+    },
+    "tcc-prompts": {
+      "outcome": "skipped",
+      "reason": "App-child and launch-agent prompt attribution were not observed.",
+      "evidence": []
+    }
+  }
+}

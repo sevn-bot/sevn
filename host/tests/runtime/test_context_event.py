@@ -4,15 +4,16 @@ from pathlib import Path
 
 import pytest
 from fakes.models import function_model
-from support.chat import connected, fetch_all, mint_id, ok, poll_rows, request
+from support.chat import connected, fetch_all, load_modules, mint_id, ok, poll_rows, request
 
 
 async def test_context_after_model_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json
 
-    import sevn.http  # noqa: F401
     from sevn.runtime.models import use_model
     from sevn.runtime.worker import bind
+
+    load_modules("sevn.http")
 
     use_model(function_model([{"kind": "text", "text": "done"}]))
     async with connected(tmp_path, monkeypatch) as (host, client):
@@ -44,10 +45,11 @@ async def test_context_after_model_request(tmp_path: Path, monkeypatch: pytest.M
 async def test_history_returns_only_this_lane_and_redacts_action_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa:F401
     from sevn.runtime.activity import context_sample, record_action
     from sevn.runtime.events import RuntimeEvent
     from support.canary import canary
+
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (host, client):
         with canary() as probe:

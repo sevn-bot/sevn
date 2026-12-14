@@ -3,14 +3,14 @@
 from pathlib import Path
 
 import pytest
-from support.chat import connected, mint_id, ok, request
+from support.chat import connected, load_modules, mint_id, ok, request
 
 
 @pytest.mark.xfail(strict=False, reason="green after W5")
 async def test_post_routes_to_mentioned_member_and_replays_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa: F401
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         bots = []

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from support.chat import connected, error_body, mint_id, ok, request
+from support.chat import connected, error_body, load_modules, mint_id, ok, request
 
 pytestmark = pytest.mark.xfail(strict=False, reason="green after W4")
 
@@ -11,7 +11,7 @@ pytestmark = pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_create_from_message_drafts_without_creating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa: F401
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         draft, _ = await request(
@@ -29,8 +29,9 @@ async def test_create_from_message_drafts_without_creating(
 async def test_reassign_links_history_and_rejects_busy_lane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, running: bool
 ) -> None:
-    import sevn.http  # noqa: F401
     from sevn.domain.agents import AgentService
+
+    load_modules("sevn.http")
 
     async with connected(tmp_path, monkeypatch) as (_, client):
         source, _ = await request(
@@ -72,7 +73,7 @@ async def test_reassign_links_history_and_rejects_busy_lane(
 async def test_avatar_size_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import base64
 
-    import sevn.http  # noqa:F401
+    load_modules("sevn.http")
 
     avatar = "data:image/png;base64," + base64.b64encode(b"a" * (256 * 1024 + 1)).decode("ascii")
     async with connected(tmp_path, monkeypatch) as (_, client):
@@ -87,8 +88,9 @@ async def test_avatar_size_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 async def test_restore_when_parallel_cap_is_full(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.http  # noqa:F401
     from sevn.domain.agents import AgentService
+
+    load_modules("sevn.http")
 
     monkeypatch.setenv("SEVN_BOTS__MAX_PARALLEL_AGENTS", "1")
     async with connected(tmp_path, monkeypatch) as (_, client):
