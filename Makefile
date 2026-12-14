@@ -40,7 +40,7 @@ typecheck:
 	@if [ -f web/tsconfig.app.json ]; then pnpm --dir web exec tsc --noEmit -p tsconfig.app.json && pnpm --dir web exec tsc --noEmit -p tsconfig.node.json; else echo "skip: web not present"; fi
 	@if [ -d edge ]; then pnpm --dir edge exec tsc --noEmit; else echo "skip: edge not present"; fi
 
-test: test-host test-web test-link test-edge test-apple
+test: test-host test-web test-link test-edge test-apple test-linux-app
 
 test-host:
 	@status=0; \
@@ -131,3 +131,20 @@ wheel: build-web
 	uv run --no-project python -c "import glob, sys, zipfile; whl = glob.glob('dist/sevn-*-py3-none-any.whl'); sys.exit(None if len(whl) == 1 and 'sevn/_web/index.html' in zipfile.ZipFile(whl[0]).namelist() else 'the wheel has no sevn/_web/index.html')"
 	cd dist && if command -v sha256sum >/dev/null 2>&1; then sha256sum sevn-*-py3-none-any.whl; else shasum -a 256 sevn-*-py3-none-any.whl; fi > SHA256SUMS
 	cat dist/SHA256SUMS
+
+# Linux desktop app (plan 0072). Linux only: Tauri needs WebKitGTK, and the tests need a
+# Secret Service, so they run on a private D-Bus with an unlocked gnome-keyring. Live tests
+# carry `live` in their name and stay excluded under RUN_MARKED=1.
+.PHONY: test-linux-app
+
+LINUX_APP_MANIFEST := apps/linux/src-tauri/Cargo.toml
+LINUX_APP_TEST_FLAGS :=
+ifeq ($(RUN_MARKED),1)
+LINUX_APP_TEST_FLAGS := -- --include-ignored --skip live
+endif
+
+test-linux-app:
+	@if [ ! -d apps/linux/src-tauri ]; then echo "skip: linux-app not present"; exit 0; fi; \
+	if [ "$$(uname -s)" != "Linux" ]; then echo "skip: linux-app needs Linux"; exit 0; fi; \
+	if [ ! -f web/dist/index.html ]; then pnpm --dir web build || exit $$?; fi; \
+	dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --manifest-path $(LINUX_APP_MANIFEST) $(LINUX_APP_TEST_FLAGS)'

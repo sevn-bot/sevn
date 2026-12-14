@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Start the Linux desktop app (`apps/linux/`, Tauri 2): the command surface the shared web UI may call, and `make test-linux-app`.
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.
 - Hide private workspace paths from file listings and previews regardless of filename case.
 

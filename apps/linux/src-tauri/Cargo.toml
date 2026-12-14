@@ -1,0 +1,31 @@
+[package]
+name = "sevn-app"
+version = "0.0.0"
+description = "sevn desktop app for Linux (Tauri shell around the shared web UI)"
+license-file = "../../../LICENSE"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "sevn_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "sevn-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.1", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
