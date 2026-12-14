@@ -32,7 +32,6 @@ fn find_profile<'a>(list: &'a [serde_json::Value], host_id: &str) -> Vec<&'a ser
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn profiles_roundtrip_in_secret_service() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -60,7 +59,6 @@ async fn profiles_roundtrip_in_secret_service() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn profiles_put_replaces_the_same_host() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -83,7 +81,6 @@ async fn profiles_put_replaces_the_same_host() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn profiles_put_requires_string_host_id_and_device_key_id() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -131,7 +128,6 @@ async fn profiles_put_requires_string_host_id_and_device_key_id() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn delete_removes_key_and_profile() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -167,7 +163,6 @@ async fn delete_removes_key_and_profile() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn deleting_one_profile_keeps_the_others() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -200,7 +195,6 @@ async fn deleting_one_profile_keeps_the_others() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn store_items_carry_the_d3a_attributes() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -235,7 +229,6 @@ async fn store_items_carry_the_d3a_attributes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn store_put_replaces_and_get_returns_exact_bytes() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -264,7 +257,6 @@ async fn store_put_replaces_and_get_returns_exact_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn store_absent_items_are_none_and_delete_is_ok() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -289,7 +281,6 @@ async fn store_absent_items_are_none_and_delete_is_ok() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn store_list_returns_only_the_requested_kind() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -358,7 +349,6 @@ async fn harness_locks_and_unlocks_a_throwaway_collection() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn locked_collection_returns_keyring_locked() {
     // Re-points the default alias at a throwaway collection, so the shared login keyring is
     // never locked; every product call runs before the cleanup, every assertion after it.

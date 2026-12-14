@@ -25,7 +25,6 @@ fn key_id_prefix_is_dk() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn public_key_for_seed_matches_vector_pubkey() {
     let vectors = vectors::load();
     let public = keys::public_key_for_seed(&vectors.device_seed());
@@ -33,7 +32,6 @@ fn public_key_for_seed_matches_vector_pubkey() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn sign_with_seed_matches_handshake_vectors() {
     let vectors = vectors::load();
     let seed = vectors.device_seed();
@@ -45,7 +43,6 @@ fn sign_with_seed_matches_handshake_vectors() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn sign_with_seed_is_deterministic_and_message_bound() {
     let seed = vectors::load().device_seed();
     let first = keys::sign_with_seed(&seed, b"sevn-v1|auth|ws|one");
@@ -64,11 +61,10 @@ fn sign_with_seed_is_deterministic_and_message_bound() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn validate_key_id_accepts_dk_and_26_base32_chars() {
     let valid = [
         "dk_abcdefghijklmnopqrstuvwxyz".to_owned(),
-        "dk_234567abcdefghijklmnopqr".to_owned(),
+        "dk_234567abcdefghijklmnopqrst".to_owned(),
         "dk_aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         ids::key_id(),
     ];
@@ -82,7 +78,6 @@ fn validate_key_id_accepts_dk_and_26_base32_chars() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn validate_key_id_rejects_malformed_ids() {
     let token = "abcdefghijklmnopqrstuvwxyz";
     let invalid = [
@@ -114,7 +109,6 @@ fn validate_key_id_rejects_malformed_ids() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn keys_sign_matches_handshake_vectors() {
     let _shared = STORE_LOCK.read().await;
     let vectors = vectors::load();
@@ -150,7 +144,6 @@ async fn keys_sign_matches_handshake_vectors() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn create_returns_base64url_pubkey_of_the_stored_seed() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -171,7 +164,6 @@ async fn create_returns_base64url_pubkey_of_the_stored_seed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn created_key_signs_verifiably() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -194,7 +186,6 @@ async fn created_key_signs_verifiably() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn each_key_id_gets_its_own_key() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -207,7 +198,6 @@ async fn each_key_id_gets_its_own_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn key_commands_reject_invalid_key_ids() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -227,7 +217,6 @@ async fn key_commands_reject_invalid_key_ids() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn sign_with_a_missing_key_is_not_found() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
@@ -236,7 +225,6 @@ async fn sign_with_a_missing_key_is_not_found() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn delete_removes_the_key_and_is_idempotent() {
     let _shared = STORE_LOCK.read().await;
     let store = store().await;
