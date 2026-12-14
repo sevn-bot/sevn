@@ -29,3 +29,13 @@ zbus = { version = "=6.6.0", default-features = false, features = ["tokio"] }
 codegen-units = 1
 lto = true
 strip = true
+
+# Test-only (plan 0072 W1, owned by test-creator). The extra zbus features let the tests serve
+# fake D-Bus services (portal, StatusNotifierWatcher) on the dbus-run-session bus.
+[dev-dependencies]
+base64 = "=0.23.1"
+futures-util = "=0.3.34"
+hex = "=0.4.3"
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio", "service"] }
