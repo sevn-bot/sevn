@@ -2082,6 +2082,23 @@ wheels = [
 ]
 
 [[package]]
+name = "pydantic-evals"
+version = "2.57.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "logfire-api" },
+    { name = "pydantic" },
+    { name = "pydantic-ai-slim" },
+    { name = "pyyaml" },
+    { name = "rich" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/a5/6c/67c1043fe72375d258594b12790af347a03068b4c3c3e5e1c3c6d98822b5/pydantic_evals-2.57.0.tar.gz", hash = "sha256:157eae8d293a9ae44bcaafd37ffe7f3f7dfac59184cb8bc190648cacb07e6590", size = 91917, upload-time = "2026-10-16T03:51:15.878Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b4/0f/42df1520a98e1b54245837be33e56ad8f7d2c77bd5f5dc1aca90646044ff/pydantic_evals-2.57.0-py3-none-any.whl", hash = "sha256:780a1401b29cba36844ea4a7c691ea14f862d06c32c3ea2835d8112f75ce399c", size = 107193, upload-time = "2026-10-16T03:51:04.36Z" },
+]
+
+[[package]]
 name = "pydantic-graph"
 version = "2.57.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2613,6 +2630,7 @@ dependencies = [
     { name = "opentelemetry-sdk" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["anthropic", "google", "openai"] },
+    { name = "pydantic-evals" },
     { name = "pydantic-settings" },
     { name = "pyrage" },
     { name = "pyyaml" },
@@ -2663,6 +2681,7 @@ requires-dist = [
     { name = "opentelemetry-sdk", specifier = "==1.45.1" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "google"], specifier = "==2.57.0" },
+    { name = "pydantic-evals", specifier = "==2.57.0" },
     { name = "pydantic-settings", specifier = ">=2.16.0" },
     { name = "pyrage", specifier = ">=1.4.0" },
     { name = "pyyaml", specifier = "==6.0.3" },
