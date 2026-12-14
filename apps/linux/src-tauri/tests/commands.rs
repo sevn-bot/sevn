@@ -271,7 +271,6 @@ fn command_errors_cross_ipc_as_code_and_message() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W2"]
 async fn private_key_never_returned() {
     let _shared = STORE_LOCK.read().await;
     let store = ok(SecretStore::connect().await, "SecretStore::connect");

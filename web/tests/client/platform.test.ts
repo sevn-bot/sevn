@@ -1,4 +1,4 @@
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import {
   type DeviceKey,
   detectPlatform,
@@ -77,41 +77,38 @@ async function profileWith(hostId: string, key: DeviceKey) {
 
 // ---- detection ----------------------------------------------------------------------------
 
-red("W2")("detectPlatform picks web without __TAURI_INTERNALS__", () => {
+test("detectPlatform picks web without __TAURI_INTERNALS__", () => {
   expect(detectPlatform({}).kind).toBe("web");
   expect(detectPlatform({ __TAURI_INTERNALS__: undefined }).kind).toBe("web");
   expect(detectPlatform().kind).toBe("web");
 });
 
-red("W2")("detectPlatform picks tauri with the internals stub", () => {
+test("detectPlatform picks tauri with the internals stub", () => {
   expect(
     detectPlatform({ __TAURI_INTERNALS__: { invoke: vi.fn() } }).kind,
   ).toBe("tauri");
 });
 
-red("W2")(
-  "the detected tauri platform invokes through window.__TAURI_INTERNALS__",
-  async () => {
-    const backend = nativeBackend();
-    const internals = {
-      invoke: vi.fn((cmd: string, args?: Record<string, unknown>) =>
-        backend.invoke(cmd, args),
-      ),
-      transformCallback: vi.fn(() => 1),
-    };
-    vi.stubGlobal("__TAURI_INTERNALS__", internals);
-    const detected = detectPlatform();
-    expect(detected.kind).toBe("tauri");
-    const { pubkey } = await detected.keys.create();
-    expect(internals.invoke).toHaveBeenCalledTimes(1);
-    const [cmd, args] = internals.invoke.mock.calls[0] ?? [];
-    expect(cmd).toBe("keys_create");
-    expect(args).toEqual({ key_id: expect.stringMatching(KEY_ID) });
-    expect(pubkey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  },
-);
+test("the detected tauri platform invokes through window.__TAURI_INTERNALS__", async () => {
+  const backend = nativeBackend();
+  const internals = {
+    invoke: vi.fn((cmd: string, args?: Record<string, unknown>) =>
+      backend.invoke(cmd, args),
+    ),
+    transformCallback: vi.fn(() => 1),
+  };
+  vi.stubGlobal("__TAURI_INTERNALS__", internals);
+  const detected = detectPlatform();
+  expect(detected.kind).toBe("tauri");
+  const { pubkey } = await detected.keys.create();
+  expect(internals.invoke).toHaveBeenCalledTimes(1);
+  const [cmd, args] = internals.invoke.mock.calls[0] ?? [];
+  expect(cmd).toBe("keys_create");
+  expect(args).toEqual({ key_id: expect.stringMatching(KEY_ID) });
+  expect(pubkey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+});
 
-red("W2")("platform() is memoised and setPlatformForTest overrides it", () => {
+test("platform() is memoised and setPlatformForTest overrides it", () => {
   const fake = { ...webPlatform({ idb: null }), kind: "tauri" } as Platform;
   try {
     setPlatformForTest(fake);
@@ -125,7 +122,7 @@ red("W2")("platform() is memoised and setPlatformForTest overrides it", () => {
   }
 });
 
-red("W2")("the web platform hides native-only features", () => {
+test("the web platform hides native-only features", () => {
   const web = webPlatform({ idb: null });
   expect(web.kind).toBe("web");
   expect(web.notify).toBeUndefined();
@@ -135,7 +132,7 @@ red("W2")("the web platform hides native-only features", () => {
   expect(web.portals).toBeUndefined();
 });
 
-red("W2")("newKeyId is dk_ plus 26 base32 characters, fresh each time", () => {
+test("newKeyId is dk_ plus 26 base32 characters, fresh each time", () => {
   const ids = Array.from({ length: 200 }, () => newKeyId());
   for (const id of ids) {
     expect(id).toMatch(KEY_ID);
@@ -146,21 +143,18 @@ red("W2")("newKeyId is dk_ plus 26 base32 characters, fresh each time", () => {
 // ---- the shared contract ------------------------------------------------------------------
 
 for (const subject of subjects) {
-  red("W2")(
-    `${subject.name}: a created key signs and the signature verifies against its pubkey`,
-    async () => {
-      const { platform: p } = subject.make();
-      const { key, pubkey } = await p.keys.create();
-      const signature = await p.keys.sign(key, message);
-      expect(signature).toMatch(/^[A-Za-z0-9_-]{86}$/);
-      expect(await verifies(pubkey, message, signature)).toBe(true);
-      expect(
-        await verifies(pubkey, new TextEncoder().encode("other"), signature),
-      ).toBe(false);
-    },
-  );
+  test(`${subject.name}: a created key signs and the signature verifies against its pubkey`, async () => {
+    const { platform: p } = subject.make();
+    const { key, pubkey } = await p.keys.create();
+    const signature = await p.keys.sign(key, message);
+    expect(signature).toMatch(/^[A-Za-z0-9_-]{86}$/);
+    expect(await verifies(pubkey, message, signature)).toBe(true);
+    expect(
+      await verifies(pubkey, new TextEncoder().encode("other"), signature),
+    ).toBe(false);
+  });
 
-  red("W2")(`${subject.name}: each created key is distinct`, async () => {
+  test(`${subject.name}: each created key is distinct`, async () => {
     const { platform: p } = subject.make();
     const first = await p.keys.create();
     const second = await p.keys.create();
@@ -174,38 +168,35 @@ for (const subject of subjects) {
     ).toBe(false);
   });
 
-  red("W2")(
-    `${subject.name}: profiles put, get, list and delete; the stored key still signs`,
-    async () => {
-      const { platform: p } = subject.make();
-      const { key, pubkey } = await p.keys.create();
-      const mac = await profileWith("host_mac", key);
-      const other = await p.keys.create();
-      const linux = await profileWith("host_linux", other.key);
-      await p.profiles.put(mac);
-      await p.profiles.put(linux);
+  test(`${subject.name}: profiles put, get, list and delete; the stored key still signs`, async () => {
+    const { platform: p } = subject.make();
+    const { key, pubkey } = await p.keys.create();
+    const mac = await profileWith("host_mac", key);
+    const other = await p.keys.create();
+    const linux = await profileWith("host_linux", other.key);
+    await p.profiles.put(mac);
+    await p.profiles.put(linux);
 
-      const got = await p.profiles.get("host_mac");
-      expect(got).toEqual(mac);
-      expect(
-        (await p.profiles.list()).map((profile) => profile.host_id).sort(),
-      ).toEqual(["host_linux", "host_mac"]);
-      const signature = await p.keys.sign(
-        (got as HostProfile).device_key as DeviceKey,
-        message,
-      );
-      expect(await verifies(pubkey, message, signature)).toBe(true);
+    const got = await p.profiles.get("host_mac");
+    expect(got).toEqual(mac);
+    expect(
+      (await p.profiles.list()).map((profile) => profile.host_id).sort(),
+    ).toEqual(["host_linux", "host_mac"]);
+    const signature = await p.keys.sign(
+      (got as HostProfile).device_key as DeviceKey,
+      message,
+    );
+    expect(await verifies(pubkey, message, signature)).toBe(true);
 
-      await p.profiles.delete("host_mac");
-      expect(await p.profiles.get("host_mac")).toBeUndefined();
-      expect(
-        (await p.profiles.list()).map((profile) => profile.host_id),
-      ).toEqual(["host_linux"]);
-      expect(await p.profiles.get("host_unknown")).toBeUndefined();
-    },
-  );
+    await p.profiles.delete("host_mac");
+    expect(await p.profiles.get("host_mac")).toBeUndefined();
+    expect((await p.profiles.list()).map((profile) => profile.host_id)).toEqual(
+      ["host_linux"],
+    );
+    expect(await p.profiles.get("host_unknown")).toBeUndefined();
+  });
 
-  red("W2")(`${subject.name}: deleting a key resolves`, async () => {
+  test(`${subject.name}: deleting a key resolves`, async () => {
     const { platform: p } = subject.make();
     const { key } = await p.keys.create();
     await expect(p.keys.delete(key)).resolves.toBeUndefined();
@@ -219,126 +210,114 @@ function tauri(): { p: Platform; backend: NativeBackend } {
   return { p: tauriPlatform(backend.invoke, backend.listen), backend };
 }
 
-red("W2")(
-  "tauri keys invoke exactly keys_create, keys_sign, keys_delete with snake_case args",
-  async () => {
-    const { p, backend } = tauri();
-    const { key, pubkey } = await p.keys.create();
-    expect(backend.calls).toHaveLength(1);
-    const keyId = backend.calls[0]?.args?.key_id;
-    expect(backend.calls[0]).toEqual({
-      cmd: "keys_create",
-      args: { key_id: expect.stringMatching(KEY_ID) },
-    });
-    expect(key).toEqual({ native: true, key_id: keyId });
-    expect(pubkey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+test("tauri keys invoke exactly keys_create, keys_sign, keys_delete with snake_case args", async () => {
+  const { p, backend } = tauri();
+  const { key, pubkey } = await p.keys.create();
+  expect(backend.calls).toHaveLength(1);
+  const keyId = backend.calls[0]?.args?.key_id;
+  expect(backend.calls[0]).toEqual({
+    cmd: "keys_create",
+    args: { key_id: expect.stringMatching(KEY_ID) },
+  });
+  expect(key).toEqual({ native: true, key_id: keyId });
+  expect(pubkey).toMatch(/^[A-Za-z0-9_-]{43}$/);
 
-    await p.keys.sign(key, message);
-    const sign = backend.calls[1];
-    expect(sign?.cmd).toBe("keys_sign");
-    expect(Object.keys(sign?.args ?? {}).sort()).toEqual([
-      "key_id",
-      "message_b64",
-    ]);
-    expect(sign?.args?.key_id).toBe(keyId);
-    expect(Array.from(decodeMessage(String(sign?.args?.message_b64)))).toEqual(
-      Array.from(message),
-    );
+  await p.keys.sign(key, message);
+  const sign = backend.calls[1];
+  expect(sign?.cmd).toBe("keys_sign");
+  expect(Object.keys(sign?.args ?? {}).sort()).toEqual([
+    "key_id",
+    "message_b64",
+  ]);
+  expect(sign?.args?.key_id).toBe(keyId);
+  expect(Array.from(decodeMessage(String(sign?.args?.message_b64)))).toEqual(
+    Array.from(message),
+  );
 
-    await p.keys.delete(key);
-    expect(backend.calls[2]).toEqual({
-      cmd: "keys_delete",
-      args: { key_id: keyId },
-    });
-    expect(backend.commands()).toEqual([
-      "keys_create",
-      "keys_sign",
-      "keys_delete",
-    ]);
-  },
-);
+  await p.keys.delete(key);
+  expect(backend.calls[2]).toEqual({
+    cmd: "keys_delete",
+    args: { key_id: keyId },
+  });
+  expect(backend.commands()).toEqual([
+    "keys_create",
+    "keys_sign",
+    "keys_delete",
+  ]);
+});
 
-red("W2")(
-  "tauri profiles cross IPC with device_key_id instead of the key handle",
-  async () => {
-    const { p, backend } = tauri();
-    const { key } = await p.keys.create();
-    const keyId = (key as { key_id: string }).key_id;
-    const profile = await profileWith("host_mac", key);
-    await p.profiles.put(profile);
+test("tauri profiles cross IPC with device_key_id instead of the key handle", async () => {
+  const { p, backend } = tauri();
+  const { key } = await p.keys.create();
+  const keyId = (key as { key_id: string }).key_id;
+  const profile = await profileWith("host_mac", key);
+  await p.profiles.put(profile);
 
-    const put = backend.calls.find((call) => call.cmd === "profiles_put");
-    const { device_key: _handle, ...rest } = profile;
-    expect(put?.args).toEqual({
-      profile: { ...rest, device_key_id: keyId },
-    });
-    expect(backend.profiles.get("host_mac")).not.toHaveProperty("device_key");
+  const put = backend.calls.find((call) => call.cmd === "profiles_put");
+  const { device_key: _handle, ...rest } = profile;
+  expect(put?.args).toEqual({
+    profile: { ...rest, device_key_id: keyId },
+  });
+  expect(backend.profiles.get("host_mac")).not.toHaveProperty("device_key");
 
-    const listed = await p.profiles.list();
-    expect(listed).toEqual([profile]);
-    expect(listed[0]?.device_key).toEqual({ native: true, key_id: keyId });
+  const listed = await p.profiles.list();
+  expect(listed).toEqual([profile]);
+  expect(listed[0]?.device_key).toEqual({ native: true, key_id: keyId });
 
-    await p.profiles.delete("host_mac");
-    expect(backend.calls.at(-1)).toEqual({
-      cmd: "profiles_delete",
-      args: { host_id: "host_mac" },
-    });
-    for (const cmd of backend.commands()) {
-      expect(D3_COMMANDS).toContain(cmd);
-    }
-  },
-);
+  await p.profiles.delete("host_mac");
+  expect(backend.calls.at(-1)).toEqual({
+    cmd: "profiles_delete",
+    args: { host_id: "host_mac" },
+  });
+  for (const cmd of backend.commands()) {
+    expect(D3_COMMANDS).toContain(cmd);
+  }
+});
 
-red("W2")(
-  "tauri keyring_locked surfaces as a typed KeyringLocked error",
-  async () => {
-    const errors = (await import(errorsPath)) as { KeyringLocked?: ErrorClass };
-    expect(typeof errors.KeyringLocked).toBe("function");
-    const KeyringLocked = errors.KeyringLocked as ErrorClass;
-    const { p, backend } = tauri();
-    const { key } = await p.keys.create();
-    const locked = {
-      code: "keyring_locked",
-      message: "The login keyring is locked",
-    };
+test("tauri keyring_locked surfaces as a typed KeyringLocked error", async () => {
+  const errors = (await import(errorsPath)) as { KeyringLocked?: ErrorClass };
+  expect(typeof errors.KeyringLocked).toBe("function");
+  const KeyringLocked = errors.KeyringLocked as ErrorClass;
+  const { p, backend } = tauri();
+  const { key } = await p.keys.create();
+  const locked = {
+    code: "keyring_locked",
+    message: "The login keyring is locked",
+  };
 
-    backend.failNext("keys_sign", locked);
-    const signError = await p.keys.sign(key, message).catch((error) => error);
-    expect(signError).toBeInstanceOf(KeyringLocked);
-    expect(signError).toBeInstanceOf(Error);
-    expect((signError as Error).name).toBe("KeyringLocked");
+  backend.failNext("keys_sign", locked);
+  const signError = await p.keys.sign(key, message).catch((error) => error);
+  expect(signError).toBeInstanceOf(KeyringLocked);
+  expect(signError).toBeInstanceOf(Error);
+  expect((signError as Error).name).toBe("KeyringLocked");
 
-    backend.failNext("profiles_list", locked);
-    await expect(p.profiles.list()).rejects.toBeInstanceOf(KeyringLocked);
-    backend.failNext("keys_create", locked);
-    await expect(p.keys.create()).rejects.toBeInstanceOf(KeyringLocked);
-  },
-);
+  backend.failNext("profiles_list", locked);
+  await expect(p.profiles.list()).rejects.toBeInstanceOf(KeyringLocked);
+  backend.failNext("keys_create", locked);
+  await expect(p.keys.create()).rejects.toBeInstanceOf(KeyringLocked);
+});
 
-red("W2")(
-  "tauri keeps the code and message of other invoke errors",
-  async () => {
-    const errors = (await import(errorsPath)) as { KeyringLocked?: ErrorClass };
-    const { p, backend } = tauri();
-    const gone = { native: true, key_id: newKeyId() } as const;
-    const error = await p.keys.sign(gone, message).catch((caught) => caught);
-    expect(error).toMatchObject({
-      code: "not_found",
-      message: `no device key ${gone.key_id}`,
-    });
-    if (errors.KeyringLocked !== undefined) {
-      expect(error).not.toBeInstanceOf(errors.KeyringLocked);
-    }
-    backend.failNext("profiles_put", {
-      code: "invalid_input",
-      message: "a profile needs host_id and device_key_id",
-    });
-    const { key } = await p.keys.create();
-    await expect(
-      p.profiles.put(await profileWith("host_x", key)),
-    ).rejects.toMatchObject({ code: "invalid_input" });
-  },
-);
+test("tauri keeps the code and message of other invoke errors", async () => {
+  const errors = (await import(errorsPath)) as { KeyringLocked?: ErrorClass };
+  const { p, backend } = tauri();
+  const gone = { native: true, key_id: newKeyId() } as const;
+  const error = await p.keys.sign(gone, message).catch((caught) => caught);
+  expect(error).toMatchObject({
+    code: "not_found",
+    message: `no device key ${gone.key_id}`,
+  });
+  if (errors.KeyringLocked !== undefined) {
+    expect(error).not.toBeInstanceOf(errors.KeyringLocked);
+  }
+  backend.failNext("profiles_put", {
+    code: "invalid_input",
+    message: "a profile needs host_id and device_key_id",
+  });
+  const { key } = await p.keys.create();
+  await expect(
+    p.profiles.put(await profileWith("host_x", key)),
+  ).rejects.toMatchObject({ code: "invalid_input" });
+});
 
 // ---- tauri native parts (D5) --------------------------------------------------------------
 
