@@ -15,8 +15,6 @@ from support.botcore import arm_configured
 from support.evals import bot_datasets, fake_key, write_dataset
 from support.repo import repo_root
 
-W2 = pytest.mark.xfail(strict=False, reason="green after W2")
-
 _SMOKE = """\
 cases:
   - name: says_done
@@ -83,7 +81,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 # --- loading ------------------------------------------------------------------------
 
 
-@W2
 def test_load_dataset_reads_inputs_metadata_and_evaluators(home: Path) -> None:
     from sevn.evals import evaluators
     from sevn.evals.datasets import load_dataset
@@ -107,7 +104,6 @@ def test_load_dataset_reads_inputs_metadata_and_evaluators(home: Path) -> None:
     assert [type(item) for item in loaded.dataset.evaluators] == [evaluators.FinishedWithin]
 
 
-@W2
 def test_optional_inputs_take_defaults(home: Path) -> None:
     from sevn.evals.datasets import load_dataset
 
@@ -120,7 +116,6 @@ def test_optional_inputs_take_defaults(home: Path) -> None:
     assert plain.metadata is None or plain.metadata.timeout_s <= 600
 
 
-@W2
 def test_every_d2_evaluator_name_loads_as_the_sevn_class(home: Path) -> None:
     from sevn.evals import evaluators
     from sevn.evals.datasets import load_dataset
@@ -146,7 +141,6 @@ def test_every_d2_evaluator_name_loads_as_the_sevn_class(home: Path) -> None:
     assert found[7].usd == pytest.approx(0.05)
 
 
-@W2
 def test_online_flag_is_read_from_the_dataset_level(home: Path) -> None:
     from sevn.evals.datasets import load_dataset
 
@@ -159,7 +153,6 @@ def test_online_flag_is_read_from_the_dataset_level(home: Path) -> None:
 # --- invalid datasets ----------------------------------------------------------------
 
 
-@W2
 @pytest.mark.parametrize(
     ("label", "text"),
     [
@@ -187,7 +180,6 @@ def test_invalid_dataset_is_refused(home: Path, label: str, text: str) -> None:
     assert f"{label}.yaml" in caught.value.message
 
 
-@W2
 def test_missing_file_is_refused(home: Path) -> None:
     from sevn.evals.datasets import load_dataset
     from sevn.evals.errors import DatasetError
@@ -224,7 +216,6 @@ _LOCATIONS = (
 )
 
 
-@W2
 @pytest.mark.parametrize("where", _LOCATIONS)
 def test_registered_secret_in_dataset_is_refused(home: Path, where: str) -> None:
     from sevn.evals.datasets import load_dataset
@@ -242,7 +233,6 @@ def test_registered_secret_in_dataset_is_refused(home: Path, where: str) -> None
         probe.assert_absent(probe.value)
 
 
-@W2
 @pytest.mark.parametrize(
     "key",
     [
@@ -264,7 +254,6 @@ def test_key_shaped_value_in_dataset_is_refused(home: Path, key: str) -> None:
     assert key not in str(caught.value)
 
 
-@W2
 def test_clean_dataset_with_secret_like_words_still_loads(home: Path) -> None:
     from sevn.evals.datasets import load_dataset
 
@@ -285,7 +274,6 @@ def _skill_root(tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> P
     return root
 
 
-@W2
 def test_discover_finds_bundled_bot_and_skill_datasets(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -307,7 +295,6 @@ def test_discover_finds_bundled_bot_and_skill_datasets(
         assert ref.owner is None
 
 
-@W2
 def test_discover_for_one_bot_keeps_bundled_and_drops_other_bots(home: Path) -> None:
     from sevn.evals.datasets import discover
 
@@ -319,7 +306,6 @@ def test_discover_for_one_bot_keeps_bundled_and_drops_other_bots(home: Path) -> 
     assert any(ref.source == "bundled" for ref in found)
 
 
-@W2
 def test_discover_for_one_skill_returns_only_that_skill(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -334,7 +320,6 @@ def test_discover_for_one_skill_returns_only_that_skill(
     ]
 
 
-@W2
 def test_discover_with_no_user_datasets_lists_only_bundled(home: Path) -> None:
     from sevn.evals.datasets import discover
 
@@ -343,7 +328,6 @@ def test_discover_with_no_user_datasets_lists_only_bundled(home: Path) -> None:
     assert {ref.source for ref in found} <= {"bundled", "skill"}
 
 
-@W2
 def test_default_skill_roots_include_the_bundled_skills() -> None:
     from sevn.evals.datasets import skill_roots
     from sevn.skills.library import builtin_root
@@ -351,7 +335,6 @@ def test_default_skill_roots_include_the_bundled_skills() -> None:
     assert builtin_root() in skill_roots()
 
 
-@W2
 def test_bundled_suites_load_and_are_synthetic() -> None:
     from sevn.evals.datasets import load_dataset
 

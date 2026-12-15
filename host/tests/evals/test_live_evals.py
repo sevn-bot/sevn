@@ -88,7 +88,6 @@ def test_live_agent_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert (result.exit_code == 0) == all(row["summary"]["failed"] == 0 for row in bundled)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_live_jev_judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     if shutil.which("judge-jev") is None:
         pytest.skip("no live gate: jev-key (judge-jev is not installed)")

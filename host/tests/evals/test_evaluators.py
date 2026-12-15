@@ -24,8 +24,6 @@ from support.evals import (
     verdicts,
 )
 
-W2 = pytest.mark.xfail(strict=False, reason="green after W2")
-
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
@@ -55,7 +53,6 @@ async def _run(evaluator: object, ctx: object) -> object:
 # --- shape ---------------------------------------------------------------------------
 
 
-@W2
 def test_every_evaluator_is_a_pydantic_evals_evaluator() -> None:
     from pydantic_evals.evaluators import Evaluator
     from sevn.evals import evaluators
@@ -112,7 +109,6 @@ def _deterministic_cases() -> list[tuple[str, dict[str, object], dict[str, objec
     ]
 
 
-@W2
 @pytest.mark.parametrize(
     ("name", "kwargs", "outcome", "expected"),
     _deterministic_cases(),
@@ -139,7 +135,6 @@ async def test_deterministic_evaluator(
         assert verdict_reason(result) != "", f"{name} must say why it failed"
 
 
-@W2
 @pytest.mark.parametrize("path", ["../outside.txt", "/etc/hosts", "out/../../outside.txt"])
 async def test_file_evaluators_never_read_outside_the_workspace(
     home: Path, workspace: Path, path: str
@@ -151,7 +146,6 @@ async def test_file_evaluators_never_read_outside_the_workspace(
     assert verdict_value(await _run(FileContains(path=path, value="42"), ctx)) is False
 
 
-@W2
 async def test_file_evaluators_skip_without_a_workspace(home: Path) -> None:
     from sevn.evals.evaluators import FileContains, FileExists
 
@@ -160,7 +154,6 @@ async def test_file_evaluators_skip_without_a_workspace(home: Path) -> None:
     assert await _run(FileContains(path="out/report.txt", value="42"), ctx) == {}
 
 
-@W2
 async def test_cost_below_skips_when_cost_is_unknown(home: Path) -> None:
     from sevn.evals.evaluators import CostBelow
 
@@ -168,7 +161,6 @@ async def test_cost_below_skips_when_cost_is_unknown(home: Path) -> None:
     assert result == {}, "an unknown cost is skipped, never a pass or a fail"
 
 
-@W2
 async def test_contains_reads_the_reply_text_not_the_tool_calls(home: Path) -> None:
     from sevn.evals.evaluators import Contains
 
@@ -179,7 +171,6 @@ async def test_contains_reads_the_reply_text_not_the_tool_calls(home: Path) -> N
 # --- LLMJudge -------------------------------------------------------------------------
 
 
-@W2
 @pytest.mark.parametrize(("passed", "score"), [(True, 0.9), (False, 0.2)])
 async def test_llm_judge_uses_the_injected_judge_model(
     home: Path, passed: bool, score: float
@@ -200,7 +191,6 @@ async def test_llm_judge_uses_the_injected_judge_model(
     assert "Capital of France?" in prompt, "the judge sees the request as well as the reply"
 
 
-@W2
 async def test_llm_judge_scrubs_what_it_sends(home: Path) -> None:
     from sevn.evals.evaluators import LLMJudge, use_judge_model
     from support.canary import canary
@@ -215,7 +205,6 @@ async def test_llm_judge_scrubs_what_it_sends(home: Path) -> None:
         probe.assert_absent(probe.value)
 
 
-@W2
 async def test_llm_judge_reason_is_scrubbed(home: Path) -> None:
     from sevn.evals.evaluators import LLMJudge, use_judge_model
     from support.canary import canary
@@ -240,7 +229,6 @@ def _jev_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: obje
     return log
 
 
-@W2
 @pytest.mark.parametrize(("verdict", "expected"), [("pass", True), ("fail", False)])
 async def test_jev_judge_maps_the_verdict(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str, expected: bool
@@ -259,7 +247,6 @@ async def test_jev_judge_maps_the_verdict(
     assert "Paris is the capital." in blob
 
 
-@W2
 async def test_jev_judge_skips_when_judge_jev_is_missing(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -272,7 +259,6 @@ async def test_jev_judge_skips_when_judge_jev_is_missing(
     assert result == {}, "a missing judge-jev is skipped, never a pass"
 
 
-@W2
 async def test_jev_judge_without_a_verdict_is_not_a_pass(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -283,7 +269,6 @@ async def test_jev_judge_without_a_verdict_is_not_a_pass(
     assert all(getattr(item, "value", item) is not True for item in verdicts(result))
 
 
-@W2
 async def test_jev_judge_scrubs_the_reply_it_sends(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

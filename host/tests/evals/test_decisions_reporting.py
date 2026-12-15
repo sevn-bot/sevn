@@ -24,7 +24,6 @@ from support.evals import reports_dir, runs, scores
 from support.repo import repo_root
 from support.spans import finished, named, one
 
-W2 = pytest.mark.xfail(strict=False, reason="green after W2")
 W5 = pytest.mark.xfail(strict=False, reason="green after W5")
 
 _ANSWERS = {"message.intent": ("new_request", 0.9), "message.target_agent": ("none", 0.9)}
@@ -134,7 +133,6 @@ def test_cli_old_suite_alias_runs_one_decision_file(home: Path) -> None:
     assert sum(sum(counts.values()) for counts in matrix.values()) > 0
 
 
-@W2
 def test_cli_unknown_suite_is_a_usage_error(home: Path) -> None:
     result = _cli("evals", "run", "no_such_suite")
     assert result.exit_code == 2
@@ -142,7 +140,6 @@ def test_cli_unknown_suite_is_a_usage_error(home: Path) -> None:
     assert runs(home) == []
 
 
-@W2
 def test_cli_decisions_while_off_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

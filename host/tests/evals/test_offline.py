@@ -422,6 +422,8 @@ def test_cli_concurrency_is_bounded(
     bot_id = _cli_home(tmp_path, monkeypatch)
     result = _cli("evals", "run", "agents", "--bot", bot_id, "--concurrency", value)
     assert result.exit_code == 2, result.output
+    assert "concurrency" in result.output.lower(), "the usage error is about the bound"
+    assert value in result.output
     assert runs(tmp_path) == []
 
 

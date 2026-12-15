@@ -18,8 +18,6 @@ from support.botcore import arm_configured, upgrade_home
 from support.evals import fake_key, insert_run, insert_score, reports_dir, runs, scores
 from support.migrations import down_revision_of, revision_ending, script_head
 
-W2 = pytest.mark.xfail(strict=False, reason="green after W2")
-
 _RUN_COLUMNS = {
     "id",
     "kind",
@@ -62,7 +60,6 @@ def _columns(db: Path, table: str) -> dict[str, sqlite3.Row]:
 # --- K-MIG -----------------------------------------------------------------------------
 
 
-@W2
 def test_migrations_single_head() -> None:
     evals = revision_ending("_evals")
     assert script_head() == evals, "the evals migration is the one head (K-MIG)"
@@ -74,7 +71,6 @@ def test_migrations_single_head() -> None:
     assert "0016_routines" in ancestors, "the evals migration chains after 0016_routines"
 
 
-@W2
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:
     from alembic import command
     from sevn.store.db import _alembic_config
@@ -138,7 +134,6 @@ def test_upgrade_from_previous_head(tmp_path: Path) -> None:
 # --- tables ----------------------------------------------------------------------------
 
 
-@W2
 async def test_eval_tables_have_the_d5_columns(home: Path) -> None:
     db = home / "sevn.db"
     run_cols = _columns(db, "eval_runs")
@@ -152,7 +147,6 @@ async def test_eval_tables_have_the_d5_columns(home: Path) -> None:
         assert score_cols[required]["notnull"] == 1, required
 
 
-@W2
 async def test_eval_run_kind_is_an_enum(home: Path) -> None:
     for kind in ("offline", "online", "decisions"):
         insert_run(home, kind=kind)
@@ -161,7 +155,6 @@ async def test_eval_run_kind_is_an_enum(home: Path) -> None:
     assert sorted(row["kind"] for row in runs(home)) == ["decisions", "offline", "online"]
 
 
-@W2
 async def test_store_models_map_the_tables(home: Path) -> None:
     from sevn.store.models import EvalRun, EvalScore
 
@@ -172,7 +165,6 @@ async def test_store_models_map_the_tables(home: Path) -> None:
 # --- reports ---------------------------------------------------------------------------
 
 
-@W2
 async def test_write_report_writes_json_and_markdown(home: Path) -> None:
     from sevn.evals.report import write_report
 
@@ -204,7 +196,6 @@ async def test_write_report_writes_json_and_markdown(home: Path) -> None:
         assert text in markdown
 
 
-@W2
 async def test_write_report_for_an_unknown_run_is_refused(home: Path) -> None:
     from sevn.evals.errors import EvalsError
     from sevn.evals.report import write_report
@@ -214,7 +205,6 @@ async def test_write_report_for_an_unknown_run_is_refused(home: Path) -> None:
     assert not reports_dir(home).exists() or not any(reports_dir(home).iterdir())
 
 
-@W2
 async def test_report_scrubs_reasons(home: Path) -> None:
     from sevn.evals.report import write_report
     from support.canary import canary
@@ -234,7 +224,6 @@ async def test_report_scrubs_reasons(home: Path) -> None:
 # --- retention -------------------------------------------------------------------------
 
 
-@W2
 async def test_prune_drops_runs_older_than_90_days(home: Path) -> None:
     from sevn.evals.report import prune, write_report
 
@@ -254,7 +243,6 @@ async def test_prune_drops_runs_older_than_90_days(home: Path) -> None:
     assert (reports_dir(home) / f"{fresh}.json").exists()
 
 
-@W2
 async def test_prune_with_nothing_old_is_a_no_op(home: Path) -> None:
     from sevn.evals.report import prune
 
@@ -263,7 +251,6 @@ async def test_prune_with_nothing_old_is_a_no_op(home: Path) -> None:
     assert len(runs(home)) == 1
 
 
-@W2
 def test_host_startup_prunes_old_eval_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from support.http_app import running_app
 
