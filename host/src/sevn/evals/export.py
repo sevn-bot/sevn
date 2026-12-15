@@ -5,8 +5,12 @@ With a tracer provider installed, a finished run is an ``eval.run`` span with on
 ``jobs.trace_parent``, so it can be followed to the message's trace. Logfire and any
 OTLP backend receive these spans through the host's own exporter.
 
-With a Datadog preset, the scores also go to its evaluations intake, joined to the same
-span. Export never raises: a failure is logged once and dropped.
+With a Datadog preset, the scores also go to its evaluations intake. There they join the
+turn's agent-run span, because LLM Observability holds only the GenAI spans of a trace.
+Export never raises: a failure is logged once and dropped.
+
+A reason can quote the message, so it is exported like message text: size and hash only,
+unless ``observability.capture_content`` is on.
 """
 
 from __future__ import annotations
@@ -28,13 +32,14 @@ from sevn.domain.session import open_session
 from sevn.evals.errors import EvalsError
 from sevn.log import logger
 from sevn.observability.presets import DATADOG_KEY_HEADER, DATADOG_KEY_REF
-from sevn.observability.redact import scrub
+from sevn.observability.redact import content_attributes, scrub
 from sevn.observability.spans import (
     BOT_ID,
     MODEL,
     RUNTIME,
     SCOPE,
     TURN_ID,
+    agent_traceparent,
     parent_context,
     traceparent,
     tracing_on,
@@ -61,10 +66,15 @@ _LABEL_UNSAFE = re.compile(r"[^A-Za-z0-9_]")
 _TIMEOUT_S = 5.0
 
 _transport: httpx.AsyncBaseTransport | None = None
+_no_key_noted = False
 
 
 class _SendError(EvalsError):
     """The scores were not sent. The message never holds the key or the body."""
+
+
+class _NoKeyError(EvalsError):
+    """No Datadog API key is stored. A normal setup with a Datadog Agent."""
 
 
 def use_transport(transport: httpx.AsyncBaseTransport | None) -> None:
@@ -77,10 +87,20 @@ async def export_run(run_id: str) -> None:
     """Export a finished run. Never raises; one attempt, bounded by ``_TIMEOUT_S``."""
     try:
         await _export(run_id)
+    except _NoKeyError:
+        _note_no_key()
     except _SendError as exc:
         logger.warning("eval scores were not sent to Datadog ({reason})", reason=str(exc))
     except Exception as exc:  # noqa: BLE001 — export must never fail a run or a turn
         logger.warning("eval export failed ({kind})", kind=type(exc).__name__)
+
+
+def _note_no_key() -> None:
+    """Say so once per process, not once per run."""
+    global _no_key_noted
+    if not _no_key_noted:
+        _no_key_noted = True
+        logger.info("eval scores are not sent to Datadog: no API key is set")
 
 
 async def _export(run_id: str) -> None:
@@ -111,12 +131,17 @@ async def _export(run_id: str) -> None:
     scored = [
         None if row.turn_id is None else parents.get(jobs.get(row.turn_id, "")) for row in rows
     ]
-    own = _emit_spans(run, rows, scored)
-    if not _datadog_on(settings.observability):
+    obs = settings.observability
+    own = _emit_spans(run, rows, scored, capture=obs.capture_content)
+    if not _datadog_on(obs):
         return
-    # A score with no turn (a decision accuracy) is joined to its own span.
-    joins = [parent or mine for parent, mine in zip(scored, own, strict=True)]
-    metrics = _metrics(run, rows, joins, settings.observability.service_name)
+    # Without an agent-run span (a CLI runtime, or a turn of another process) the metric
+    # joins the job span. A score with no turn (a decision accuracy) joins its own span.
+    joins = [
+        (agent_traceparent(row.turn_id) if row.turn_id is not None else None) or parent or mine
+        for row, parent, mine in zip(rows, scored, own, strict=True)
+    ]
+    metrics = _metrics(run, rows, joins, ml_app=obs.service_name, capture=obs.capture_content)
     if metrics:
         await _send(settings, metrics)
 
@@ -125,7 +150,7 @@ async def _export(run_id: str) -> None:
 
 
 def _emit_spans(
-    run: EvalRun, rows: Sequence[EvalScore], parents: Sequence[str | None]
+    run: EvalRun, rows: Sequence[EvalScore], parents: Sequence[str | None], *, capture: bool
 ) -> list[str | None]:
     """Emit the run and its scores; return each score span's own ``traceparent``."""
     tracer = trace.get_tracer(SCOPE, __version__)
@@ -147,7 +172,7 @@ def _emit_spans(
         span = tracer.start_span(
             SCORE,
             context=inside,
-            attributes=_score_attributes(row),
+            attributes=_score_attributes(row, capture=capture),
             links=[] if context is None else [Link(context)],
             start_time=end,
         )
@@ -157,11 +182,12 @@ def _emit_spans(
     return own
 
 
-def _score_attributes(row: EvalScore) -> dict[str, str | float | bool]:
-    attributes: dict[str, str | float | bool] = {
-        EVALUATOR: row.evaluator,
-        REASON: scrub(row.reason),
-    }
+def _score_attributes(row: EvalScore, *, capture: bool) -> dict[str, str | float | bool]:
+    attributes: dict[str, str | float | bool] = {EVALUATOR: row.evaluator}
+    if row.reason and capture:
+        attributes[REASON] = scrub(row.reason)
+    elif row.reason:
+        attributes.update(content_attributes(row.reason, capture=False))
     if row.score is not None:
         attributes[SCORE_VALUE] = row.score
     if row.passed is not None:
@@ -191,25 +217,29 @@ def eval_metric(
     evaluator: str,
     score: float | None,
     passed: bool | None,
-    reason: str,
+    reason: str | None,
     kind: str,
     suite: str,
     ml_app: str,
     timestamp_ms: int,
 ) -> dict[str, object]:
-    """One metric of Datadog's v2 eval-metric intake, joined to the span in ``traceparent``."""
+    """One metric of Datadog's v2 eval-metric intake, joined to the span in ``traceparent``.
+
+    ``reason`` is sent scrubbed. ``None`` or an empty string sends no reasoning.
+    """
     context = _span_context(traceparent)
     if context is None:
         raise ValueError("an eval metric needs a valid traceparent")
     metric: dict[str, object] = {
-        # OTel ids are hex; this intake takes decimal strings.
         "join_on": {
-            "span": {"span_id": str(context.span_id), "trace_id": str(context.trace_id)},
+            "span": {
+                "span_id": _datadog_id(context.span_id),
+                "trace_id": _datadog_id(context.trace_id),
+            },
         },
         "ml_app": ml_app,
         "timestamp_ms": timestamp_ms,
         "label": _label(evaluator),
-        "reasoning": scrub(reason),
         "tags": ["source:otel", f"{KIND}:{kind}", f"{SUITE}:{scrub(suite)}"],
     }
     if score is not None:
@@ -220,6 +250,8 @@ def eval_metric(
         metric["boolean_value"] = passed
     else:
         raise ValueError("an eval metric needs a score or a verdict")
+    if reason:
+        metric["reasoning"] = scrub(reason)
     if passed is not None:
         metric["assessment"] = "pass" if passed else "fail"
     return metric
@@ -231,6 +263,11 @@ def datadog_body(metrics: Sequence[Mapping[str, object]]) -> dict[str, object]:
     }
 
 
+def _datadog_id(value: int) -> str:
+    """An OTel trace or span id as this intake takes it: a decimal string."""
+    return str(value)
+
+
 def _label(evaluator: str) -> str:
     """``evaluator`` as ``[A-Za-z][A-Za-z0-9_]*``, at most 100 characters."""
     label = _LABEL_UNSAFE.sub("_", evaluator)
@@ -240,7 +277,12 @@ def _label(evaluator: str) -> str:
 
 
 def _metrics(
-    run: EvalRun, rows: Sequence[EvalScore], joins: Sequence[str | None], ml_app: str
+    run: EvalRun,
+    rows: Sequence[EvalScore],
+    joins: Sequence[str | None],
+    *,
+    ml_app: str,
+    capture: bool,
 ) -> list[dict[str, object]]:
     timestamp_ms = _nanoseconds(run.finished_at or run.started_at) // 1_000_000
     return [
@@ -249,7 +291,7 @@ def _metrics(
             evaluator=row.evaluator,
             score=row.score,
             passed=row.passed,
-            reason=row.reason,
+            reason=row.reason if capture else None,
             kind=run.kind,
             suite=run.suite,
             ml_app=ml_app,
@@ -270,7 +312,7 @@ def _api_key(settings: Settings) -> str:
     try:
         return open_backend(settings, Paths.from_env()).get(ref.removeprefix(SECRET_REF_PREFIX))
     except SecretNotFound:
-        raise _SendError("no API key is stored") from None
+        raise _NoKeyError("no Datadog API key is stored") from None
 
 
 async def _send(settings: Settings, metrics: Sequence[Mapping[str, object]]) -> None:

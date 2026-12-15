@@ -71,6 +71,10 @@ class _TurnScope:
     capture: bool
 
 
+_AGENT_SPANS_CAP = 2048
+_agent_spans: dict[str, str] = {}
+"""``turn_id`` to the ``traceparent`` of its agent-run span. Oldest entries go first."""
+
 _job: ContextVar[Span | None] = ContextVar("sevn_job_span", default=None)
 _turn: ContextVar[_TurnScope | None] = ContextVar("sevn_turn_span", default=None)
 
@@ -267,6 +271,32 @@ def turn_span(
                 _turn.reset(token)
 
 
+def note_agent_span() -> None:
+    """Remember the current span as the agent run of this task's turn.
+
+    Called by a runtime inside its GenAI agent span. The last run of a turn wins: it
+    wrote the reply. Does nothing outside a recording turn, or when no span was opened
+    under the turn.
+    """
+    scope = _turn.get()
+    turn_id = None if scope is None else scope.ids.get(TURN_ID)
+    span = trace.get_current_span()
+    if scope is None or turn_id is None or span is scope.span:
+        return
+    value = traceparent(span)
+    if value is None:
+        return
+    _agent_spans.pop(turn_id, None)
+    _agent_spans[turn_id] = value
+    while len(_agent_spans) > _AGENT_SPANS_CAP:
+        del _agent_spans[next(iter(_agent_spans))]
+
+
+def agent_traceparent(turn_id: str) -> str | None:
+    """The agent-run span of a turn that ran in this process, or ``None``."""
+    return _agent_spans.get(turn_id)
+
+
 def _count(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -371,11 +401,13 @@ def cli_tool_spans(runtime: str) -> ToolSpans | None:
 __all__ = [
     "SCOPE",
     "ToolSpans",
+    "agent_traceparent",
     "capture_content",
     "cli_tool_spans",
     "detached_context",
     "job_span",
     "job_traceparent",
+    "note_agent_span",
     "parent_context",
     "route_span",
     "tool_span",

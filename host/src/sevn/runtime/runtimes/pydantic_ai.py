@@ -18,6 +18,7 @@ from pydantic_ai import (
     Tool,
     ToolDenied,
 )
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.capabilities.thinking import Thinking
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -46,7 +47,7 @@ from sevn.log import logger
 from sevn.mcp.toolsets import toolsets_for_bot
 from sevn.memory import with_memories
 from sevn.memory.context import memory_snapshot, retain_snapshot
-from sevn.observability.spans import capture_content, tracing_on
+from sevn.observability.spans import capture_content, note_agent_span, tracing_on
 from sevn.runtime.activity import safe_output
 from sevn.runtime.base import PendingAnswer, SessionRef, ToolDecision, TurnContext
 from sevn.runtime.compaction import Compaction
@@ -117,6 +118,7 @@ class PydanticAIRuntime:
             output_type=[str, DeferredToolRequests],
             capabilities=[
                 _thinking(bot.effort),
+                _NoteAgentSpan(),
                 Compaction(report=turn.report_context),
                 RedactToolResults(),
                 FinishAfterPeerMessage(),
@@ -320,6 +322,17 @@ def _deferred(decisions: tuple[ToolDecision, ...] | None) -> DeferredToolResults
         else:
             results.approvals[decision.tool_call_id] = ToolDenied("The tool call was denied.")
     return results
+
+
+class _NoteAgentSpan(AbstractCapability[None]):
+    """Ties the turn to its agent-run span, so its eval scores can join that span.
+
+    ``before_run`` runs inside the instrumentation's own run span.
+    """
+
+    async def before_run(self, ctx: RunContext[None]) -> None:
+        _ = ctx
+        note_agent_span()
 
 
 def _instrumentation() -> InstrumentationSettings | None:

@@ -166,15 +166,15 @@ Each run is a trace of its own: one `eval.run` span with an `eval.score` span fo
 | Span | Attributes |
 |---|---|
 | `eval.run` | `sevn.eval.kind` (`offline`, `online` or `decisions`), `sevn.eval.suite`, `sevn.bot_id`, `sevn.runtime`, `gen_ai.request.model` |
-| `eval.score` | `sevn.eval.evaluator`, `sevn.eval.score`, `sevn.eval.passed`, `sevn.eval.reason`, `sevn.turn_id` |
+| `eval.score` | `sevn.eval.evaluator`, `sevn.eval.score`, `sevn.eval.passed`, `sevn.turn_id`, and `sevn.eval.reason` with `capture_content` on |
 
 The score span of a turn has a link to that turn's trace, so you can go from a bad score to the message behind it. Decision scores have no turn and no link.
 
-**Judge reasons can quote the conversation.** Secrets are masked in `sevn.eval.reason`, but the reason is exported even when `capture_content` is off. If message text must not leave the host, do not use `LLMJudge` with an exporter on. Online sampling uses it by default, so mark a dataset without it `online: true` for each bot, or set `sample_ratio = 0.0`.
+A reason can quote the conversation, so it is exported like message text. With `capture_content = false`, the default, the span carries only `sevn.content.size` and `sevn.content.sha256` of the reason, and Datadog gets no reasoning. With `capture_content = true`, the reason is exported with secrets masked. Reports and the host database always keep it, with secrets masked.
 
 ### Logfire
 
-Search for the span name `eval.run` or `eval.score`. For example, to find failed checks:
+Search for the span name `eval.run` or `eval.score`. For example, to find failed checks (`reason` is empty unless `capture_content` is on):
 
 ```sql
 SELECT start_timestamp, attributes->>'sevn.eval.evaluator' AS evaluator, attributes->>'sevn.eval.reason' AS reason
@@ -185,11 +185,11 @@ ORDER BY start_timestamp DESC
 
 ### Datadog LLM Observability
 
-With the preset `datadog-agent` or `datadog-agentless`, the host also sends each score to Datadog's evaluations intake. The evaluation has the evaluator's name, is joined to the message's trace, and carries the tags `sevn.eval.kind` and `sevn.eval.suite`. The app name is `service_name`.
+With the preset `datadog-agent` or `datadog-agentless`, the host also sends each score to Datadog's evaluations intake. The evaluation has the evaluator's name, is joined to the turn's agent span, and carries the tags `sevn.eval.kind` and `sevn.eval.suite`. The app name is `service_name`.
 
-This request goes straight to Datadog, also with `datadog-agent`, so it needs a Datadog API key and the right `datadog_site` in both cases. It is tried once. A failure is logged once for that run and does not affect the run or the stored scores.
+This request goes straight to Datadog, also with `datadog-agent`, so it needs a Datadog API key and the right `datadog_site` in both cases. Without a key, no scores are sent, and the host log says so once. The request is tried once. A failure is logged once for that run and does not affect the run or the stored scores.
 
-LLM Observability shows evaluations only for traces it holds, which needs the `datadog-agentless` preset. With `datadog-agent`, traces stay in APM.
+LLM Observability shows evaluations only for traces it holds, which needs the `datadog-agentless` preset. With `datadog-agent`, traces stay in APM. Only the Pydantic AI runtime has an agent span in LLM Observability. Scores of turns on a CLI runtime are joined to the message's `job` span, and decision scores to their own `eval.score` span. Those spans stay in APM, so do not expect these scores in LLM Observability. They are still in the reports, the web app and the eval spans.
 
 ## Keys
 
