@@ -8,11 +8,15 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.domain.agents import apply_lifecycle
 from sevn.domain.ids import new_id
+from sevn.domain.jobs import EVAL_ORIGIN
 from sevn.domain.pending import latest_response_tool_call_ids
 from sevn.domain.session import open_session
+from sevn.domain.workspace import drop_locks
 from sevn.log import logger
 from sevn.runtime.base import ToolDecision
+from sevn.secrets.refs import remove_agent_refs
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Event, Message
@@ -57,9 +61,13 @@ async def recover() -> Recovery:
     ``cancelled`` is left cancelled and its job is not queued again. ``kick``
     lists agents that own a queued job; the caller starts a pump for each of
     them.
+
+    Eval jobs still queued or started are cancelled first: their runner's pins
+    died with its process, and no other worker may run them (plan 0095 D3).
     """
     answered: list[AnsweredTurn] = []
     async with open_session() as session:
+        await _cancel_orphaned_evals(session)
         jobs = list(await session.scalars(select(JobRow).where(JobRow.status == "started")))
         if len(jobs) > 0:
             turns = list(await session.scalars(select(TurnRow)))
@@ -109,6 +117,67 @@ async def recover() -> Recovery:
                 logger.info("requeued crashed job {job_id}", job_id=job.id)
             await session.commit()
     return Recovery(kick=tuple(await _queued_agent_ids()), resume=tuple(answered))
+
+
+async def _cancel_orphaned_evals(session: AsyncSession) -> None:
+    """Cancel eval jobs left open by a runner that stopped, with their turns and agents."""
+    jobs = list(
+        await session.scalars(
+            select(JobRow).where(
+                JobRow.origin == EVAL_ORIGIN, JobRow.status.in_(("queued", "started"))
+            )
+        )
+    )
+    if len(jobs) == 0:
+        return
+    now = utcnow()
+    open_turns = list(
+        await session.scalars(
+            select(TurnRow).where(TurnRow.status.in_(("queued", "running", "waiting")))
+        )
+    )
+    for job in jobs:
+        for turn in open_turns:
+            if job.id not in turn.job_ids:
+                continue
+            turn.status = "cancelled"
+            turn.finished_at = now
+            pendings = await session.scalars(
+                select(PendingRow).where(
+                    PendingRow.turn_id == turn.id, PendingRow.status == "waiting"
+                )
+            )
+            for pending in pendings:
+                pending.status = "cancelled"
+                pending.resolved_at = now
+            session.add(
+                _status_event(
+                    "turn.finished",
+                    turn.id,
+                    {"turn_id": turn.id, "agent_id": turn.agent_id, "status": "cancelled"},
+                    now,
+                )
+            )
+        job.status = "cancelled"
+        job.finished_at = now
+        session.add(
+            _status_event(
+                "job.done",
+                job.id,
+                {"job_id": job.id, "agent_id": job.agent_id, "status": "cancelled"},
+                now,
+            )
+        )
+        agent = None if job.agent_id is None else await session.get(AgentRow, job.agent_id)
+        if agent is not None and agent.status not in {"done", "archived"}:
+            # A case agent is single-use: close it as ``AgentService.set_status`` would.
+            agent.status = "done"
+            agent.last_activity_at = now
+            apply_lifecycle(agent, "done", now)
+            await remove_agent_refs(session, agent.id)
+            await drop_locks(session, agent.id)
+        logger.info("cancelled orphaned eval job {job_id}", job_id=job.id)
+    await session.commit()
 
 
 def _close_crashed_turns(session: AsyncSession, related: list[TurnRow], now: datetime) -> None:

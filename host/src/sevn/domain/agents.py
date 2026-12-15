@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sevn.contracts.kinds import AgentStatus, RuntimeName
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
+from sevn.domain.jobs import EVAL_ORIGIN
 from sevn.domain.session import open_session
 from sevn.domain.workspace import drop_locks, make_scratch
 from sevn.store.db import utcnow
@@ -249,20 +251,26 @@ async def occupying(bot_id: str) -> int:
     return len(rows)
 
 
-async def queued_agent_ids(bot_id: str) -> list[str]:
-    """Agents with a queued job, oldest job first."""
+async def queued_agent_ids(bot_id: str, *, eval_agents: Collection[str] = ()) -> list[str]:
+    """Agents with a queued job, oldest job first.
+
+    An eval job counts only for an agent in ``eval_agents``, the agents this
+    worker pinned; another worker must never claim it.
+    """
     async with open_session() as session:
         rows = list(
-            await session.scalars(
-                select(JobRow.agent_id)
+            await session.execute(
+                select(JobRow.agent_id, JobRow.origin)
                 .where(JobRow.to_bot_id == bot_id)
                 .where(JobRow.status == "queued")
                 .order_by(JobRow.created_at, JobRow.id)
             )
         )
     found: list[str] = []
-    for agent_id in rows:
+    for agent_id, origin in rows:
         if agent_id is None or agent_id in found:
+            continue
+        if origin == EVAL_ORIGIN and agent_id not in eval_agents:
             continue
         found.append(agent_id)
     return found

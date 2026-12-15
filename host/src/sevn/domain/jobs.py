@@ -23,6 +23,8 @@ from sevn.store.models import Thread as ThreadRow
 from sevn.store.models import Turn as TurnRow
 
 _PAGE = 50
+EVAL_ORIGIN = "eval"
+"""Jobs an eval runner queued. Only a worker that pinned the agent may claim one (D3)."""
 _job_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 

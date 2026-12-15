@@ -35,6 +35,7 @@ from sevn.domain.agents import AgentService
 from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
+from sevn.domain.jobs import EVAL_ORIGIN
 from sevn.domain.session import open_session
 from sevn.domain.workspace import pin_workspace, unpin_workspace
 from sevn.evals.datasets import DEFAULT_TIMEOUT_S, AgentDataset, AgentInputs, AgentMetadata
@@ -61,7 +62,6 @@ from sevn.store.outbox import Outbox
 MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 4
 DEFAULT_CONCURRENCY = 2
-EVAL_ORIGIN = "eval"
 TIMEOUT_EVALUATOR = "timeout"
 TURN_EVALUATOR = "turn"
 
@@ -248,13 +248,8 @@ async def _run_case(
             reason = f"no reply within {timeout}s; the turn was cancelled"
             return [_row(name, TIMEOUT_EVALUATOR, facts, passed=False, reason=reason)]
         duration = loop.time() - started
-    except BaseException:
-        await asyncio.shield(worker.cancel_agent(agent_id))
-        raise
     finally:
-        worker.unpin(agent_id)
-        unpin_workspace(agent_id)
-        await asyncio.shield(_retire(agent_id))
+        await asyncio.shield(_close_case(worker, job_id, agent_id))
     facts = await _facts(job_id)
     if facts.status != "done":
         reason = f"the turn ended {facts.status}"
@@ -335,12 +330,16 @@ async def _enqueue(
             worker.unpin(agent_id)
             unpin_workspace(agent_id)
         raise
-    await worker.hub.emit(
-        "job.queued",
-        job_id,
-        {"job_id": job_id, "agent_id": agent_id, "bot_id": bot.id, "status": "queued"},
-    )
-    worker.kick(agent_id)
+    try:
+        await worker.hub.emit(
+            "job.queued",
+            job_id,
+            {"job_id": job_id, "agent_id": agent_id, "bot_id": bot.id, "status": "queued"},
+        )
+        worker.kick(agent_id)
+    except BaseException:
+        await asyncio.shield(_close_case(worker, job_id, agent_id))
+        raise
     return job_id, agent_id
 
 
@@ -368,6 +367,41 @@ async def _until_ended(hub: Hub, job_id: str, agent_id: str, allowed: frozenset[
         if status is None or status in _ENDED:
             return
         await asyncio.sleep(_POLL_S)
+
+
+async def _close_case(worker: Worker, job_id: str, agent_id: str) -> None:
+    """Leave no eval job behind: end the case's job, then unpin and close its agent.
+
+    Runs on every exit, including errors and interrupts. A job still queued or started
+    is cancelled, so no worker can claim it after the pins are gone.
+    """
+    try:
+        if await _job_status(job_id) not in _ENDED:
+            try:
+                await worker.cancel_agent(agent_id)
+            finally:
+                await _cancel_job(job_id)
+    finally:
+        worker.unpin(agent_id)
+        unpin_workspace(agent_id)
+        await _retire(agent_id)
+
+
+async def _job_status(job_id: str) -> str | None:
+    async with open_session() as session:
+        return await session.scalar(select(JobRow.status).where(JobRow.id == job_id))
+
+
+async def _cancel_job(job_id: str) -> None:
+    """Cancel the job if cancelling its agent left it open (a started job with no live turn)."""
+    async with open_session() as session:
+        job = await session.get(JobRow, job_id)
+        if job is None or job.status in _ENDED:
+            return
+        job.status = "cancelled"
+        job.finished_at = utcnow()
+        await session.commit()
+    logger.warning("closed an eval job its agent left open")
 
 
 async def _retire(agent_id: str) -> None:

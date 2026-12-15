@@ -14,7 +14,7 @@ from sevn.contracts.kinds import RuntimeName
 from sevn.domain.agents import AgentService, occupying, queued_agent_ids
 from sevn.domain.bots import BotService
 from sevn.domain.errors import DomainError
-from sevn.domain.jobs import job_lock, park_job
+from sevn.domain.jobs import EVAL_ORIGIN, job_lock, park_job
 from sevn.domain.session import open_session
 from sevn.log import logger
 from sevn.observability.spans import detached_context
@@ -157,6 +157,8 @@ class Worker:
         """Run this agent's turns on ``runtime`` / ``model`` instead of the bot's (eval cases).
 
         A pinned agent has no failover backup. ``unpin`` restores the bot's choice.
+        Only a worker that pinned an agent claims its eval jobs, so a host on the
+        same store leaves an eval runner's jobs alone.
         """
         self._pins[agent_id] = _Pin(runtime, model)
 
@@ -359,7 +361,7 @@ class Worker:
                     if agent_id in self._again:
                         continue
                     return
-                job_id = await _next_queued(agent_id)
+                job_id = await _next_queued(agent_id, evals=agent_id in self._pins)
                 if job_id is None:
                     if agent_id in self._again:
                         continue
@@ -505,7 +507,7 @@ class Worker:
         slots = limit - active
         if slots <= 0:
             return
-        for other in await queued_agent_ids(agent.bot_id):
+        for other in await queued_agent_ids(agent.bot_id, eval_agents=self._pins.keys()):
             if other == agent_id or slots <= 0:
                 continue
             candidate = await AgentService().get(other)
@@ -592,15 +594,19 @@ async def _job_queued(job_id: str) -> bool:
     return status == "queued"
 
 
-async def _next_queued(agent_id: str) -> str | None:
+async def _next_queued(agent_id: str, *, evals: bool) -> str | None:
+    """The agent's oldest queued job. Eval jobs only when this worker pinned the agent."""
+    query = (
+        select(JobRow.id)
+        .where(JobRow.agent_id == agent_id)
+        .where(JobRow.status == "queued")
+        .order_by(JobRow.created_at, JobRow.id)
+        .limit(1)
+    )
+    if not evals:
+        query = query.where(JobRow.origin != EVAL_ORIGIN)
     async with open_session() as session:
-        return await session.scalar(
-            select(JobRow.id)
-            .where(JobRow.agent_id == agent_id)
-            .where(JobRow.status == "queued")
-            .order_by(JobRow.created_at, JobRow.id)
-            .limit(1)
-        )
+        return await session.scalar(query)
 
 
 async def _turn_status(turn_id: str) -> str:
