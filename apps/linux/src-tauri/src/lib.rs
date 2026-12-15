@@ -340,49 +340,61 @@ async fn hotkey_status(app: AppHandle, native: State<'_, Native>) -> AppResult<h
         .clone())
 }
 
-#[tauri::command(rename_all = "snake_case")]
-async fn portal_status() -> AppResult<portals::PortalStatus> {
-    Err(AppError::not_implemented())
+/// The desktop portals, reached on the first portal command and shared after (running
+/// screencasts live here). A failed connect is not cached.
+#[derive(Default)]
+struct Desktop(tokio::sync::OnceCell<portals::Portals>);
+
+impl Desktop {
+    async fn get(&self) -> AppResult<&portals::Portals> {
+        self.0.get_or_try_init(portals::Portals::session).await
+    }
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn portal_screenshot() -> AppResult<String> {
-    Err(AppError::not_implemented())
+async fn portal_status(desktop: State<'_, Desktop>) -> AppResult<portals::PortalStatus> {
+    Ok(desktop.get().await?.status().await)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn portal_screenshot(desktop: State<'_, Desktop>) -> AppResult<String> {
+    desktop.get().await?.screenshot().await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 async fn portal_screencast_start(
+    desktop: State<'_, Desktop>,
     types: Vec<portals::SourceType>,
     persist: bool,
 ) -> AppResult<portals::ScreencastSession> {
-    let _ = (types, persist);
-    Err(AppError::not_implemented())
+    desktop.get().await?.screencast_start(types, persist).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn portal_screencast_stop(session_id: String) -> AppResult<()> {
-    let _ = session_id;
-    Err(AppError::not_implemented())
+async fn portal_screencast_stop(desktop: State<'_, Desktop>, session_id: String) -> AppResult<()> {
+    desktop.get().await?.screencast_stop(&session_id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
 async fn portal_file_choose(
+    desktop: State<'_, Desktop>,
     multiple: bool,
     filters: Vec<portals::FileFilter>,
 ) -> AppResult<Vec<String>> {
-    let _ = (multiple, filters);
-    Err(AppError::not_implemented())
+    desktop.get().await?.file_choose(multiple, filters).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn portal_camera_open() -> AppResult<u32> {
-    Err(AppError::not_implemented())
+async fn portal_camera_open(desktop: State<'_, Desktop>) -> AppResult<u32> {
+    desktop.get().await?.camera_open().await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn portal_location_get(accuracy: portals::Accuracy) -> AppResult<portals::Location> {
-    let _ = accuracy;
-    Err(AppError::not_implemented())
+async fn portal_location_get(
+    desktop: State<'_, Desktop>,
+    accuracy: portals::Accuracy,
+) -> AppResult<portals::Location> {
+    desktop.get().await?.location_get(accuracy).await
 }
 
 /// Builds and runs the app: one instance, the window state remembered, a tray when the
@@ -405,6 +417,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(Store::default())
+        .manage(Desktop::default())
         .manage(Native::new())
         .setup(move |app| {
             let handle = app.handle().clone();

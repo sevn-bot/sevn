@@ -342,6 +342,20 @@ export function tauriPlatform(invoke: Invoke, listen?: Listen): Platform {
     hotkey: {
       status: () => call<HotkeyStatus>("hotkey_status"),
     },
+    portals: {
+      status: () => call<PortalStatus>("portal_status"),
+      screenshot: () => call<string>("portal_screenshot"),
+      screencastStart: (types, persist) =>
+        call<ScreencastSession>("portal_screencast_start", { types, persist }),
+      screencastStop: async (sessionId) => {
+        await call<null>("portal_screencast_stop", { session_id: sessionId });
+      },
+      fileChoose: (multiple, filters) =>
+        call<string[]>("portal_file_choose", { multiple, filters }),
+      cameraOpen: () => call<number>("portal_camera_open"),
+      locationGet: (accuracy) =>
+        call<PortalLocation>("portal_location_get", { accuracy }),
+    },
     keys: {
       create: async () => {
         const key: NativeKey = { native: true, key_id: newKeyId() };
