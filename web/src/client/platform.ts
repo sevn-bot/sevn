@@ -66,6 +66,9 @@ export type HotkeyStatus = {
   hyprland?: string;
   omarchy?: string;
   gnome?: string;
+  /** Portal mode under Hyprland: the `global` bind the compositor needs to fire the key. */
+  hyprland_global?: string;
+  omarchy_global?: string;
 };
 
 export type PlatformHotkey = {

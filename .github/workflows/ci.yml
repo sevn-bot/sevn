@@ -50,6 +50,9 @@ jobs:
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
 
       - name: CI
+        # The linux-app jobs below run the Linux app suites with their system libraries.
+        env:
+          SEVN_SKIP_LINUX_APP: "1"
         run: make ci
 
   # Plan 0025 D12: the host suite on Arch Linux (the Omarchy base); the web
@@ -200,3 +203,110 @@ jobs:
       - name: Container logs
         if: failure()
         run: docker logs sevn-ci || true
+
+  # Plan 0072 D8: the Linux desktop app (apps/linux, Tauri 2): rustfmt, clippy, the Rust suites
+  # on a private session bus with an unlocked test keyring (make test-linux-app), and the
+  # x86_64 AppImage. arm64 builds only in release-linux.yml.
+  linux-app:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libxdo-dev libsecret-1-dev libpipewire-0.3-dev libclang-dev clang patchelf file \
+            dbus dbus-x11 gnome-keyring xvfb xauth webkit2gtk-driver libfuse2t64
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal -c rustfmt,clippy
+          rustup default 1.98.1
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            apps/linux/pnpm-lock.yaml
+
+      - name: Build the web app
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+
+      - name: rustfmt
+        run: cargo fmt --check --manifest-path apps/linux/src-tauri/Cargo.toml
+
+      - name: clippy
+        run: cargo clippy --manifest-path apps/linux/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Tests
+        run: make test-linux-app
+
+      - name: AppImage
+        run: make build-linux-app
+
+  # Plan 0072 D8: the WebdriverIO smoke through tauri-driver under xvfb-run: load the app, pair
+  # it with a local `sevn serve` by short code, see a bot, approve from a notification.
+  linux-app-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libxdo-dev libsecret-1-dev libpipewire-0.3-dev libclang-dev clang \
+            dbus dbus-x11 gnome-keyring xvfb xauth webkit2gtk-driver bubblewrap
+
+      - name: Install Rust 1.98.1 and tauri-driver
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+          cargo install tauri-driver --version 2.2.0 --locked
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            apps/linux/pnpm-lock.yaml
+
+      - name: Host environment
+        run: uv sync --all-packages --all-groups --python 3.13
+
+      - name: Smoke
+        run: make test-linux-app-e2e
