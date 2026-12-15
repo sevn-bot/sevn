@@ -53,7 +53,6 @@ fn notify_action_event_name_and_payload_shape() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn notify_validate_accepts_documented_requests() {
     let cases = [
         ("no actions", request("Turn failed", vec![])),
@@ -83,7 +82,6 @@ fn notify_validate_accepts_documented_requests() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn notify_validate_rejects_bad_requests() {
     let four = vec![
         action("open", "Open"),
@@ -138,7 +136,6 @@ fn tray_status_crosses_ipc_as_all_some_none() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn tray_status_maps_reachable_hosts() {
     let table = [
         (0, 0, TrayStatus::None),
@@ -160,7 +157,6 @@ fn tray_status_maps_reachable_hosts() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn tray_tooltip_names_status_and_waiting_count() {
     assert_eq!(
         tray::tooltip(TrayStatus::All, 2),
@@ -186,7 +182,6 @@ fn tray_tooltip_names_status_and_waiting_count() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W3"]
 async fn tray_host_absent_without_status_notifier_watcher() {
     let (_turn, conn) = tray_bus().await;
     assert!(
@@ -196,7 +191,6 @@ async fn tray_host_absent_without_status_notifier_watcher() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W3"]
 async fn tray_host_present_with_a_registered_host() {
     let (_turn, conn) = tray_bus().await;
     let watcher = FakeWatcher::start(true)
@@ -211,7 +205,6 @@ async fn tray_host_present_with_a_registered_host() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W3"]
 async fn tray_host_absent_when_the_watcher_has_no_host() {
     let (_turn, conn) = tray_bus().await;
     let watcher = FakeWatcher::start(false)
@@ -272,7 +265,6 @@ fn hotkey_mode_crosses_ipc_as_the_web_hotkey_status() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn hotkey_choose_mode_follows_the_session() {
     let fallback = HotkeyMode::Fallback {
         hyprland: hotkey::HYPRLAND_BIND.to_owned(),
@@ -346,7 +338,6 @@ fn autostart_desktop_file_is_in_xdg_autostart() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn autostart_is_off_by_default() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (autostart, _, _) = autostart(&dir);
@@ -358,7 +349,6 @@ fn autostart_is_off_by_default() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn autostart_set_true_writes_the_desktop_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (autostart, _, exec) = autostart(&dir);
@@ -378,7 +368,6 @@ fn autostart_set_true_writes_the_desktop_file() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn autostart_set_false_removes_the_desktop_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (autostart, _, _) = autostart(&dir);
@@ -394,7 +383,6 @@ fn autostart_set_false_removes_the_desktop_file() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn autostart_reports_an_unwritable_config_home() {
     let dir = tempfile::tempdir().expect("tempdir");
     let not_a_dir = dir.path().join("file");
@@ -412,7 +400,6 @@ fn autostart_reports_an_unwritable_config_home() {
 // ---- single instance ----------------------------------------------------------------------
 
 #[test]
-#[ignore = "green after W3"]
 fn launch_action_maps_the_cli_flags() {
     let args = |list: &[&str]| {
         list.iter()
