@@ -178,6 +178,122 @@ async def test_secret_in_a_visible_field_is_absent_from_the_snapshot(
     assert "visible-token»" in result["snapshot"]
 
 
+def _squeezed(value: object) -> str:
+    """The strings inside ``value`` without any whitespace, so no respacing can hide a leak."""
+    if isinstance(value, dict):
+        return "|".join(_squeezed(item) for item in value.values())
+    if isinstance(value, list):
+        return "|".join(_squeezed(item) for item in value)
+    return "".join(str(value).split())
+
+
+async def _redacted_call(tools: dict[str, Any], name: str) -> dict[str, Any]:
+    """One tool result as the model receives it."""
+    from sevn.secrets.redact_tools import redact_tool_result
+
+    result = redact_tool_result(await tools[name]())
+    assert isinstance(result, dict)
+    assert "error" not in result
+    return result
+
+
+async def _signed_in_tabs(tools: dict[str, Any]) -> dict[str, Any]:
+    """``browser.tabs`` once the tab list has caught up with the new page title."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5
+    while True:
+        listed = await _redacted_call(tools, "browser.tabs")
+        if any(tab["title"].startswith("Signed in as") for tab in listed["tabs"]):
+            return listed
+        assert loop.time() < deadline, f"title never changed: {listed}"
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    ("template", "chunk"),
+    [
+        pytest.param("{0}\n{1}\n{2}", 16, id="newlines"),
+        pytest.param("{0}\n{1}\n{2}\n", 120, id="newlines-longer-than-a-name"),
+        pytest.param("{0}\r\n{1}\r\n{2}\r\n", 16, id="crlf"),
+        pytest.param("{0}\t{1}\t\t{2}", 16, id="tabs"),
+        pytest.param("{0}  {1}   {2}", 16, id="consecutive-spaces"),
+        pytest.param("  {0}{1}{2}  ", 16, id="leading-and-trailing-spaces"),
+        pytest.param(" {0}\r\n  {1}\t {2}\n", 16, id="mixed"),
+        pytest.param("{0}\n{1}", 4, id="short-lines"),
+        pytest.param(
+            "{0}\n\n{1}\n\n{2}",
+            120,
+            id="blank-lines-longer-than-a-name",
+            marks=pytest.mark.xfail(
+                strict=False,
+                reason="green after W3 (reconcile: long multi-line secret is clipped unredacted)",
+            ),
+        ),
+    ],
+)
+async def test_secret_respaced_by_the_page_never_reaches_the_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+    template: str,
+    chunk: int,
+) -> None:
+    """A one-line field has no newlines, and text and titles collapse spaces. Redaction matches
+    exact values, so the forms a page can show must be redacted as well."""
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    value = template.format(*(secrets.token_hex(chunk // 2) for _ in range(3)))
+    secret = await seed_secret(bot.id, "respaced", value)
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, button_ref = await _login_refs(tools, pages.url("login.html"))
+    assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
+
+    seen = {"snapshot before submit": await _redacted_call(tools, "browser.snapshot")}
+    assert await tools["browser.click"](ref=button_ref) == {"ok": True}
+    seen["tabs after submit"] = await _signed_in_tabs(tools)
+    seen["snapshot after submit"] = await _redacted_call(tools, "browser.snapshot")
+
+    pieces = _windows(_squeezed(value))
+    assert pieces
+    leaks = {
+        where: count
+        for where, result in seen.items()
+        if (count := sum(piece in _squeezed(result) for piece in pieces))
+    }
+    assert leaks == {}, "pieces of the secret reached the model"
+    # Every result did echo the field, so the absence above is not vacuous.
+    for where, result in seen.items():
+        assert "respaced»" in _squeezed(result), where
+    assert "respaced»" in seen["snapshot after submit"]["title"]
+
+
+async def test_short_respaced_form_does_not_redact_ordinary_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """A respaced form under 8 characters is an ordinary word: the page must stay readable."""
+    from sevn.secrets.registry import registered_secrets
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    secret = await seed_secret(bot.id, "short", "Sign\nin")
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    _user, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+    assert await tools["browser.fill_secret"](ref=password_ref, secret=secret) == {"filled": True}
+
+    known = {value for value, _name in registered_secrets()}
+    assert "Sign\nin" in known
+    assert known.isdisjoint({"Sign in", "Signin"})
+    snap = (await _redacted_call(tools, "browser.snapshot"))["snapshot"]
+    assert ref_for(snap, "button", "Sign in") == button_ref
+    assert 'heading "Sign in to the fixture"' in snap
+
+
 _REF = re.compile(r'textbox "(Password|Username)[^\n]*?\[ref=(e\d+)\]')
 
 
