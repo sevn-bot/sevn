@@ -24,7 +24,6 @@ from fakes.fake_cdp import FakeCDPServer
 # --- cdp transport -----------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_send_correlates_reply(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection
 
@@ -37,7 +36,6 @@ async def test_send_correlates_reply(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_concurrent_sends_match_ids(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection
 
@@ -54,7 +52,6 @@ async def test_concurrent_sends_match_ids(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_error_reply_raises_cdp_error(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPError
 
@@ -69,7 +66,6 @@ async def test_error_reply_raises_cdp_error(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_wait_for_event_and_timeout(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection
 
@@ -86,7 +82,6 @@ async def test_wait_for_event_and_timeout(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_listener_receives_events_until_disposed(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection
 
@@ -105,7 +100,6 @@ async def test_listener_receives_events_until_disposed(fake_cdp: FakeCDPServer) 
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_session_demux_ignores_other_sessions(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
 
@@ -124,7 +118,6 @@ async def test_session_demux_ignores_other_sessions(fake_cdp: FakeCDPServer) -> 
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_session_send_injects_session_id(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
 
@@ -138,7 +131,6 @@ async def test_session_send_injects_session_id(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_send_after_close_raises(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection
 
@@ -149,7 +141,6 @@ async def test_send_after_close_raises(fake_cdp: FakeCDPServer) -> None:
         await conn.send("Browser.getVersion")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_pending_commands_fail_when_the_socket_drops(fake_cdp: FakeCDPServer) -> None:
     """A command in flight must not hang forever when Chrome goes away."""
     from sevn.browser.cdp import CDPConnection
@@ -171,7 +162,6 @@ async def test_pending_commands_fail_when_the_socket_drops(fake_cdp: FakeCDPServ
 # --- lifecycle: targets and tabs ---------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_auto_attach_event_populates_page_sessions(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPSession
     from sevn.browser.lifecycle import CDPBrowserSession
@@ -194,7 +184,6 @@ async def test_auto_attach_event_populates_page_sessions(fake_cdp: FakeCDPServer
         await session.disconnect()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_detach_event_drops_session(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.lifecycle import CDPBrowserSession
 
@@ -214,7 +203,6 @@ async def test_detach_event_drops_session(fake_cdp: FakeCDPServer) -> None:
         await session.disconnect()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_list_tabs_filters_pages(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.lifecycle import CDPBrowserSession
 
@@ -240,7 +228,6 @@ async def test_list_tabs_filters_pages(fake_cdp: FakeCDPServer) -> None:
         await session.disconnect()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_open_close_activate_tab(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.lifecycle import CDPBrowserSession
 
@@ -259,7 +246,6 @@ async def test_open_close_activate_tab(fake_cdp: FakeCDPServer) -> None:
         await session.disconnect()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_session_for_attaches_on_demand_and_caches(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.lifecycle import CDPBrowserSession
 
@@ -298,7 +284,6 @@ def _version_endpoint(body: bytes, status: int = 200) -> Iterator[str]:
         server.server_close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_fetch_browser_ws_url_reads_json_version() -> None:
     from sevn.browser.lifecycle import fetch_browser_ws_url
 
@@ -307,7 +292,6 @@ def test_fetch_browser_ws_url_reads_json_version() -> None:
         assert fetch_browser_ws_url(base) == ws
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_fetch_browser_ws_url_unreachable_raises() -> None:
     from sevn.browser.lifecycle import fetch_browser_ws_url
 
@@ -330,7 +314,6 @@ async def _page(fake_cdp: FakeCDPServer) -> tuple[Any, Any]:
     return Page(CDPSession(conn)), conn
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_goto_no_wait_returns_frame(fake_cdp: FakeCDPServer) -> None:
     fake_cdp.set_result("Page.navigate", {"frameId": "f1"})
     page, conn = await _page(fake_cdp)
@@ -342,7 +325,6 @@ async def test_goto_no_wait_returns_frame(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_goto_navigation_error_raises_page_error(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.page import PageError
 
@@ -355,7 +337,6 @@ async def test_goto_navigation_error_raises_page_error(fake_cdp: FakeCDPServer) 
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_goto_waits_for_load_event(fake_cdp: FakeCDPServer) -> None:
     fake_cdp.set_result("Page.navigate", {"frameId": "f1"})
     page, conn = await _page(fake_cdp)
@@ -370,7 +351,6 @@ async def test_goto_waits_for_load_event(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_evaluate_returns_value_and_raises_on_exception(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.page import PageError
 
@@ -388,7 +368,6 @@ async def test_evaluate_returns_value_and_raises_on_exception(fake_cdp: FakeCDPS
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_screenshot_writes_png(fake_cdp: FakeCDPServer, tmp_path: Path) -> None:
     raw = b"\x89PNG\r\n\x1a\n-fake"
     fake_cdp.set_result("Page.captureScreenshot", {"data": base64.b64encode(raw).decode()})
@@ -402,7 +381,6 @@ async def test_screenshot_writes_png(fake_cdp: FakeCDPServer, tmp_path: Path) ->
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_cookies_roundtrip(fake_cdp: FakeCDPServer) -> None:
     fake_cdp.set_result("Network.getAllCookies", {"cookies": [{"name": "sid", "value": "1"}]})
     fake_cdp.set_result("Network.setCookies", {})
@@ -414,7 +392,6 @@ async def test_cookies_roundtrip(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_dialog_auto_handler_accepts(fake_cdp: FakeCDPServer) -> None:
     page, conn = await _page(fake_cdp)
     try:
@@ -431,7 +408,6 @@ async def test_dialog_auto_handler_accepts(fake_cdp: FakeCDPServer) -> None:
 # --- element -----------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_query_returns_handle_or_none(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
     from sevn.browser.element import Dom, ElementHandle
@@ -449,7 +425,6 @@ async def test_query_returns_handle_or_none(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_click_dispatches_mouse_events_at_centre(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
     from sevn.browser.element import ElementHandle
@@ -469,7 +444,6 @@ async def test_click_dispatches_mouse_events_at_centre(fake_cdp: FakeCDPServer) 
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_click_falls_back_to_js_without_box_model(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
     from sevn.browser.element import ElementHandle
@@ -489,7 +463,6 @@ async def test_click_falls_back_to_js_without_box_model(fake_cdp: FakeCDPServer)
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_type_inserts_text(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
     from sevn.browser.element import ElementHandle
@@ -505,7 +478,6 @@ async def test_type_inserts_text(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_press_key_enter_and_unknown_key(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
     from sevn.browser.element import ElementError, ElementHandle
@@ -528,7 +500,6 @@ async def test_press_key_enter_and_unknown_key(fake_cdp: FakeCDPServer) -> None:
 # --- redaction ---------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize(
     ("text", "leaked"),
     [
@@ -546,7 +517,6 @@ def test_redact_browser_credential_paths(text: str, leaked: str) -> None:
     assert "<redacted-browser-path>" in out
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_redact_browser_credential_paths_keeps_plain_text() -> None:
     from sevn.browser.redaction import redact_browser_credential_paths
 
@@ -554,7 +524,6 @@ def test_redact_browser_credential_paths_keeps_plain_text() -> None:
     assert redact_browser_credential_paths("clicked e12 on login") == "clicked e12 on login"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_redact_tool_payload_scrubs_profile_dir(tmp_path: Path) -> None:
     from sevn.browser.redaction import redact_browser_tool_payload
 
