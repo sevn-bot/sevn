@@ -43,8 +43,6 @@ from support.evals import (
 )
 from support.observability import loguru_warnings
 
-W4 = pytest.mark.xfail(strict=False, reason="green after W4")
-
 _ALL = "sample_ratio = 1.0\nmax_online_per_hour = 1000\nbudget_usd_per_day = 100.0"
 
 
@@ -86,7 +84,6 @@ def _online_runs(home: Path) -> list[dict[str, Any]]:
 # --- config ----------------------------------------------------------------------------
 
 
-@W4
 def test_evals_settings_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sevn.config import EvalsSettings, Settings
 
@@ -106,7 +103,6 @@ def test_evals_settings_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     }, "the master switch stays decisions.evals_on; [evals] holds only the knobs"
 
 
-@W4
 def test_evals_settings_are_read_from_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,7 +124,6 @@ def test_evals_settings_are_read_from_config(
     assert settings.evals.budget_usd_per_day == pytest.approx(0.25)
 
 
-@W4
 @pytest.mark.parametrize(
     ("line", "field"),
     [
@@ -154,7 +149,6 @@ def test_invalid_evals_settings_are_refused(
 # --- the switch ------------------------------------------------------------------------
 
 
-@W4
 async def test_maybe_sample_while_off_starts_no_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -177,7 +171,6 @@ async def test_maybe_sample_while_off_starts_no_task(
     assert called == []
 
 
-@W4
 async def test_finished_turns_are_not_sampled_while_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -193,7 +186,6 @@ async def test_finished_turns_are_not_sampled_while_off(
     assert calls.prompts == []
 
 
-@W4
 async def test_sampling_ratio_is_respected_with_a_seeded_rng(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -226,7 +218,6 @@ async def test_sampling_ratio_is_respected_with_a_seeded_rng(
     assert await draw(99) != first
 
 
-@W4
 @pytest.mark.parametrize(("ratio", "expected"), [("0.0", 0), ("1.0", 50)])
 async def test_sampling_ratio_bounds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ratio: str, expected: int
@@ -252,7 +243,6 @@ async def test_sampling_ratio_bounds(
 # --- scoring a finished turn --------------------------------------------------------------
 
 
-@W4
 async def test_a_finished_turn_is_scored_by_the_default_judge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -278,7 +268,6 @@ async def test_a_finished_turn_is_scored_by_the_default_judge(
     assert "Here is the summary." in prompt, "the judge sees the reply"
 
 
-@W4
 async def test_bot_online_dataset_replaces_the_default_judge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -306,7 +295,6 @@ async def test_bot_online_dataset_replaces_the_default_judge(
     assert calls.prompts == [], "the default judge is not used when the bot names online evaluators"
 
 
-@W4
 async def test_hourly_cap_stops_scoring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_agent(agent_model({}, default=[[{"kind": "text", "text": "ok"}]]))
     _use_judge(judge_model())
@@ -319,7 +307,6 @@ async def test_hourly_cap_stops_scoring(tmp_path: Path, monkeypatch: pytest.Monk
     assert len(_online_runs(tmp_path)) == 2
 
 
-@W4
 @pytest.mark.parametrize(("days_ago", "expected_runs"), [(0, 1), (1, 2)])
 async def test_daily_judge_budget_stops_scoring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, days_ago: int, expected_runs: int
@@ -344,7 +331,6 @@ async def test_daily_judge_budget_stops_scoring(
     assert len(_online_runs(tmp_path)) == expected_runs
 
 
-@W4
 async def test_a_scorer_failure_never_affects_the_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -367,7 +353,6 @@ async def test_a_scorer_failure_never_affects_the_turn(
     assert all(item["passed"] != 1 for item in scores(tmp_path))
 
 
-@W4
 async def test_scoring_never_blocks_turn_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -389,7 +374,6 @@ async def test_scoring_never_blocks_turn_end(
     assert len(scores(tmp_path)) == 1
 
 
-@W4
 async def test_only_done_turns_are_sampled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from pydantic_ai.models.function import FunctionModel
 
@@ -410,7 +394,6 @@ async def test_only_done_turns_are_sampled(tmp_path: Path, monkeypatch: pytest.M
     assert _online_runs(tmp_path) == []
 
 
-@W4
 async def test_offline_case_turns_are_not_sampled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -429,7 +412,6 @@ async def test_offline_case_turns_are_not_sampled(
     assert [row["kind"] for row in runs(tmp_path)] == ["offline"]
 
 
-@W4
 async def test_online_scoring_reads_scrubbed_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -468,7 +450,6 @@ def _insert_decision(home: Path, decision_id: str) -> None:
         )
 
 
-@W4
 async def test_mark_corrected_appends_a_labelled_routing_case(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -509,7 +490,6 @@ async def test_no_correction_case_while_off_or_without_a_decision(
         assert stored[0]["corrected_to"] == "agt_target", "the decision log is still corrected"
 
 
-@W4
 async def test_reroute_records_a_correction_case(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -531,3 +511,89 @@ async def test_reroute_records_a_correction_case(
         assert ok(frame)["agent_id"] == target.id
     lines = corrections_file(tmp_path).read_text(encoding="utf-8").splitlines()
     assert [json.loads(line)["corrected_to"] for line in lines] == [target.id]
+
+
+# --- W4.R additions -----------------------------------------------------------------------
+
+
+async def test_online_score_carries_turn_trace_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, span_exporter: Any
+) -> None:
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Done."}]]))
+    _use_judge(judge_model(passed=True))
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
+        bot = await create_bot(client)
+        sent = await send(client, bot["id"], "check the trace")
+        turn = await _finished_turn_of(tmp_path, sent["job_id"])
+        await drain_online()
+    (job,) = fetch_all(tmp_path, "SELECT trace_parent FROM jobs WHERE id = ?", (sent["job_id"],))
+    traceparent = str(job["trace_parent"])
+    trace_id = traceparent.split("-")[1]
+    assert len(trace_id) == 32
+    assert int(trace_id, 16) != 0
+    (row,) = _online_runs(tmp_path)
+    (score,) = scores(tmp_path, row["id"])
+    assert score["turn_id"] == turn["id"]
+    assert score["trace_id"] == trace_id
+
+
+async def _finished_turn_of(home: Path, job_id: str) -> dict[str, Any]:
+    rows = await poll_rows(
+        home,
+        "SELECT id, status FROM turns WHERE job_ids LIKE ? ORDER BY started_at",
+        (f"%{job_id}%",),
+        lambda found: bool(found) and found[-1]["status"] in {"done", "failed", "cancelled"},
+    )
+    return dict(rows[-1])
+
+
+async def test_record_correction_scrubs_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from sevn.decisions.log import mark_corrected
+    from support.canary import canary
+
+    arm_configured(monkeypatch, tmp_path)
+    write_config(tmp_path, evals_toml())
+    await upgrade_home(tmp_path)
+    with canary() as probe:
+        _insert_decision(tmp_path, "dec_secret")
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            db.execute(
+                "UPDATE decision_log SET state_redacted = ? WHERE id = 'dec_secret'",
+                (json.dumps({"text": f"use {probe.value} for the invoice"}),),
+            )
+        await mark_corrected("dec_secret", "agt_target")
+        text = corrections_file(tmp_path).read_text(encoding="utf-8")
+        assert probe.value not in text
+        (case,) = [json.loads(line) for line in text.splitlines()]
+        assert case["decision_id"] == "dec_secret"
+        assert case["corrected_to"] == "agt_target"
+        assert case["point"] == "message.route"
+        assert case["outcome"] == "new_request"
+        assert case["label"] == "routing_error"
+        assert "for the invoice" in str(case["state"]), "the state is kept, only scrubbed"
+        probe.assert_absent(probe.value)
+
+
+async def test_judge_model_setting_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sevn.evals.evaluators as evaluators
+    from sevn.evals.evaluators import LLMJudge
+    from support.evals import agent_ctx
+
+    arm_configured(monkeypatch, tmp_path)
+    write_config(tmp_path, evals_toml(evals='judge_model = "anthropic:claude-haiku-4-5"'))
+    resolved: list[str] = []
+
+    def fake_resolve(name: str) -> Any:
+        resolved.append(name)
+        return judge_model(passed=True)
+
+    monkeypatch.setattr(evaluators, "resolve_model", fake_resolve)
+    ctx = agent_ctx("Paris.", inputs={"text": "Capital of France?"})
+    await LLMJudge(rubric="Is it correct?").evaluate_async(ctx)  # type: ignore[arg-type]
+    assert resolved == ["anthropic:claude-haiku-4-5"], "[evals] judge_model picks the judge"
+    await LLMJudge(rubric="Is it correct?", model="openai:gpt-5-mini").evaluate_async(ctx)  # type: ignore[arg-type]
+    assert resolved[-1] == "openai:gpt-5-mini", "a dataset's LLMJudge.model wins"
