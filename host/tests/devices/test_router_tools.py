@@ -55,8 +55,6 @@ from support.devices import (
 from support.memory import MemoryHost, memory_host
 from support.pairing import Device, call, op_id, owner_client, pair_device, register_methods
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
-
 CARD_IDS = ["allow_once", "always", "deny"]
 CARD_LABELS = ["Allow once", "Always allow for this bot", "Deny"]
 ALL_TOOLS = {"device.list"} | {name for cap in ACTIONS for name in tool_names(cap)}

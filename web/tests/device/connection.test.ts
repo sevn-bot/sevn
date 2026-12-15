@@ -4,6 +4,11 @@
  * Pinned: `hello.caps` carries `agui_events` plus `advertisedCaps()`; a caps change after
  * `welcome` sends `{ t: "device.caps", caps }`; every `device.call` frame is answered with the
  * `device.result` frame `handleDeviceCall` builds, on the same socket.
+ *
+ * Upload path (W3.R pin): the connection's default `env.upload(blob, name)` for a call sends
+ * the mutating `device.upload` request `{ call_id, name, mime: blob.type, data: <base64>,
+ * op_id }` before the `device.result`, and puts the returned `attachment_id` in
+ * `attachment_ids`.
  */
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { red } from "../support/red.ts";
@@ -140,6 +145,89 @@ red("W4")(
           error: { code: "device_refused", data: { reason: "capability_off" } },
         });
       });
+      connection.close();
+    } finally {
+      server.stop();
+    }
+  },
+);
+
+red("W4")(
+  "a picked file is uploaded with device.upload before the device.result",
+  async () => {
+    const { client, device, Server, WebSocket } = await loadAll();
+    vi.stubGlobal("WebSocket", WebSocket);
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    device.setCapEnabled("device.files", true);
+    const file = new File(["total 12"], "receipt.pdf", {
+      type: "application/pdf",
+    });
+    vi.stubGlobal(
+      "showOpenFilePicker",
+      vi.fn().mockResolvedValue([{ getFile: vi.fn().mockResolvedValue(file) }]),
+    );
+    const server = new Server(url);
+    const inbox: Frame[] = [];
+    let socket: MockSocket | undefined;
+    server.on("connection", (next) => {
+      socket = next;
+      next.on("message", (data) => {
+        const frame = JSON.parse(String(data)) as Frame;
+        inbox.push(frame);
+        if (frame.t === "hello") next.send(welcome());
+        if (frame.t === "req" && frame.m === "device.upload") {
+          next.send(
+            JSON.stringify({
+              t: "res",
+              id: frame.id,
+              r: { attachment_id: "att_up", size: 8 },
+            }),
+          );
+        }
+      });
+    });
+    try {
+      const connection = await client.connect({ url, token: "tok" });
+      socket?.send(
+        JSON.stringify({
+          t: "device.call",
+          call_id: "dcall_pick",
+          cap: "device.files",
+          action: "pick",
+          args: { prompt: "A receipt" },
+          bot_id: "bot_fixture",
+          turn_id: "turn_fixture",
+        }),
+      );
+      await vi.waitFor(() => {
+        const result = inbox.find((frame) => frame.t === "device.result");
+        if (result === undefined) throw new Error("waiting for device.result");
+        expect(result).toMatchObject({
+          call_id: "dcall_pick",
+          ok: true,
+          attachment_ids: ["att_up"],
+        });
+      });
+      const uploadIndex = inbox.findIndex(
+        (frame) => frame.t === "req" && frame.m === "device.upload",
+      );
+      const resultIndex = inbox.findIndex(
+        (frame) => frame.t === "device.result",
+      );
+      expect(uploadIndex).toBeGreaterThanOrEqual(0);
+      expect(uploadIndex).toBeLessThan(resultIndex);
+      const params = inbox[uploadIndex]?.p as Record<string, unknown>;
+      expect(params).toMatchObject({
+        call_id: "dcall_pick",
+        name: "receipt.pdf",
+        mime: "application/pdf",
+        data: btoa("total 12"),
+      });
+      expect(typeof params.op_id).toBe("string");
+      expect(String(params.op_id).length).toBeGreaterThan(0);
       connection.close();
     } finally {
       server.stop();
