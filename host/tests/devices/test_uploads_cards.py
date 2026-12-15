@@ -3,13 +3,23 @@
 W3 found two gaps W4 closes; these tests pin them (see
 ``.ignorelocal/test-plans/0085-device-capabilities.md``, "W4 (host)"):
 
-- **Upload path (D4).** ``device.upload`` (mutating, ``op_id``) takes
-  ``{call_id, name, mime, data}`` with ``data`` standard base64 and returns
-  ``{attachment_id, size}``. Only the device session the call went to may upload, and only
-  while the ``device.call`` is outstanding (sent, no ``device.result`` yet). Other sessions get
-  ``not_found``; a session with no device (loopback / cookie) gets ``forbidden``. Decoded
-  bytes over ``sevn.devices.uploads.MAX_UPLOAD_BYTES`` (``10 * 1024 * 1024``, D1's file cap,
-  read at call time) fail with ``file_too_large``; bad base64 with ``invalid_params``.
+- **Upload path (D4, D10).** ``device.upload`` (mutating, ``op_id``) takes
+  ``{call_id, name, mime, data, more?: bool = false, upload_id?: str}`` with ``data`` standard
+  base64. Without ``upload_id`` it starts an upload for ``call_id`` with ``name`` / ``mime``:
+  ``more=false`` is one shot and returns ``{attachment_id, size}``; ``more=true`` returns
+  ``{upload_id, size}`` (bytes so far, no ``attachment_id``). With ``upload_id`` (``call_id``
+  must match it) ``data`` is appended: ``more=true`` returns ``{upload_id, size}``,
+  ``more=false`` finishes with ``{attachment_id, size, upload_id}``; ``name`` / ``mime`` may be
+  omitted and are ignored if sent. Only the device session the call went to may upload, and only
+  while the ``device.call`` is outstanding (sent, no ``device.result`` yet). Other sessions,
+  an unknown / finished / discarded ``upload_id`` or a mismatched ``call_id`` get ``not_found``;
+  a session with no device (loopback / cookie) gets ``forbidden``. One request's decoded
+  ``data`` is at most ``sevn.devices.uploads.MAX_CHUNK_BYTES`` (``512 * 1024``) and the running
+  total at most ``MAX_UPLOAD_BYTES`` (``10 * 1024 * 1024``, D1's file cap); both inclusive and
+  read at call time; over either → ``file_too_large``, and a chunked upload that goes over is
+  discarded. A ``device.result`` for the call, or the session closing, discards its unfinished
+  uploads. Bad base64 → ``invalid_params``. The real WebSocket keeps its 1 MiB frame cap, so
+  only chunks carry large files over ``/ws``.
   The bytes are stored through the existing files path: one regular file inside the bot's
   workspace, visible to ``files.list``. ``await sevn.devices.uploads.lookup(attachment_id)``
   returns the record (``id, call_id, device_id, bot_id, turn_id, name, mime, size, path``;
@@ -28,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -43,6 +54,7 @@ from support.pairing import Device, call, op_id, owner_client, pair_device, regi
 pytestmark = pytest.mark.xfail(strict=False, reason="green after W4")
 
 MAX_BYTES = 10 * 1024 * 1024
+CHUNK_BYTES = 512 * 1024
 PHOTO = b"\xff\xd8\xff\xe0fixture-jpeg\x00\x01\x02"
 CARD_OPTIONS = [
     {"id": "allow_once", "label": "Allow once"},
@@ -112,23 +124,44 @@ def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-async def _upload(
-    client: Any,
+def _upload_params(
     call_id: str,
     raw: bytes = PHOTO,
     *,
-    name: str = "photo.jpg",
-    mime: str = "image/jpeg",
+    name: str | None = "photo.jpg",
+    mime: str | None = "image/jpeg",
     data: str | None = None,
+    more: bool | None = None,
+    upload_id: str | None = None,
 ) -> dict[str, Any]:
-    params = {
+    params: dict[str, Any] = {
         "call_id": call_id,
-        "name": name,
-        "mime": mime,
         "data": _b64(raw) if data is None else data,
         "op_id": op_id(),
     }
-    return await call(client, "device.upload", params)
+    if name is not None:
+        params["name"] = name
+    if mime is not None:
+        params["mime"] = mime
+    if more is not None:
+        params["more"] = more
+    if upload_id is not None:
+        params["upload_id"] = upload_id
+    return params
+
+
+async def _upload(client: Any, call_id: str, raw: bytes = PHOTO, **kwargs: Any) -> dict[str, Any]:
+    return await call(client, "device.upload", _upload_params(call_id, raw, **kwargs))
+
+
+async def _chunk(
+    client: Any, call_id: str, raw: bytes, upload_id: str | None, *, more: bool, **kwargs: Any
+) -> dict[str, Any]:
+    """One chunk: the first (``upload_id=None``) carries name and mime, follow-ups do not."""
+    if upload_id is not None:
+        kwargs.setdefault("name", None)
+        kwargs.setdefault("mime", None)
+    return await _upload(client, call_id, raw, more=more, upload_id=upload_id, **kwargs)
 
 
 def _error_code(res: dict[str, Any]) -> str:
@@ -184,6 +217,7 @@ def test_upload_method_contract_and_cap() -> None:
 
     assert METHODS["device.upload"].mutating is True
     assert uploads.MAX_UPLOAD_BYTES == MAX_BYTES
+    assert uploads.MAX_CHUNK_BYTES == CHUNK_BYTES
 
 
 def test_pending_record_has_card_field() -> None:
@@ -368,7 +402,7 @@ async def test_upload_from_a_session_without_a_device_is_forbidden(
         assert _error_code(res) == "forbidden"
 
 
-async def test_upload_over_ten_megabytes_is_file_too_large(
+async def test_one_request_over_ten_megabytes_is_file_too_large(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _require_w4()
@@ -431,6 +465,386 @@ async def test_upload_rejects_bad_params(
             params[field] = value
             res = await call(client, "device.upload", params)
         assert _error_code(res) == "invalid_params"
+
+
+# --- chunked uploads (D10) ------------------------------------------------------------------
+
+
+def _pattern(size: int, seed: int) -> bytes:
+    """Deterministic, non-repeating-per-chunk bytes, so a reordered or dropped chunk shows."""
+    return bytes((index * 31 + seed) % 251 for index in range(size))
+
+
+async def test_chunked_upload_stores_the_concatenated_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    import sevn.devices.uploads as uploads
+
+    chunks = [_pattern(CHUNK_BYTES, 1), _pattern(CHUNK_BYTES, 2), _pattern(200 * 1024, 3)]
+    whole = b"".join(chunks)
+    assert len(whole) > 1024 * 1024
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            call_id = frame["call_id"]
+            first = await _chunk(
+                client, call_id, chunks[0], None, more=True, name="clip.mp4", mime="video/mp4"
+            )
+            assert "r" in first, first
+            upload_id = first["r"]["upload_id"]
+            assert isinstance(upload_id, str) and upload_id
+            assert first["r"]["size"] == len(chunks[0])
+            assert "attachment_id" not in first["r"] or first["r"]["attachment_id"] is None
+            # A follow-up may resend name / mime; they are ignored.
+            second = await _chunk(
+                client, call_id, chunks[1], upload_id, more=True, name="other.bin", mime="x/y"
+            )
+            assert "r" in second, second
+            assert second["r"]["upload_id"] == upload_id
+            assert second["r"]["size"] == len(chunks[0]) + len(chunks[1])
+            assert "attachment_id" not in second["r"] or second["r"]["attachment_id"] is None
+            last = await _chunk(client, call_id, chunks[2], upload_id, more=False)
+            assert "r" in last, last
+            assert last["r"]["upload_id"] == upload_id
+            assert last["r"]["size"] == len(whole)
+            attachment_id = last["r"]["attachment_id"]
+            assert isinstance(attachment_id, str) and attachment_id
+
+        record = await uploads.lookup(attachment_id)
+        assert record is not None
+        assert record.name == "clip.mp4"
+        assert record.mime == "video/mp4"
+        assert record.size == len(whole)
+        assert record.call_id == call_id
+        workspace = await _workspace(world.bot_id)
+        assert (workspace / record.path).read_bytes() == whole
+
+
+async def test_a_finished_upload_id_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            call_id = frame["call_id"]
+            first = await _chunk(client, call_id, b"ab", None, more=True)
+            upload_id = first["r"]["upload_id"]
+            done = await _chunk(client, call_id, b"cd", upload_id, more=False)
+            assert "r" in done, done
+            again = await _chunk(client, call_id, b"ef", upload_id, more=False)
+            assert _error_code(again) == "not_found"
+
+
+async def test_an_unknown_upload_id_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            res = await _chunk(client, frame["call_id"], b"ab", "upl_missing", more=False)
+            assert _error_code(res) == "not_found"
+
+
+async def test_an_upload_id_from_another_session_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    async with _world(tmp_path, monkeypatch) as world:
+        laptop = await pair_device(world.host, world.owner, name="Laptop")
+        phone_client = await _online(world, ["device.camera"])
+        laptop_client = await _online(world, ["device.camera"], device=laptop)
+        async with _outstanding(world, phone_client) as frame:
+            call_id = frame["call_id"]
+            first = await _chunk(phone_client, call_id, b"ab", None, more=True)
+            upload_id = first["r"]["upload_id"]
+            stolen = await _chunk(laptop_client, call_id, b"zz", upload_id, more=False)
+            assert _error_code(stolen) == "not_found"
+            owner = await _chunk(world.owner, call_id, b"zz", upload_id, more=False)
+            assert _error_code(owner) in {"forbidden", "not_found"}
+            mine = await _chunk(phone_client, call_id, b"cd", upload_id, more=False)
+            assert "r" in mine, mine
+            assert mine["r"]["size"] == 4, "the other sessions appended nothing"
+
+
+async def test_an_upload_id_with_another_call_id_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with (
+            _outstanding(world, client) as first_call,
+            _outstanding(world, client) as second_call,
+        ):
+            assert first_call["call_id"] != second_call["call_id"]
+            started = await _chunk(client, first_call["call_id"], b"ab", None, more=True)
+            upload_id = started["r"]["upload_id"]
+            crossed = await _chunk(client, second_call["call_id"], b"cd", upload_id, more=False)
+            assert _error_code(crossed) == "not_found"
+
+
+async def test_the_device_result_discards_an_unfinished_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            call_id = frame["call_id"]
+            first = await _chunk(
+                client, call_id, b"partial", None, more=True, name="partial.bin", mime="x/y"
+            )
+            upload_id = first["r"]["upload_id"]
+            await send_result(client, call_id, data={})
+        later = await _chunk(client, call_id, b"rest", upload_id, more=False)
+        assert _error_code(later) == "not_found"
+        workspace = await _workspace(world.bot_id)
+        assert not list(workspace.rglob("partial.bin")), "nothing is stored"
+
+
+async def test_closing_the_session_discards_an_unfinished_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    from sevn.devices import router
+    from sevn.devices.router import DeviceCallError
+
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        task = asyncio.create_task(
+            router.call(
+                world.host.hub,
+                device_id=world.phone.id,
+                cap="device.camera",
+                action="photo",
+                args={},
+                bot_id=world.bot_id,
+                turn_id="turn_test",
+            )
+        )
+        frame = await next_device_call(client)
+        first = await _chunk(
+            client, frame["call_id"], b"partial", None, more=True, name="partial.bin", mime="x/y"
+        )
+        assert "r" in first, first
+        await client.close(1000, "tab closed")
+        with pytest.raises(DeviceCallError):
+            await asyncio.wait_for(task, 2)
+        await asyncio.sleep(0.05)
+        workspace = await _workspace(world.bot_id)
+        assert not list(workspace.rglob("partial.bin")), "nothing is stored"
+
+
+@pytest.mark.parametrize(("size", "accepted"), [(4, True), (5, False)])
+async def test_chunk_cap_is_inclusive_and_read_at_call_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int, accepted: bool
+) -> None:
+    _require_w4()
+    import sevn.devices.uploads as uploads
+
+    monkeypatch.setattr(uploads, "MAX_CHUNK_BYTES", 4)
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            single = await _upload(client, frame["call_id"], b"a" * size)
+            started = await _chunk(client, frame["call_id"], b"a" * size, None, more=True)
+        if accepted:
+            assert "r" in single, single
+            assert "r" in started, started
+        else:
+            assert _error_code(single) == "file_too_large"
+            assert _error_code(started) == "file_too_large"
+
+
+async def test_one_request_over_the_chunk_cap_is_file_too_large(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            res = await _upload(client, frame["call_id"], b"\x01" * (CHUNK_BYTES + 1))
+        assert _error_code(res) == "file_too_large"
+
+
+async def test_a_chunked_total_over_the_cap_discards_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_w4()
+    import sevn.devices.uploads as uploads
+
+    monkeypatch.setattr(uploads, "MAX_UPLOAD_BYTES", 10)
+    async with _world(tmp_path, monkeypatch) as world:
+        client = await _online(world, ["device.camera"])
+        async with _outstanding(world, client) as frame:
+            call_id = frame["call_id"]
+            first = await _chunk(
+                client, call_id, b"123456", None, more=True, name="over.bin", mime="x/y"
+            )
+            assert first["r"]["size"] == 6
+            upload_id = first["r"]["upload_id"]
+            exact = await _chunk(client, call_id, b"7890", upload_id, more=True)
+            assert exact["r"]["size"] == 10, "the total cap is inclusive"
+            over = await _chunk(client, call_id, b"x", upload_id, more=False)
+            assert _error_code(over) == "file_too_large"
+            after = await _chunk(client, call_id, b"", upload_id, more=False)
+            assert _error_code(after) == "not_found", "the partial upload is discarded"
+        workspace = await _workspace(world.bot_id)
+        assert not list(workspace.rglob("over.bin"))
+
+
+def test_chunked_upload_over_the_real_websocket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """About 2 MiB in 512 KiB chunks over ``/ws``; one 2 MiB request is closed (1009)."""
+    _require_w4()
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    from fakes.models import function_model
+    from sevn.runtime.models import use_model
+    from starlette.websockets import WebSocketDisconnect
+    from support.chat import fetch_all, ok
+    from support.devices import hello_frame
+    from support.http_app import running_app
+    from support.pairing import (
+        ORIGIN,
+        complete_frame,
+        hello,
+        new_device,
+        sign_auth,
+        unb64u,
+    )
+    from support.routines import open_rpc, rpc
+
+    tailnet = "mac.tailnet.ts.net"
+    remote = {"host": tailnet, "x-forwarded-for": "100.64.0.7"}
+    whole = b"".join(_pattern(CHUNK_BYTES, seed) for seed in range(4))
+    assert len(whole) == 2 * 1024 * 1024
+    monkeypatch.setenv("SEVN_WORKSPACES", str(tmp_path / "workspaces"))
+
+    def until(socket: Any, kind: str, limit: int = 200) -> dict[str, Any]:
+        for _ in range(limit):
+            frame = socket.receive_json()
+            if frame.get("t") == kind:
+                return frame
+        raise AssertionError(f"no {kind} frame")
+
+    def request(socket: Any, req_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        socket.send_json({"t": "req", "id": req_id, "m": "device.upload", "p": params})
+        for _ in range(200):
+            frame = socket.receive_json()
+            if frame.get("t") == "res" and frame.get("id") == req_id:
+                return frame
+        raise AssertionError("no res frame")
+
+    with running_app(tmp_path, monkeypatch, allowed_hosts=tailnet) as (_app, token, client):
+        with client.websocket_connect("/ws") as owner:  # type: ignore[attr-defined]
+            open_rpc(owner, token)
+            started = ok(rpc(owner, "pairing.start", scope="member"))
+            host_fp = parse_qs(urlsplit(started["qr_uri"]).query)["k"][0]
+            phone = new_device()
+            with client.websocket_connect("/ws", headers=remote) as pairing:  # type: ignore[attr-defined]
+                pairing.send_json(hello("dev_unpaired"))
+                pairing.send_json(complete_frame(started["ticket"], phone))
+                phone.id = until(pairing, "paired")["device_id"]
+            bot = ok(rpc(owner, "bots.create", name="Nimbus"))
+            ok(
+                rpc(
+                    owner,
+                    "device_grants.grant",
+                    device_id=phone.id,
+                    bot_id=bot["id"],
+                    cap="device.camera",
+                )
+            )
+            use_model(
+                function_model(
+                    [
+                        [
+                            {
+                                "kind": "tool",
+                                "name": "search_tools",
+                                "args": {"queries": ["device.camera.clip"]},
+                            }
+                        ],
+                        [
+                            {
+                                "kind": "tool",
+                                "name": "device.camera.clip",
+                                "args": {"device": phone.id, "seconds": 5},
+                            }
+                        ],
+                        [{"kind": "text", "text": "Done."}],
+                    ]
+                )
+            )
+            try:
+                with client.websocket_connect("/ws", headers=remote) as device:  # type: ignore[attr-defined]
+                    device.send_json(hello_frame(phone.id, ["device.camera"]))
+                    nonce = unb64u(until(device, "challenge")["nonce"])
+                    signature = sign_auth(phone.key, nonce, ORIGIN, host_fp)
+                    device.send_json({"t": "auth", "device_sig": signature})
+                    until(device, "welcome")
+                    ok(rpc(owner, "messages.send", bot_id=bot["id"], text="film the room"))
+                    call_frame = until(device, "device.call")
+                    call_id = call_frame["call_id"]
+
+                    upload_id: str | None = None
+                    final: dict[str, Any] = {}
+                    for index in range(4):
+                        piece = whole[index * CHUNK_BYTES : (index + 1) * CHUNK_BYTES]
+                        params = _upload_params(
+                            call_id,
+                            piece,
+                            name=None if upload_id else "room.webm",
+                            mime=None if upload_id else "video/webm",
+                            more=index < 3,
+                            upload_id=upload_id,
+                        )
+                        assert len(json.dumps(params)) < 1024 * 1024, "each frame fits /ws"
+                        res = request(device, f"r_up_{index}", params)
+                        assert "r" in res, res
+                        upload_id = res["r"]["upload_id"]
+                        final = res["r"]
+                    assert final["size"] == len(whole)
+                    attachment_id = final["attachment_id"]
+                    device.send_json(
+                        {
+                            "t": "device.result",
+                            "call_id": call_id,
+                            "ok": True,
+                            "data": {"seconds": 5},
+                            "attachment_ids": [attachment_id],
+                        }
+                    )
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        turns = fetch_all(tmp_path, "SELECT status, model_messages FROM turns")
+                        if turns and turns[-1]["status"] == "done":
+                            break
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("the turn did not finish")
+                    assert attachment_id in str(turns[-1]["model_messages"])
+
+                    stored = list((tmp_path / "workspaces").rglob("room.webm"))
+                    assert len(stored) == 1, stored
+                    assert stored[0].read_bytes() == whole
+
+                    # The same 2 MiB in one request is over the 1 MiB frame cap: closed, 1009.
+                    single = _upload_params(call_id, whole, name="room.webm", mime="video/webm")
+                    device.send_json(
+                        {"t": "req", "id": "r_single", "m": "device.upload", "p": single}
+                    )
+                    with pytest.raises(WebSocketDisconnect) as closed:
+                        until(device, "res")
+                    assert closed.value.code == 1009
+            finally:
+                use_model(None)
 
 
 # --- attachments reach the tool result and the turn -----------------------------------------
