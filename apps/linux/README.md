@@ -48,7 +48,15 @@ allowed_hosts = ["sevn.localhost:8787"]
 
 Then pair with `ws://sevn.localhost:8787/ws` and turn on **Allow plain ws:// for this host** when the app asks. The connection stays on the loopback interface and goes through the normal device handshake.
 
-The header says "reconnecting" and the dashboard lists "This host" as unavailable, because the web app also looks for a host at its own address and the app has none. Paired hosts are not affected.
+## What works in the app
+
+The app has no host of its own: it shows only the hosts you pair, and says so until you pair one. Then the sidebar lists each host's bots, and the home page shows one Inbox and one Approvals list across hosts. A bot's chat, its side panel and its settings work as in a browser, and **Host control** and the audit log are at the end of those settings.
+
+Some pages belong to the host that serves the web app, so the app leaves them out. Use a browser on the host (`sevn serve --open`) for:
+
+- creating a bot by hand, the host's fleet dashboard, the daily brief and share links;
+- Settings → Secrets, the list of paired devices, and pairing codes (`sevn pair` also makes those);
+- signing in to an MCP server through the provider's redirect. The app offers **Use device code** instead, for providers that support it.
 
 ## The keyring
 

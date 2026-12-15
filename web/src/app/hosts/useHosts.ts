@@ -86,21 +86,28 @@ export type MultiHost = {
   /** Paired profiles other than the serving host. */
   remotes: HostProfile[];
   views: HostView[];
+  /** False until the stored profiles have been read once. */
+  loaded: boolean;
+  /** Why the stored profiles could not be read (a locked keyring in the Linux app). */
+  loadError: string | null;
   forget: (hostId: string) => Promise<string | undefined>;
   /** A paired host's client, once its connection has been up at least once; else null. */
   client: (hostId: string) => HostClient | null;
 };
 
 /**
- * @param local the serving host's id (empty until `system.info` answers), status and URL.
+ * @param local the serving host's id (empty until `system.info` answers), status and URL;
+ *   null when no host serves the page (the Linux app).
  * @param version bump to reload profiles (after a pairing).
  */
 export function useMultiHost(
-  local: { hostId: string; status: Status; url: string },
+  local: { hostId: string; status: Status; url: string } | null,
   version: number,
   reload: () => void,
 ): MultiHost {
   const [profiles, setProfiles] = useState<HostProfile[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, HostStatus>>({});
   const [data, setData] = useState<Record<string, HostData>>({});
   const hostsRef = useRef<Hosts | null>(null);
@@ -116,9 +123,19 @@ export function useMultiHost(
         (list) => {
           if (alive) {
             setProfiles(list);
+            setLoaded(true);
+            setLoadError(null);
           }
         },
-        () => undefined,
+        (error: unknown) => {
+          if (alive) {
+            setLoadError(
+              error instanceof Error
+                ? error.message
+                : "Could not read the paired hosts",
+            );
+          }
+        },
       );
     return () => {
       alive = false;
@@ -128,8 +145,9 @@ export function useMultiHost(
   // The serving host's own profile (same origin) is used by the page's own connection.
   const remotes = profiles.filter(
     (profile) =>
-      profile.host_id !== local.hostId &&
-      !sameOrigin(profile.direct_url, local.url),
+      local === null ||
+      (profile.host_id !== local.hostId &&
+        !sameOrigin(profile.direct_url, local.url)),
   );
   const remoteKey = remotes
     .map((profile) => `${profile.host_id}|${profile.device_id}`)
@@ -227,8 +245,8 @@ export function useMultiHost(
     });
   }, []);
 
-  const localId = local.hostId;
-  const localConnected = local.status === "connected";
+  const localId = local?.hostId ?? "";
+  const localConnected = local?.status === "connected";
   useEffect(() => {
     if (!localConnected || localId === "") {
       return;
@@ -278,16 +296,18 @@ export function useMultiHost(
   );
 
   const views: HostView[] = [];
-  const own = data[localId];
-  views.push({
-    host_id: localId === "" ? "local" : localId,
-    name: "This host",
-    local: true,
-    reachable: localConnected,
-    available: localConnected && own?.fleetOk !== false,
-    bots: own?.bots ?? [],
-    waiting: own?.waiting ?? [],
-  });
+  if (local !== null) {
+    const own = data[localId];
+    views.push({
+      host_id: localId === "" ? "local" : localId,
+      name: "This host",
+      local: true,
+      reachable: localConnected,
+      available: localConnected && own?.fleetOk !== false,
+      bots: own?.bots ?? [],
+      waiting: own?.waiting ?? [],
+    });
+  }
   for (const profile of remotes) {
     const status = statuses[profile.host_id] ?? "idle";
     const reachable = status === "connected";
@@ -330,7 +350,7 @@ export function useMultiHost(
     [hosts, opened],
   );
 
-  return { remotes, views, forget, client };
+  return { remotes, views, loaded, loadError, forget, client };
 }
 
 /** Mirrors the Rust `tray::status_for`: no paired host, or none reachable, is "none". */
