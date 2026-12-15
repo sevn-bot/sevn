@@ -20,11 +20,10 @@ from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
 from pydantic import TypeAdapter, ValidationError
 from pydantic_evals import Case
-from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
+from pydantic_evals.evaluators import Evaluator, EvaluatorContext
 from pydantic_evals.evaluators.evaluator import EvaluatorOutput
 from pydantic_evals.otel import SpanTreeRecordingError
 from sqlalchemy import select
@@ -42,8 +41,15 @@ from sevn.evals.datasets import DEFAULT_TIMEOUT_S, AgentDataset, AgentInputs, Ag
 from sevn.evals.errors import EvalsError
 from sevn.evals.evaluators import AgentOutcome
 from sevn.evals.report import write_report
+from sevn.evals.scoring import (
+    ScoreRow,
+    message_text,
+    model_tool_calls,
+    score_row,
+    score_rows,
+    trace_id_of,
+)
 from sevn.log import logger
-from sevn.observability.redact import scrub
 from sevn.observability.spans import job_span, job_traceparent
 from sevn.paths import Paths
 from sevn.protocol.hub import Hub
@@ -74,19 +80,6 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _RUNTIMES: TypeAdapter[RuntimeName] = TypeAdapter(RuntimeName)
 # Tool steps a CLI runtime reports, by the kind ``record_action`` gives them.
 _STEP_TOOLS = {"command": "shell", "file.read": "file.read", "file.saved": "file.write"}
-
-
-@dataclass(frozen=True, slots=True)
-class ScoreRow:
-    """One evaluator result for one case, as stored in ``eval_scores``."""
-
-    case: str
-    evaluator: str
-    score: float | None
-    passed: bool | None
-    reason: str
-    turn_id: str | None
-    trace_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,7 +413,7 @@ async def _facts(job_id: str) -> _Facts:
         job = await session.get(JobRow, job_id)
         if job is None:
             return _Facts("missing", None, None, "", [], None)
-        trace_id = _trace_id(job.trace_parent)
+        trace_id = trace_id_of(job.trace_parent)
         candidates = await session.scalars(
             select(TurnRow).where(TurnRow.agent_id == job.agent_id).order_by(TurnRow.started_at)
         )
@@ -433,8 +426,8 @@ async def _facts(job_id: str) -> _Facts:
             .where(Message.turn_id == turn.id, Message.role == "assistant")
             .order_by(Message.created_at)
         )
-        text = "\n".join(_text(message.parts) for message in replies).strip()
-        tools = _model_tool_calls(turn.model_messages)
+        text = "\n".join(message_text(message.parts) for message in replies).strip()
+        tools = model_tool_calls(turn.model_messages)
         if tools is None:
             steps = await session.scalars(
                 select(EventRow.payload).where(
@@ -443,48 +436,6 @@ async def _facts(job_id: str) -> _Facts:
             )
             tools = [_step_tool(payload) for payload in steps]
         return _Facts(job.status, turn.id, trace_id, text, tools, cost_of(turn.usage))
-
-
-def _trace_id(traceparent: str | None) -> str | None:
-    """The 32-hex trace id of a W3C ``traceparent``."""
-    if traceparent is None:
-        return None
-    parts = traceparent.split("-")
-    if len(parts) != 4 or len(parts[1]) != 32:
-        return None
-    return parts[1]
-
-
-def _text(parts: list[object]) -> str:
-    found: list[str] = []
-    for part in parts:
-        if isinstance(part, Mapping):
-            item = cast("Mapping[str, object]", part)
-            text = item.get("text")
-            if item.get("type") == "text" and isinstance(text, str):
-                found.append(text)
-    return "".join(found)
-
-
-def _model_tool_calls(messages: list[object] | None) -> list[str] | None:
-    """Tool names from Pydantic AI history, or ``None`` when the runtime keeps none."""
-    if not messages:
-        return None
-    names: list[str] = []
-    for message in messages:
-        if not isinstance(message, Mapping):
-            continue
-        item = cast("Mapping[str, object]", message)
-        parts = item.get("parts")
-        if item.get("kind") != "response" or not isinstance(parts, list):
-            continue
-        for part in cast("list[object]", parts):
-            if isinstance(part, Mapping):
-                call = cast("Mapping[str, object]", part)
-                name = call.get("tool_name")
-                if call.get("part_kind") == "tool-call" and isinstance(name, str):
-                    names.append(name)
-    return names
 
 
 def _step_tool(payload: Mapping[str, object]) -> str:
@@ -533,23 +484,7 @@ async def _evaluate(
 
 
 def _rows(name: str, label: str, output: EvaluatorOutput, facts: _Facts) -> list[ScoreRow]:
-    if isinstance(output, Mapping):
-        return [_result(name, key, value, facts) for key, value in output.items()]
-    return [_result(name, label, output, facts)]
-
-
-def _result(
-    name: str, label: str, value: EvaluationReason | bool | int | float | str, facts: _Facts
-) -> ScoreRow:
-    reason = ""
-    if isinstance(value, EvaluationReason):
-        reason = value.reason or ""
-        value = value.value
-    if isinstance(value, bool):
-        return _row(name, label, facts, passed=value, reason=reason)
-    if isinstance(value, int | float):
-        return _row(name, label, facts, score=float(value), reason=reason)
-    return _row(name, label, facts, reason=reason or value)
+    return score_rows(name, label, output, turn_id=facts.turn_id, trace_id=facts.trace_id)
 
 
 def _row(
@@ -561,14 +496,8 @@ def _row(
     score: float | None = None,
     reason: str = "",
 ) -> ScoreRow:
-    return ScoreRow(
-        case=name,
-        evaluator=label,
-        score=score,
-        passed=passed,
-        reason=scrub(reason),
-        turn_id=facts.turn_id,
-        trace_id=facts.trace_id,
+    return score_row(
+        name, label, facts.turn_id, facts.trace_id, passed=passed, score=score, reason=reason
     )
 
 

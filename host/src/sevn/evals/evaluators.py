@@ -23,6 +23,7 @@ from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorCont
 from pydantic_evals.evaluators.evaluator import EvaluatorOutput
 from pydantic_evals.evaluators.llm_as_a_judge import judge_input_output
 
+from sevn.config import Settings
 from sevn.evals.errors import EvalsError
 from sevn.evals.judge import run_judge_jev
 from sevn.observability.redact import scrub
@@ -263,15 +264,18 @@ class CostBelow(Evaluator[object, object, object]):
 
 
 async def _judge_model(name: str | None) -> Model:
-    """The ``use_judge_model`` override, else ``name``, else the cheapest configured model."""
+    """The ``use_judge_model`` override, else the model ``_resolve_judge`` picks."""
     if _judge_override is not None:
         return _judge_override
     return await asyncio.to_thread(_resolve_judge, name)
 
 
 def _resolve_judge(name: str | None) -> Model:
-    """Provider keys come from the secret backend, so this runs off the event loop."""
-    chosen = name or cheapest_configured_model()
+    """``name``, else ``evals.judge_model``, else the cheapest configured model.
+
+    Provider keys come from the secret backend, so this runs off the event loop.
+    """
+    chosen = name or Settings.load().evals.judge_model or cheapest_configured_model()
     if chosen is None:
         raise EvalsError("no judge model is configured")
     return resolve_model(chosen)

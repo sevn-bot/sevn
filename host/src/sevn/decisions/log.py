@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from sevn.decisions.base import Attempt, stored_state
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
+from sevn.evals.online import record_correction
 from sevn.observability.spans import route_span
 from sevn.store.db import utcnow
 from sevn.store.models import DecisionLog
@@ -39,7 +40,9 @@ async def mark_corrected(decision_id: str | None, agent_id: str) -> None:
         if row is None:
             return
         row.corrected_to = agent_id
+        point, outcome, state = row.point, row.outcome, row.state_redacted
         await session.commit()
+    await record_correction(decision_id, agent_id, point=point, outcome=outcome, state=state)
 
 
 async def record_attempt(
