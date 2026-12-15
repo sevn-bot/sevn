@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -73,6 +74,7 @@ TOOL_NAMES: Final[tuple[str, ...]] = (
 EVALUATE_LIMIT: Final[int] = 16_000
 # Shortest whitespace variant of a filled secret that is worth redacting.
 _VARIANT_MIN: Final[int] = 8
+_HTML_SPACE: Final[re.Pattern[str]] = re.compile(r"[ \t\n\f\r]+")
 _SCROLL_STEP: Final[int] = 600
 _URL_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 
@@ -206,13 +208,17 @@ async def _secret_value(handle: str, deps: TurnDeps) -> str:
 
 
 def _page_variants(value: str) -> set[str]:
-    """``value`` as a page may show it: a one-line field drops newlines, HTML collapses spaces.
+    """``value`` as a page may show it: a one-line field replaces or drops newlines, and
+    HTML collapses spaces (but keeps non-breaking ones, which ``str.split`` would not).
 
     Redaction matches exact values, so these forms must be registered too. Short ones are
     left out: they would redact ordinary text.
     """
-    one_line = value.replace("\r", "").replace("\n", "")
-    shown = {one_line, one_line.strip(), " ".join(one_line.split()), " ".join(value.split())}
+    lines = value.replace("\r\n", "\n").replace("\r", "\n")
+    shown: set[str] = set()
+    for form in (value, lines.replace("\n", " "), lines.replace("\n", "")):
+        collapsed = _HTML_SPACE.sub(" ", form)
+        shown |= {form, form.strip(), collapsed, collapsed.strip(), " ".join(form.split())}
     return {item for item in shown if item != value and len(item) >= _VARIANT_MIN}
 
 
