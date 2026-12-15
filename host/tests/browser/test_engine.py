@@ -102,7 +102,6 @@ async def _until(predicate: object, *, timeout_s: float = 10.0) -> None:
 # --- D2: profiles and launch arguments (unit) --------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_profile_dir_is_per_bot_under_sevn_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -113,7 +112,6 @@ def test_profile_dir_is_per_bot_under_sevn_home(
     assert profile_dir("bot_beta") != profile_dir("bot_alpha")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize("bad", ["", ".", "..", "../escape", "bot/../../x", "bot\\x", "a b"])
 def test_profile_dir_refuses_unsafe_bot_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str
@@ -127,7 +125,6 @@ def test_profile_dir_refuses_unsafe_bot_ids(
     assert excinfo.value.code == "invalid_params"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_chrome_args_pipe_mode(tmp_path: Path) -> None:
     from sevn.browser.chrome import chrome_args
 
@@ -143,7 +140,6 @@ def test_chrome_args_pipe_mode(tmp_path: Path) -> None:
     assert not any(arg.startswith("--remote-debugging-port") for arg in args)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_chrome_args_port_mode_is_ephemeral_and_loopback(tmp_path: Path) -> None:
     from sevn.browser.chrome import chrome_args
 
@@ -160,7 +156,6 @@ def test_chrome_args_port_mode_is_ephemeral_and_loopback(tmp_path: Path) -> None
     assert not any("0.0.0.0" in arg for arg in args)  # noqa: S104 — asserts its absence
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize(
     ("environ", "headless", "ozone"),
     [
@@ -186,7 +181,6 @@ def test_chrome_args_use_native_wayland_when_visible(
     assert ("--ozone-platform=wayland" in args) is ozone
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize(
     ("platform", "environ", "configured", "expected"),
     [
@@ -207,7 +201,6 @@ def test_resolve_headless(
     assert resolve_headless(configured, platform=platform, environ=environ) is expected
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_configured_chrome_path_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sevn.browser.chrome import resolve_chrome_executable
     from sevn.config import Settings
@@ -227,7 +220,6 @@ def test_configured_chrome_path_wins(tmp_path: Path, monkeypatch: pytest.MonkeyP
 # --- K-REG and K-MIG (unit) --------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_browser_toolset_registered_deferred_and_gated_by_bot_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -246,7 +238,6 @@ async def test_browser_toolset_registered_deferred_and_gated_by_bot_switch(
     assert "browser" not in [item.name for item in toolsets_for(off)]
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_migrations_single_head() -> None:
     """K-MIG: one head; this plan's revision sits on 0016_routines."""
     versions = repo_root() / "host" / "src" / "sevn" / "store" / "migrations" / "versions"
@@ -268,7 +259,6 @@ def _insert_bot_at_0016(path: Path) -> None:
             """)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:
     """K-MIG: a database at 0016 with a bot keeps it; the bot gets browser_enabled = 1."""
     from alembic import command
@@ -300,7 +290,6 @@ def test_upgrade_from_previous_head(tmp_path: Path) -> None:
 # --- engine with real Chromium -----------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_launch_dedicated_profile_persists_cookie(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chromium: Path, pages: FileServer
 ) -> None:
@@ -333,7 +322,6 @@ async def test_launch_dedicated_profile_persists_cookie(
         await other.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_flattened_sessions_route_iframe_events(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chromium: Path, pages: FileServer
 ) -> None:
@@ -379,7 +367,6 @@ async def test_flattened_sessions_route_iframe_events(
         await browser.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_navigate_waits_load(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -399,7 +386,6 @@ async def test_navigate_waits_load(
     assert result["url"].endswith("/nav.html")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_snapshot_refs_and_budget(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -428,7 +414,6 @@ async def test_snapshot_refs_and_budget(
     assert "Item 001" in large["snapshot"]
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_click_type_press_by_ref(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -460,7 +445,6 @@ async def test_click_type_press_by_ref(
     assert scrolled.get("ok") is True, scrolled
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_stale_ref_after_navigation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -492,7 +476,6 @@ async def test_stale_ref_after_navigation(
     assert after_click["error"] == "stale_ref"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_popup_tab_listed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -519,7 +502,6 @@ async def test_popup_tab_listed(
     assert sum(1 for tab in listed if tab["active"]) == 1
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize("policy", ["ask", "auto"])
 async def test_evaluate_requires_approval_under_auto(
     tmp_path: Path,
@@ -554,7 +536,6 @@ async def test_evaluate_requires_approval_under_auto(
     assert [tab["title"] for tab in listed["tabs"]] == ["evaluated"]
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_evaluate_runs_under_allow_all_capped_and_redacted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -580,7 +561,6 @@ async def test_evaluate_runs_under_allow_all_capped_and_redacted(
     assert "«redacted:canary/evaluate»" in json.dumps(leaked, ensure_ascii=False)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_screenshot_png(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -628,7 +608,6 @@ sys.exit(3)
 """
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize("transport", ["pipe", "port"])
 async def test_chrome_start_failure_leaves_no_process_or_port(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transport: str
@@ -658,7 +637,6 @@ async def test_chrome_start_failure_leaves_no_process_or_port(
             os.kill(pid, 9)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_missing_chrome_binary_is_chrome_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -673,7 +651,6 @@ async def test_missing_chrome_binary_is_chrome_not_found(
     assert not (profile / "SingletonLock").exists()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_shutdown_kills_chrome_and_releases_profile_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chromium: Path
 ) -> None:
@@ -700,7 +677,6 @@ async def test_shutdown_kills_chrome_and_releases_profile_lock(
         await again.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_debug_endpoint_not_on_non_loopback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chromium: Path
 ) -> None:
