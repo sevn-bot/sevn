@@ -6,6 +6,7 @@ import {
   useHostClient,
 } from "../../client/hooks.ts";
 import { BrowserTab } from "../browser/BrowserTab.tsx";
+import { useOpenBrowserView } from "../browser/openView.ts";
 import { ActionsTab } from "./ActionsTab.tsx";
 import { DetailsTab } from "./DetailsTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
@@ -51,6 +52,8 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
   const [tab, setTab] = useState<"Actions" | "Files" | "Browser" | "Details">(
     "Actions",
   );
+  const showBrowser = useCallback(() => setTab("Browser"), []);
+  useOpenBrowserView(showBrowser);
   const host = useHostClient();
   const history = useLaneHistory({ botId, agentId });
   const info = useCall("system.info", {});

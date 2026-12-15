@@ -7,6 +7,7 @@ import {
 } from "@a2ui/web_core/v0_9";
 import { z } from "zod";
 import { useHostClient } from "../../../client/hooks.ts";
+import { isBrowserAssist, openBrowserView } from "../../browser/openView.ts";
 import { SignInCard } from "../../chat/SignInCard.tsx";
 import { SecretFieldCard } from "../../secrets/SecretFieldCard.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
@@ -39,6 +40,15 @@ const Assist = createComponentImplementation(
   { name: "sevn.AssistCard", schema: z.object({ prompt: z.string() }) },
   ({ props, context }) => {
     const host = useHostClient();
+    if (isBrowserAssist(surfaceId(context)))
+      return (
+        <div>
+          <p>{props.prompt}</p>
+          <button type="button" onClick={openBrowserView}>
+            Open browser view
+          </button>
+        </div>
+      );
     return (
       <div>
         <p>{props.prompt}</p>
