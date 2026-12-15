@@ -47,6 +47,9 @@ type ErrorCode = Literal[
     "creation_depth_limit",
     "not_creator",
     "last_owner",
+    "device_offline",
+    "device_refused",
+    "device_timeout",
     "internal",
 ]
 

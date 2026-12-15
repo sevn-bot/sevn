@@ -32,7 +32,9 @@ def auto_low(bot: BotRecord, call: ApprovalCall) -> bool:
 
 
 def pending_row(turn_id: str, agent_id: str, call: ApprovalCall) -> PendingRow:
-    payload: dict[str, object] = {"name": call.name, "args": call.args}
+    # Tool metadata (a device-grant card's text and options) sits next to the call;
+    # ``name`` and ``args`` always describe the call itself.
+    payload: dict[str, object] = {**(call.metadata or {}), "name": call.name, "args": call.args}
     return PendingRow(
         id=new_id("pend_"),
         turn_id=turn_id,

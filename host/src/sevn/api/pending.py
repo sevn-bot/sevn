@@ -10,6 +10,7 @@ from sevn.contracts.methods import (
     PendingListParams,
     PendingListResult,
 )
+from sevn.devices import cards as device_cards
 from sevn.domain.errors import DomainError
 from sevn.domain.pending import PendingService
 from sevn.domain.routing import answer_question
@@ -43,10 +44,17 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
         return await _answer_question(ctx, params)
     if kind != "approval":
         raise_protocol(DomainError("invalid_params", "this prompt requires its dedicated action"))
-    if params.answer is None or params.option_id is not None or params.text is not None:
+    if params.text is not None or (params.answer is None) == (params.option_id is None):
         raise_protocol(DomainError("invalid_params", "an approval takes approve or deny"))
-    decision = params.answer
     try:
+        # Plan 0085 D3: a device-grant card answers with an option; ``always`` grants first.
+        decision = (
+            await device_cards.answer(params.pending_id, params.option_id)
+            if params.option_id is not None
+            else params.answer
+        )
+        if decision is None:
+            raise DomainError("invalid_params", "an approval takes approve or deny")
         result = PendingAnswerResult(id=params.pending_id, status="resolved")
         if (
             await decide_review(

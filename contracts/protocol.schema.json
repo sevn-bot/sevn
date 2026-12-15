@@ -1276,6 +1276,50 @@
       "title": "ControlSetParams",
       "type": "object"
     },
+    "DeviceCall": {
+      "description": "The host asks one live session of a device to run one action (plan 0085 D4).",
+      "properties": {
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "args": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "cap": {
+          "title": "Cap",
+          "type": "string"
+        },
+        "t": {
+          "const": "device.call",
+          "title": "T",
+          "type": "string"
+        },
+        "turn_id": {
+          "title": "Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "call_id",
+        "cap",
+        "action",
+        "args",
+        "bot_id",
+        "turn_id"
+      ],
+      "title": "DeviceCall",
+      "type": "object"
+    },
     "DeviceCaps": {
       "description": "A paired device replaces the capabilities it offers (plan 0085 D2).",
       "properties": {
@@ -1531,6 +1575,68 @@
         "caps"
       ],
       "title": "DeviceRecord",
+      "type": "object"
+    },
+    "DeviceResult": {
+      "description": "The device answers one ``device.call``; a refusal is ``ok: false`` with ``error``.",
+      "properties": {
+        "attachment_ids": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Ids"
+        },
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JsonObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorBody"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "t": {
+          "const": "device.result",
+          "title": "T",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "call_id",
+        "ok"
+      ],
+      "title": "DeviceResult",
       "type": "object"
     },
     "DevicesListParams": {
@@ -7556,6 +7662,12 @@
     },
     {
       "$ref": "#/$defs/DeviceCaps"
+    },
+    {
+      "$ref": "#/$defs/DeviceCall"
+    },
+    {
+      "$ref": "#/$defs/DeviceResult"
     },
     {
       "$ref": "#/$defs/StreamOpen"

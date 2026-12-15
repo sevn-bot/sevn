@@ -37,18 +37,19 @@ def stored_caps(raw: object) -> list[str]:
     return known_caps(item for item in cast("list[object]", raw) if isinstance(item, str))
 
 
-async def advertise(device_id: str, advertised: Iterable[str]) -> bool:
-    """Replace the device's caps and set ``last_seen``.
+async def advertise(device_id: str, advertised: Iterable[str]) -> list[str] | None:
+    """Replace the device's caps and set ``last_seen``; return the caps kept.
 
-    ``False`` means the device is unknown or was revoked meanwhile; nothing is written.
+    ``None`` means the device is unknown or was revoked meanwhile; nothing is written.
     """
+    kept = known_caps(advertised)
     stmt = (
         update(Device)
         .where(Device.id == device_id)
         .where(Device.revoked_at.is_(None))
-        .values(caps=known_caps(advertised), last_seen=utcnow())
+        .values(caps=kept, last_seen=utcnow())
     )
     async with open_session() as session:
         updated = cast("CursorResult[Any]", await session.execute(stmt))
         await session.commit()
-        return updated.rowcount == 1
+        return kept if updated.rowcount == 1 else None

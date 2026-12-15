@@ -105,6 +105,7 @@ def register_feature_tools() -> None:
         "sevn.tools.delegate",
         "sevn.tools.genui",
         "sevn.tools.secrets",
+        "sevn.devices.tools",
     ):
         importlib.import_module(module)
     from sevn.tools.shell import shell_toolset

@@ -18,6 +18,8 @@ export type Frame =
   | Evt
   | Tick
   | DeviceCaps
+  | DeviceCall
+  | DeviceResult
   | StreamOpen
   | StreamClose;
 export type Caps = string[];
@@ -77,12 +79,22 @@ export type K1 = string;
 export type T10 = "tick";
 export type Caps2 = string[];
 export type T11 = "device.caps";
+export type Action = string;
+export type BotId = string;
+export type CallId = string;
+export type Cap = string;
+export type T12 = "device.call";
+export type TurnId = string;
+export type AttachmentIds = string[] | null;
+export type CallId1 = string;
+export type Ok = boolean;
+export type T13 = "device.result";
 export type Kind = string;
 export type StreamId = string;
-export type T12 = "stream.open";
+export type T14 = "stream.open";
 export type Reason = string;
 export type StreamId1 = string;
-export type T13 = "stream.close";
+export type T15 = "stream.close";
 
 export interface Hello {
   caps: Caps;
@@ -175,14 +187,37 @@ export interface DeviceCaps {
   caps: Caps2;
   t: T11;
 }
+/**
+ * The host asks one live session of a device to run one action (plan 0085 D4).
+ */
+export interface DeviceCall {
+  action: Action;
+  args: JsonObject;
+  bot_id: BotId;
+  call_id: CallId;
+  cap: Cap;
+  t: T12;
+  turn_id: TurnId;
+}
+/**
+ * The device answers one ``device.call``; a refusal is ``ok: false`` with ``error``.
+ */
+export interface DeviceResult {
+  attachment_ids?: AttachmentIds;
+  call_id: CallId1;
+  data?: JsonObject | null;
+  error?: ErrorBody | null;
+  ok: Ok;
+  t: T13;
+}
 export interface StreamOpen {
   kind: Kind;
   meta: JsonObject;
   stream_id: StreamId;
-  t: T12;
+  t: T14;
 }
 export interface StreamClose {
   reason: Reason;
   stream_id: StreamId1;
-  t: T13;
+  t: T15;
 }

@@ -437,6 +437,7 @@ def _approval_calls(output: object) -> tuple[ApprovalCall, ...] | None:
                 tool_call_id=part.tool_call_id,
                 name=part.tool_name,
                 args=_json_args(part.args),
+                metadata=_tool_args(output.metadata.get(part.tool_call_id)),
             )
         )
     if len(calls) == 0:

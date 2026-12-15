@@ -130,6 +130,30 @@ class DeviceCaps(_Frame):
     caps: list[str]
 
 
+class DeviceCall(_Frame):
+    """The host asks one live session of a device to run one action (plan 0085 D4)."""
+
+    t: Literal["device.call"]
+    call_id: str
+    # The full ``device.<cap>`` name.
+    cap: str
+    action: str
+    args: JsonObject
+    bot_id: str
+    turn_id: str
+
+
+class DeviceResult(_Frame):
+    """The device answers one ``device.call``; a refusal is ``ok: false`` with ``error``."""
+
+    t: Literal["device.result"]
+    call_id: str
+    ok: bool
+    data: JsonObject | None = None
+    attachment_ids: list[str] | None = None
+    error: ErrorBody | None = None
+
+
 class StreamOpen(_Frame):
     t: Literal["stream.open"]
     stream_id: UUID
@@ -182,6 +206,8 @@ Frame = Annotated[
     | Annotated[Evt, Tag("evt")]
     | Annotated[Tick, Tag("tick")]
     | Annotated[DeviceCaps, Tag("device.caps")]
+    | Annotated[DeviceCall, Tag("device.call")]
+    | Annotated[DeviceResult, Tag("device.result")]
     | Annotated[StreamOpen, Tag("stream.open")]
     | Annotated[StreamClose, Tag("stream.close")],
     Discriminator(_frame_tag),
@@ -200,6 +226,8 @@ FRAME_MODELS: tuple[type[BaseModel], ...] = (
     Evt,
     Tick,
     DeviceCaps,
+    DeviceCall,
+    DeviceResult,
     StreamOpen,
     StreamClose,
 )
