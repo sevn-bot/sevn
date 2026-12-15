@@ -27,6 +27,7 @@ from sevn.contracts.frames import (
     AuthDevice,
     AuthToken,
     Challenge,
+    DeviceCaps,
     FrameError,
     Hello,
     PairComplete,
@@ -38,6 +39,7 @@ from sevn.contracts.frames import (
     parse,
 )
 from sevn.control import profile
+from sevn.devices import caps as device_caps
 from sevn.domain.errors import DomainError
 from sevn.identity import devices, handshake, pairing
 from sevn.log import logger
@@ -107,6 +109,8 @@ class Session:
             entry.strip().lower() for entry in allowed_hosts if entry.strip()
         )
         self._claimed_device = ""
+        # Plan 0085 D2: ``hello.caps`` of a non-loopback session, stored only after device auth.
+        self._hello_caps: list[str] = []
         self._origin = ""
         self._nonce = b""
         # Set when ``hello.origin`` is missing or not allowed: every answer is refused.
@@ -329,6 +333,8 @@ class Session:
                 )
         elif isinstance(frame, StreamClose) and self.scope == "owner":
             self.streams.close(frame.stream_id, frame.reason)
+        elif isinstance(frame, DeviceCaps):
+            await self._on_device_caps(frame)
 
     async def _on_hello(self, hello: Hello) -> None:
         if not _compatible(hello.proto):
@@ -375,6 +381,7 @@ class Session:
             await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
             return
         self._claimed_device = hello.device
+        self._hello_caps = list(hello.caps)
         self._origin = origin
         self._nonce = nonce
         identity = self.hub.identity
@@ -408,14 +415,25 @@ class Session:
             await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
             return
         # Bind before the revocation re-check: a revoke that commits after
-        # ``mark_seen`` finds this session in the hub and closes it.
+        # ``advertise`` finds this session in the hub and closes it.
         self.device_id = device_id
         self.hub.bind_device(device_id, self)
-        if not await devices.mark_seen(device_id):
+        # ``advertise`` sets ``last_seen`` and, plan 0085 D2, stores ``hello.caps`` only now
+        # that the device proved its key; ``False`` means it was revoked meanwhile.
+        if not await device_caps.advertise(device_id, self._hello_caps):
             await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
             return
         self.scope = device.scope
         await self._enter_ready()
+
+    async def _on_device_caps(self, frame: DeviceCaps) -> None:
+        """D2: a paired device replaces what it offers. Loopback sessions have no device."""
+        device_id = self.device_id
+        if self.loopback or device_id is None:
+            return
+        if not await device_caps.advertise(device_id, frame.caps):
+            # Revoked meanwhile: the revoke closes this session too; never keep it open.
+            await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
 
     async def _on_pair_complete(self, frame: PairComplete) -> None:
         """D1: store the device, send ``paired``, close; the device reconnects."""

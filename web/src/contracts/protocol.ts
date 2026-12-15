@@ -17,6 +17,7 @@ export type Frame =
   | Res
   | Evt
   | Tick
+  | DeviceCaps
   | StreamOpen
   | StreamClose;
 export type Caps = string[];
@@ -74,12 +75,14 @@ export type S = number;
 export type T9 = "evt";
 export type K1 = string;
 export type T10 = "tick";
+export type Caps2 = string[];
+export type T11 = "device.caps";
 export type Kind = string;
 export type StreamId = string;
-export type T11 = "stream.open";
+export type T12 = "stream.open";
 export type Reason = string;
 export type StreamId1 = string;
-export type T12 = "stream.close";
+export type T13 = "stream.close";
 
 export interface Hello {
   caps: Caps;
@@ -165,14 +168,21 @@ export interface Tick {
   k: K1;
   t: T10;
 }
+/**
+ * A paired device replaces the capabilities it offers (plan 0085 D2).
+ */
+export interface DeviceCaps {
+  caps: Caps2;
+  t: T11;
+}
 export interface StreamOpen {
   kind: Kind;
   meta: JsonObject;
   stream_id: StreamId;
-  t: T11;
+  t: T12;
 }
 export interface StreamClose {
   reason: Reason;
   stream_id: StreamId1;
-  t: T12;
+  t: T13;
 }

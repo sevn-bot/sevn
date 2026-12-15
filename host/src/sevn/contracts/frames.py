@@ -123,6 +123,13 @@ class Tick(_Frame):
     d: JsonObject
 
 
+class DeviceCaps(_Frame):
+    """A paired device replaces the capabilities it offers (plan 0085 D2)."""
+
+    t: Literal["device.caps"]
+    caps: list[str]
+
+
 class StreamOpen(_Frame):
     t: Literal["stream.open"]
     stream_id: UUID
@@ -174,6 +181,7 @@ Frame = Annotated[
     | Annotated[Res, Tag("res")]
     | Annotated[Evt, Tag("evt")]
     | Annotated[Tick, Tag("tick")]
+    | Annotated[DeviceCaps, Tag("device.caps")]
     | Annotated[StreamOpen, Tag("stream.open")]
     | Annotated[StreamClose, Tag("stream.close")],
     Discriminator(_frame_tag),
@@ -191,6 +199,7 @@ FRAME_MODELS: tuple[type[BaseModel], ...] = (
     Res,
     Evt,
     Tick,
+    DeviceCaps,
     StreamOpen,
     StreamClose,
 )

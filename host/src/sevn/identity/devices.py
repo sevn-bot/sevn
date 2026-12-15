@@ -1,8 +1,9 @@
 """Paired devices: list, rename, revoke (plan 0055 D2).
 
 The protocol methods (``sevn.api.devices``) and the offline CLI (``sevn devices``)
-share these functions. Revocation only sets ``revoked_at``; closing the device's
-live sessions is the hub's job.
+share these functions. Revocation only sets ``revoked_at`` (on the device and on
+its capability grants, plan 0085 D3); closing the device's live sessions is the
+hub's job.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import CursorResult, func, or_, select, update
 
 from sevn.contracts.errors import ErrorCode, ProtocolError
+from sevn.devices.caps import stored_caps
+from sevn.devices.grants import revoke_device_grants
 from sevn.domain.session import open_session
 from sevn.identity.handshake import unb64u
 from sevn.protocol.errors import Scope
@@ -45,6 +48,8 @@ class DeviceRecord(BaseModel):
     created_at: datetime
     last_seen: datetime | None
     revoked_at: datetime | None
+    # Plan 0085 D2: the device capabilities it last advertised.
+    caps: list[str]
 
 
 def clean_name(raw: str, *, limit: int = NAME_LIMIT) -> str:
@@ -101,6 +106,9 @@ async def revoke(device_id: str, *, allow_last_owner: bool) -> DeviceRecord:
             "CursorResult[Any]",
             await session.execute(stmt.values(revoked_at=now)),
         )
+        if updated.rowcount == 1:
+            # Plan 0085 D3: the device's grants go with it, in the same transaction.
+            await session.execute(revoke_device_grants(device_id, now))
         await session.commit()
         row = await session.get(Device, device_id, populate_existing=True)
         if row is None:
@@ -131,20 +139,6 @@ async def live_device(device_id: str) -> LiveDevice | None:
         return LiveDevice(pubkey_ed25519=pubkey, scope=record(row).scope)
 
 
-async def mark_seen(device_id: str) -> bool:
-    """Set ``last_seen`` for an unrevoked device. ``False`` means it was revoked meanwhile."""
-    stmt = (
-        update(Device)
-        .where(Device.id == device_id)
-        .where(Device.revoked_at.is_(None))
-        .values(last_seen=utcnow())
-    )
-    async with open_session() as session:
-        updated = cast("CursorResult[Any]", await session.execute(stmt))
-        await session.commit()
-        return updated.rowcount == 1
-
-
 def record(row: Device) -> DeviceRecord:
     scope = row.scope
     if scope not in _SCOPES:
@@ -157,6 +151,7 @@ def record(row: Device) -> DeviceRecord:
         created_at=row.created_at,
         last_seen=row.last_seen,
         revoked_at=row.revoked_at,
+        caps=stored_caps(row.caps),
     )
 
 

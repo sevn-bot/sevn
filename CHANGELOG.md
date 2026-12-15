@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Record the device capabilities a paired device advertises, and let the owner grant or revoke a bot's use of each capability per device; revoking a device revokes its grants.
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.
 - Hide private workspace paths from file listings and previews regardless of filename case.
 

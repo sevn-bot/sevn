@@ -31,6 +31,7 @@ import sevn.api.activity as activity_api
 import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
 import sevn.api.control as control_api
+import sevn.api.device_grants as device_grant_api
 import sevn.api.devices as device_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
@@ -138,6 +139,9 @@ _REGISTERED = (
     device_api.devices_rename,
     device_api.devices_revoke,
     device_api.devices_self,
+    device_grant_api.device_grants_list,
+    device_grant_api.device_grants_grant,
+    device_grant_api.device_grants_revoke,
 )
 
 _SHARE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}

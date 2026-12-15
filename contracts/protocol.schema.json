@@ -1276,10 +1276,205 @@
       "title": "ControlSetParams",
       "type": "object"
     },
+    "DeviceCaps": {
+      "description": "A paired device replaces the capabilities it offers (plan 0085 D2).",
+      "properties": {
+        "caps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Caps",
+          "type": "array"
+        },
+        "t": {
+          "const": "device.caps",
+          "title": "T",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "caps"
+      ],
+      "title": "DeviceCaps",
+      "type": "object"
+    },
+    "DeviceGrantParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "cap": {
+          "title": "Cap",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "options": {
+          "$ref": "#/$defs/JsonObject"
+        }
+      },
+      "required": [
+        "device_id",
+        "bot_id",
+        "cap"
+      ],
+      "title": "DeviceGrantParams",
+      "type": "object"
+    },
+    "DeviceGrantRecord": {
+      "additionalProperties": false,
+      "description": "An owner's grant letting one bot use one capability of one device (D3).",
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "cap": {
+          "title": "Cap",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "granted_at": {
+          "format": "date-time",
+          "title": "Granted At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "options": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "revoked_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revoked At"
+        }
+      },
+      "required": [
+        "id",
+        "device_id",
+        "bot_id",
+        "cap",
+        "granted_at",
+        "revoked_at"
+      ],
+      "title": "DeviceGrantRecord",
+      "type": "object"
+    },
+    "DeviceGrantRevokeParams": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "DeviceGrantRevokeParams",
+      "type": "object"
+    },
+    "DeviceGrantsListParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bot Id"
+        },
+        "device_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Id"
+        }
+      },
+      "title": "DeviceGrantsListParams",
+      "type": "object"
+    },
+    "DeviceGrantsListResult": {
+      "additionalProperties": false,
+      "properties": {
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/DeviceGrantRecord"
+          },
+          "title": "Grants",
+          "type": "array"
+        }
+      },
+      "required": [
+        "grants"
+      ],
+      "title": "DeviceGrantsListResult",
+      "type": "object"
+    },
     "DeviceRecord": {
       "additionalProperties": false,
       "description": "A paired device as the owner sees it. Keys are not part of the record.",
       "properties": {
+        "caps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Caps",
+          "type": "array"
+        },
         "created_at": {
           "format": "date-time",
           "title": "Created At",
@@ -1332,7 +1527,8 @@
         "scope",
         "created_at",
         "last_seen",
-        "revoked_at"
+        "revoked_at",
+        "caps"
       ],
       "title": "DeviceRecord",
       "type": "object"
@@ -7013,6 +7209,21 @@
       "params": "ControlSetParams",
       "result": "ProfileResult"
     },
+    "device_grants.grant": {
+      "mutating": true,
+      "params": "DeviceGrantParams",
+      "result": "DeviceGrantRecord"
+    },
+    "device_grants.list": {
+      "mutating": false,
+      "params": "DeviceGrantsListParams",
+      "result": "DeviceGrantsListResult"
+    },
+    "device_grants.revoke": {
+      "mutating": true,
+      "params": "DeviceGrantRevokeParams",
+      "result": "DeviceGrantRecord"
+    },
     "devices.list": {
       "mutating": false,
       "params": "DevicesListParams",
@@ -7342,6 +7553,9 @@
     },
     {
       "$ref": "#/$defs/Tick"
+    },
+    {
+      "$ref": "#/$defs/DeviceCaps"
     },
     {
       "$ref": "#/$defs/StreamOpen"

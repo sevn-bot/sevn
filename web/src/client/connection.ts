@@ -334,6 +334,18 @@ export type DeviceRecord = {
   created_at: string;
   last_seen: string | null;
   revoked_at: string | null;
+  // Plan 0085 D2: the device capabilities it last advertised (`device.camera`, …).
+  caps: string[];
+};
+
+export type DeviceGrantRecord = {
+  id: string;
+  device_id: string;
+  bot_id: string;
+  cap: string;
+  options: Record<string, unknown>;
+  granted_at: string;
+  revoked_at: string | null;
 };
 
 export type SharedFleet = {
@@ -659,6 +671,15 @@ export type MethodParams = PanelParams & {
   "devices.rename": { id: string; name: string; op_id?: string };
   "devices.revoke": { id: string; op_id?: string };
   "devices.self": Record<string, never>;
+  "device_grants.list": { device_id?: string; bot_id?: string };
+  "device_grants.grant": {
+    device_id: string;
+    bot_id: string;
+    cap: string;
+    options?: Record<string, unknown>;
+    op_id?: string;
+  };
+  "device_grants.revoke": { id: string; op_id?: string };
 };
 
 export type MethodResult = PanelMethods & {
@@ -762,6 +783,9 @@ export type MethodResult = PanelMethods & {
   "devices.rename": DeviceRecord;
   "devices.revoke": DeviceRecord;
   "devices.self": DeviceRecord;
+  "device_grants.list": { grants: DeviceGrantRecord[] };
+  "device_grants.grant": DeviceGrantRecord;
+  "device_grants.revoke": DeviceGrantRecord;
 };
 
 export type Status =
