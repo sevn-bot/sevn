@@ -413,6 +413,14 @@ export function platform(): Platform {
   return current;
 }
 
+/**
+ * Whether a host serves this page, so the page has its own connection. The Linux app's pages
+ * come from its bundle: it reaches paired hosts only.
+ */
+export function hasServingHost(): boolean {
+  return platform().kind !== "tauri";
+}
+
 /** Replace the detected platform (tests); `null` detects again on the next call. */
 export function setPlatformForTest(next: Platform | null): void {
   current = next;

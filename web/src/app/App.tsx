@@ -10,7 +10,7 @@ import {
   type Status,
 } from "../client/index.ts";
 import { pairDevice } from "../client/pairing.ts";
-import { platform } from "../client/platform.ts";
+import { hasServingHost, platform } from "../client/platform.ts";
 import { BotList } from "./bots/BotList.tsx";
 import { ControlBanner } from "./ControlBanner.tsx";
 import { Chat } from "./chat/Chat.tsx";
@@ -128,8 +128,17 @@ function OwnerApp() {
   const [settingsClient] = useState(createQueryClient);
   const [forgetError, setForgetError] = useState<string | null>(null);
   const [events, setEvents] = useState<ShownEvent[]>([]);
-  const [path, setPath] = useState(() => window.location.pathname);
+  const [location, setLocation] = useState(() => window.location.pathname);
   const connectionRef = useRef<Connection | null>(null);
+  // The Linux app has no serving host (plan 0072): the pages that talk to one fall back home.
+  const served = hasServingHost();
+  const path =
+    served ||
+    location === devicesPath ||
+    location === pairingPath ||
+    routeFromPath(location).hostId !== null
+      ? location
+      : "/";
   const route = routeFromPath(path);
   const [profilesVersion, setProfilesVersion] = useState(0);
   const reloadProfiles = useCallback(() => {
@@ -139,7 +148,7 @@ function OwnerApp() {
   // connection then reconnects with that device key.
   const [ownVersion, setOwnVersion] = useState(0);
   const multiHost = useMultiHost(
-    { hostId, status, url: socketUrl() },
+    served ? { hostId, status, url: socketUrl() } : null,
     profilesVersion,
     reloadProfiles,
   );
@@ -168,7 +177,7 @@ function OwnerApp() {
         : { expectedHostId: input.expectedHostId }),
     });
     reloadProfiles();
-    if (sameOrigin(profile.direct_url, socketUrl())) {
+    if (served && sameOrigin(profile.direct_url, socketUrl())) {
       connectionRef.current = null;
       setScope("read_only");
       setOwnVersion((current) => current + 1);
@@ -178,7 +187,7 @@ function OwnerApp() {
 
   useEffect(() => {
     const sync = () => {
-      setPath(window.location.pathname);
+      setLocation(window.location.pathname);
     };
     window.addEventListener("popstate", sync);
     return () => {
@@ -188,6 +197,9 @@ function OwnerApp() {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: ownVersion is the reconnect signal.
   useEffect(() => {
+    if (!hasServingHost()) {
+      return;
+    }
     let alive = true;
     let current: Connection | undefined;
     let connectionStatus: Status = "connecting";
@@ -356,7 +368,17 @@ function OwnerApp() {
   ) : route.botId !== null ? (
     <Chat key={route.botId} botId={route.botId} agentId={route.agentId} />
   ) : multi ? (
-    <MultiHostHome views={multiHost.views} canCreate={scope !== "read_only"} />
+    <MultiHostHome
+      views={multiHost.views}
+      served={served}
+      canCreate={scope !== "read_only"}
+    />
+  ) : !served ? (
+    <NoHosts
+      loaded={multiHost.loaded}
+      error={multiHost.loadError}
+      onRetry={reloadProfiles}
+    />
   ) : (
     <>
       <Dashboard />
@@ -367,7 +389,7 @@ function OwnerApp() {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <header className="flex flex-wrap items-baseline gap-3 border-b border-zinc-800 px-4 py-3">
-        <p>{status}</p>
+        {served ? <p>{status}</p> : null}
         {ownProblem !== undefined ? (
           <p role="alert" className="text-sm text-red-300">
             {ownProblem}
@@ -375,20 +397,24 @@ function OwnerApp() {
         ) : null}
         {hostId !== "" ? <p className="font-mono text-sm">{hostId}</p> : null}
         <nav aria-label="Settings" className="ml-auto flex gap-3 text-sm">
-          <button
-            type="button"
-            className="text-zinc-400 underline"
-            onClick={() => go(secretsPath)}
-          >
-            Secrets
-          </button>
-          <button
-            type="button"
-            className="text-zinc-400 underline"
-            onClick={() => go(hostControlPath)}
-          >
-            Host control
-          </button>
+          {served ? (
+            <>
+              <button
+                type="button"
+                className="text-zinc-400 underline"
+                onClick={() => go(secretsPath)}
+              >
+                Secrets
+              </button>
+              <button
+                type="button"
+                className="text-zinc-400 underline"
+                onClick={() => go(hostControlPath)}
+              >
+                Host control
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             className="text-zinc-400 underline"
@@ -479,16 +505,18 @@ function OwnerApp() {
             )
           }
         >
-          <button
-            type="button"
-            className="rounded bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-950 disabled:opacity-40"
-            disabled={status !== "connected"}
-            onClick={() => {
-              void onPing();
-            }}
-          >
-            Ping
-          </button>
+          {served ? (
+            <button
+              type="button"
+              className="rounded bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-950 disabled:opacity-40"
+              disabled={status !== "connected"}
+              onClick={() => {
+                void onPing();
+              }}
+            >
+              Ping
+            </button>
+          ) : null}
           {forgetError !== null ? (
             <p role="alert" className="text-red-300">
               {forgetError}
@@ -569,12 +597,58 @@ function RemoteChat({
   );
 }
 
+/** Home in the Linux app before any host is paired, or while its profiles cannot be read. */
+function NoHosts({
+  loaded,
+  error,
+  onRetry,
+}: {
+  loaded: boolean;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  if (error !== null) {
+    return (
+      <div className="space-y-2">
+        <p role="alert" className="text-red-300">
+          {error}
+        </p>
+        <button type="button" className="underline" onClick={onRetry}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (!loaded) {
+    return null;
+  }
+  return (
+    <section className="space-y-3">
+      <h1 className="text-lg font-medium">No hosts yet</h1>
+      <p className="text-sm text-zinc-400">
+        Pair this app with a sevn host to see its bots and what waits on you.
+      </p>
+      <button
+        type="button"
+        className="rounded bg-zinc-100 px-3 py-1.5 text-sm font-medium text-zinc-950"
+        onClick={() => {
+          go(pairingPath);
+        }}
+      >
+        Pair your first host
+      </button>
+    </section>
+  );
+}
+
 /** Home with paired hosts (plan 0055 D9): one Inbox and one Approvals across hosts. */
 function MultiHostHome({
   views,
+  served,
   canCreate,
 }: {
   views: HostView[];
+  served: boolean;
   canCreate: boolean;
 }) {
   const hosts = views.map((view) => ({
@@ -597,16 +671,20 @@ function MultiHostHome({
         <Inbox hosts={hosts} onOpen={open} />
         <Approvals hosts={hosts} onOpen={open} />
       </div>
-      <button
-        type="button"
-        className="text-sm text-zinc-400 underline"
-        onClick={() => {
-          go(fleetPath);
-        }}
-      >
-        This host's dashboard
-      </button>
-      <BotList canCreate={canCreate} />
+      {served ? (
+        <>
+          <button
+            type="button"
+            className="text-sm text-zinc-400 underline"
+            onClick={() => {
+              go(fleetPath);
+            }}
+          >
+            This host's dashboard
+          </button>
+          <BotList canCreate={canCreate} />
+        </>
+      ) : null}
     </>
   );
 }
