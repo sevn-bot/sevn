@@ -1,0 +1,105 @@
+# sevn for Linux
+
+The Linux desktop app wraps the sevn web app in a Tauri 2 window. It pairs with your hosts the same way a browser does, but keeps each host profile and its Ed25519 device key in the Secret Service, so the webview never sees a key. It also adds desktop notifications for approvals, questions and failed turns, a tray icon, a global `Super+Shift+S` toggle, start at login, and access to the XDG desktop portals.
+
+It runs on Omarchy (Hyprland) and Ubuntu 24.04 (GNOME), on x86_64 and arm64.
+
+## Install
+
+No release carries the app yet. Until one does, build the AppImage from source (below). The steps for a published build are the same.
+
+**AppImage.** Download `sevn-app_<version>_amd64.AppImage` (or `_aarch64`) and `SHA256SUMS` from the release, then run:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+chmod +x sevn-app_*.AppImage
+./sevn-app_*.AppImage
+```
+
+The AppImage carries WebKitGTK, GTK, libsecret and the tray library. It still uses these from the system:
+
+- a Secret Service, such as GNOME Keyring or KeePassXC;
+- `xdg-desktop-portal` with a backend for your desktop;
+- `libpipewire-0.3`, which the app needs to start (Ubuntu 24.04 package `libpipewire-0.3-0t64`, Arch `pipewire`);
+- `libfuse2` (`libfuse2t64` on Ubuntu 24.04) to mount the image. Without it, run `./sevn-app_*.AppImage --appimage-extract` and start `squashfs-root/AppRun`.
+
+**Arch Linux and Omarchy (AUR).** The package is `sevn-app-bin` (`packaging/aur/PKGBUILD`). It unpacks the AppImage under `/opt/sevn-app`, adds `/usr/bin/sevn-app` and the desktop entry, and depends on `webkit2gtk-4.1`, `libsecret`, `xdg-desktop-portal`, `libayatana-appindicator` and `pipewire`.
+
+**From source.** On Linux, `make build-linux-app` builds the AppImage into `apps/linux/src-tauri/target/release/bundle/appimage/`. Ubuntu 24.04 needs `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libsecret-1-dev libpipewire-0.3-dev libclang-dev clang patchelf file`, plus Rust 1.98.1, Node.js 22 and pnpm 11.8.0.
+
+## Pair with a host
+
+The app's pages load from `tauri://localhost`, and every host must accept that origin. Add it on each host, in `config.toml`:
+
+```toml
+[http]
+allowed_origins = ["tauri://localhost"]
+```
+
+Restart the host, run `sevn pair --scope owner` (or use Settings → Devices in a browser), and enter the address and short code on **Add a host** in the app. A host that refuses the origin shows the exact `allowed_origins` line to add. Only an owner profile can approve from a notification.
+
+**A host on the same computer.** A host treats `127.0.0.1` and `localhost` as its own local login and does not pair devices there, so the app cannot pair with `ws://127.0.0.1:8787/ws`. Give the host a second name that also points to this computer:
+
+```toml
+[http]
+allowed_origins = ["tauri://localhost"]
+allowed_hosts = ["sevn.localhost:8787"]
+```
+
+Then pair with `ws://sevn.localhost:8787/ws` and turn on **Allow plain ws:// for this host** when the app asks. The connection stays on the loopback interface and goes through the normal device handshake.
+
+The header says "reconnecting" and the dashboard lists "This host" as unavailable, because the web app also looks for a host at its own address and the app has none. Paired hosts are not affected.
+
+## The keyring
+
+The app keeps each host profile and its device key as Secret Service items ("sevn host profile" and "sevn device key", with the attribute `app=sevn-app`). They stay in the default collection, usually the `login` keyring, which unlocks when you log in.
+
+If the collection is locked, the app does not ask for the password. It says the keyring is locked, and you unlock it in your keyring tool (Seahorse on GNOME) and try again. On Omarchy, GNOME Keyring runs as the Secret Service. A login without a password, or an autologin, can leave the `login` keyring locked. Unlock it once with Seahorse, or give it your login password.
+
+## Tray and notifications
+
+The tray icon shows whether all, some or none of your hosts are reachable, and how many approvals and questions are waiting. Its menu has Open, Pause notifications and Quit. Closing the window hides it while the tray is there.
+
+- **Omarchy / Hyprland:** the tray needs a StatusNotifier host. Omarchy's quickshell bar has one, and so does waybar's `tray` module. Without one, the app logs once that it skipped the tray, and closing the window quits.
+- **GNOME:** the AppIndicator extension (`gnome-shell-extension-appindicator`, on by default on Ubuntu) shows the icon.
+
+Notifications have **Open**, plus **Approve** and **Deny** on approvals. Pause notifications in the tray menu to silence them. Notifications appear only while the app runs.
+
+## Global hotkey
+
+`Super+Shift+S` shows or hides the window. Settings → Devices shows which method is active and, when it is needed, the exact line to add. `sevn-app --toggle` does the same from any launcher, and `sevn-app --hidden` starts in the tray.
+
+- **Hyprland with xdg-desktop-portal-hyprland:** the app registers the shortcut through the GlobalShortcuts portal, but Hyprland fires it only through a `global` bind:
+
+  ```ini
+  bind = SUPER SHIFT, S, global, bot.sevn.app:toggle
+  ```
+
+- **Omarchy** binds `Super+Shift+S` itself and reads Lua bindings. Add these lines to `~/.config/hypr/bindings.lua`:
+
+  ```lua
+  hl.unbind("SUPER + SHIFT + S")
+  hl.bind("SUPER + SHIFT + S", hl.dsp.global("bot.sevn.app:toggle"))
+  ```
+
+  To skip the portal, bind the key to the command instead: `o.bind("SUPER + SHIFT + S", "sevn", "sevn-app --toggle")` after the same `hl.unbind`, or `bind = SUPER SHIFT, S, exec, sevn-app --toggle` in classic hyprland.conf.
+- **GNOME 46** (Ubuntu 24.04) has no GlobalShortcuts portal. Add a custom shortcut in Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts: name `sevn`, command `sevn-app --toggle`, shortcut `Super+Shift+S`.
+- **X11 sessions:** the app grabs the key itself.
+
+## Start at login
+
+Settings → Devices → **Start sevn in the tray when you log in** writes `~/.config/autostart/sevn-app.desktop`, which runs `sevn-app --hidden`. It is off by default.
+
+## Desktop portals
+
+Settings → Devices → **Desktop portals** lists which XDG portals your desktop offers: Screenshot, ScreenCast, FileChooser, Camera, Location and GlobalShortcuts. Each **Try** button runs one portal and shows its result or its error code: `unavailable` when the desktop lacks the portal, `cancelled` when you close the dialog. On Omarchy, xdg-desktop-portal-hyprland serves Screenshot, ScreenCast and GlobalShortcuts, and xdg-desktop-portal-gtk serves the file chooser. Camera and Location work only if PipeWire and GeoClue can provide them.
+
+## Development
+
+```bash
+make test-linux-app          # Rust suites on a private session bus with a test keyring
+make test-linux-app-e2e      # WebdriverIO smoke through tauri-driver under xvfb-run
+make build-linux-app         # the AppImage
+```
+
+The e2e smoke needs `cargo install tauri-driver --version 2.2.0 --locked`, `webkit2gtk-driver`, `xvfb`, `dbus` and `gnome-keyring`, plus `make setup` for the host it pairs with. The packaging files are in `packaging/`: the desktop entry, and the AUR `PKGBUILD` that `release-linux.yml` fills with checksums.
