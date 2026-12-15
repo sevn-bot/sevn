@@ -115,8 +115,24 @@ async fn fake_portal_answers_on_the_predicted_request_handle() {
             &("", "t", options("sevn_t2")),
         )
         .await;
+    let version = client
+        .call_method(
+            Some(PORTAL_NAME),
+            DESKTOP_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &("org.freedesktop.portal.Screenshot", "version"),
+        )
+        .await
+        .and_then(|reply| reply.body().deserialize::<OwnedVariant>())
+        .map(u32::try_from);
     let calls = fake.methods();
     fake.stop().await;
+    assert_eq!(
+        version.expect("Get version").expect("a u32"),
+        2,
+        "the spec's lower-case `version` property"
+    );
     assert_eq!(
         handle.as_str(),
         format!("{DESKTOP_PATH}/request/{sender}/sevn_t1")
@@ -200,7 +216,6 @@ async fn fake_portal_reports_cancel_and_screencast_streams() {
 // ---- status -------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn status_reflects_the_served_interfaces() {
     let (status, fake) = with_portal(
         &[Iface::Screenshot, Iface::FileChooser],
@@ -223,7 +238,6 @@ async fn status_reflects_the_served_interfaces() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn status_reports_every_interface_when_all_exist() {
     let (status, fake) =
         with_portal(&ALL, RESPONSE_SUCCESS, |p| async move { p.status().await }).await;
@@ -242,7 +256,6 @@ async fn status_reports_every_interface_when_all_exist() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn status_with_only_global_shortcuts() {
     let (status, fake) = with_portal(
         &[Iface::GlobalShortcuts],
@@ -263,7 +276,6 @@ async fn status_with_only_global_shortcuts() {
 // ---- screenshot ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screenshot_returns_the_portal_uri() {
     let (uri, fake) = with_portal(
         &ALL,
@@ -278,7 +290,6 @@ async fn screenshot_returns_the_portal_uri() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screenshot_cancelled_by_the_user() {
     let (uri, fake) = with_portal(
         &ALL,
@@ -293,7 +304,6 @@ async fn screenshot_cancelled_by_the_user() {
 // ---- screencast ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screencast_start_returns_the_session_and_pipewire_node() {
     let (session, fake) = with_portal(&ALL, RESPONSE_SUCCESS, |p| async move {
         p.screencast_start(vec![SourceType::Monitor, SourceType::Window], false)
@@ -327,7 +337,6 @@ async fn screencast_start_returns_the_session_and_pipewire_node() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screencast_types_and_persist_reach_the_portal() {
     let (session, fake) = with_portal(&ALL, RESPONSE_SUCCESS, |p| async move {
         p.screencast_start(vec![SourceType::Window], true).await
@@ -346,7 +355,6 @@ async fn screencast_types_and_persist_reach_the_portal() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screencast_stop_closes_the_portal_session() {
     let (outcome, fake) = with_portal(&ALL, RESPONSE_SUCCESS, |p| async move {
         let session = p.screencast_start(vec![SourceType::Monitor], false).await?;
@@ -365,7 +373,6 @@ async fn screencast_stop_closes_the_portal_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screencast_cancelled_by_the_user() {
     let (session, fake) = with_portal(&ALL, RESPONSE_CANCELLED, |p| async move {
         p.screencast_start(vec![SourceType::Monitor], false).await
@@ -378,7 +385,6 @@ async fn screencast_cancelled_by_the_user() {
 // ---- file chooser -------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn file_choose_passes_multiple_and_filters_and_returns_uris() {
     let filters = vec![
         FileFilter {
@@ -417,7 +423,6 @@ async fn file_choose_passes_multiple_and_filters_and_returns_uris() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn file_choose_single_without_filters() {
     let (uris, fake) = with_portal(&ALL, RESPONSE_SUCCESS, |p| async move {
         p.file_choose(false, vec![]).await
@@ -440,7 +445,6 @@ async fn file_choose_single_without_filters() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn file_choose_cancelled_by_the_user() {
     let (uris, fake) = with_portal(&ALL, RESPONSE_CANCELLED, |p| async move {
         p.file_choose(true, vec![]).await
@@ -453,7 +457,6 @@ async fn file_choose_cancelled_by_the_user() {
 // ---- camera -------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn camera_open_requests_access_then_the_pipewire_remote() {
     // The node id comes from PipeWire behind the remote fd, which this fake cannot serve, so
     // the result is not asserted here; the portal handshake is (WV checks a real camera).
@@ -473,7 +476,6 @@ async fn camera_open_requests_access_then_the_pipewire_remote() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn camera_cancelled_by_the_user() {
     let (node, fake) = with_portal(&ALL, RESPONSE_CANCELLED, |p| async move {
         p.camera_open().await
@@ -493,7 +495,6 @@ async fn camera_cancelled_by_the_user() {
 // ---- location -----------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn location_get_returns_the_portal_fix() {
     let (fix, fake) = with_portal(&ALL, RESPONSE_SUCCESS, |p| async move {
         p.location_get(Accuracy::Exact).await
@@ -517,7 +518,6 @@ async fn location_get_returns_the_portal_fix() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn location_coarse_asks_for_less_than_exact() {
     let (fix, fake) = with_portal(&ALL, RESPONSE_SUCCESS, |p| async move {
         p.location_get(Accuracy::Coarse).await
@@ -535,7 +535,6 @@ async fn location_coarse_asks_for_less_than_exact() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn location_cancelled_by_the_user() {
     let (fix, fake) = with_portal(&ALL, RESPONSE_CANCELLED, |p| async move {
         p.location_get(Accuracy::Exact).await
@@ -548,7 +547,6 @@ async fn location_cancelled_by_the_user() {
 // ---- missing interfaces -------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn missing_interfaces_are_unavailable() {
     let (results, fake) = with_portal(&[Iface::Screenshot], RESPONSE_SUCCESS, |p| async move {
         vec![
@@ -580,7 +578,6 @@ async fn missing_interfaces_are_unavailable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "green after W4"]
 async fn screenshot_unavailable_without_its_interface() {
     let (uri, fake) = with_portal(
         &[Iface::FileChooser, Iface::ScreenCast],

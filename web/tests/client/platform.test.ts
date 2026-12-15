@@ -18,7 +18,6 @@ import {
   nativeBackend,
   verifies,
 } from "../support/native.ts";
-import { red } from "../support/red.ts";
 
 /**
  * Plan 0072 D2, D3 / D3a, W1.2 (keys, profiles), W1.3 (native parts), W1.4 (portals).
@@ -391,69 +390,64 @@ test("tauri notify shows labelled actions and relays action events", async () =>
 
 // ---- tauri portals (D6) -------------------------------------------------------------------
 
-red("W4")(
-  "tauri portals call the portal_* commands with snake_case args",
-  async () => {
-    const { p, backend } = tauri();
-    const status = {
-      screenshot: true,
-      screencast: true,
-      file_chooser: true,
-      camera: false,
-      location: false,
-      global_shortcuts: true,
-    };
-    backend.results.set("portal_status", status);
-    backend.results.set("portal_screenshot", "file:///tmp/shot.png");
-    backend.results.set("portal_screencast_start", {
-      session_id: "s1",
-      node_id: 42,
-    });
-    backend.results.set("portal_file_choose", ["file:///tmp/a.png"]);
-    backend.results.set("portal_camera_open", 7);
-    backend.results.set("portal_location_get", {
-      latitude: 1,
-      longitude: 2,
-      accuracy: 3,
-    });
-    const portals = p.portals;
-    expect(portals).toBeDefined();
-    if (portals === undefined) return;
-    expect(await portals.status()).toEqual(status);
-    expect(await portals.screenshot()).toBe("file:///tmp/shot.png");
-    expect(await portals.screencastStart(["monitor", "window"], false)).toEqual(
-      {
-        session_id: "s1",
-        node_id: 42,
-      },
-    );
-    await portals.screencastStop("s1");
-    const filters = [{ name: "Images", patterns: ["*.png"] }];
-    expect(await portals.fileChoose(true, filters)).toEqual([
-      "file:///tmp/a.png",
-    ]);
-    expect(await portals.cameraOpen()).toBe(7);
-    expect(await portals.locationGet("coarse")).toEqual({
-      latitude: 1,
-      longitude: 2,
-      accuracy: 3,
-    });
-    expect(backend.calls).toEqual([
-      { cmd: "portal_status", args: undefined },
-      { cmd: "portal_screenshot", args: undefined },
-      {
-        cmd: "portal_screencast_start",
-        args: { types: ["monitor", "window"], persist: false },
-      },
-      { cmd: "portal_screencast_stop", args: { session_id: "s1" } },
-      { cmd: "portal_file_choose", args: { multiple: true, filters } },
-      { cmd: "portal_camera_open", args: undefined },
-      { cmd: "portal_location_get", args: { accuracy: "coarse" } },
-    ]);
-  },
-);
+test("tauri portals call the portal_* commands with snake_case args", async () => {
+  const { p, backend } = tauri();
+  const status = {
+    screenshot: true,
+    screencast: true,
+    file_chooser: true,
+    camera: false,
+    location: false,
+    global_shortcuts: true,
+  };
+  backend.results.set("portal_status", status);
+  backend.results.set("portal_screenshot", "file:///tmp/shot.png");
+  backend.results.set("portal_screencast_start", {
+    session_id: "s1",
+    node_id: 42,
+  });
+  backend.results.set("portal_file_choose", ["file:///tmp/a.png"]);
+  backend.results.set("portal_camera_open", 7);
+  backend.results.set("portal_location_get", {
+    latitude: 1,
+    longitude: 2,
+    accuracy: 3,
+  });
+  const portals = p.portals;
+  expect(portals).toBeDefined();
+  if (portals === undefined) return;
+  expect(await portals.status()).toEqual(status);
+  expect(await portals.screenshot()).toBe("file:///tmp/shot.png");
+  expect(await portals.screencastStart(["monitor", "window"], false)).toEqual({
+    session_id: "s1",
+    node_id: 42,
+  });
+  await portals.screencastStop("s1");
+  const filters = [{ name: "Images", patterns: ["*.png"] }];
+  expect(await portals.fileChoose(true, filters)).toEqual([
+    "file:///tmp/a.png",
+  ]);
+  expect(await portals.cameraOpen()).toBe(7);
+  expect(await portals.locationGet("coarse")).toEqual({
+    latitude: 1,
+    longitude: 2,
+    accuracy: 3,
+  });
+  expect(backend.calls).toEqual([
+    { cmd: "portal_status", args: undefined },
+    { cmd: "portal_screenshot", args: undefined },
+    {
+      cmd: "portal_screencast_start",
+      args: { types: ["monitor", "window"], persist: false },
+    },
+    { cmd: "portal_screencast_stop", args: { session_id: "s1" } },
+    { cmd: "portal_file_choose", args: { multiple: true, filters } },
+    { cmd: "portal_camera_open", args: undefined },
+    { cmd: "portal_location_get", args: { accuracy: "coarse" } },
+  ]);
+});
 
-red("W4")("tauri portal errors keep their code", async () => {
+test("tauri portal errors keep their code", async () => {
   const { p, backend } = tauri();
   backend.failNext("portal_screenshot", {
     code: "cancelled",

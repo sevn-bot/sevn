@@ -197,7 +197,8 @@ impl Screenshot {
         handle
     }
 
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         2
     }
@@ -218,7 +219,8 @@ impl Session {
         );
     }
 
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
     }
@@ -314,7 +316,8 @@ impl ScreenCast {
         7
     }
 
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         5
     }
@@ -345,7 +348,8 @@ impl FileChooser {
         handle
     }
 
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         4
     }
@@ -383,7 +387,8 @@ impl Camera {
         true
     }
 
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
     }
@@ -455,7 +460,8 @@ impl Location {
         handle
     }
 
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
     }
@@ -465,7 +471,8 @@ struct GlobalShortcuts;
 
 #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
 impl GlobalShortcuts {
-    #[zbus(property)]
+    // The portal spec names this property in lower case (zbus would publish `Version`).
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
     }
