@@ -432,6 +432,11 @@
           ],
           "default": null
         },
+        "browser_enabled": {
+          "default": true,
+          "title": "Browser Enabled",
+          "type": "boolean"
+        },
         "can_create_bots": {
           "title": "Can Create Bots",
           "type": "boolean"

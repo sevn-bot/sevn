@@ -48,6 +48,7 @@ import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
 from sevn.api.hooks import hooks_router
+from sevn.browser.lifecycle import close_all as close_browsers
 from sevn.config import HttpSettings, Settings
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
@@ -431,6 +432,8 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
                 await routines
         if worker is not None:
             await worker.aclose()
+        # Bots' Chrome processes never outlive the host.
+        await close_browsers()
         await outbox.aclose()
         await oplog.aclose()
 

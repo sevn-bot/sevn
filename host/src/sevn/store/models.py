@@ -115,6 +115,9 @@ class Bot(Base):
     notifications: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )
+    browser_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
     created_by: Mapped[str] = mapped_column(String, nullable=False)
     created_by_agent_id: Mapped[str | None] = mapped_column(String)
     created_from_message_id: Mapped[str | None] = mapped_column(String)
@@ -806,3 +809,14 @@ class BotSkill(Base):
     name: Mapped[str] = mapped_column(String, primary_key=True)
     pinned_revision: Mapped[str | None] = mapped_column(String)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class BrowserProfile(Base):
+    """A bot's dedicated Chrome profile (plan 0060 D2)."""
+
+    __tablename__ = "browser_profiles"
+
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
