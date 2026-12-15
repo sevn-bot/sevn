@@ -121,6 +121,16 @@ export const methods = {
     params: "DevicesSelfParams",
     result: "DeviceRecord",
   },
+  "evals.runs": {
+    mutating: false,
+    params: "EvalsRunsParams",
+    result: "EvalsRunsResult",
+  },
+  "evals.scores": {
+    mutating: false,
+    params: "EvalsScoresParams",
+    result: "EvalsScoresResult",
+  },
   "files.list": {
     mutating: false,
     params: "WorkspacePath",

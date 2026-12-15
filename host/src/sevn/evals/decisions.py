@@ -1,23 +1,34 @@
-"""Replay synthetic routing cases through the decider chain (D17)."""
+"""Replay synthetic routing cases through the decider chain (D17).
+
+The result is stored, reported and exported like any other eval run (plan 0095 D7).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from sevn.config import Settings
+from sevn.config import DecisionsSettings, Settings
 from sevn.decisions.base import ContextProfile
 from sevn.decisions.registry import decide
+from sevn.domain.ids import new_id
 from sevn.domain.routing import OpenAgent, PendingQuestion, RoutedMessage, RouterContext
+from sevn.domain.session import open_session
 from sevn.evals.errors import EvalsError
+from sevn.evals.export import export_run
 from sevn.evals.judge import RouteScore, score_routes
+from sevn.evals.report import DETAILS, write_report
 from sevn.log import logger
+from sevn.paths import Paths
+from sevn.store.db import upgrade
+from sevn.store.models import EvalRun, EvalScore
+
+SUITE = "decisions"
 
 
 class _Agent(BaseModel):
@@ -51,26 +62,96 @@ class _Case(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class EvalOutcome:
-    """Whether the harness stayed off, and the report path when it ran."""
+    """Whether the harness stayed off; the stored run and its JSON report when it ran."""
 
     disabled: bool
     path: Path | None
+    run_id: str | None = None
 
 
-def run_decisions() -> EvalOutcome:
-    """Replay ``host/evals/decisions`` when ``evals_on`` is set. Otherwise do nothing."""
-    if not Settings.load().decisions.evals_on:
+def run_decisions(suite: str = SUITE) -> EvalOutcome:
+    """Replay ``host/evals/decisions`` when ``evals_on`` is set. Otherwise do nothing.
+
+    ``suite`` is ``decisions`` for every file, or the stem of one file.
+    """
+    settings = Settings.load().decisions
+    if not settings.evals_on:
         return EvalOutcome(disabled=True, path=None)
-    cases = _load_cases()
-    report = asyncio.run(_evaluate(cases))
-    path = _write_report(report)
+    cases = _load_cases(None if suite == SUITE else suite)
+    run_id, path = asyncio.run(_run(cases, suite, settings))
     logger.info("decision evals wrote a report")
-    return EvalOutcome(disabled=False, path=path)
+    return EvalOutcome(disabled=False, path=path, run_id=run_id)
 
 
-def _load_cases() -> list[_Case]:
+def decision_suites() -> list[str]:
+    """Names of the decision files. Empty outside a source checkout."""
+    try:
+        return [path.stem for path in _files()]
+    except EvalsError:
+        return []
+
+
+async def _run(cases: list[_Case], suite: str, settings: DecisionsSettings) -> tuple[str, Path]:
+    await upgrade(f"sqlite+aiosqlite:///{Paths.from_env().db}")
+    started = _utcnow()
+    details = await _evaluate(cases)
+    scores = cast("dict[str, float]", details["accuracy"])
+    run_id = new_id("evr_")
+    async with open_session() as session:
+        session.add(
+            EvalRun(
+                id=run_id,
+                kind="decisions",
+                suite=suite,
+                bot_id=None,
+                runtime=settings.provider,
+                model=_model(settings),
+                started_at=started,
+                finished_at=_utcnow(),
+                status="done",
+                summary={
+                    "cases": len(cases),
+                    "score": sum(scores.values()) / len(scores) if scores else None,
+                    DETAILS: details,
+                },
+            )
+        )
+        await session.flush()
+        session.add_all(
+            EvalScore(
+                id=new_id("evs_"),
+                run_id=run_id,
+                case=suite,
+                turn_id=None,
+                evaluator=point,
+                score=value,
+                passed=None,
+                reason="",
+                cost_usd=None,
+                trace_id=None,
+            )
+            for point, value in scores.items()
+        )
+        await session.commit()
+    path, _markdown = await write_report(run_id)
+    await export_run(run_id)
+    return run_id, path
+
+
+def _model(settings: DecisionsSettings) -> str:
+    """The configured model of the first decider (``rules`` has none)."""
+    if settings.provider == "jev":
+        return settings.jev_model
+    return settings.llm_model or settings.provider
+
+
+def _files() -> list[Path]:
     folder = _repo_root() / "host" / "evals" / "decisions"
-    files = sorted(folder.glob("*.jsonl")) if folder.is_dir() else []
+    return sorted(folder.glob("*.jsonl")) if folder.is_dir() else []
+
+
+def _load_cases(only: str | None = None) -> list[_Case]:
+    files = [path for path in _files() if only is None or path.stem == only]
     if not files:
         raise EvalsError("decision eval datasets are missing")
     cases: list[_Case] = []
@@ -162,13 +243,6 @@ def _accuracy(scores: list[RouteScore]) -> dict[str, float]:
     }
 
 
-def _write_report(body: dict[str, object]) -> Path:
-    path = _repo_root() / ".ignorelocal" / "evals" / f"{_report_day()}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return path
-
-
 def _message(case: _Case, now: dt.datetime) -> RoutedMessage:
     return RoutedMessage(
         text=case.text,
@@ -214,10 +288,6 @@ def _target(agent_id: str | None) -> str:
 def _utcnow() -> dt.datetime:
     """Read the clock through the datetime module so a frozen clock still applies."""
     return dt.datetime.now(dt.UTC)
-
-
-def _report_day() -> str:
-    return _utcnow().date().isoformat()
 
 
 def _repo_root() -> Path:

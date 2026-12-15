@@ -12,6 +12,7 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 from sqlalchemy import delete, literal_column, select
 
@@ -22,6 +23,8 @@ from sevn.paths import Paths
 from sevn.store.models import EvalRun, EvalScore
 
 RETENTION = timedelta(days=90)
+DETAILS = "details"
+"""Summary key of a decision run's metrics. The JSON report shows them at the top level."""
 _SUFFIXES = (".json", ".md")
 
 
@@ -75,7 +78,11 @@ async def prune(*, now: datetime | None = None) -> int:
 
 
 def _body(run: EvalRun, rows: Sequence[EvalScore]) -> dict[str, object]:
+    summary = dict(run.summary)
+    details = summary.pop(DETAILS, None)
+    extra = cast("dict[str, object]", details) if isinstance(details, dict) else {}
     return {
+        **extra,
         "run_id": run.id,
         "kind": run.kind,
         "suite": run.suite,
@@ -85,7 +92,7 @@ def _body(run: EvalRun, rows: Sequence[EvalScore]) -> dict[str, object]:
         "status": run.status,
         "started_at": run.started_at.isoformat(),
         "finished_at": run.finished_at.isoformat() if run.finished_at is not None else None,
-        "summary": run.summary,
+        "summary": summary,
         "scores": [
             {
                 "case": row.case,
@@ -111,8 +118,8 @@ def _markdown(run: EvalRun, rows: Sequence[EvalScore]) -> str:
         f"- Bot: {run.bot_id or '—'}",
         f"- Runtime: {_cell(run.runtime)} · model: {_cell(run.model)}",
         f"- Status: {run.status}",
-        f"- Cases: {summary.get('cases', 0)} · passed: {summary.get('passed', 0)}"
-        f" · failed: {summary.get('failed', 0)} · score: {_score(summary.get('score'))}",
+        f"- Cases: {summary.get('cases', 0)} · passed: {summary.get('passed', '—')}"
+        f" · failed: {summary.get('failed', '—')} · score: {_score(summary.get('score'))}",
         "",
         "| Case | Evaluator | Result | Reason |",
         "|------|-----------|--------|--------|",
@@ -158,4 +165,4 @@ def _remove_reports(folder: Path, run_ids: Sequence[str]) -> None:
             (folder / f"{run_id}{suffix}").unlink(missing_ok=True)
 
 
-__all__ = ["RETENTION", "latest_run_id", "prune", "reports_root", "write_report"]
+__all__ = ["DETAILS", "RETENTION", "latest_run_id", "prune", "reports_root", "write_report"]

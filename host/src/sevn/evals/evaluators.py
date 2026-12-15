@@ -26,6 +26,7 @@ from pydantic_evals.evaluators.llm_as_a_judge import judge_input_output
 from sevn.config import Settings
 from sevn.evals.errors import EvalsError
 from sevn.evals.judge import run_judge_jev
+from sevn.evals.scoring import GradedReason
 from sevn.observability.redact import scrub
 from sevn.runtime.models import cheapest_configured_model, resolve_model
 
@@ -300,7 +301,7 @@ class LLMJudge(Evaluator[object, object, object]):
             scrub(self.rubric),
             await _judge_model(self.model),
         )
-        return EvaluationReason(value=grading.pass_, reason=scrub(grading.reason))
+        return GradedReason(value=grading.pass_, reason=scrub(grading.reason), score=grading.score)
 
 
 @dataclass(repr=False)

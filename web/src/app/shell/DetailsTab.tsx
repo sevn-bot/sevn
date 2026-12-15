@@ -1,5 +1,6 @@
 import { useCall } from "../../client/hooks.ts";
 import { DeviceGrants } from "../bots/DeviceGrants.tsx";
+import { EvalsPanel } from "../bots/EvalsPanel.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 
 export function DetailsTab({
@@ -45,6 +46,7 @@ export function DetailsTab({
       {available.includes("memories.list") ? (
         <MemoriesPanel botId={bot.id} />
       ) : null}
+      {available.includes("evals.runs") ? <EvalsPanel botId={bot.id} /> : null}
       {available.includes("routines.list") ? (
         <BotRoutines botId={bot.id} />
       ) : null}

@@ -1986,6 +1986,263 @@
       "title": "ErrorBody",
       "type": "object"
     },
+    "EvalKind": {
+      "enum": [
+        "offline",
+        "online",
+        "decisions"
+      ],
+      "type": "string"
+    },
+    "EvalRunRecord": {
+      "description": "One stored eval run. ``summary`` holds its case counts and mean score.",
+      "properties": {
+        "bot_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Bot Id"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Finished At"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/EvalKind"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "runtime": {
+          "title": "Runtime",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "suite": {
+          "title": "Suite",
+          "type": "string"
+        },
+        "summary": {
+          "$ref": "#/$defs/JsonObject"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "suite",
+        "bot_id",
+        "runtime",
+        "model",
+        "started_at",
+        "finished_at",
+        "status",
+        "summary"
+      ],
+      "title": "EvalRunRecord",
+      "type": "object"
+    },
+    "EvalScoreRecord": {
+      "properties": {
+        "case": {
+          "title": "Case",
+          "type": "string"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cost Usd"
+        },
+        "evaluator": {
+          "title": "Evaluator",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "passed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Passed"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Score"
+        },
+        "trace_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Trace Id"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Turn Id"
+        }
+      },
+      "required": [
+        "id",
+        "run_id",
+        "case",
+        "turn_id",
+        "evaluator",
+        "score",
+        "passed",
+        "reason",
+        "cost_usd",
+        "trace_id"
+      ],
+      "title": "EvalScoreRecord",
+      "type": "object"
+    },
+    "EvalsRunsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bot Id"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvalKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "limit": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "title": "EvalsRunsParams",
+      "type": "object"
+    },
+    "EvalsRunsResult": {
+      "properties": {
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/EvalRunRecord"
+          },
+          "title": "Runs",
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs"
+      ],
+      "title": "EvalsRunsResult",
+      "type": "object"
+    },
+    "EvalsScoresParams": {
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ],
+      "title": "EvalsScoresParams",
+      "type": "object"
+    },
+    "EvalsScoresResult": {
+      "properties": {
+        "scores": {
+          "items": {
+            "$ref": "#/$defs/EvalScoreRecord"
+          },
+          "title": "Scores",
+          "type": "array"
+        }
+      },
+      "required": [
+        "scores"
+      ],
+      "title": "EvalsScoresResult",
+      "type": "object"
+    },
     "Evt": {
       "properties": {
         "d": {
@@ -7553,6 +7810,16 @@
       "mutating": false,
       "params": "DevicesSelfParams",
       "result": "DeviceRecord"
+    },
+    "evals.runs": {
+      "mutating": false,
+      "params": "EvalsRunsParams",
+      "result": "EvalsRunsResult"
+    },
+    "evals.scores": {
+      "mutating": false,
+      "params": "EvalsScoresParams",
+      "result": "EvalsScoresResult"
     },
     "files.list": {
       "mutating": false,

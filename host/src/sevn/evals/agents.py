@@ -40,6 +40,7 @@ from sevn.domain.workspace import pin_workspace, unpin_workspace
 from sevn.evals.datasets import DEFAULT_TIMEOUT_S, AgentDataset, AgentInputs, AgentMetadata
 from sevn.evals.errors import EvalsError
 from sevn.evals.evaluators import AgentOutcome
+from sevn.evals.export import export_run
 from sevn.evals.report import write_report
 from sevn.evals.scoring import (
     ScoreRow,
@@ -176,6 +177,7 @@ async def run(
     summary = _summary(per_case)
     await _close_run(run_id, "done", summary, [row for rows in per_case for row in rows])
     report = await write_report(run_id)
+    await export_run(run_id)
     failed = _int(summary["failed"])
     logger.info("offline eval run finished: {failed} failed", failed=failed)
     return RunResult(

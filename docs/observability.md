@@ -111,6 +111,8 @@ One message is one trace:
 
 The trace context is stored on the job (`jobs.trace_parent`), so a turn that runs later, or after a host restart, stays in the message's trace. Span names never contain ids. HTTP requests to the host are spans too, with `http.route`.
 
+Eval runs are traces of their own: an `eval.run` span with one `eval.score` span per score, linked to the trace of the message it scores. A judge's reason is exported with secrets masked but may quote the message, whatever `capture_content` says. See [evals.md](evals.md#reading-results-in-logfire-and-datadog).
+
 Log records carry `trace_id` and `span_id`, in the JSON log file as well. With an exporter on, records at INFO and above are exported as OTel logs. The host also exports four gauges every 60 seconds: `sevn.jobs.queued` (per bot), `sevn.turns.running`, `sevn.agents.open` and `sevn.ollama.reachable`.
 
 ## Sampling

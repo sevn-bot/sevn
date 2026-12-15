@@ -34,6 +34,7 @@ import sevn.api.control as control_api
 import sevn.api.device_grants as device_grant_api
 import sevn.api.device_uploads as device_upload_api
 import sevn.api.devices as device_api
+import sevn.api.evals as evals_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
 import sevn.api.mcp as mcp_api
@@ -120,6 +121,8 @@ _REGISTERED = (
     memory_api.memories_update,
     memory_api.memories_delete,
     memory_api.memories_pin,
+    evals_api.evals_runs,
+    evals_api.evals_scores,
     fleet_api.fleet_overview,
     fleet_api.fleet_brief,
     routine_api.routines_list,
@@ -309,7 +312,7 @@ async def _lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     """Telemetry wraps the host: it starts before the store opens and flushes last (D2)."""
     state = _state(app)
     await asyncio.to_thread(_ensure_home, Paths.from_env().home)
-    telemetry = await asyncio.to_thread(_start_observability, state.settings)
+    telemetry = await asyncio.to_thread(start_observability, state.settings)
     traced = app if telemetry.exporter != "none" and isinstance(app, FastAPI) else None
     if traced is not None:
         _instrument(traced)
@@ -332,7 +335,7 @@ async def _lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         await asyncio.to_thread(telemetry.shutdown)
 
 
-def _start_observability(settings: Settings) -> ObservabilityHandle:
+def start_observability(settings: Settings) -> ObservabilityHandle:
     """Never raises: tracing must not fail startup. Off reads no host identity."""
     try:
         if choose_exporter(settings) == "none":

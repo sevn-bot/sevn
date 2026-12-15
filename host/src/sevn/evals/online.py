@@ -29,6 +29,7 @@ from sevn.domain.jobs import EVAL_ORIGIN
 from sevn.domain.session import open_session
 from sevn.evals.datasets import AgentInputs, AgentMetadata, DatasetError, bots_root, load_dataset
 from sevn.evals.evaluators import AgentOutcome, LLMJudge
+from sevn.evals.export import export_run
 from sevn.evals.scoring import ScoreRow, message_text, model_tool_calls, score_rows, trace_id_of
 from sevn.log import logger
 from sevn.observability.redact import scrub
@@ -126,6 +127,7 @@ async def score_turn(turn_id: str) -> None:
         await asyncio.shield(_close(run_id, "error", []))
         raise
     await _close(run_id, "done", rows)
+    await export_run(run_id)
 
 
 async def _read_turn(turn_id: str) -> _Turn | None:

@@ -8,7 +8,8 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Generator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn, cast
@@ -23,7 +24,7 @@ from sevn.config import Settings
 from sevn.domain.errors import DomainError
 from sevn.domain.routines import RoutineService, TriggerKind
 from sevn.errors import ConfigError
-from sevn.http import AppState, create_app, web_dist_path
+from sevn.http import AppState, create_app, start_observability, web_dist_path
 from sevn.paths import Paths
 from sevn.probe import ProbeError, call_method, events_since, parse_params
 from sevn.routines.webhooks import create_webhook
@@ -411,7 +412,7 @@ def evals_run(
     concurrency: Annotated[int, typer.Option("--concurrency", min=1, max=4)] = 2,
     keep: Annotated[bool, typer.Option("--keep", help="Keep the case workspaces.")] = False,
 ) -> None:
-    """Run ``agents`` datasets on a bot, or replay the ``decisions`` suite.
+    """Run ``agents`` datasets on a bot, or replay the ``decisions`` suite or one of its files.
 
     Nothing runs unless ``decisions.evals_on`` is set. ``agents`` exits 1 when a case
     fails.
@@ -427,19 +428,33 @@ def evals_run(
             keep=keep,
         )
         return
-    if suite != "decisions":
-        typer.echo(f"unknown eval suite: {suite}", err=True)
-        raise typer.Exit(code=2)
-    from sevn.evals.decisions import run_decisions
+    from sevn.evals.decisions import decision_suites, run_decisions
     from sevn.evals.errors import EvalsError
 
+    if suite != "decisions" and suite not in decision_suites():
+        typer.echo(f"unknown eval suite: {suite}", err=True)
+        raise typer.Exit(code=2)
+    settings = Settings.load()
+    if not settings.decisions.evals_on:
+        typer.echo("evals disabled")
+        return
     try:
-        outcome = run_decisions()
+        with _telemetry(settings):
+            outcome = run_decisions(suite)
     except EvalsError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
-    if outcome.disabled:
-        typer.echo("evals disabled")
+    typer.echo(f"report: {outcome.path}")
+
+
+@contextmanager
+def _telemetry(settings: Settings) -> Generator[None]:
+    """Export this process's spans as the host would, and flush them on exit."""
+    handle = start_observability(settings)
+    try:
+        yield
+    finally:
+        handle.shutdown()
 
 
 def _evals_run_agents(
@@ -455,7 +470,8 @@ def _evals_run_agents(
     from sevn.evals.datasets import discover, load_dataset
     from sevn.evals.errors import EvalsError
 
-    if not Settings.load().decisions.evals_on:
+    settings = Settings.load()
+    if not settings.decisions.evals_on:
         typer.echo("evals disabled")
         return
     if bot is None:
@@ -472,9 +488,10 @@ def _evals_run_agents(
         raise typer.Exit(code=2)
     try:
         datasets: list[AgentDataset] = [load_dataset(ref.path) for ref in refs]
-        results = asyncio.run(
-            _run_agent_suites(datasets, bot, runtime, model, concurrency=concurrency, keep=keep)
-        )
+        with _telemetry(settings):
+            results = asyncio.run(
+                _run_agent_suites(datasets, bot, runtime, model, concurrency=concurrency, keep=keep)
+            )
     except EvalsError as exc:
         typer.echo(exc.message, err=True)
         raise typer.Exit(code=2) from exc

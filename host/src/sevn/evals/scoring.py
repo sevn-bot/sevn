@@ -16,6 +16,13 @@ from pydantic_evals.evaluators.evaluator import EvaluatorOutput
 from sevn.observability.redact import scrub
 
 
+@dataclass
+class GradedReason(EvaluationReason):
+    """A judge's verdict (``value``) together with the number it gave."""
+
+    score: float | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class ScoreRow:
     """One evaluator result for one case, as stored in ``eval_scores``."""
@@ -88,11 +95,13 @@ def _result(
     trace_id: str | None,
 ) -> ScoreRow:
     reason = ""
+    score: float | None = None
     if isinstance(value, EvaluationReason):
+        score = value.score if isinstance(value, GradedReason) else None
         reason = value.reason or ""
         value = value.value
     if isinstance(value, bool):
-        return score_row(name, label, turn_id, trace_id, passed=value, reason=reason)
+        return score_row(name, label, turn_id, trace_id, passed=value, score=score, reason=reason)
     if isinstance(value, int | float):
         return score_row(name, label, turn_id, trace_id, score=float(value), reason=reason)
     return score_row(name, label, turn_id, trace_id, reason=reason or value)
@@ -120,6 +129,7 @@ def score_row(
 
 
 __all__ = [
+    "GradedReason",
     "ScoreRow",
     "message_text",
     "model_tool_calls",
