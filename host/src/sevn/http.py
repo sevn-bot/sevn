@@ -30,6 +30,7 @@ from starlette.websockets import WebSocket
 import sevn.api.activity as activity_api
 import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
+import sevn.api.browser as browser_api
 import sevn.api.control as control_api
 import sevn.api.devices as device_api
 import sevn.api.files as files_api
@@ -131,6 +132,10 @@ _REGISTERED = (
     voice_api.voice_transcribe,
     voice_api.voice_speak,
     voice_api.voice_status,
+    browser_api.browser_view_open,
+    browser_api.browser_view_close,
+    browser_api.browser_input,
+    browser_api.browser_assist_done,
     share_api.shares_create,
     share_api.shares_list,
     share_api.shares_revoke,

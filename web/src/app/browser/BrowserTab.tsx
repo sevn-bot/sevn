@@ -1,0 +1,103 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useHostClient } from "../../client/hooks.ts";
+import {
+  type BrowserAssist,
+  type BrowserFrame,
+  type BrowserInput,
+  BrowserView,
+} from "./BrowserView.tsx";
+
+function assistOf(data: Record<string, unknown>): BrowserAssist | null {
+  const { assist_id, reason } = data;
+  return typeof assist_id === "string" && typeof reason === "string"
+    ? { assist_id, reason }
+    : null;
+}
+
+/**
+ * The right panel's Browser tab: the bot's live view through `browser.view.open`, and its
+ * pending assist, kept current by the host's `browser.assist` ticks (plan 0060 D5, D6).
+ */
+export function BrowserTab({ botId }: { botId: string }) {
+  const host = useHostClient();
+  const [assist, setAssist] = useState<BrowserAssist | undefined>();
+  const [generation, setGeneration] = useState(0);
+  const viewId = useRef<string | null>(null);
+
+  useEffect(
+    () =>
+      host.onTick("browser.assist", (data) => {
+        if (data.bot_id !== botId) return;
+        const next = assistOf(data);
+        if (data.open === true && next !== null) {
+          setAssist(next);
+          // The browser runs by now: reopen the view if it had nothing to show.
+          if (viewId.current === null) setGeneration((value) => value + 1);
+        } else {
+          setAssist((current) =>
+            current?.assist_id === data.assist_id ? undefined : current,
+          );
+        }
+      }),
+    [host, botId],
+  );
+
+  const subscribe = useCallback(
+    (onFrame: (frame: BrowserFrame) => void) => {
+      let closed = false;
+      const off =
+        host.onScreencast?.((frame) => {
+          if (frame.botId === botId) onFrame(frame);
+        }) ?? (() => undefined);
+      host
+        .call("browser.view.open", { bot_id: botId })
+        .then((opened) => {
+          if (closed) {
+            if (opened.view_id !== null)
+              void host
+                .call("browser.view.close", { view_id: opened.view_id })
+                .catch(() => undefined);
+            return;
+          }
+          viewId.current = opened.view_id;
+          setAssist(opened.assist ?? undefined);
+        })
+        .catch(() => undefined);
+      return () => {
+        closed = true;
+        off();
+        const open = viewId.current;
+        viewId.current = null;
+        if (open !== null)
+          void host
+            .call("browser.view.close", { view_id: open })
+            .catch(() => undefined);
+      };
+    },
+    [host, botId],
+  );
+
+  const sendInput = useCallback(
+    (event: BrowserInput) =>
+      host.call("browser.input", { bot_id: botId, ...event }),
+    [host, botId],
+  );
+
+  const done = useCallback(
+    (assistId: string) =>
+      host.call("browser.assist.done", { assist_id: assistId }),
+    [host],
+  );
+
+  return (
+    <BrowserView
+      // A new `generation` remounts the view, which reopens it once the browser runs.
+      key={`${botId}:${generation}`}
+      botId={botId}
+      subscribe={subscribe}
+      sendInput={sendInput}
+      done={done}
+      assist={assist}
+    />
+  );
+}

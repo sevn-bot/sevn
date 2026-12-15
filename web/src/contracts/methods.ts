@@ -66,6 +66,26 @@ export const methods = {
     params: "BotsUpdateParams",
     result: "BotRecord",
   },
+  "browser.assist.done": {
+    mutating: true,
+    params: "BrowserAssistDoneParams",
+    result: "BrowserAssistDoneResult",
+  },
+  "browser.input": {
+    mutating: false,
+    params: "BrowserInputParams",
+    result: "BrowserInputResult",
+  },
+  "browser.view.close": {
+    mutating: false,
+    params: "BrowserViewCloseParams",
+    result: "BrowserViewCloseResult",
+  },
+  "browser.view.open": {
+    mutating: false,
+    params: "BrowserViewOpenParams",
+    result: "BrowserViewOpenResult",
+  },
   "control.confirm": {
     mutating: true,
     params: "ControlConfirmParams",

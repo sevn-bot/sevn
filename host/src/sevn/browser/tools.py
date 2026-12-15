@@ -4,8 +4,11 @@ Each bot drives its own Chrome (:mod:`sevn.browser.lifecycle`), launched on firs
 use. ``browser.snapshot`` gives refs (``e12``) that ``click``/``type``/``press``
 take; a navigation voids them (``stale_ref``). ``browser.evaluate`` runs page
 JavaScript only after approval unless the bot's policy is ``allow_all`` (D4), and
-its result is size-capped and redacted. Failures return
-``{"error": <code>, "message": …}`` so the model can recover.
+its result is size-capped and redacted. ``browser.assist`` hands the browser to the
+user (D6). ``browser.fill_secret`` types a ``secret://`` handle's value host-side, so
+the value never passes through the model, and refuses an origin where
+``browser.evaluate`` ran (D7). Failures return ``{"error": <code>, "message": …}``
+so the model can recover.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ from urllib.parse import urlsplit
 
 from pydantic_ai.messages import BinaryContent
 
-from sevn.browser.cdp import CDPError
+from sevn.browser.assist import request_assist
+from sevn.browser.cdp import CDPError, CDPSession
 from sevn.browser.cdp.protocol import as_str
 from sevn.browser.chrome import resolve_chrome_executable, resolve_headless
 from sevn.browser.element import KEYS, ElementError, ElementHandle, dispatch_key
@@ -32,11 +36,14 @@ from sevn.browser.persistence import record_profile
 from sevn.browser.redaction import redact_browser_credential_paths
 from sevn.browser.snapshot import RefMap, take
 from sevn.config import Settings
+from sevn.contracts.errors import ProtocolError
 from sevn.domain.bots import BotRecord
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.log import logger, redact_string
+from sevn.secrets.errors import SecretsBackendError
+from sevn.secrets.inject import resolve_ref
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
@@ -44,19 +51,22 @@ from sevn.store.models import PendingRequest
 from sevn.store.models import Turn as TurnRow
 from sevn.tools.registry import TurnDeps, register_toolset
 
+# Search order: Pydantic AI's deferred-tool search returns at most 10 matches and breaks
+# ties by toolset order, so a plain "browser" query surfaces the login workflow
+# (fill_secret, assist) before tabs and the approval-gated evaluate.
 TOOL_NAMES: Final[tuple[str, ...]] = (
     "browser.open",
     "browser.navigate",
     "browser.snapshot",
     "browser.click",
     "browser.type",
+    "browser.fill_secret",
     "browser.press",
+    "browser.assist",
     "browser.scroll",
     "browser.screenshot",
-    "browser.evaluate",
     "browser.tabs",
-    "browser.assist",
-    "browser.fill_secret",
+    "browser.evaluate",
 )
 # Characters of JSON an evaluate result may return to the model.
 EVALUATE_LIMIT: Final[int] = 16_000
@@ -76,6 +86,8 @@ class _State:
     active: str | None = None
     refs: RefMap | None = None
     dialogs_handled: set[str] = field(default_factory=set[str])
+    # Origins where ``browser.evaluate`` ran: page scripts there may read typed input (D7).
+    scripted: set[str] = field(default_factory=set[str])
 
 
 _states: dict[str, _State] = {}
@@ -148,6 +160,43 @@ async def _active_page(state: _State) -> Page:
         await page.enable_dialog_auto_handler(accept=False)
         state.dialogs_handled.add(state.active or "")
     return page
+
+
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+async def view_session(bot_id: str) -> CDPSession | None:
+    """The page session of the bot's active tab, or ``None`` when its browser is not running.
+
+    The live view (D5) and user input during an assist (D6) use it; it never launches Chrome.
+    """
+    if running(bot_id) is None:
+        return None
+    state = await _state(bot_id)
+    return (await _active_page(state)).session
+
+
+def _secret_handle(secret: str) -> str:
+    handle = secret.strip()
+    if not handle.startswith("secret://"):
+        raise BrowserError(
+            "invalid_params", "secret must be a secret:// handle; never pass the value itself"
+        )
+    return handle
+
+
+async def _secret_value(handle: str, deps: TurnDeps) -> str:
+    """Resolve ``handle`` host-side for this bot and agent. The value stays in this process."""
+    try:
+        return await resolve_ref(handle, bot_id=deps.bot_id, agent_id=deps.agent_id or None)
+    except ProtocolError as exc:
+        if exc.code == "not_found":
+            raise BrowserError("not_found", f"no secret {handle}; ask the user to add it") from None
+        raise BrowserError("invalid_params", "invalid secret handle") from None
+    except SecretsBackendError as exc:
+        raise BrowserError("not_found", f"the secret store is unavailable ({exc.code})") from None
 
 
 def _checked_url(url: str) -> str:
@@ -413,6 +462,8 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                 }
             state = await _state(bot_id)
             page = await _active_page(state)
+            # Recorded before the script runs: it can leave listeners behind even if it throws.
+            state.scripted.add(_origin(await page.url()))
             value, truncated = _capped(_redacted(await page.evaluate(expression)))
             return {"value": value, "truncated": truncated}
 
@@ -439,18 +490,65 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
 
         return await _guard(body)
 
-    return {
+    async def assist(reason: str) -> ToolResult:
+        """Ask the user to take over this bot's browser for a step you cannot do.
+
+        Use it for a login, a CAPTCHA or a confirmation that needs the user. ``reason``
+        is shown on the card, e.g. "Log in to example.com". The user drives the
+        browser in the Browser view and presses Done; this waits until then (up to
+        30 minutes). Take a fresh browser.snapshot afterwards. In a routine run no one
+        is watching: it returns ``assist_unavailable`` at once, so report that instead.
+        """
+        return await _guard(
+            lambda: request_assist(
+                bot_id=bot_id, agent_id=deps.agent_id, turn_id=deps.turn_id, reason=reason
+            )
+        )
+
+    async def fill_secret(ref: str, secret: str) -> ToolResult:
+        """Type a stored secret into the field ``ref`` without seeing it.
+
+        Pass the handle, e.g. ``secret://bot/login-password``, never the value: the
+        host resolves it and types it. It is refused (``origin_scripted``) on a site
+        where browser.evaluate ran; use browser.assist there instead.
+        """
+
+        async def body() -> ToolResult:
+            handle = _secret_handle(secret)
+            state = await _state(bot_id)
+            page, element = await _element(state, ref)
+            if _origin(await page.url()) in state.scripted:
+                raise BrowserError(
+                    "origin_scripted",
+                    "browser.evaluate ran on this site, so its scripts could read the secret; "
+                    "ask the user with browser.assist instead",
+                )
+            value = await _secret_value(handle, deps)
+            try:
+                await element.type(value)
+            except (ElementError, CDPError):
+                raise BrowserError(
+                    "invalid_params", "the secret could not be typed there"
+                ) from None
+            return {"filled": True}
+
+        return await _guard(body)
+
+    made: dict[str, object] = {
         "browser.open": open_tab,
         "browser.navigate": navigate,
         "browser.snapshot": snapshot,
         "browser.click": click,
         "browser.type": type_text,
+        "browser.fill_secret": fill_secret,
         "browser.press": press,
+        "browser.assist": assist,
         "browser.scroll": scroll,
         "browser.screenshot": screenshot,
-        "browser.evaluate": evaluate,
         "browser.tabs": tabs,
+        "browser.evaluate": evaluate,
     }
+    return {name: made[name] for name in TOOL_NAMES}
 
 
 def browser_allowed(bot: BotRecord) -> bool:
@@ -461,4 +559,4 @@ def browser_allowed(bot: BotRecord) -> bool:
 register_toolset("browser", browser_toolset, set(), browser_allowed, deferred=set(TOOL_NAMES))
 
 
-__all__ = ["EVALUATE_LIMIT", "TOOL_NAMES", "browser_allowed", "browser_toolset"]
+__all__ = ["EVALUATE_LIMIT", "TOOL_NAMES", "browser_allowed", "browser_toolset", "view_session"]
