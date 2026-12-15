@@ -6,7 +6,6 @@ import { statePath } from "./global-setup.ts";
 test("the right panel shows the bot's browser view with take control", async ({
   page,
 }) => {
-  test.skip(process.env.SEVN_RUN_MARKED !== "1", "green after W3");
   const { baseURL, token } = JSON.parse(readFileSync(statePath, "utf8")) as {
     baseURL: string;
     token: string;
@@ -19,8 +18,14 @@ test("the right panel shows the bot's browser view with take control", async ({
     .fill("Browser viewer");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
-  await page.getByRole("button", { name: "Open right panel" }).click();
+  // Wide windows start with the panel open; narrow ones start with it closed.
+  const toggle = page.getByRole("button", {
+    name: /^(Open|Close) right panel$/,
+  });
+  if ((await toggle.getAttribute("aria-expanded")) === "false")
+    await toggle.click();
   const panel = page.getByRole("complementary", { name: "Right panel" });
+  await expect(panel).toBeVisible();
   await panel.getByRole("tab", { name: "Browser" }).click();
   const view = panel.getByRole("region", { name: "Browser view" });
   await expect(view).toBeVisible();

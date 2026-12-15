@@ -78,14 +78,12 @@ async def _wait_pending(bot_id: str, timeout_s: float = 5.0) -> Any:
     raise AssertionError("no pending assist")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 def test_assist_timeout_default_is_thirty_minutes() -> None:
     from sevn.browser.assist import ASSIST_TIMEOUT_S
 
     assert ASSIST_TIMEOUT_S == 30 * 60
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_assist_emits_card_and_waits_for_done(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -102,6 +100,11 @@ async def test_assist_emits_card_and_waits_for_done(
             assert pending.assist_id
             [state] = _assist_surfaces(tmp_path, agent.id)
             assert "Log in to 127.0.0.1" in state
+            # The web app keys its "Open browser view" button on this prefix.
+            [surface] = fetch_all(
+                tmp_path, "SELECT id FROM ui_surfaces WHERE agent_id=?", (agent.id,)
+            )
+            assert surface["id"] == f"browser-assist-{pending.assist_id}"
             assert is_interactive(bot.id) is True
             await asyncio.sleep(0.2)
             assert not waiting.done(), "assist must wait for the user"
@@ -121,7 +124,6 @@ async def test_assist_emits_card_and_waits_for_done(
         assert pending_assists(bot.id) == []
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_assist_done_with_unknown_id_is_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -133,7 +135,6 @@ async def test_assist_done_with_unknown_id_is_not_found(
         assert error_body(res)["code"] == "not_found"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_assist_unavailable_in_routine_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,7 +154,6 @@ async def test_assist_unavailable_in_routine_run(
     assert is_interactive(bot.id) is False
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_assist_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sevn.browser.assist as assist
 
@@ -170,7 +170,6 @@ async def test_assist_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert assist.is_interactive(bot.id) is False
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 @pytest.mark.parametrize(
     ("event", "method", "expected"),
     [
@@ -222,7 +221,6 @@ async def test_input_events_dispatch_to_cdp(
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 @pytest.mark.parametrize(
     "event",
     [
@@ -250,7 +248,6 @@ async def test_invalid_input_events_are_refused(
         await conn.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_browser_input_is_refused_while_not_interactive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -268,7 +265,6 @@ async def test_browser_input_is_refused_while_not_interactive(
         assert error_body(res)["code"] == "not_interactive"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_assist_tool_is_registered_deferred(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
