@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 
+from sevn.contracts.devices import DeviceGrantCard
 from sevn.domain.errors import DomainError
 from sevn.domain.session import open_session
 from sevn.store.db import utcnow
@@ -32,6 +33,8 @@ class PendingRecord(BaseModel):
     name: str
     args: dict[str, object]
     status: str
+    # Plan 0085 D3: a device-grant card's text and options; ``None`` for any other approval.
+    card: DeviceGrantCard | None = None
 
 
 class PendingService:
@@ -164,7 +167,20 @@ def _record(row: PendingRequest) -> PendingRecord:
         name=name,
         args=args,
         status=row.status,
+        card=_card(row.kind, row.payload),
     )
+
+
+def _card(kind: str, payload: dict[str, object]) -> DeviceGrantCard | None:
+    """The device-grant card stored next to the call, when this approval carries one."""
+    if kind != "approval" or not isinstance(payload.get("options"), list):
+        return None
+    try:
+        return DeviceGrantCard.model_validate(
+            {key: payload.get(key) for key in ("text", "options", "device_id", "cap", "risk")}
+        )
+    except ValidationError:
+        return None
 
 
 def _tool_view(payload: object) -> tuple[str, dict[str, object]]:

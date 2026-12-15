@@ -1,6 +1,12 @@
 import { methods } from "../contracts/methods.ts";
 import type { PanelMethods, PanelParams } from "./activity.ts";
 import {
+  advertisedCaps,
+  type DeviceCallFrame,
+  handleDeviceCall,
+  onCapsChange,
+} from "./device/index.ts";
+import {
   CspBlocked,
   HostIdentityChanged,
   IncompatibleHost,
@@ -16,6 +22,9 @@ const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
+// D10: one `device.upload` request carries at most this many bytes (the host's
+// MAX_CHUNK_BYTES); the real WebSocket closes frames over 1 MiB.
+const UPLOAD_CHUNK_BYTES = 512 * 1024;
 
 export type MethodName = keyof typeof methods;
 
@@ -101,6 +110,15 @@ type Memory = {
   revision: number;
 };
 
+/** The owner card of a device-grant approval (plan 0085 D3). */
+export type DeviceGrantCard = {
+  text: string;
+  options: Array<{ id: string; label: string }>;
+  device_id: string;
+  cap: string;
+  risk: string;
+};
+
 type PendingItem = {
   id: string;
   turn_id: string;
@@ -110,6 +128,7 @@ type PendingItem = {
   name: string;
   args: Record<string, unknown>;
   status: string;
+  card?: DeviceGrantCard | null;
 };
 
 export type FleetBotStatus = "running" | "waiting" | "idle" | "quiet";
@@ -680,6 +699,15 @@ export type MethodParams = PanelParams & {
     op_id?: string;
   };
   "device_grants.revoke": { id: string; op_id?: string };
+  "device.upload": {
+    call_id: string;
+    data: string;
+    name?: string;
+    mime?: string;
+    more?: boolean;
+    upload_id?: string;
+    op_id?: string;
+  };
 };
 
 export type MethodResult = PanelMethods & {
@@ -786,6 +814,11 @@ export type MethodResult = PanelMethods & {
   "device_grants.list": { grants: DeviceGrantRecord[] };
   "device_grants.grant": DeviceGrantRecord;
   "device_grants.revoke": DeviceGrantRecord;
+  "device.upload": {
+    attachment_id?: string | null;
+    size: number;
+    upload_id?: string | null;
+  };
 };
 
 export type Status =
@@ -985,6 +1018,8 @@ function start(
   let reconnecting = false;
   let catchingUp: Promise<void> | null = null;
   let catchUpAgain = false;
+  let stopCaps: () => void = () => undefined;
+  let capsVersion = 0;
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
@@ -1063,6 +1098,7 @@ function start(
     },
     close() {
       stopped = true;
+      stopCaps();
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
@@ -1101,6 +1137,9 @@ function start(
   }
   // A rejection nobody awaits (a host-side refusal after `close`) is not an error.
   ready.catch(() => undefined);
+  stopCaps = onCapsChange(() => {
+    void sendCaps();
+  });
   openSocket();
   return { connection, ready };
 
@@ -1134,6 +1173,7 @@ function start(
   /** Stop for good: a refusal the client must not retry. */
   function halt(error: Error, next: Status): void {
     stopped = true;
+    stopCaps();
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
@@ -1239,34 +1279,14 @@ function start(
       if (socket !== next) {
         return;
       }
-      if (device !== undefined) {
-        // A paired device: the host answers with a `challenge` (D3), never a token.
-        next.send(
-          JSON.stringify({
-            t: "hello",
-            proto: [1, 1],
-            client: "web",
-            device: device.id,
-            origin: originOf(url),
-            last_seq: lastSeq,
-            caps: ["agui_events"],
-          }),
-        );
-        return;
-      }
-      next.send(
-        JSON.stringify({
-          t: "hello",
-          proto: [1, 1],
-          client: "web",
-          device: "dev_web",
-          last_seq: lastSeq,
-          caps: ["agui_events"],
-        }),
-      );
-      if (token) {
-        next.send(JSON.stringify({ t: "auth", token }));
-      }
+      // D2: hello carries the device capabilities this browser offers right now.
+      void advertisedCaps()
+        .catch(() => [])
+        .then((deviceCaps) => {
+          if (socket === next && next.readyState === WebSocket.OPEN) {
+            sendHello(next, ["agui_events", ...deviceCaps]);
+          }
+        });
     });
     next.addEventListener("message", (event) => {
       if (socket !== next) {
@@ -1287,6 +1307,116 @@ function start(
       }
       onClose(closeCode(event));
     });
+  }
+
+  function sendHello(next: WebSocket, caps: string[]): void {
+    if (device !== undefined) {
+      // A paired device: the host answers with a `challenge` (D3), never a token.
+      next.send(
+        JSON.stringify({
+          t: "hello",
+          proto: [1, 1],
+          client: "web",
+          device: device.id,
+          origin: originOf(url),
+          last_seq: lastSeq,
+          caps,
+        }),
+      );
+      return;
+    }
+    next.send(
+      JSON.stringify({
+        t: "hello",
+        proto: [1, 1],
+        client: "web",
+        device: "dev_web",
+        last_seq: lastSeq,
+        caps,
+      }),
+    );
+    if (token) {
+      next.send(JSON.stringify({ t: "auth", token }));
+    }
+  }
+
+  /** D2: a toggle or permission change after `welcome` is sent as `device.caps`. */
+  async function sendCaps(): Promise<void> {
+    capsVersion += 1;
+    const mine = capsVersion;
+    const target = socket;
+    if (stopped || target === null || status !== "connected") {
+      return;
+    }
+    const caps = await advertisedCaps().catch(() => null);
+    if (
+      caps === null ||
+      mine !== capsVersion ||
+      socket !== target ||
+      status !== "connected" ||
+      target.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    target.send(JSON.stringify({ t: "device.caps", caps }));
+  }
+
+  /** D4: answer a `device.call` on the socket it came in on; media is uploaded first. */
+  function answerDeviceCall(
+    from: WebSocket,
+    frame: Record<string, unknown>,
+  ): void {
+    const call = deviceCallOf(frame);
+    if (call === null) {
+      return;
+    }
+    void handleDeviceCall(call, {
+      upload: (blob, name) => uploadMedia(call.call_id, blob, name),
+    }).then((result) => {
+      if (socket === from && from.readyState === WebSocket.OPEN) {
+        from.send(JSON.stringify(result));
+      }
+    });
+  }
+
+  /** D10: one request up to 512 KiB, else chunks under one `upload_id`. */
+  async function uploadMedia(
+    callId: string,
+    blob: Blob,
+    name: string,
+  ): Promise<string> {
+    const bytes = new Uint8Array(await blobBytes(blob));
+    const mime = blob.type || "application/octet-stream";
+    if (bytes.length <= UPLOAD_CHUNK_BYTES) {
+      const done = await request("device.upload", {
+        call_id: callId,
+        name,
+        mime,
+        data: toBase64(bytes),
+      });
+      return attachmentId(done);
+    }
+    let uploadId: string | undefined;
+    for (let offset = 0; offset < bytes.length; offset += UPLOAD_CHUNK_BYTES) {
+      const data = toBase64(
+        bytes.subarray(offset, offset + UPLOAD_CHUNK_BYTES),
+      );
+      const more = offset + UPLOAD_CHUNK_BYTES < bytes.length;
+      const reply = await request(
+        "device.upload",
+        uploadId === undefined
+          ? { call_id: callId, name, mime, data, more }
+          : { call_id: callId, upload_id: uploadId, data, more },
+      );
+      if (!more) {
+        return attachmentId(reply);
+      }
+      if (typeof reply.upload_id !== "string" || reply.upload_id === "") {
+        throw new Error("device.upload returned no upload_id");
+      }
+      uploadId = reply.upload_id;
+    }
+    throw new Error("device.upload sent nothing");
   }
 
   function onMessage(from: WebSocket, text: string): void {
@@ -1344,6 +1474,10 @@ function start(
       status === "connected"
     ) {
       voice.control(frame);
+      return;
+    }
+    if (frame.t === "device.call") {
+      answerDeviceCall(from, frame);
       return;
     }
     if (frame.t === "res") {
@@ -1557,6 +1691,57 @@ function start(
       waiter.reject(error);
     }
   }
+}
+
+function deviceCallOf(frame: Record<string, unknown>): DeviceCallFrame | null {
+  const { call_id, cap, action, args, bot_id, turn_id } = frame;
+  if (
+    typeof call_id !== "string" ||
+    typeof cap !== "string" ||
+    typeof action !== "string"
+  ) {
+    return null;
+  }
+  return {
+    t: "device.call",
+    call_id,
+    cap,
+    action,
+    args: isRecord(args) ? args : {},
+    bot_id: typeof bot_id === "string" ? bot_id : "",
+    turn_id: typeof turn_id === "string" ? turn_id : "",
+  };
+}
+
+function attachmentId(reply: { attachment_id?: string | null }): string {
+  if (typeof reply.attachment_id !== "string" || reply.attachment_id === "") {
+    throw new Error("device.upload returned no attachment_id");
+  }
+  return reply.attachment_id;
+}
+
+function blobBytes(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") {
+    return blob.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(reader.result as ArrayBuffer);
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error("could not read the file"));
+    };
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(text);
 }
 
 function withOpId(method: string, params: object): Record<string, unknown> {

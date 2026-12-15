@@ -15,6 +15,7 @@ import { ControlBanner } from "./ControlBanner.tsx";
 import { Chat } from "./chat/Chat.tsx";
 import { AuditLog } from "./control/AuditLog.tsx";
 import { HostControl } from "./control/HostControl.tsx";
+import { InUse } from "./device/InUse.tsx";
 import { DevicesPage } from "./devices/DevicesPage.tsx";
 import { BriefPage } from "./fleet/BriefPage.tsx";
 import { Dashboard } from "./fleet/Dashboard.tsx";
@@ -54,8 +55,10 @@ import {
   routeFromPath,
   secretsPath,
   shareFromPath,
+  thisDevicePath,
 } from "./routes.ts";
 import { SecretsSettings } from "./secrets/SecretsSettings.tsx";
+import { DeviceCaps } from "./settings/DeviceCaps.tsx";
 import { RightPanel } from "./shell/RightPanel.tsx";
 import { Shell } from "./shell/Shell.tsx";
 import { Sidebar } from "./shell/Sidebar.tsx";
@@ -315,6 +318,8 @@ function OwnerApp() {
     <BriefPage />
   ) : path === devicesPath ? (
     <DevicesPage />
+  ) : path === thisDevicePath ? (
+    <DeviceCaps />
   ) : path === secretsPath ? (
     <SecretsSettings />
   ) : path === hostControlPath ? (
@@ -392,6 +397,15 @@ function OwnerApp() {
             type="button"
             className="text-zinc-400 underline"
             onClick={() => {
+              go(thisDevicePath);
+            }}
+          >
+            This device
+          </button>
+          <button
+            type="button"
+            className="text-zinc-400 underline"
+            onClick={() => {
               go(pairingPath);
             }}
           >
@@ -399,6 +413,7 @@ function OwnerApp() {
           </button>
         </nav>
       </header>
+      <InUse />
       {isBriefPath(path) ? (
         page
       ) : (

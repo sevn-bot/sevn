@@ -447,6 +447,7 @@ function ChatView({
             kind={item.kind}
             name={item.name}
             args={item.args}
+            card={item.card ?? null}
           />
         ))}
       </div>

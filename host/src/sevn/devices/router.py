@@ -11,7 +11,7 @@ refusal comes back as ``device_refused`` with the device's reason.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sevn.contracts.errors import ErrorCode, JsonObject, ProtocolError
 from sevn.contracts.frames import DeviceCall, DeviceResult, dump
@@ -34,13 +34,30 @@ class DeviceCallError(ProtocolError):
         super().__init__(code, message, data)
 
 
+@dataclass(slots=True)
+class PartialUpload:
+    """An unfinished chunked ``device.upload`` (D10). It lives only while its call waits."""
+
+    upload_id: str
+    name: str
+    mime: str
+    data: bytearray = field(default_factory=bytearray)
+
+
 @dataclass(frozen=True, slots=True)
-class _Waiting:
+class Outstanding:
+    """A sent ``device.call`` that has no ``device.result`` yet."""
+
+    call_id: str
+    device_id: str
+    bot_id: str
+    turn_id: str
     peer: DevicePeer
     result: asyncio.Future[DeviceResult]
+    uploads: dict[str, PartialUpload] = field(default_factory=dict[str, PartialUpload])
 
 
-_waiting: dict[str, _Waiting] = {}
+_waiting: dict[str, Outstanding] = {}
 
 
 def timeout_for(cap: str, action: str) -> float:
@@ -74,7 +91,14 @@ async def call(
     waiting: asyncio.Future[DeviceResult] = asyncio.get_running_loop().create_future()
     for peer in hub.device_peers(device_id):
         # Register first: the answer may arrive before ``send_device_call`` returns.
-        _waiting[call_id] = _Waiting(peer=peer, result=waiting)
+        _waiting[call_id] = Outstanding(
+            call_id=call_id,
+            device_id=device_id,
+            bot_id=bot_id,
+            turn_id=turn_id,
+            peer=peer,
+            result=waiting,
+        )
         if peer.send_device_call(frame):
             break
         del _waiting[call_id]
@@ -95,11 +119,23 @@ async def call(
     raise DeviceCallError("device_refused", f"the device refused: {reason}", {"reason": reason})
 
 
-def resolve(peer: DevicePeer, result: DeviceResult) -> None:
-    """A session received ``device.result``; settle the call it answers, if any."""
-    waiting = _waiting.get(result.call_id)
+def outstanding(call_id: str, peer: object) -> Outstanding | None:
+    """The call ``peer`` may still answer (and upload for), or ``None``."""
+    waiting = _waiting.get(call_id)
     if waiting is None or waiting.peer is not peer or waiting.result.done():
+        return None
+    return waiting
+
+
+def resolve(peer: DevicePeer, result: DeviceResult) -> None:
+    """A session received ``device.result``; settle the call it answers, if any.
+
+    Its unfinished uploads are discarded: nothing of them is stored.
+    """
+    waiting = outstanding(result.call_id, peer)
+    if waiting is None:
         return
+    waiting.uploads.clear()
     waiting.result.set_result(result)
 
 
@@ -107,6 +143,7 @@ def drop(peer: DevicePeer) -> None:
     """A device session closed: every call still waiting on it is ``device_offline``."""
     for call_id, waiting in list(_waiting.items()):
         if waiting.peer is peer and not waiting.result.done():
+            waiting.uploads.clear()
             waiting.result.set_exception(
                 DeviceCallError("device_offline", f"the device went offline during {call_id}")
             )

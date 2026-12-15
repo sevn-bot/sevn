@@ -733,6 +733,24 @@ class DeviceGrant(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
 
 
+class DeviceUpload(Base):
+    """One file a device uploaded for a call (plan 0085 D4, D10); bytes in the workspace."""
+
+    __tablename__ = "device_uploads"
+    __table_args__ = (Index("ix_device_uploads_call_id", "call_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    call_id: Mapped[str] = mapped_column(String, nullable=False)
+    device_id: Mapped[str] = mapped_column(String, nullable=False)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
+    turn_id: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    mime: Mapped[str] = mapped_column(String, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
 class PairingTicket(Base):
     """A one-time pairing ticket (plan 0055 D1). Only SHA-256 digests are stored."""
 

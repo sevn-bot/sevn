@@ -21,7 +21,7 @@ from pydantic_ai import ApprovalRequired, RunContext
 
 from sevn.contracts.errors import JsonObject, ProtocolError
 from sevn.control import audit
-from sevn.devices import cards, router
+from sevn.devices import cards, router, uploads
 from sevn.devices.caps import stored_caps
 from sevn.devices.grants import live_grant
 from sevn.devices.router import DeviceCallError
@@ -245,12 +245,28 @@ async def invoke(
     except DeviceCallError as exc:
         await _audit(deps, name, spec, device_id, exc.code)
         if exc.code == "device_timeout" and name == "device.notify.send":
-            return {"data": {"action": "timeout"}, "attachment_ids": []}
+            return {"data": {"action": "timeout"}, "attachment_ids": [], "attachments": []}
         raise
     await _audit(deps, name, spec, device_id, "ok")
+    attachment_ids = list(result.attachment_ids or [])
+    # D4: describe only what the device really uploaded for this call; the path is in the
+    # bot's workspace, so the model can open the file.
+    stored = {record.id: record for record in await uploads.for_call(result.call_id)}
+    attachments: list[dict[str, object]] = [
+        {
+            "id": record.id,
+            "name": record.name,
+            "mime": record.mime,
+            "size": record.size,
+            "path": record.path,
+        }
+        for record in (stored.get(attachment_id) for attachment_id in attachment_ids)
+        if record is not None
+    ]
     return {
         "data": redact_tool_result(dict(result.data or {})),
-        "attachment_ids": list(result.attachment_ids or []),
+        "attachment_ids": attachment_ids,
+        "attachments": attachments,
     }
 
 

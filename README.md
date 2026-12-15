@@ -97,6 +97,18 @@ Run the host with the voice extra (`uv run --package sevn --extra voice sevn ser
 confirm permission increases on the host. See [Host control](docs/host-control.md) for the
 profile defaults, command approvals, and available system operations.
 
+## Device capabilities
+
+A bot can use a paired device's camera, location, notifications or files through `device.*`
+tools. Turn each capability on in **Settings → This device** on that device, then approve the
+first request from each bot in the chat. Revoke grants from the bot's **Details** tab. See
+[Device capabilities](docs/device-capabilities.md) for details.
+
+| Platform | Capabilities |
+| --- | --- |
+| Web browser | Camera, Location, Notifications, Files |
+| Linux, macOS and iOS apps | Deferred |
+
 ## Runtimes
 
 `sevn runtimes install <name>|--all` downloads pinned, SHA-256-verified copies of the Claude, OpenCode, Codex and Cursor CLIs into `$SEVN_HOME/runtimes/<name>/<version>/`; `sevn runtimes list` shows which copy the host uses and `sevn runtimes remove` deletes one. The host runs the managed copy first, then the one on `PATH` unless `[runtimes.<name>] use_system = false`, then, for Claude, the CLI bundled with the SDK. Logins stay with each CLI; sevn never reads them.

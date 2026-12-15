@@ -81,6 +81,11 @@ export const methods = {
     params: "ControlSetParams",
     result: "ProfileResult",
   },
+  "device.upload": {
+    mutating: true,
+    params: "DeviceUploadParams",
+    result: "DeviceUploadResult",
+  },
   "device_grants.grant": {
     mutating: true,
     params: "DeviceGrantParams",

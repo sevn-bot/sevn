@@ -1119,6 +1119,25 @@
       "title": "BriefRoutine",
       "type": "object"
     },
+    "CardOption": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "CardOption",
+      "type": "object"
+    },
     "Challenge": {
       "properties": {
         "host": {
@@ -1341,6 +1360,44 @@
         "caps"
       ],
       "title": "DeviceCaps",
+      "type": "object"
+    },
+    "DeviceGrantCard": {
+      "additionalProperties": false,
+      "description": "The owner card for a device call without a grant (D3): Allow once / Always / Deny.",
+      "properties": {
+        "cap": {
+          "title": "Cap",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/CardOption"
+          },
+          "title": "Options",
+          "type": "array"
+        },
+        "risk": {
+          "title": "Risk",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "options",
+        "device_id",
+        "cap",
+        "risk"
+      ],
+      "title": "DeviceGrantCard",
       "type": "object"
     },
     "DeviceGrantParams": {
@@ -1637,6 +1694,117 @@
         "ok"
       ],
       "title": "DeviceResult",
+      "type": "object"
+    },
+    "DeviceUploadParams": {
+      "additionalProperties": false,
+      "description": "One ``device.upload`` request (plan 0085 D4, D10); ``data`` is standard base64.\n\nWithout ``upload_id`` it starts an upload for ``call_id`` (``name`` and ``mime``\nrequired); with it, ``data`` is appended. ``more=false`` finishes the upload.",
+      "properties": {
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "data": {
+          "title": "Data",
+          "type": "string"
+        },
+        "mime": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mime"
+        },
+        "more": {
+          "default": false,
+          "title": "More",
+          "type": "boolean"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "upload_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upload Id"
+        }
+      },
+      "required": [
+        "call_id",
+        "data"
+      ],
+      "title": "DeviceUploadParams",
+      "type": "object"
+    },
+    "DeviceUploadResult": {
+      "additionalProperties": false,
+      "properties": {
+        "attachment_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Id"
+        },
+        "size": {
+          "title": "Size",
+          "type": "integer"
+        },
+        "upload_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upload Id"
+        }
+      },
+      "required": [
+        "size"
+      ],
+      "title": "DeviceUploadResult",
       "type": "object"
     },
     "DevicesListParams": {
@@ -4671,6 +4839,17 @@
           "title": "Args",
           "type": "object"
         },
+        "card": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceGrantCard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "id": {
           "title": "Id",
           "type": "string"
@@ -7314,6 +7493,11 @@
       "mutating": true,
       "params": "ControlSetParams",
       "result": "ProfileResult"
+    },
+    "device.upload": {
+      "mutating": true,
+      "params": "DeviceUploadParams",
+      "result": "DeviceUploadResult"
     },
     "device_grants.grant": {
       "mutating": true,

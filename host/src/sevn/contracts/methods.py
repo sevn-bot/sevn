@@ -15,6 +15,8 @@ from sevn.contracts.devices import (
     DeviceGrantRevokeParams,
     DeviceGrantsListParams,
     DeviceGrantsListResult,
+    DeviceUploadParams,
+    DeviceUploadResult,
 )
 from sevn.contracts.errors import JsonObject
 from sevn.contracts.host_control import (
@@ -852,6 +854,7 @@ METHODS: dict[str, MethodSpec] = {
         _spec("device_grants.list", DeviceGrantsListParams, DeviceGrantsListResult, mutating=False),
         _spec("device_grants.grant", DeviceGrantParams, DeviceGrantRecord, mutating=True),
         _spec("device_grants.revoke", DeviceGrantRevokeParams, DeviceGrantRecord, mutating=True),
+        _spec("device.upload", DeviceUploadParams, DeviceUploadResult, mutating=True),
         _spec("routines.list", RoutinesListParams, RoutinesListResult, mutating=False),
         _spec("routines.create", RoutinesCreateParams, RoutinesCreateResult, mutating=True),
         _spec("routines.update", RoutinesUpdateParams, RoutineRecord, mutating=True),
