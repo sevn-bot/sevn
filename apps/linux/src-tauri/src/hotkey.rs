@@ -1,8 +1,6 @@
 //! The global hotkey: the GlobalShortcuts portal on Wayland, an X11 grab otherwise, and a
 //! documented compositor bind when neither works (plan 0072 D5).
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_ACCELERATOR: &str = "Super+Shift+S";
@@ -13,11 +11,6 @@ pub const GNOME_STEPS: &str = "Settings → Keyboard → View and Customize Shor
 /// The portal shortcut id and its preferred trigger (XDG shortcuts syntax).
 pub const PORTAL_SHORTCUT_ID: &str = "toggle";
 pub const PORTAL_TRIGGER: &str = "LOGO+SHIFT+s";
-
-const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-const GLOBAL_SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
-const DBUS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HotkeyEnv {
@@ -69,7 +62,7 @@ pub async fn detect_env() -> HotkeyEnv {
     let wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
         || set("WAYLAND_DISPLAY");
     let global_shortcuts_portal = match zbus::Connection::session().await {
-        Ok(conn) => portal_has_global_shortcuts(&conn).await,
+        Ok(conn) => crate::portals::has_interface(&conn, crate::portals::GLOBAL_SHORTCUTS).await,
         Err(_) => false,
     };
     HotkeyEnv {
@@ -77,17 +70,6 @@ pub async fn detect_env() -> HotkeyEnv {
         global_shortcuts_portal,
         x11_display: set("DISPLAY"),
     }
-}
-
-async fn portal_has_global_shortcuts(conn: &zbus::Connection) -> bool {
-    let call = conn.call_method(
-        Some(PORTAL_DEST),
-        PORTAL_PATH,
-        Some("org.freedesktop.DBus.Properties"),
-        "Get",
-        &(GLOBAL_SHORTCUTS, "version"),
-    );
-    matches!(tokio::time::timeout(DBUS_TIMEOUT, call).await, Ok(Ok(_)))
 }
 
 /// Binds the toggle shortcut through the portal and calls `on_toggle` on every activation.
