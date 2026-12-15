@@ -11,6 +11,13 @@ pub const GNOME_STEPS: &str = "Settings → Keyboard → View and Customize Shor
 /// The portal shortcut id and its preferred trigger (XDG shortcuts syntax).
 pub const PORTAL_SHORTCUT_ID: &str = "toggle";
 pub const PORTAL_TRIGGER: &str = "LOGO+SHIFT+s";
+/// The app id the hotkey registers with the portal (`tauri.conf.json` identifier); Hyprland
+/// names the shortcut `<app id>:<shortcut id>`.
+pub const APP_ID: &str = "bot.sevn.app";
+/// Hyprland only fires a portal shortcut through a `global` bind; Omarchy also binds the key
+/// itself, so its form unbinds that first.
+pub const HYPRLAND_GLOBAL_BIND: &str = "bind = SUPER SHIFT, S, global, bot.sevn.app:toggle";
+pub const OMARCHY_GLOBAL_BIND: &str = "hl.unbind(\"SUPER + SHIFT + S\")\nhl.bind(\"SUPER + SHIFT + S\", hl.dsp.global(\"bot.sevn.app:toggle\"))";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HotkeyEnv {
@@ -40,6 +47,35 @@ impl HotkeyMode {
             gnome: GNOME_STEPS.to_owned(),
         }
     }
+}
+
+/// What `hotkey_status` returns: the mode, plus the `global` bind lines when the portal
+/// shortcut runs under Hyprland (the compositor fires it only through such a bind).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyStatus {
+    #[serde(flatten)]
+    pub mode: HotkeyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyprland_global: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omarchy_global: Option<String>,
+}
+
+impl HotkeyStatus {
+    /// `mode` as Settings shows it; `hyprland` is whether the session runs under Hyprland.
+    pub fn new(mode: HotkeyMode, hyprland: bool) -> Self {
+        let global = hyprland && mode == HotkeyMode::Portal;
+        Self {
+            mode,
+            hyprland_global: global.then(|| HYPRLAND_GLOBAL_BIND.to_owned()),
+            omarchy_global: global.then(|| OMARCHY_GLOBAL_BIND.to_owned()),
+        }
+    }
+}
+
+/// True under Hyprland (it sets `HYPRLAND_INSTANCE_SIGNATURE` for its clients).
+pub fn on_hyprland() -> bool {
+    set("HYPRLAND_INSTANCE_SIGNATURE")
 }
 
 /// Wayland with the portal → Portal; an X11 session → X11; anything else → Fallback.
@@ -81,6 +117,16 @@ where
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use futures_util::StreamExt;
 
+    // A host app has no app id of its own; registering one gives the shortcut a stable name
+    // (`bot.sevn.app:toggle`). Older portals lack the registry, which only costs the name.
+    match ashpd::AppID::try_from(APP_ID) {
+        Ok(app_id) => {
+            if let Err(error) = ashpd::register_host_app(app_id).await {
+                tracing::info!(%error, "the portal did not register the app id");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "invalid app id"),
+    }
     let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
     let session = portal
         .create_session(Default::default())

@@ -332,12 +332,16 @@ async fn autostart_set(native: State<'_, Native>, enabled: bool) -> AppResult<()
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn hotkey_status(app: AppHandle, native: State<'_, Native>) -> AppResult<hotkey::HotkeyMode> {
-    Ok(native
+async fn hotkey_status(
+    app: AppHandle,
+    native: State<'_, Native>,
+) -> AppResult<hotkey::HotkeyStatus> {
+    let mode = native
         .hotkey
         .get_or_init(|| settle_hotkey(app))
         .await
-        .clone())
+        .clone();
+    Ok(hotkey::HotkeyStatus::new(mode, hotkey::on_hyprland()))
 }
 
 /// The desktop portals, reached on the first portal command and shared after (running

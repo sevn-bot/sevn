@@ -150,6 +150,35 @@ endif
 test-linux-app:
 	@if [ ! -d apps/linux/src-tauri ]; then echo "skip: linux-app not present"; exit 0; fi; \
 	if [ "$$(uname -s)" != "Linux" ]; then echo "skip: linux-app needs Linux"; exit 0; fi; \
+	if [ "$${SEVN_SKIP_LINUX_APP:-}" = "1" ]; then echo "skip: SEVN_SKIP_LINUX_APP=1 (the linux-app CI jobs run it)"; exit 0; fi; \
 	if [ ! -f web/dist/index.html ]; then pnpm --dir web build || exit $$?; fi; \
 	mkdir -p "$(LINUX_APP_KEYRINGS)" && \
 	XDG_DATA_HOME="$(LINUX_APP_KEYRINGS)" dbus-run-session -- sh -c 'printf "sevn-test-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --no-fail-fast --manifest-path $(LINUX_APP_MANIFEST) $(LINUX_APP_TEST_FLAGS)'
+
+# Plan 0072 D7: the AppImage through the Tauri bundler (the web build runs as its
+# beforeBuildCommand). Lists the AppImage it wrote.
+.PHONY: build-linux-app test-linux-app-e2e
+
+LINUX_APP_TARGET = $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),$(CURDIR)/apps/linux/src-tauri/target)
+
+build-linux-app:
+	@if [ "$$(uname -s)" != "Linux" ]; then echo "build-linux-app needs Linux" >&2; exit 1; fi
+	pnpm --dir web install --frozen-lockfile
+	pnpm --dir apps/linux install --frozen-lockfile
+	pnpm --dir apps/linux tauri build --bundles appimage
+	@ls -l "$(LINUX_APP_TARGET)"/release/bundle/appimage/*.AppImage
+
+# Plan 0072 D8: the WebdriverIO smoke (apps/linux/e2e) against the debug app through
+# tauri-driver, on a private session bus with an unlocked test keyring and a virtual X server.
+# Needs `cargo install tauri-driver --version 2.2.0 --locked`, WebKitWebDriver
+# (webkit2gtk-driver), xvfb and the host's Python environment (`make setup`).
+test-linux-app-e2e:
+	@if [ "$$(uname -s)" != "Linux" ]; then echo "skip: linux-app needs Linux"; exit 0; fi; \
+	driver="$${TAURI_DRIVER:-$$(command -v tauri-driver || echo "$$HOME/.cargo/bin/tauri-driver")}"; \
+	if [ ! -x "$$driver" ]; then echo "tauri-driver not found: cargo install tauri-driver --version 2.2.0 --locked" >&2; exit 1; fi; \
+	pnpm --dir web install --frozen-lockfile && pnpm --dir web build && \
+	pnpm --dir apps/linux install --frozen-lockfile && \
+	pnpm --dir apps/linux tauri build --debug --no-bundle && \
+	mkdir -p "$(LINUX_APP_KEYRINGS)-e2e" && \
+	SEVN_RUN_MARKED="$(RUN_MARKED)" TAURI_DRIVER="$$driver" CARGO_TARGET_DIR="$(LINUX_APP_TARGET)" \
+	XDG_DATA_HOME="$(LINUX_APP_KEYRINGS)-e2e" dbus-run-session -- sh -c 'printf "sevn-test-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && xvfb-run -a pnpm --dir apps/linux exec wdio run e2e/wdio.conf.ts'

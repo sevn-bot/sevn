@@ -76,36 +76,61 @@ export function AppSettingsCard() {
   );
 }
 
+function BindList({ binds }: { binds: Array<[string, string | undefined]> }) {
+  return binds.map(([name, text]) =>
+    text === undefined ? null : (
+      <div key={name}>
+        <p className="text-zinc-400">{name}</p>
+        <pre className="overflow-x-auto rounded bg-zinc-900 px-2 py-1 text-zinc-100">
+          <code>{text}</code>
+        </pre>
+      </div>
+    ),
+  );
+}
+
 function HotkeyHelp({ status }: { status: HotkeyStatus }) {
   if (status.mode !== "fallback") {
+    const global = status.hyprland_global ?? status.omarchy_global;
     return (
-      <p className="text-sm">
-        <kbd>Super+Shift+S</kbd> shows or hides sevn
-        {status.mode === "portal" ? " (through the desktop portal)." : "."}
-      </p>
+      <div className="space-y-2 text-sm">
+        <p>
+          <kbd>Super+Shift+S</kbd> shows or hides sevn
+          {status.mode === "portal" ? " (through the desktop portal)." : "."}
+        </p>
+        {global === undefined ? null : (
+          <>
+            <p>
+              Hyprland fires it only through a <code>global</code> bind. Add
+              one:
+            </p>
+            <BindList
+              binds={[
+                ["Hyprland (hyprland.conf)", status.hyprland_global],
+                [
+                  "Omarchy (~/.config/hypr/bindings.lua)",
+                  status.omarchy_global,
+                ],
+              ]}
+            />
+          </>
+        )}
+      </div>
     );
   }
-  const binds: Array<[string, string | undefined]> = [
-    ["Hyprland (hyprland.conf)", status.hyprland],
-    ["Omarchy (~/.config/hypr/bindings.lua)", status.omarchy],
-    ["GNOME", status.gnome],
-  ];
   return (
     <div className="space-y-2 text-sm">
       <p>
         This desktop does not let sevn bind a global key. Add one that runs{" "}
         <code>sevn-app --toggle</code>:
       </p>
-      {binds.map(([name, text]) =>
-        text === undefined ? null : (
-          <div key={name}>
-            <p className="text-zinc-400">{name}</p>
-            <pre className="overflow-x-auto rounded bg-zinc-900 px-2 py-1 text-zinc-100">
-              <code>{text}</code>
-            </pre>
-          </div>
-        ),
-      )}
+      <BindList
+        binds={[
+          ["Hyprland (hyprland.conf)", status.hyprland],
+          ["Omarchy (~/.config/hypr/bindings.lua)", status.omarchy],
+          ["GNOME", status.gnome],
+        ]}
+      />
     </div>
   );
 }
