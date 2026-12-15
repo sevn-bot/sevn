@@ -20,14 +20,19 @@ import {
   type HostStatus,
   type Hosts,
 } from "../../client/hosts.ts";
-import { platform } from "../../client/platform.ts";
+import { platform, type TrayStatus } from "../../client/platform.ts";
 import {
   deleteProfile,
   type HostProfile,
   type ProfileStore,
 } from "../../client/profiles.ts";
 
-import { showHostNotification } from "../notify.ts";
+import {
+  handleNoticeAction,
+  nativeNoticeFor,
+  showHostNotification,
+} from "../notify.ts";
+import { go } from "../routes.ts";
 
 export type HostView = {
   host_id: string;
@@ -164,6 +169,8 @@ export function useMultiHost(
     });
     const offEvent = hosts.onEvent((hostId, event) => {
       if (event.k === "notify") showHostNotification(event.d);
+      const profile = remotes.find((item) => item.host_id === hostId);
+      if (profile !== undefined) showNativeNotice(profile, event);
       if (REFRESH_KINDS.has(event.k)) {
         refresh(hostId);
       }
@@ -188,6 +195,37 @@ export function useMultiHost(
       setHosts((current) => (current === hosts ? null : current));
     };
   }, [remoteKey]);
+
+  // The Linux app's notification actions (plan 0072 D5): Approve and Deny answer only for an
+  // owner profile; everything else opens the app on the host's waiting items.
+  const profilesRef = useRef<HostProfile[]>(profiles);
+  profilesRef.current = profiles;
+  useEffect(() => {
+    const notify = platform().notify;
+    if (notify === undefined) {
+      return;
+    }
+    return notify.onAction((event) => {
+      void handleNoticeAction(event, {
+        scopeFor: (hostId) =>
+          profilesRef.current.find((profile) => profile.host_id === hostId)
+            ?.scope,
+        answer: async (hostId, pendingId, decision) => {
+          const hosts = hostsRef.current;
+          if (hosts === null) {
+            throw new Error("not connected");
+          }
+          await hosts.call(hostId, "pending.answer", {
+            pending_id: pendingId,
+            answer: decision,
+          });
+        },
+        open: () => {
+          go("/");
+        },
+      });
+    });
+  }, []);
 
   const localId = local.hostId;
   const localConnected = local.status === "connected";
@@ -272,6 +310,20 @@ export function useMultiHost(
     }
     views.push(view);
   }
+  // The Linux app's tray: how many paired hosts answer, and how much waits on them.
+  const reachableCount = remotes.filter(
+    (profile) => statuses[profile.host_id] === "connected",
+  ).length;
+  const waitingCount = remotes.reduce(
+    (sum, profile) => sum + (data[profile.host_id]?.waiting.length ?? 0),
+    0,
+  );
+  useEffect(() => {
+    void platform()
+      .tray?.set(trayStatus(reachableCount, remotes.length), waitingCount)
+      .catch(() => undefined);
+  }, [reachableCount, remotes.length, waitingCount]);
+
   const client = useCallback(
     (hostId: string): HostClient | null =>
       hosts !== null && opened.has(hostId) ? hosts.client(hostId) : null,
@@ -279,6 +331,26 @@ export function useMultiHost(
   );
 
   return { remotes, views, forget, client };
+}
+
+/** Mirrors the Rust `tray::status_for`: no paired host, or none reachable, is "none". */
+export function trayStatus(reachable: number, total: number): TrayStatus {
+  if (total === 0 || reachable === 0) {
+    return "none";
+  }
+  return reachable >= total ? "all" : "some";
+}
+
+/** In the Linux app, announce approvals, questions and failed turns natively. */
+function showNativeNotice(profile: HostProfile, event: ProtocolEvent): void {
+  const notice = platform().notify
+    ? nativeNoticeFor(profile.host_id, profile.name, profile.scope, event)
+    : null;
+  if (notice !== null) {
+    void platform()
+      .notify?.show(notice)
+      .catch(() => undefined);
+  }
 }
 
 async function fetchHost(
