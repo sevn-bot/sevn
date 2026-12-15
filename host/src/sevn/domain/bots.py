@@ -56,6 +56,7 @@ class BotRecord(BaseModel):
     can_create_bots: bool
     notifications: bool = False
     reply_aloud: bool = False
+    browser_enabled: bool = True
     created_by: str
     created_by_agent_id: str | None = None
     created_from_message_id: str | None = None
@@ -351,6 +352,7 @@ def _record(row: BotRow) -> BotRecord:
         can_create_bots=row.can_create_bots,
         notifications=row.notifications,
         reply_aloud=row.reply_aloud,
+        browser_enabled=row.browser_enabled,
         created_by=row.created_by,
         created_by_agent_id=row.created_by_agent_id,
         created_from_message_id=row.created_from_message_id,

@@ -120,6 +120,7 @@ def register_feature_tools() -> None:
         "sevn.tools.genui",
         "sevn.tools.secrets",
         "sevn.skills.tools",
+        "sevn.browser.tools",
         "sevn.tools.bots",
         "sevn.tools.delegate",
         "sevn.tools.genui",

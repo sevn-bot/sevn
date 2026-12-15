@@ -1,0 +1,464 @@
+"""The deferred ``browser.*`` tools (plan 0060 D2-D4), registered through K-REG.
+
+Each bot drives its own Chrome (:mod:`sevn.browser.lifecycle`), launched on first
+use. ``browser.snapshot`` gives refs (``e12``) that ``click``/``type``/``press``
+take; a navigation voids them (``stale_ref``). ``browser.evaluate`` runs page
+JavaScript only after approval unless the bot's policy is ``allow_all`` (D4), and
+its result is size-capped and redacted. Failures return
+``{"error": <code>, "message": …}`` so the model can recover.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Final, Literal, cast
+from urllib.parse import urlsplit
+
+from pydantic_ai.messages import BinaryContent
+
+from sevn.browser.cdp import CDPError
+from sevn.browser.cdp.protocol import as_str
+from sevn.browser.chrome import resolve_chrome_executable, resolve_headless
+from sevn.browser.element import KEYS, ElementError, ElementHandle, dispatch_key
+from sevn.browser.errors import BrowserError
+from sevn.browser.lifecycle import BotBrowser, launch, running
+from sevn.browser.page import Page, PageError
+from sevn.browser.persistence import record_profile
+from sevn.browser.redaction import redact_browser_credential_paths
+from sevn.browser.snapshot import RefMap, take
+from sevn.config import Settings
+from sevn.domain.bots import BotRecord
+from sevn.domain.errors import DomainError
+from sevn.domain.ids import new_id
+from sevn.domain.session import open_session
+from sevn.log import logger, redact_string
+from sevn.store.db import utcnow
+from sevn.store.models import Agent as AgentRow
+from sevn.store.models import Bot as BotRow
+from sevn.store.models import PendingRequest
+from sevn.store.models import Turn as TurnRow
+from sevn.tools.registry import TurnDeps, register_toolset
+
+TOOL_NAMES: Final[tuple[str, ...]] = (
+    "browser.open",
+    "browser.navigate",
+    "browser.snapshot",
+    "browser.click",
+    "browser.type",
+    "browser.press",
+    "browser.scroll",
+    "browser.screenshot",
+    "browser.evaluate",
+    "browser.tabs",
+    "browser.assist",
+    "browser.fill_secret",
+)
+# Characters of JSON an evaluate result may return to the model.
+EVALUATE_LIMIT: Final[int] = 16_000
+_SCROLL_STEP: Final[int] = 600
+_URL_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
+
+type ToolResult = dict[str, object]
+type ScrollDirection = Literal["up", "down", "left", "right"]
+type TabAction = Literal["list", "activate", "close"]
+
+
+@dataclass(slots=True)
+class _State:
+    """Per-bot tool state for one running browser."""
+
+    browser: BotBrowser
+    active: str | None = None
+    refs: RefMap | None = None
+    dialogs_handled: set[str] = field(default_factory=set[str])
+
+
+_states: dict[str, _State] = {}
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _failure(error: BrowserError) -> ToolResult:
+    return {"error": error.code, "message": error.message}
+
+
+async def _guard(body: Callable[[], Awaitable[ToolResult]]) -> ToolResult:
+    """Run one tool body; typed failures become ``{"error", "message"}``."""
+    try:
+        return await body()
+    except BrowserError as exc:
+        return _failure(exc)
+    except PageError as exc:
+        return _failure(BrowserError("not_found", redact_string(str(exc))))
+    except (ElementError, CDPError) as exc:
+        return _failure(BrowserError("invalid_params", redact_string(str(exc))))
+    except (RuntimeError, TimeoutError) as exc:
+        logger.warning("browser tool failed: {error}", error=str(exc))
+        return _failure(
+            BrowserError("chrome_start_failed", "the browser stopped responding; try again")
+        )
+
+
+async def _state(bot_id: str) -> _State:
+    """The bot's browser state, launching Chrome on first use."""
+    lock = _locks.setdefault(bot_id, asyncio.Lock())
+    async with lock:
+        browser = running(bot_id)
+        if browser is None:
+            settings = await asyncio.to_thread(Settings.load)
+            chrome = resolve_chrome_executable(settings)
+            if chrome is None:
+                raise BrowserError(
+                    "chrome_not_found", "no Chrome or Chromium found; set browser.chrome_path"
+                )
+            headless = resolve_headless(
+                settings.browser.headless, platform=sys.platform, environ=dict(os.environ)
+            )
+            browser = await launch(
+                bot_id,
+                chrome_path=chrome,
+                headless=headless,
+                transport=settings.browser.transport,
+            )
+            await record_profile(bot_id, browser.profile)
+        state = _states.get(bot_id)
+        if state is None or state.browser is not browser:
+            state = _State(browser)
+            _states[bot_id] = state
+        return state
+
+
+async def _active_page(state: _State) -> Page:
+    """The tab the bot works in; the first tab when the active one is gone."""
+    targets = [as_str(item.get("targetId")) for item in await state.browser.session.page_targets()]
+    if state.active not in targets:
+        state.refs = None
+        if targets:
+            state.active = targets[0]
+        else:
+            opened = await state.browser.session.open_tab("about:blank")
+            state.active = str(opened["target_id"])
+    page = await state.browser.page_for(state.active or "")
+    if state.active not in state.dialogs_handled:
+        # A JavaScript dialog blocks the page; dismiss it so the tools keep working.
+        await page.enable_dialog_auto_handler(accept=False)
+        state.dialogs_handled.add(state.active or "")
+    return page
+
+
+def _checked_url(url: str) -> str:
+    cleaned = url.strip()
+    if cleaned == "about:blank":
+        return cleaned
+    parts = urlsplit(cleaned)
+    if parts.scheme not in _URL_SCHEMES or not parts.netloc:
+        raise BrowserError("invalid_params", "an http or https URL is required")
+    return cleaned
+
+
+async def _where(page: Page, target_id: str) -> ToolResult:
+    return {"target_id": target_id, "url": await page.url(), "title": await page.title()}
+
+
+async def _element(state: _State, ref: str) -> tuple[Page, ElementHandle]:
+    """The node behind ``ref``, or ``stale_ref`` when the page moved on."""
+    stale = BrowserError(
+        "stale_ref",
+        f"ref {ref!r} is not on the current page; take a fresh browser.snapshot",
+    )
+    page = await _active_page(state)
+    refs = state.refs
+    if refs is None or refs.target_id != state.active or ref not in refs.by_ref:
+        raise stale
+    if await page.loader_id() != refs.loader_id:
+        state.refs = None
+        raise stale
+    backend_id = refs.by_ref[ref]
+    try:
+        await page.session.send("DOM.describeNode", {"backendNodeId": backend_id})
+    except CDPError as exc:
+        raise stale from exc
+    return page, ElementHandle(page.session, backend_node_id=backend_id)
+
+
+def _redacted(value: object) -> object:
+    if isinstance(value, str):
+        return redact_browser_credential_paths(redact_string(value))
+    if isinstance(value, list):
+        return [_redacted(item) for item in cast("list[object]", value)]
+    if isinstance(value, dict):
+        mapping = cast("dict[object, object]", value)
+        return {str(key): _redacted(item) for key, item in mapping.items()}
+    return value
+
+
+def _capped(value: object) -> tuple[object, bool]:
+    text = json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) <= EVALUATE_LIMIT:
+        return value, False
+    source = value if isinstance(value, str) else text
+    return source[:EVALUATE_LIMIT], True
+
+
+async def _approval_policy(bot_id: str) -> str:
+    async with open_session() as session:
+        row = await session.get(BotRow, bot_id)
+        if row is None:
+            raise BrowserError("not_found", "bot not found")
+        return row.approval_policy
+
+
+async def _ask_approval(agent_id: str, expression: str) -> str:
+    """Record a waiting approval for one ``browser.evaluate`` call (the shell pattern)."""
+    pending_id = new_id("pend_")
+    now = utcnow()
+    async with open_session() as session:
+        agent = await session.get(AgentRow, agent_id)
+        if agent is None:
+            raise DomainError("not_found", "agent not found")
+        turn_id = new_id("turn_")
+        session.add(
+            TurnRow(
+                id=turn_id,
+                agent_id=agent_id,
+                thread_id=agent.thread_id,
+                job_ids=[],
+                status="waiting",
+                model="",
+                usage={},
+                model_messages=None,
+                started_at=now,
+                finished_at=None,
+            )
+        )
+        await session.flush()
+        session.add(
+            PendingRequest(
+                id=pending_id,
+                turn_id=turn_id,
+                agent_id=agent_id,
+                kind="approval",
+                tool_call_id=None,
+                payload={
+                    "name": "browser.evaluate",
+                    "args": {"expression": redact_string(expression)},
+                    "risk": "high",
+                },
+                answer=None,
+                status="waiting",
+                created_at=now,
+                resolved_at=None,
+            )
+        )
+        await session.commit()
+    return pending_id
+
+
+def browser_toolset(deps: TurnDeps) -> dict[str, object]:
+    """The browser tools for one turn."""
+    bot_id = deps.bot_id
+
+    async def open_tab(url: str) -> ToolResult:
+        """Open ``url`` in a new tab of this bot's browser and make it the active tab."""
+
+        async def body() -> ToolResult:
+            destination = _checked_url(url)
+            state = await _state(bot_id)
+            targets = await state.browser.session.page_targets()
+            reusable = [
+                as_str(item.get("targetId"))
+                for item in targets
+                if as_str(item.get("url")) == "about:blank"
+            ]
+            if state.active is None and len(targets) == 1 and reusable:
+                target_id = reusable[0]
+            else:
+                target_id = str((await state.browser.session.open_tab("about:blank"))["target_id"])
+            state.active = target_id
+            state.refs = None
+            page = await _active_page(state)
+            await page.goto(destination)
+            return await _where(page, target_id)
+
+        return await _guard(body)
+
+    async def navigate(url: str) -> ToolResult:
+        """Load ``url`` in the active tab and wait for the page to finish loading."""
+
+        async def body() -> ToolResult:
+            destination = _checked_url(url)
+            state = await _state(bot_id)
+            page = await _active_page(state)
+            state.refs = None
+            await page.goto(destination)
+            return await _where(page, state.active or "")
+
+        return await _guard(body)
+
+    async def snapshot() -> ToolResult:
+        """An accessibility outline of the active tab with element refs like ``e12``.
+
+        Take a fresh snapshot after every navigation: refs from an older page fail
+        with ``stale_ref``.
+        """
+
+        async def body() -> ToolResult:
+            state = await _state(bot_id)
+            page = await _active_page(state)
+            target_id = state.active or ""
+            loader_id = await page.loader_id()
+            refs = state.refs
+            if refs is None or refs.target_id != target_id or refs.loader_id != loader_id:
+                refs = RefMap(target_id=target_id, loader_id=loader_id)
+                state.refs = refs
+            taken = await take(page.session, refs)
+            where = await _where(page, target_id)
+            return {**where, "snapshot": taken.text, "truncated": taken.truncated}
+
+        return await _guard(body)
+
+    async def click(ref: str) -> ToolResult:
+        """Click the element ``ref`` from the latest snapshot."""
+
+        async def body() -> ToolResult:
+            state = await _state(bot_id)
+            _page, element = await _element(state, ref)
+            await element.click()
+            return {"ok": True}
+
+        return await _guard(body)
+
+    async def type_text(ref: str, text: str) -> ToolResult:
+        """Type ``text`` into the element ``ref`` (it is focused first)."""
+
+        async def body() -> ToolResult:
+            state = await _state(bot_id)
+            _page, element = await _element(state, ref)
+            await element.type(text)
+            return {"ok": True}
+
+        return await _guard(body)
+
+    async def press(key: str, ref: str | None = None) -> ToolResult:
+        """Press one key (Enter, Tab, Escape, arrows, PageDown, …) on the focused element.
+
+        Pass ``ref`` to focus that element first.
+        """
+
+        async def body() -> ToolResult:
+            if key not in KEYS:
+                raise BrowserError("invalid_params", f"unsupported key; use one of {sorted(KEYS)}")
+            state = await _state(bot_id)
+            if ref is not None:
+                page, element = await _element(state, ref)
+                await element.focus()
+            else:
+                page = await _active_page(state)
+            await dispatch_key(page.session, key)
+            return {"ok": True}
+
+        return await _guard(body)
+
+    async def scroll(direction: ScrollDirection = "down", amount: int = _SCROLL_STEP) -> ToolResult:
+        """Scroll the active tab by ``amount`` CSS pixels."""
+
+        async def body() -> ToolResult:
+            if amount <= 0:
+                raise BrowserError("invalid_params", "amount must be positive")
+            state = await _state(bot_id)
+            page = await _active_page(state)
+            delta_x = {"left": -amount, "right": amount}.get(direction, 0)
+            delta_y = {"up": -amount, "down": amount}.get(direction, 0)
+            await page.session.send(
+                "Input.dispatchMouseEvent",
+                {"type": "mouseWheel", "x": 10, "y": 10, "deltaX": delta_x, "deltaY": delta_y},
+            )
+            return {"ok": True}
+
+        return await _guard(body)
+
+    async def screenshot(full_page: bool = False) -> BinaryContent | ToolResult:
+        """A PNG of the active tab (the viewport, or the whole page)."""
+        image = bytearray()
+
+        async def body() -> ToolResult:
+            state = await _state(bot_id)
+            page = await _active_page(state)
+            image.extend(await page.screenshot_bytes(full_page=full_page))
+            return {"ok": True}
+
+        outcome = await _guard(body)
+        if "error" in outcome:
+            return outcome
+        return BinaryContent(data=bytes(image), media_type="image/png")
+
+    async def evaluate(expression: str) -> ToolResult:
+        """Run JavaScript in the active tab and return its JSON value.
+
+        It always needs the user's approval unless the bot's approval policy is
+        ``allow_all``; until then it returns ``approval_required`` and does nothing.
+        """
+
+        async def body() -> ToolResult:
+            if not deps.approved and await _approval_policy(bot_id) != "allow_all":
+                pending_id = await _ask_approval(deps.agent_id, expression)
+                return {
+                    "error": "approval_required",
+                    "message": "browser.evaluate runs after the user approves it",
+                    "pending_id": pending_id,
+                }
+            state = await _state(bot_id)
+            page = await _active_page(state)
+            value, truncated = _capped(_redacted(await page.evaluate(expression)))
+            return {"value": value, "truncated": truncated}
+
+        return await _guard(body)
+
+    async def tabs(action: TabAction = "list", target_id: str | None = None) -> ToolResult:
+        """List this bot's tabs, or ``activate`` / ``close`` one by ``target_id``."""
+
+        async def body() -> ToolResult:
+            state = await _state(bot_id)
+            session = state.browser.session
+            if action != "list":
+                known = {as_str(item.get("targetId")) for item in await session.page_targets()}
+                if target_id is None or target_id not in known:
+                    raise BrowserError("not_found", "no such tab; list the tabs first")
+                if action == "activate":
+                    await session.activate_tab(target_id)
+                    state.active = target_id
+                    state.refs = None
+                else:
+                    await session.close_tab(target_id)
+            await _active_page(state)
+            return {"tabs": await session.list_tabs(active_id=state.active)}
+
+        return await _guard(body)
+
+    return {
+        "browser.open": open_tab,
+        "browser.navigate": navigate,
+        "browser.snapshot": snapshot,
+        "browser.click": click,
+        "browser.type": type_text,
+        "browser.press": press,
+        "browser.scroll": scroll,
+        "browser.screenshot": screenshot,
+        "browser.evaluate": evaluate,
+        "browser.tabs": tabs,
+    }
+
+
+def browser_allowed(bot: BotRecord) -> bool:
+    """The toolset is offered to bots whose browser switch is on."""
+    return bot.browser_enabled
+
+
+register_toolset("browser", browser_toolset, set(), browser_allowed, deferred=set(TOOL_NAMES))
+
+
+__all__ = ["EVALUATE_LIMIT", "TOOL_NAMES", "browser_allowed", "browser_toolset"]

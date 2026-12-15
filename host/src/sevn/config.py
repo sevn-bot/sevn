@@ -78,6 +78,14 @@ class RuntimeSettings(BaseModel):
         return value
 
 
+class BrowserSettings(BaseModel):
+    """The bots' Chrome (plan 0060 D2). ``headless = None`` picks per display."""
+
+    chrome_path: Path | None = None
+    headless: bool | None = None
+    transport: Literal["pipe", "port"] = "pipe"
+
+
 class VoiceSettings(BaseModel):
     enabled: bool = False
 
@@ -275,6 +283,7 @@ class Settings(BaseSettings):
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     bots: BotsSettings = Field(default_factory=BotsSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    browser: BrowserSettings = Field(default_factory=BrowserSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     decisions: DecisionsSettings = Field(default_factory=DecisionsSettings)
     evals: EvalsSettings = Field(default_factory=EvalsSettings)
