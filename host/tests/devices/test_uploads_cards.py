@@ -51,8 +51,6 @@ from support.devices import FakeDevice, connect_device, next_device_call, send_r
 from support.memory import MemoryHost, memory_host
 from support.pairing import Device, call, op_id, owner_client, pair_device, register_methods
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W4")
-
 MAX_BYTES = 10 * 1024 * 1024
 CHUNK_BYTES = 512 * 1024
 PHOTO = b"\xff\xd8\xff\xe0fixture-jpeg\x00\x01\x02"

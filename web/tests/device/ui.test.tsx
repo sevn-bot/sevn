@@ -26,10 +26,9 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createElement } from "react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { HostClient } from "../../src/client/connection.ts";
 import { loadComponent } from "../support/components.ts";
-import { red } from "../support/red.ts";
 
 type DeviceModule = {
   isCapEnabled: (cap: string) => boolean;
@@ -91,47 +90,44 @@ afterEach(() => {
   localStorage.clear();
 });
 
-red("W4")(
-  "turning Camera on asks the OS permission once and is remembered",
-  async () => {
-    const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
-    const device = await loadDevice();
-    const stop = vi.fn();
-    const getUserMedia = vi
-      .fn()
-      .mockResolvedValue({ getTracks: () => [{ kind: "video", stop }] });
-    stubCamera(getUserMedia);
-    const changes = vi.fn();
-    device.onCapsChange(changes);
-    const view = render(createElement(DeviceCaps as never));
-    const cameraSwitch = toggle(/camera/i);
-    expect(isOn(cameraSwitch)).toBe(false);
+test("turning Camera on asks the OS permission once and is remembered", async () => {
+  const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
+  const device = await loadDevice();
+  const stop = vi.fn();
+  const getUserMedia = vi
+    .fn()
+    .mockResolvedValue({ getTracks: () => [{ kind: "video", stop }] });
+  stubCamera(getUserMedia);
+  const changes = vi.fn();
+  device.onCapsChange(changes);
+  const view = render(createElement(DeviceCaps as never));
+  const cameraSwitch = toggle(/camera/i);
+  expect(isOn(cameraSwitch)).toBe(false);
 
-    fireEvent.click(cameraSwitch);
-    await waitFor(() => expect(isOn(toggle(/camera/i))).toBe(true));
-    expect(getUserMedia).toHaveBeenCalledOnce();
-    expect(stop).toHaveBeenCalled();
-    expect(device.isCapEnabled("device.camera")).toBe(true);
-    await waitFor(() =>
-      expect(changes).toHaveBeenLastCalledWith(
-        expect.arrayContaining(["device.camera"]),
-      ),
-    );
+  fireEvent.click(cameraSwitch);
+  await waitFor(() => expect(isOn(toggle(/camera/i))).toBe(true));
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  expect(stop).toHaveBeenCalled();
+  expect(device.isCapEnabled("device.camera")).toBe(true);
+  await waitFor(() =>
+    expect(changes).toHaveBeenLastCalledWith(
+      expect.arrayContaining(["device.camera"]),
+    ),
+  );
 
-    fireEvent.click(toggle(/camera/i));
-    await waitFor(() => expect(isOn(toggle(/camera/i))).toBe(false));
-    expect(device.isCapEnabled("device.camera")).toBe(false);
-    fireEvent.click(toggle(/camera/i));
-    await waitFor(() => expect(isOn(toggle(/camera/i))).toBe(true));
-    expect(getUserMedia).toHaveBeenCalledOnce();
+  fireEvent.click(toggle(/camera/i));
+  await waitFor(() => expect(isOn(toggle(/camera/i))).toBe(false));
+  expect(device.isCapEnabled("device.camera")).toBe(false);
+  fireEvent.click(toggle(/camera/i));
+  await waitFor(() => expect(isOn(toggle(/camera/i))).toBe(true));
+  expect(getUserMedia).toHaveBeenCalledOnce();
 
-    view.unmount();
-    render(createElement(DeviceCaps as never));
-    expect(isOn(toggle(/camera/i))).toBe(true);
-  },
-);
+  view.unmount();
+  render(createElement(DeviceCaps as never));
+  expect(isOn(toggle(/camera/i))).toBe(true);
+});
 
-red("W4")("a refused camera prompt leaves the toggle off", async () => {
+test("a refused camera prompt leaves the toggle off", async () => {
   const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
   const device = await loadDevice();
   stubCamera(
@@ -144,61 +140,55 @@ red("W4")("a refused camera prompt leaves the toggle off", async () => {
   expect(device.isCapEnabled("device.camera")).toBe(false);
 });
 
-red("W4")(
-  "Location, Notifications and Files ask their own permission once",
-  async () => {
-    const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
-    const device = await loadDevice();
-    const getCurrentPosition = vi.fn((ok: (position: unknown) => void) =>
-      ok({ coords: { latitude: 1, longitude: 2, accuracy: 3 }, timestamp: 0 }),
-    );
-    const getUserMedia = vi.fn();
-    vi.stubGlobal("navigator", {
-      ...navigator,
-      geolocation: { getCurrentPosition },
-      mediaDevices: { getUserMedia },
-    });
-    const notificationStub = {
-      permission: "default",
-      requestPermission: vi.fn(),
-    };
-    const requestPermission = notificationStub.requestPermission;
-    requestPermission.mockImplementation(async () => {
-      notificationStub.permission = "granted";
-      return "granted";
-    });
-    vi.stubGlobal("Notification", notificationStub);
-    render(createElement(DeviceCaps as never));
+test("Location, Notifications and Files ask their own permission once", async () => {
+  const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
+  const device = await loadDevice();
+  const getCurrentPosition = vi.fn((ok: (position: unknown) => void) =>
+    ok({ coords: { latitude: 1, longitude: 2, accuracy: 3 }, timestamp: 0 }),
+  );
+  const getUserMedia = vi.fn();
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    geolocation: { getCurrentPosition },
+    mediaDevices: { getUserMedia },
+  });
+  const notificationStub = {
+    permission: "default",
+    requestPermission: vi.fn(),
+  };
+  const requestPermission = notificationStub.requestPermission;
+  requestPermission.mockImplementation(async () => {
+    notificationStub.permission = "granted";
+    return "granted";
+  });
+  vi.stubGlobal("Notification", notificationStub);
+  render(createElement(DeviceCaps as never));
 
-    for (const name of [/location/i, /notifications/i, /files/i]) {
-      fireEvent.click(toggle(name));
-      await waitFor(() => expect(isOn(toggle(name))).toBe(true));
-      fireEvent.click(toggle(name));
-      await waitFor(() => expect(isOn(toggle(name))).toBe(false));
-      fireEvent.click(toggle(name));
-      await waitFor(() => expect(isOn(toggle(name))).toBe(true));
-    }
-    expect(getCurrentPosition).toHaveBeenCalledOnce();
-    expect(requestPermission).toHaveBeenCalledOnce();
-    expect(getUserMedia).not.toHaveBeenCalled();
-    expect(device.isCapEnabled("device.files")).toBe(true);
-  },
-);
+  for (const name of [/location/i, /notifications/i, /files/i]) {
+    fireEvent.click(toggle(name));
+    await waitFor(() => expect(isOn(toggle(name))).toBe(true));
+    fireEvent.click(toggle(name));
+    await waitFor(() => expect(isOn(toggle(name))).toBe(false));
+    fireEvent.click(toggle(name));
+    await waitFor(() => expect(isOn(toggle(name))).toBe(true));
+  }
+  expect(getCurrentPosition).toHaveBeenCalledOnce();
+  expect(requestPermission).toHaveBeenCalledOnce();
+  expect(getUserMedia).not.toHaveBeenCalled();
+  expect(device.isCapEnabled("device.files")).toBe(true);
+});
 
-red("W4")(
-  "Notifications can be turned on without the Notifications API (page banner)",
-  async () => {
-    const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
-    const device = await loadDevice();
-    vi.stubGlobal("Notification", undefined);
-    render(createElement(DeviceCaps as never));
-    fireEvent.click(toggle(/notifications/i));
-    await waitFor(() => expect(isOn(toggle(/notifications/i))).toBe(true));
-    expect(device.isCapEnabled("device.notify")).toBe(true);
-  },
-);
+test("Notifications can be turned on without the Notifications API (page banner)", async () => {
+  const DeviceCaps = await loadComponent(capsPath, "DeviceCaps");
+  const device = await loadDevice();
+  vi.stubGlobal("Notification", undefined);
+  render(createElement(DeviceCaps as never));
+  fireEvent.click(toggle(/notifications/i));
+  await waitFor(() => expect(isOn(toggle(/notifications/i))).toBe(true));
+  expect(device.isCapEnabled("device.notify")).toBe(true);
+});
 
-red("W4")("the in-use banner shows while a call runs", async () => {
+test("the in-use banner shows while a call runs", async () => {
   const InUse = await loadComponent(inUsePath, "InUse");
   const device = await loadDevice();
   device.setCapEnabled("device.camera", true);
@@ -239,32 +229,29 @@ red("W4")("the in-use banner shows while a call runs", async () => {
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
-red("W4")(
-  "without the Notifications API, notify.send shows a page banner with actions",
-  async () => {
-    const InUse = await loadComponent(inUsePath, "InUse");
-    const device = await loadDevice();
-    device.setCapEnabled("device.notify", true);
-    vi.stubGlobal("Notification", undefined);
-    render(createElement(InUse as never));
-    const pending = device.handleDeviceCall({
-      t: "device.call",
-      call_id: "dcall_notify",
-      cap: "device.notify",
-      action: "send",
-      args: { title: "Lunch", body: "Order now?", actions: ["Yes", "Later"] },
-      bot_id: "bot_fixture",
-      turn_id: "turn_fixture",
-    });
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog.textContent ?? "").toContain("Lunch");
-    expect(dialog.textContent ?? "").toContain("Order now?");
-    expect(screen.getByRole("button", { name: "Later" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
-    expect(await pending).toMatchObject({ ok: true, data: { action: "Yes" } });
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  },
-);
+test("without the Notifications API, notify.send shows a page banner with actions", async () => {
+  const InUse = await loadComponent(inUsePath, "InUse");
+  const device = await loadDevice();
+  device.setCapEnabled("device.notify", true);
+  vi.stubGlobal("Notification", undefined);
+  render(createElement(InUse as never));
+  const pending = device.handleDeviceCall({
+    t: "device.call",
+    call_id: "dcall_notify",
+    cap: "device.notify",
+    action: "send",
+    args: { title: "Lunch", body: "Order now?", actions: ["Yes", "Later"] },
+    bot_id: "bot_fixture",
+    turn_id: "turn_fixture",
+  });
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog.textContent ?? "").toContain("Lunch");
+  expect(dialog.textContent ?? "").toContain("Order now?");
+  expect(screen.getByRole("button", { name: "Later" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+  expect(await pending).toMatchObject({ ok: true, data: { action: "Yes" } });
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+});
 
 function hostClient(call: ReturnType<typeof vi.fn>): HostClient {
   return {
@@ -274,74 +261,71 @@ function hostClient(call: ReturnType<typeof vi.fn>): HostClient {
   } as HostClient;
 }
 
-red("W4")(
-  "the Details tab lists a bot's device grants and revokes one",
-  async () => {
-    const DeviceGrants = await loadComponent(grantsPath, "DeviceGrants");
-    const { HostClientProvider } = (await import(hostClientPath)) as {
-      HostClientProvider: (props: {
-        client: HostClient;
-        children?: ReactNode;
-      }) => ReactNode;
-    };
-    const { createQueryClient } = (await import(hooksPath)) as {
-      createQueryClient: () => import("@tanstack/react-query").QueryClient;
-    };
-    const grant = {
-      id: "dgr_camera",
-      device_id: "dev_phone",
-      bot_id: "bot_active",
-      cap: "device.camera",
-      options: {},
-      granted_at: "2026-12-01T09:00:00Z",
-      revoked_at: null,
-    };
-    let revoked = false;
-    const call = vi.fn(async (method: string) => {
-      if (method === "device_grants.list") {
-        return { grants: revoked ? [] : [grant] };
-      }
-      if (method === "devices.list") {
-        return {
-          devices: [
-            {
-              id: "dev_phone",
-              name: "Phone",
-              platform: "web",
-              scope: "member",
-              caps: ["device.camera"],
-              created_at: "2026-11-01T09:00:00Z",
-              last_seen: null,
-              revoked_at: null,
-            },
-          ],
-        };
-      }
-      if (method === "device_grants.revoke") {
-        revoked = true;
-        return { ...grant, revoked_at: "2026-12-02T09:00:00Z" };
-      }
-      throw new Error(`unexpected ${method}`);
-    });
-    render(
-      <QueryClientProvider client={createQueryClient()}>
-        <HostClientProvider client={hostClient(call)}>
-          {createElement(DeviceGrants as never, { botId: "bot_active" })}
-        </HostClientProvider>
-      </QueryClientProvider>,
-    );
-    expect(await screen.findByText(/Phone/)).toBeTruthy();
-    expect(screen.getByText(/camera/i)).toBeTruthy();
-    expect(call).toHaveBeenCalledWith("device_grants.list", {
-      bot_id: "bot_active",
-    });
-    fireEvent.click(screen.getByRole("button", { name: /revoke/i }));
-    await waitFor(() =>
-      expect(call).toHaveBeenCalledWith(
-        "device_grants.revoke",
-        expect.objectContaining({ id: "dgr_camera" }),
-      ),
-    );
-    await waitFor(() => expect(screen.queryByText(/Phone/)).toBeNull());
-  },
-);
+test("the Details tab lists a bot's device grants and revokes one", async () => {
+  const DeviceGrants = await loadComponent(grantsPath, "DeviceGrants");
+  const { HostClientProvider } = (await import(hostClientPath)) as {
+    HostClientProvider: (props: {
+      client: HostClient;
+      children?: ReactNode;
+    }) => ReactNode;
+  };
+  const { createQueryClient } = (await import(hooksPath)) as {
+    createQueryClient: () => import("@tanstack/react-query").QueryClient;
+  };
+  const grant = {
+    id: "dgr_camera",
+    device_id: "dev_phone",
+    bot_id: "bot_active",
+    cap: "device.camera",
+    options: {},
+    granted_at: "2026-12-01T09:00:00Z",
+    revoked_at: null,
+  };
+  let revoked = false;
+  const call = vi.fn(async (method: string) => {
+    if (method === "device_grants.list") {
+      return { grants: revoked ? [] : [grant] };
+    }
+    if (method === "devices.list") {
+      return {
+        devices: [
+          {
+            id: "dev_phone",
+            name: "Phone",
+            platform: "web",
+            scope: "member",
+            caps: ["device.camera"],
+            created_at: "2026-11-01T09:00:00Z",
+            last_seen: null,
+            revoked_at: null,
+          },
+        ],
+      };
+    }
+    if (method === "device_grants.revoke") {
+      revoked = true;
+      return { ...grant, revoked_at: "2026-12-02T09:00:00Z" };
+    }
+    throw new Error(`unexpected ${method}`);
+  });
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <HostClientProvider client={hostClient(call)}>
+        {createElement(DeviceGrants as never, { botId: "bot_active" })}
+      </HostClientProvider>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText(/Phone/)).toBeTruthy();
+  expect(screen.getByText(/camera/i)).toBeTruthy();
+  expect(call).toHaveBeenCalledWith("device_grants.list", {
+    bot_id: "bot_active",
+  });
+  fireEvent.click(screen.getByRole("button", { name: /revoke/i }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith(
+      "device_grants.revoke",
+      expect.objectContaining({ id: "dgr_camera" }),
+    ),
+  );
+  await waitFor(() => expect(screen.queryByText(/Phone/)).toBeNull());
+});
