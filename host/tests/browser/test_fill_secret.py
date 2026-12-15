@@ -220,15 +220,9 @@ async def _signed_in_tabs(tools: dict[str, Any]) -> dict[str, Any]:
         pytest.param("  {0}{1}{2}  ", 16, id="leading-and-trailing-spaces"),
         pytest.param(" {0}\r\n  {1}\t {2}\n", 16, id="mixed"),
         pytest.param("{0}\n{1}", 4, id="short-lines"),
-        pytest.param(
-            "{0}\n\n{1}\n\n{2}",
-            120,
-            id="blank-lines-longer-than-a-name",
-            marks=pytest.mark.xfail(
-                strict=False,
-                reason="green after W3 (reconcile: long multi-line secret is clipped unredacted)",
-            ),
-        ),
+        pytest.param("{0}\n\n{1}\n\n{2}", 120, id="blank-lines-longer-than-a-name"),
+        pytest.param("{0}  \u00a0{1}\u00a0  {2}", 16, id="non-breaking-spaces"),
+        pytest.param("{0}  \u00a0{1}\u00a0  {2}", 120, id="non-breaking-spaces-longer-than-a-name"),
     ],
 )
 async def test_secret_respaced_by_the_page_never_reaches_the_model(
