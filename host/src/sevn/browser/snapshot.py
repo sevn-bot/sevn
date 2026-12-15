@@ -16,6 +16,7 @@ from typing import Final
 
 from sevn.browser.cdp import CDPMessage, CDPSession
 from sevn.browser.cdp.protocol import as_int, as_list, as_object, as_str
+from sevn.log import redact_string
 
 SNAPSHOT_BUDGET: Final[int] = 12_000
 _NAME_LIMIT: Final[int] = 200
@@ -88,7 +89,8 @@ def _parse(nodes: list[object]) -> tuple[list[str], dict[str, _Node]]:
         role = "ignored" if raw.get("ignored") is True else _value(raw.get("role"))
         parsed[node_id] = _Node(
             role=role,
-            name=" ".join(_value(raw.get("name")).split()),
+            # Redact before ``_clip``: a clipped secret no longer matches its registered value.
+            name=" ".join(redact_string(_value(raw.get("name"))).split()),
             backend_id=as_int(raw.get("backendDOMNodeId")),
             children=[as_str(child) for child in as_list(raw.get("childIds"))],
             states=states,
