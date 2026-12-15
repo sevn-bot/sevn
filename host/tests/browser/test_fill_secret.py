@@ -38,7 +38,6 @@ async def _submitted_status(tools: dict[str, Any], user_ref: str, button_ref: st
     return (await tools["browser.snapshot"]())["snapshot"]
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_fill_secret_value_not_in_args_or_result(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -61,7 +60,6 @@ async def test_fill_secret_value_not_in_args_or_result(
     assert value not in status
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_fill_secret_refused_on_scripted_origin(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -91,7 +89,6 @@ async def test_fill_secret_refused_on_scripted_origin(
     assert f"(password length {len(value)})" in status
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 @pytest.mark.parametrize(
     ("secret", "code"),
     [
@@ -120,7 +117,6 @@ async def test_fill_secret_bad_handle_types_nothing(
     assert "(password length 0)" in status
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_fill_secret_needs_a_fresh_ref(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -138,10 +134,53 @@ async def test_fill_secret_needs_a_fresh_ref(
     assert stale["error"] == "stale_ref"
 
 
+def _windows(text: str, size: int = 8) -> set[str]:
+    """Every ``size``-character slice of ``text``: the pieces a partial leak would show."""
+    return {text[start : start + size] for start in range(len(text) - size + 1)}
+
+
+@pytest.mark.parametrize(
+    "separator",
+    [pytest.param("", id="plain"), pytest.param("   ", id="consecutive-spaces")],
+)
+@pytest.mark.parametrize(
+    "length", [pytest.param(48, id="short"), pytest.param(320, id="longer-than-a-name")]
+)
+async def test_secret_in_a_visible_field_is_absent_from_the_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+    length: int,
+    separator: str,
+) -> None:
+    """A text field echoes what was filled. Snapshots shorten long names and collapse spaces,
+    so the value must be redacted first: afterwards it no longer matches what is registered."""
+    from sevn.secrets.redact_tools import redact_tool_result
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    value = separator.join(secrets.token_hex(8) for _ in range(length // 16))
+    secret = await seed_secret(bot.id, "visible-token", value)
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
+    assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
+
+    result = redact_tool_result(await tools["browser.snapshot"]())
+    assert isinstance(result, dict)
+    shown = json.dumps(result, ensure_ascii=False)
+    leaked = {
+        piece for piece in _windows(value) | _windows(" ".join(value.split())) if piece in shown
+    }
+    assert not leaked, f"{len(leaked)} pieces of the secret reached the model"
+    # The field was read back with its content, so the absence above is not vacuous.
+    assert "visible-token»" in result["snapshot"]
+
+
 _REF = re.compile(r'textbox "(Password|Username)[^\n]*?\[ref=(e\d+)\]')
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_canary_fill_secret_never_leaves_the_host(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -191,7 +230,7 @@ async def test_canary_fill_secret_never_leaves_the_host(
                 elif step == 2:
                     call = ("browser.snapshot", {})
                 elif step == 3:
-                    refs = dict(_REF.findall(returns[-1]))
+                    refs = dict(_REF.findall(json.loads(returns[-1])["snapshot"]))
                     call = ("browser.fill_secret", {"ref": refs["Password"], "secret": handle})
                 else:
                     return ModelResponse(parts=[TextPart("filled the form")])

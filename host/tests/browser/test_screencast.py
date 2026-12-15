@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
-import pytest
 from fakes.fake_cdp import FakeCDPServer
 
 START_PARAMS = {
@@ -109,7 +108,6 @@ async def _settle(predicate: Callable[[], bool], timeout_s: float = 5.0) -> None
     raise AssertionError("condition not met in time")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_screencast_starts_with_d5_parameters(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.screencast import SCREENCAST_KIND
 
@@ -128,7 +126,6 @@ async def test_screencast_starts_with_d5_parameters(fake_cdp: FakeCDPServer) -> 
         await close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_screencast_frame_uses_stream_framing_and_acks(fake_cdp: FakeCDPServer) -> None:
     from sevn.contracts.frames import StreamOpen
 
@@ -157,7 +154,6 @@ async def test_screencast_frame_uses_stream_framing_and_acks(fake_cdp: FakeCDPSe
         await close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_screencast_frames_on_stream_latest_wins(fake_cdp: FakeCDPServer) -> None:
     """While the client is slow, only the newest pending frame is kept."""
     wire = Wire()
@@ -183,7 +179,6 @@ async def test_screencast_frames_on_stream_latest_wins(fake_cdp: FakeCDPServer) 
         await close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_frames_after_stop_are_not_forwarded(fake_cdp: FakeCDPServer) -> None:
     wire = Wire()
     cast, _conn, close = await _screencast(fake_cdp, wire)
@@ -199,7 +194,6 @@ async def test_frames_after_stop_are_not_forwarded(fake_cdp: FakeCDPServer) -> N
         await close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 def test_view_methods_are_owner_only() -> None:
     """Viewing and driving a bot's browser is owner scope (D5, D6)."""
     import importlib

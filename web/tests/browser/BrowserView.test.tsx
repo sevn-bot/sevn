@@ -16,8 +16,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
-import { red } from "../support/red.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 type Frame = { data: Uint8Array; width: number; height: number; seq: number };
 type FrameHandler = (frame: Frame) => void;
@@ -90,7 +89,7 @@ function canvas(): HTMLCanvasElement {
   return found;
 }
 
-red("W3")("browser view renders frames", async () => {
+test("browser view renders frames", async () => {
   const { BrowserView } = await import(path);
   const source = frameSource();
   const view = render(
@@ -114,7 +113,7 @@ red("W3")("browser view renders frames", async () => {
   expect(source.unsubscribed()).toBe(true);
 });
 
-red("W3")("interactive mode sends input", async () => {
+test("interactive mode sends input", async () => {
   const { BrowserView } = await import(path);
   const source = frameSource();
   const sendInput = vi.fn();
@@ -148,7 +147,7 @@ red("W3")("interactive mode sends input", async () => {
   );
 });
 
-red("W3")("Done ends assist", async () => {
+test("Done ends assist", async () => {
   const { BrowserView } = await import(path);
   const source = frameSource();
   const sendInput = vi.fn();
