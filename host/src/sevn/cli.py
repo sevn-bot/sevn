@@ -36,6 +36,8 @@ from sevn.voice.chains import model_root
 from sevn.voice.provision import KOKORO, WHISPER, VoiceUnavailable, provision_assets
 
 if TYPE_CHECKING:
+    from sevn.evals.agents import RunResult
+    from sevn.evals.datasets import AgentDataset
     from sevn.identity.devices import DeviceRecord
     from sevn.identity.pairing import Ticket
     from sevn.protocol.errors import Scope
@@ -397,8 +399,34 @@ def secret_migrate(
 
 
 @evals_app.command("run")
-def evals_run(suite: str) -> None:
-    """Replay one synthetic suite. Nothing runs unless ``evals_on`` is set."""
+def evals_run(
+    suite: str,
+    bot: Annotated[str | None, typer.Option("--bot", help="Bot the agent cases run on.")] = None,
+    skill: Annotated[
+        str | None, typer.Option("--skill", help="Only this skill's datasets.")
+    ] = None,
+    name: Annotated[str | None, typer.Option("--suite", help="Only the dataset named so.")] = None,
+    runtime: Annotated[str | None, typer.Option("--runtime")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    concurrency: Annotated[int, typer.Option("--concurrency", min=1, max=4)] = 2,
+    keep: Annotated[bool, typer.Option("--keep", help="Keep the case workspaces.")] = False,
+) -> None:
+    """Run ``agents`` datasets on a bot, or replay the ``decisions`` suite.
+
+    Nothing runs unless ``decisions.evals_on`` is set. ``agents`` exits 1 when a case
+    fails.
+    """
+    if suite == "agents":
+        _evals_run_agents(
+            bot=bot,
+            skill=skill,
+            name=name,
+            runtime=runtime,
+            model=model,
+            concurrency=concurrency,
+            keep=keep,
+        )
+        return
     if suite != "decisions":
         typer.echo(f"unknown eval suite: {suite}", err=True)
         raise typer.Exit(code=2)
@@ -412,6 +440,126 @@ def evals_run(suite: str) -> None:
         raise typer.Exit(code=1) from exc
     if outcome.disabled:
         typer.echo("evals disabled")
+
+
+def _evals_run_agents(
+    *,
+    bot: str | None,
+    skill: str | None,
+    name: str | None,
+    runtime: str | None,
+    model: str | None,
+    concurrency: int,
+    keep: bool,
+) -> None:
+    from sevn.evals.datasets import discover, load_dataset
+    from sevn.evals.errors import EvalsError
+
+    if not Settings.load().decisions.evals_on:
+        typer.echo("evals disabled")
+        return
+    if bot is None:
+        typer.echo("--bot is required to run agent evals", err=True)
+        raise typer.Exit(code=2)
+    refs = discover(skill=skill) if skill is not None else discover(bot_id=bot)
+    if name is not None:
+        refs = [ref for ref in refs if ref.name == name]
+        if not refs:
+            typer.echo(f"unknown suite: {name}", err=True)
+            raise typer.Exit(code=2)
+    if not refs:
+        typer.echo("no agent eval datasets found", err=True)
+        raise typer.Exit(code=2)
+    try:
+        datasets: list[AgentDataset] = [load_dataset(ref.path) for ref in refs]
+        results = asyncio.run(
+            _run_agent_suites(datasets, bot, runtime, model, concurrency=concurrency, keep=keep)
+        )
+    except EvalsError as exc:
+        typer.echo(exc.message, err=True)
+        raise typer.Exit(code=2) from exc
+    for result in results:
+        _print_agent_run(result)
+    if any(result.failed for result in results):
+        raise typer.Exit(code=1)
+
+
+async def _run_agent_suites(
+    datasets: list[AgentDataset],
+    bot: str,
+    runtime: str | None,
+    model: str | None,
+    *,
+    concurrency: int,
+    keep: bool,
+) -> list[RunResult]:
+    from sevn.evals.agents import local_worker, run
+
+    results: list[RunResult] = []
+    async with local_worker():
+        for dataset in datasets:
+            results.append(
+                await run(
+                    dataset, bot, runtime=runtime, model=model, concurrency=concurrency, keep=keep
+                )
+            )
+    return results
+
+
+def _print_agent_run(result: RunResult) -> None:
+    summary = result.summary
+    score = summary.get("score")
+    shown = f"{score:.2f}" if isinstance(score, float) else "-"
+    typer.echo(
+        f"{result.suite}: {summary.get('passed')}/{summary.get('cases')} cases passed, "
+        f"score {shown} (run {result.run_id})"
+    )
+    for row in result.scores:
+        if row.passed is not None:
+            verdict = "pass" if row.passed else "FAIL"
+        else:
+            verdict = f"{row.score:.2f}" if row.score is not None else "-"
+        reason = f"  {row.reason}" if row.reason and row.passed is not True else ""
+        typer.echo(f"  {row.case:<28} {row.evaluator:<16} {verdict}{reason}")
+    typer.echo(f"report: {result.report[1]}")
+
+
+@evals_app.command("list")
+def evals_list(
+    bot: Annotated[str | None, typer.Option("--bot")] = None,
+    skill: Annotated[str | None, typer.Option("--skill")] = None,
+) -> None:
+    """List agent eval datasets and where each comes from."""
+    from sevn.evals.datasets import discover
+
+    for ref in discover(bot_id=bot, skill=skill):
+        label = "bundled" if ref.source == "bundled" else f"{ref.source}:{ref.owner}"
+        typer.echo(f"{ref.name}\t{label}\t{ref.path}")
+
+
+@evals_app.command("report")
+def evals_report(run_id: Annotated[str | None, typer.Argument()] = None) -> None:
+    """Print the report of one eval run, or of the latest run."""
+    from sevn.evals.errors import EvalsError
+
+    try:
+        path = asyncio.run(_eval_report(run_id))
+    except EvalsError as exc:
+        typer.echo(exc.message, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(path.read_text(encoding="utf-8"), nl=False)
+
+
+async def _eval_report(run_id: str | None) -> Path:
+    from sevn.evals.errors import EvalsError
+    from sevn.evals.report import latest_run_id, write_report
+
+    await upgrade(f"sqlite+aiosqlite:///{Paths.from_env().db}")
+    chosen = run_id if run_id is not None else await latest_run_id()
+    if chosen is None:
+        raise EvalsError("no eval runs yet")
+    _json_path, markdown = await write_report(chosen)
+    return markdown
 
 
 @service_app.command("install")

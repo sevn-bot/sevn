@@ -35,6 +35,7 @@ from sevn.store.models import Turn as TurnRow
 _LOCK_TTL = timedelta(minutes=10)
 _GIT_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _IGNORED = "worktree ignored: workspace is not a git repo"
+_pinned_roots: dict[str, Path] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,7 +555,24 @@ async def _load(agent_id: str) -> tuple[str, str, Path]:
         bot = await session.get(BotRow, agent.bot_id)
         if bot is None:
             raise DomainError("not_found", "bot not found")
+        pinned = _pinned_roots.get(agent_id)
+        if pinned is not None:
+            return bot.id, "shared", pinned
         return bot.id, agent.isolation, Path(bot.workspace_path)
+
+
+def pin_workspace(agent_id: str, root: Path) -> None:
+    """Give one agent its own workspace root in this process (offline eval cases, plan 0095).
+
+    File tools and the shell then work in ``root`` instead of the bot workspace,
+    without a worktree. ``unpin_workspace`` restores the bot workspace.
+    """
+    _check_id(agent_id)
+    _pinned_roots[agent_id] = root.resolve()
+
+
+def unpin_workspace(agent_id: str) -> None:
+    _pinned_roots.pop(agent_id, None)
 
 
 def _alive(expires: datetime, now: datetime) -> bool:

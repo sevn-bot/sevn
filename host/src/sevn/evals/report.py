@@ -51,6 +51,14 @@ async def write_report(run_id: str) -> tuple[Path, Path]:
     return json_path, md_path
 
 
+async def latest_run_id() -> str | None:
+    """The most recently started run, or ``None`` when there is none."""
+    async with open_session() as session:
+        return await session.scalar(
+            select(EvalRun.id).order_by(EvalRun.started_at.desc(), EvalRun.id.desc()).limit(1)
+        )
+
+
 async def prune(*, now: datetime | None = None) -> int:
     """Delete runs started more than 90 days before ``now``; return how many went."""
     current = (now or datetime.now(UTC)).astimezone(UTC)
@@ -150,4 +158,4 @@ def _remove_reports(folder: Path, run_ids: Sequence[str]) -> None:
             (folder / f"{run_id}{suffix}").unlink(missing_ok=True)
 
 
-__all__ = ["RETENTION", "prune", "reports_root", "write_report"]
+__all__ = ["RETENTION", "latest_run_id", "prune", "reports_root", "write_report"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC
 
 from sqlalchemy import select
@@ -79,6 +80,12 @@ class _Board:
         self._cancelled.discard(turn_id)
 
 
+@dataclass(frozen=True, slots=True)
+class _Pin:
+    runtime: RuntimeName | None
+    model: str | None
+
+
 class Worker:
     """Run queued jobs one turn at a time per agent, up to the host cap."""
 
@@ -100,6 +107,7 @@ class Worker:
         self._cancelling_agents: set[str] = set()
         self._reserved: set[str] = set()
         self._board = _Board()
+        self._pins: dict[str, _Pin] = {}
         self._closed = False
 
     @property
@@ -144,6 +152,16 @@ class Worker:
                 if await self._cancel(turn_id) != "cancelled":
                     raise DomainError("invalid_params", "message already finished")
             await park_job(job_id, agent_id, start_new=start_new)
+
+    def pin(self, agent_id: str, *, runtime: RuntimeName | None, model: str | None) -> None:
+        """Run this agent's turns on ``runtime`` / ``model`` instead of the bot's (eval cases).
+
+        A pinned agent has no failover backup. ``unpin`` restores the bot's choice.
+        """
+        self._pins[agent_id] = _Pin(runtime, model)
+
+    def unpin(self, agent_id: str) -> None:
+        self._pins.pop(agent_id, None)
 
     def kick(self, agent_id: str) -> None:
         """Wake the agent's pump. Safe to call again while a turn is running."""
@@ -432,6 +450,13 @@ class Worker:
     ) -> tuple[RuntimeSelection, RuntimeSelection | None]:
         agent = await AgentService().get(agent_id)
         bot = await BotService().get(agent.bot_id)
+        pin = self._pins.get(agent_id)
+        if pin is not None:
+            name = pin.runtime or agent.runtime
+            chosen = RuntimeSelection(
+                name, pin.model or bot.model, self._for_runtime(name), transfer=False
+            )
+            return chosen, None
         async with open_session() as session:
             previous = await session.scalar(
                 select(TurnRow.runtime)
