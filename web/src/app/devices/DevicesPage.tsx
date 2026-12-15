@@ -1,3 +1,4 @@
+import { AppSettingsCard } from "./AppSettingsCard.tsx";
 import { DevicesList } from "./DevicesList.tsx";
 import { PairingCard } from "./PairingCard.tsx";
 
@@ -6,6 +7,7 @@ export function DevicesPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-lg font-medium">Settings → Devices</h1>
+      <AppSettingsCard />
       <PairingCard />
       <DevicesList />
     </div>

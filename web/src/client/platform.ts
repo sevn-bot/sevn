@@ -169,6 +169,25 @@ export function webPlatform(options: WebPlatformOptions = {}): Platform {
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const KEY_ID_TOKEN = 26;
 
+/** The Rust event a notification action arrives on (`notify::NOTIFY_ACTION_EVENT`). */
+const NOTIFY_ACTION_EVENT = "sevn://notify-action";
+
+const ACTION_LABELS: Record<NativeNoticeAction, string> = {
+  open: "Open",
+  approve: "Approve",
+  deny: "Deny",
+};
+
+function noticeActionEvent(payload: unknown): NoticeActionEvent | null {
+  if (typeof payload !== "object" || payload === null) {
+    return null;
+  }
+  const { tag, action } = payload as { tag?: unknown; action?: unknown };
+  return typeof tag === "string" && typeof action === "string"
+    ? { tag, action }
+    : null;
+}
+
 /** A new native key id: `dk_` and 26 base32 characters. */
 export function newKeyId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(KEY_ID_TOKEN));
@@ -227,7 +246,7 @@ function fromWire(row: unknown): HostProfile | null {
  * The Linux app: keys and profiles in the Secret Service through the D3 commands. The webview
  * holds only `{ native: true, key_id }` handles; Rust signs.
  */
-export function tauriPlatform(invoke: Invoke, _listen?: Listen): Platform {
+export function tauriPlatform(invoke: Invoke, listen?: Listen): Platform {
   async function call<T>(
     cmd: string,
     args?: Record<string, unknown>,
@@ -279,8 +298,50 @@ export function tauriPlatform(invoke: Invoke, _listen?: Listen): Platform {
     list,
   };
 
+  const notify: PlatformNotify = {
+    show: async (notice) => {
+      await call<null>("notify", {
+        title: notice.title,
+        body: notice.body,
+        tag: notice.tag,
+        actions: notice.actions.map((id) => ({ id, label: ACTION_LABELS[id] })),
+      });
+    },
+    onAction: (callback) => {
+      if (listen === undefined) {
+        return () => undefined;
+      }
+      let active = true;
+      const stop = listen(NOTIFY_ACTION_EVENT, (payload) => {
+        const event = noticeActionEvent(payload);
+        if (active && event !== null) {
+          callback(event);
+        }
+      });
+      return () => {
+        active = false;
+        void stop.then((unlisten) => unlisten()).catch(() => undefined);
+      };
+    },
+  };
+
   return {
     kind: "tauri",
+    notify,
+    tray: {
+      set: async (status, waiting) => {
+        await call<null>("tray_set", { status, waiting });
+      },
+    },
+    autostart: {
+      get: () => call<boolean>("autostart_get"),
+      set: async (enabled) => {
+        await call<null>("autostart_set", { enabled });
+      },
+    },
+    hotkey: {
+      status: () => call<HotkeyStatus>("hotkey_status"),
+    },
     keys: {
       create: async () => {
         const key: NativeKey = { native: true, key_id: newKeyId() };

@@ -39,8 +39,13 @@ export function showHostNotification(data: Record<string, unknown>): void {
   showNotification({ title, body, priority });
 }
 
-import type { NativeNotice, NoticeActionEvent } from "../client/platform.ts";
-// Native notifications in the Linux app (plan 0072 D5). Implemented in W3.
+// Native notifications in the Linux app (plan 0072 D5): approvals, questions and failed turns
+// from any paired host become desktop notifications; their actions come back here.
+import type {
+  NativeNotice,
+  NativeNoticeAction,
+  NoticeActionEvent,
+} from "../client/platform.ts";
 import type { DeviceScope } from "../client/profiles.ts";
 
 export type HostEvent = { k: string; d: Record<string, unknown> };
@@ -57,18 +62,95 @@ export type NoticeActionDeps = {
 
 export type NoticeActionResult = "answered" | "opened" | "ignored";
 
-export function nativeNoticeFor(
-  _hostId: string,
-  _hostName: string,
-  _scope: DeviceScope,
-  _event: HostEvent,
-): NativeNotice | null {
-  throw new Error("not implemented");
+function text(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
-export function handleNoticeAction(
-  _event: NoticeActionEvent,
-  _deps: NoticeActionDeps,
+/**
+ * The native notice for a host event, or null when the event is not one the app announces
+ * (or is malformed). Only an owner gets Approve and Deny on an approval.
+ */
+export function nativeNoticeFor(
+  hostId: string,
+  hostName: string,
+  scope: DeviceScope,
+  event: HostEvent,
+): NativeNotice | null {
+  const data = event.d;
+  if (event.k === "pending.created") {
+    const pendingId = text(data.pending_id);
+    if (pendingId === null) {
+      return null;
+    }
+    const tag = `pending:${hostId}:${pendingId}`;
+    if (data.kind === "approval") {
+      const actions: NativeNoticeAction[] =
+        scope === "owner" ? ["open", "approve", "deny"] : ["open"];
+      return {
+        title: "Approval needed",
+        body: `A bot on ${hostName} is waiting for your approval.`,
+        tag,
+        actions,
+      };
+    }
+    if (data.kind === "question") {
+      return {
+        title: "A bot has a question",
+        body: `A bot on ${hostName} is waiting for your answer.`,
+        tag,
+        actions: ["open"],
+      };
+    }
+    return null;
+  }
+  if (event.k === "turn.finished" && data.status === "failed") {
+    const turnId = text(data.turn_id);
+    return turnId === null
+      ? null
+      : {
+          title: "A turn failed",
+          body: `A bot on ${hostName} stopped with an error.`,
+          tag: `turn:${hostId}:${turnId}`,
+          actions: ["open"],
+        };
+  }
+  return null;
+}
+
+const ACTIONS: ReadonlySet<string> = new Set(["open", "approve", "deny"]);
+
+/**
+ * Act on a notification action. Approve and Deny answer the pending only for an owner profile;
+ * anyone else (or a failed answer) gets the host opened so they can act there.
+ */
+export async function handleNoticeAction(
+  event: NoticeActionEvent,
+  deps: NoticeActionDeps,
 ): Promise<NoticeActionResult> {
-  return Promise.reject(new Error("not implemented"));
+  const [kind, hostId, itemId, ...rest] = event.tag.split(":");
+  if (
+    (kind !== "pending" && kind !== "turn") ||
+    hostId === undefined ||
+    hostId === "" ||
+    itemId === undefined ||
+    itemId === "" ||
+    rest.length > 0 ||
+    !ACTIONS.has(event.action)
+  ) {
+    return "ignored";
+  }
+  if (
+    event.action !== "open" &&
+    kind === "pending" &&
+    deps.scopeFor(hostId) === "owner"
+  ) {
+    try {
+      await deps.answer(hostId, itemId, event.action as "approve" | "deny");
+      return "answered";
+    } catch {
+      // Fall through: the owner answers in the app instead.
+    }
+  }
+  deps.open(hostId);
+  return "opened";
 }
