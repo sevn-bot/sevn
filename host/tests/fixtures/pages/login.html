@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Login fixture</title>
+  </head>
+  <body>
+    <main>
+      <h1>Sign in to the fixture</h1>
+      <form id="login" autocomplete="off">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" />
+        <button id="submit" type="submit">Sign in</button>
+      </form>
+      <p id="status" role="status">Signed out</p>
+    </main>
+    <script>
+      document.getElementById("login").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const user = document.getElementById("username").value;
+        const length = document.getElementById("password").value.length;
+        const text = "Signed in as " + user + " (password length " + length + ")";
+        document.getElementById("status").textContent = text;
+        document.title = "Signed in as " + user;
+      });
+    </script>
+  </body>
+</html>

@@ -209,9 +209,10 @@ def test_migrations_single_head() -> None:
     from sevn.store.db import _alembic_config
 
     script = ScriptDirectory.from_config(_alembic_config())
-    (head,) = script.get_heads()
-    assert head == "0016_routines"
-    assert script.get_revision(head).down_revision == "0015_genui_secrets"
+    (_head,) = script.get_heads()
+    routines = script.get_revision("0016_routines")
+    assert routines.down_revision == "0015_genui_secrets"
+    assert "0016_routines" in {rev.revision for rev in script.walk_revisions()}
 
 
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:

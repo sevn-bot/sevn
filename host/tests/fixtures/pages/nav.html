@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Navigation fixture</title>
+  </head>
+  <body>
+    <main>
+      <h1>Navigation page one</h1>
+      <a id="next" href="nav-2.html">Page two</a>
+      <!-- The test server answers this path slowly, so the load event comes late. -->
+      <img src="slow-asset.png" alt="" width="1" height="1" />
+    </main>
+    <script>
+      window.addEventListener("load", () => {
+        document.title = "Navigation fixture (loaded)";
+      });
+    </script>
+  </body>
+</html>
