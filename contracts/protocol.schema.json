@@ -1124,6 +1124,264 @@
       "title": "BriefRoutine",
       "type": "object"
     },
+    "BrowserAssist": {
+      "description": "An assist waiting for the user (plan 0060 D6).",
+      "properties": {
+        "assist_id": {
+          "title": "Assist Id",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assist_id",
+        "reason"
+      ],
+      "title": "BrowserAssist",
+      "type": "object"
+    },
+    "BrowserAssistDoneParams": {
+      "additionalProperties": false,
+      "properties": {
+        "assist_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Assist Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        }
+      },
+      "required": [
+        "assist_id"
+      ],
+      "title": "BrowserAssistDoneParams",
+      "type": "object"
+    },
+    "BrowserAssistDoneResult": {
+      "properties": {
+        "done": {
+          "title": "Done",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "done"
+      ],
+      "title": "BrowserAssistDoneResult",
+      "type": "object"
+    },
+    "BrowserInputParams": {
+      "additionalProperties": false,
+      "description": "One user input event in frame coordinates (CSS pixels of the page).",
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "dx": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dx"
+        },
+        "dy": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dy"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "maxLength": 32,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "type": {
+          "$ref": "#/$defs/BrowserInputType"
+        },
+        "x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "X"
+        },
+        "y": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Y"
+        }
+      },
+      "required": [
+        "bot_id",
+        "type"
+      ],
+      "title": "BrowserInputParams",
+      "type": "object"
+    },
+    "BrowserInputResult": {
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "BrowserInputResult",
+      "type": "object"
+    },
+    "BrowserInputType": {
+      "enum": [
+        "move",
+        "click",
+        "scroll",
+        "key",
+        "text"
+      ],
+      "type": "string"
+    },
+    "BrowserViewCloseParams": {
+      "additionalProperties": false,
+      "properties": {
+        "view_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "View Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "view_id"
+      ],
+      "title": "BrowserViewCloseParams",
+      "type": "object"
+    },
+    "BrowserViewCloseResult": {
+      "properties": {
+        "closed": {
+          "title": "Closed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "title": "BrowserViewCloseResult",
+      "type": "object"
+    },
+    "BrowserViewOpenParams": {
+      "additionalProperties": false,
+      "description": "Start the live view of a bot's browser (plan 0060 D5).",
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "BrowserViewOpenParams",
+      "type": "object"
+    },
+    "BrowserViewOpenResult": {
+      "description": "``view_id`` is null while the bot's browser is not running.",
+      "properties": {
+        "assist": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserAssist"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "view_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "View Id"
+        }
+      },
+      "required": [
+        "view_id"
+      ],
+      "title": "BrowserViewOpenResult",
+      "type": "object"
+    },
     "CardOption": {
       "additionalProperties": false,
       "properties": {
@@ -7772,6 +8030,26 @@
       "mutating": true,
       "params": "BotsUpdateParams",
       "result": "BotRecord"
+    },
+    "browser.assist.done": {
+      "mutating": true,
+      "params": "BrowserAssistDoneParams",
+      "result": "BrowserAssistDoneResult"
+    },
+    "browser.input": {
+      "mutating": false,
+      "params": "BrowserInputParams",
+      "result": "BrowserInputResult"
+    },
+    "browser.view.close": {
+      "mutating": false,
+      "params": "BrowserViewCloseParams",
+      "result": "BrowserViewCloseResult"
+    },
+    "browser.view.open": {
+      "mutating": false,
+      "params": "BrowserViewOpenParams",
+      "result": "BrowserViewOpenResult"
     },
     "control.confirm": {
       "mutating": true,

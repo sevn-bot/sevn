@@ -188,6 +188,9 @@ export function createHosts(options: {
       speak: (messageId) =>
         entries.get(hostId)?.connection?.speak(messageId) ??
         Promise.reject(new Error("not connected")),
+      onScreencast: (handler) =>
+        entries.get(hostId)?.connection?.onScreencast(handler) ??
+        (() => undefined),
 
       onEvent: (handler) =>
         api.onEvent((from, event) => {

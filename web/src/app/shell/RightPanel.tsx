@@ -5,6 +5,7 @@ import {
   useCall,
   useHostClient,
 } from "../../client/hooks.ts";
+import { BrowserTab } from "../browser/BrowserTab.tsx";
 import { ActionsTab } from "./ActionsTab.tsx";
 import { DetailsTab } from "./DetailsTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
@@ -47,7 +48,9 @@ export function RightPanel(props: LaneView) {
 }
 
 function Inspector({ botId, agentId, hostId }: LaneView) {
-  const [tab, setTab] = useState<"Actions" | "Files" | "Details">("Actions");
+  const [tab, setTab] = useState<"Actions" | "Files" | "Browser" | "Details">(
+    "Actions",
+  );
   const host = useHostClient();
   const history = useLaneHistory({ botId, agentId });
   const info = useCall("system.info", {});
@@ -63,28 +66,34 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       (await host.call("files.read", { bot_id: botId, path })).text,
     [host, botId],
   );
-  const tabs = (["Actions", "Files", "Details"] as const).filter(
+  const tabs = (["Actions", "Files", "Browser", "Details"] as const).filter(
     (name) =>
-      name !== "Files" ||
-      (methods.includes("files.list") && methods.includes("files.read")),
+      (name !== "Files" ||
+        (methods.includes("files.list") && methods.includes("files.read"))) &&
+      (name !== "Browser" || profile.data?.browser_enabled !== false),
   );
   return (
     <div className="space-y-4 text-sm">
-      <nav aria-label="Inspector tabs" className="flex flex-wrap gap-3">
+      <div
+        role="tablist"
+        aria-label="Inspector tabs"
+        className="flex flex-wrap gap-3"
+      >
         {tabs.map((name) => (
           <button
             type="button"
+            role="tab"
             className={
               tab === name ? "font-semibold underline" : "text-zinc-400"
             }
-            aria-pressed={tab === name}
+            aria-selected={tab === name}
             key={name}
             onClick={() => setTab(name)}
           >
             {name}
           </button>
         ))}
-      </nav>
+      </div>
       {tab === "Actions" ? (
         history.isError ? (
           <p role="alert">This host could not load its action history.</p>
@@ -97,6 +106,7 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
         )
       ) : null}
       {tab === "Files" ? <FilesTab list={list} read={read} /> : null}
+      {tab === "Browser" ? <BrowserTab botId={botId} /> : null}
       {tab === "Details" && profile.data ? (
         <DetailsTab bot={profile.data} available={methods} />
       ) : null}
