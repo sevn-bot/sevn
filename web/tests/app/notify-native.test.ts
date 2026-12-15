@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   type HostEvent,
   handleNoticeAction,
@@ -6,7 +6,6 @@ import {
   nativeNoticeFor,
 } from "../../src/app/notify.ts";
 import type { DeviceScope } from "../../src/client/profiles.ts";
-import { red } from "../support/red.ts";
 
 /**
  * Plan 0072 D5, W1.3: native notifications in the Linux app.
@@ -53,7 +52,7 @@ function deps(scope: DeviceScope | undefined) {
 
 // ---- nativeNoticeFor ----------------------------------------------------------------------
 
-red("W3")("an approval for an owner offers open, approve and deny", () => {
+test("an approval for an owner offers open, approve and deny", () => {
   const notice = nativeNoticeFor(HOST, NAME, "owner", pending("approval"));
   expect(notice).not.toBeNull();
   expect(notice?.tag).toBe(`pending:${HOST}:pnd_01`);
@@ -63,7 +62,7 @@ red("W3")("an approval for an owner offers open, approve and deny", () => {
   expect(`${notice?.title} ${notice?.body}`).toContain(NAME);
 });
 
-red("W3")("an approval for a member or read-only device only opens", () => {
+test("an approval for a member or read-only device only opens", () => {
   for (const scope of ["member", "read_only"] as const) {
     const notice = nativeNoticeFor(HOST, NAME, scope, pending("approval"));
     expect(notice?.tag, scope).toBe(`pending:${HOST}:pnd_01`);
@@ -71,7 +70,7 @@ red("W3")("an approval for a member or read-only device only opens", () => {
   }
 });
 
-red("W3")("a question only opens, even for an owner", () => {
+test("a question only opens, even for an owner", () => {
   for (const scope of ["owner", "member", "read_only"] as const) {
     const notice = nativeNoticeFor(HOST, NAME, scope, pending("question"));
     expect(notice?.tag, scope).toBe(`pending:${HOST}:pnd_01`);
@@ -79,32 +78,29 @@ red("W3")("a question only opens, even for an owner", () => {
   }
 });
 
-red("W3")("a failed turn notifies with a turn tag", () => {
+test("a failed turn notifies with a turn tag", () => {
   const notice = nativeNoticeFor(HOST, NAME, "owner", finished("failed"));
   expect(notice?.tag).toBe(`turn:${HOST}:turn_07`);
   expect(notice?.actions).toEqual(["open"]);
   expect(notice?.title.trim()).not.toBe("");
 });
 
-red("W3")(
-  "other events and finished turns that did not fail are silent",
-  () => {
-    const silent: HostEvent[] = [
-      finished("done"),
-      finished("completed"),
-      finished("cancelled"),
-      { k: "turn.started", d: { turn_id: "turn_07", agent_id: "agt_01" } },
-      { k: "pending.resolved", d: { pending_id: "pnd_01" } },
-      { k: "message.created", d: { kind: "approval", pending_id: "pnd_01" } },
-      { k: "", d: {} },
-    ];
-    for (const event of silent) {
-      expect(nativeNoticeFor(HOST, NAME, "owner", event), event.k).toBeNull();
-    }
-  },
-);
+test("other events and finished turns that did not fail are silent", () => {
+  const silent: HostEvent[] = [
+    finished("done"),
+    finished("completed"),
+    finished("cancelled"),
+    { k: "turn.started", d: { turn_id: "turn_07", agent_id: "agt_01" } },
+    { k: "pending.resolved", d: { pending_id: "pnd_01" } },
+    { k: "message.created", d: { kind: "approval", pending_id: "pnd_01" } },
+    { k: "", d: {} },
+  ];
+  for (const event of silent) {
+    expect(nativeNoticeFor(HOST, NAME, "owner", event), event.k).toBeNull();
+  }
+});
 
-red("W3")("malformed payloads are silent, never a throw", () => {
+test("malformed payloads are silent, never a throw", () => {
   const malformed: HostEvent[] = [
     pending("approval", { pending_id: undefined }),
     pending("approval", { pending_id: 42 }),
@@ -125,25 +121,22 @@ red("W3")("malformed payloads are silent, never a throw", () => {
 
 // ---- handleNoticeAction -------------------------------------------------------------------
 
-red("W3")(
-  "approve and deny from an owner profile answer the pending",
-  async () => {
-    for (const decision of ["approve", "deny"] as const) {
-      const d = deps("owner");
-      const result = await handleNoticeAction(
-        { tag: `pending:${HOST}:pnd_01`, action: decision },
-        d.deps,
-      );
-      expect(result, decision).toBe("answered");
-      expect(d.answer).toHaveBeenCalledTimes(1);
-      expect(d.answer).toHaveBeenCalledWith(HOST, "pnd_01", decision);
-      expect(d.scopeFor).toHaveBeenCalledWith(HOST);
-      expect(d.open).not.toHaveBeenCalled();
-    }
-  },
-);
+test("approve and deny from an owner profile answer the pending", async () => {
+  for (const decision of ["approve", "deny"] as const) {
+    const d = deps("owner");
+    const result = await handleNoticeAction(
+      { tag: `pending:${HOST}:pnd_01`, action: decision },
+      d.deps,
+    );
+    expect(result, decision).toBe("answered");
+    expect(d.answer).toHaveBeenCalledTimes(1);
+    expect(d.answer).toHaveBeenCalledWith(HOST, "pnd_01", decision);
+    expect(d.scopeFor).toHaveBeenCalledWith(HOST);
+    expect(d.open).not.toHaveBeenCalled();
+  }
+});
 
-red("W3")("approve and deny never answer without the owner scope", async () => {
+test("approve and deny never answer without the owner scope", async () => {
   for (const scope of ["member", "read_only", undefined] as const) {
     for (const decision of ["approve", "deny"] as const) {
       const d = deps(scope);
@@ -158,7 +151,7 @@ red("W3")("approve and deny never answer without the owner scope", async () => {
   }
 });
 
-red("W3")("open opens the host for pending and turn tags", async () => {
+test("open opens the host for pending and turn tags", async () => {
   for (const tag of [`pending:${HOST}:pnd_01`, `turn:${HOST}:turn_07`]) {
     const d = deps("owner");
     expect(await handleNoticeAction({ tag, action: "open" }, d.deps), tag).toBe(
@@ -169,7 +162,7 @@ red("W3")("open opens the host for pending and turn tags", async () => {
   }
 });
 
-red("W3")("approve on a turn tag never answers", async () => {
+test("approve on a turn tag never answers", async () => {
   const d = deps("owner");
   const result = await handleNoticeAction(
     { tag: `turn:${HOST}:turn_07`, action: "approve" },
@@ -179,7 +172,7 @@ red("W3")("approve on a turn tag never answers", async () => {
   expect(d.answer).not.toHaveBeenCalled();
 });
 
-red("W3")("malformed tags and unknown actions are ignored", async () => {
+test("malformed tags and unknown actions are ignored", async () => {
   const cases = [
     { tag: "", action: "approve" },
     { tag: "pending:", action: "approve" },

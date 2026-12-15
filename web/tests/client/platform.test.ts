@@ -321,81 +321,73 @@ test("tauri keeps the code and message of other invoke errors", async () => {
 
 // ---- tauri native parts (D5) --------------------------------------------------------------
 
-red("W3")(
-  "tauri tray, autostart and hotkey call their D3 commands",
-  async () => {
-    const { p, backend } = tauri();
-    backend.results.set("autostart_get", true);
-    backend.results.set("hotkey_status", {
-      mode: "fallback",
-      hyprland: "bind = SUPER SHIFT, S, exec, sevn-app --toggle",
-      omarchy: "o",
-      gnome: "g",
-    });
-    await p.tray?.set("some", 2);
-    expect(await p.autostart?.get()).toBe(true);
-    await p.autostart?.set(false);
-    expect(await p.hotkey?.status()).toEqual({
-      mode: "fallback",
-      hyprland: "bind = SUPER SHIFT, S, exec, sevn-app --toggle",
-      omarchy: "o",
-      gnome: "g",
-    });
-    expect(backend.calls).toEqual([
-      { cmd: "tray_set", args: { status: "some", waiting: 2 } },
-      { cmd: "autostart_get", args: undefined },
-      { cmd: "autostart_set", args: { enabled: false } },
-      { cmd: "hotkey_status", args: undefined },
-    ]);
-  },
-);
+test("tauri tray, autostart and hotkey call their D3 commands", async () => {
+  const { p, backend } = tauri();
+  backend.results.set("autostart_get", true);
+  backend.results.set("hotkey_status", {
+    mode: "fallback",
+    hyprland: "bind = SUPER SHIFT, S, exec, sevn-app --toggle",
+    omarchy: "o",
+    gnome: "g",
+  });
+  await p.tray?.set("some", 2);
+  expect(await p.autostart?.get()).toBe(true);
+  await p.autostart?.set(false);
+  expect(await p.hotkey?.status()).toEqual({
+    mode: "fallback",
+    hyprland: "bind = SUPER SHIFT, S, exec, sevn-app --toggle",
+    omarchy: "o",
+    gnome: "g",
+  });
+  expect(backend.calls).toEqual([
+    { cmd: "tray_set", args: { status: "some", waiting: 2 } },
+    { cmd: "autostart_get", args: undefined },
+    { cmd: "autostart_set", args: { enabled: false } },
+    { cmd: "hotkey_status", args: undefined },
+  ]);
+});
 
-red("W3")(
-  "tauri notify shows labelled actions and relays action events",
-  async () => {
-    const { p, backend } = tauri();
-    await p.notify?.show({
-      title: "Approval needed",
-      body: "Bot wants to run a command on Mac mini",
-      tag: "pending:host_mac:pnd_1",
-      actions: ["open", "approve", "deny"],
-    });
-    expect(backend.calls).toEqual([
-      {
-        cmd: "notify",
-        args: {
-          title: "Approval needed",
-          body: "Bot wants to run a command on Mac mini",
-          tag: "pending:host_mac:pnd_1",
-          actions: [
-            { id: "open", label: "Open" },
-            { id: "approve", label: "Approve" },
-            { id: "deny", label: "Deny" },
-          ],
-        },
+test("tauri notify shows labelled actions and relays action events", async () => {
+  const { p, backend } = tauri();
+  await p.notify?.show({
+    title: "Approval needed",
+    body: "Bot wants to run a command on Mac mini",
+    tag: "pending:host_mac:pnd_1",
+    actions: ["open", "approve", "deny"],
+  });
+  expect(backend.calls).toEqual([
+    {
+      cmd: "notify",
+      args: {
+        title: "Approval needed",
+        body: "Bot wants to run a command on Mac mini",
+        tag: "pending:host_mac:pnd_1",
+        actions: [
+          { id: "open", label: "Open" },
+          { id: "approve", label: "Approve" },
+          { id: "deny", label: "Deny" },
+        ],
       },
-    ]);
+    },
+  ]);
 
-    const seen: Array<{ tag: string; action: string }> = [];
-    const stop = p.notify?.onAction((event) => seen.push(event));
-    await vi.waitFor(() =>
-      expect(backend.listeners("sevn://notify-action")).toBe(1),
-    );
-    backend.emit("sevn://notify-action", {
-      tag: "pending:host_mac:pnd_1",
-      action: "approve",
-    });
-    expect(seen).toEqual([
-      { tag: "pending:host_mac:pnd_1", action: "approve" },
-    ]);
-    stop?.();
-    await vi.waitFor(() =>
-      expect(backend.unlistened).toEqual(["sevn://notify-action"]),
-    );
-    backend.emit("sevn://notify-action", { tag: "x", action: "open" });
-    expect(seen).toHaveLength(1);
-  },
-);
+  const seen: Array<{ tag: string; action: string }> = [];
+  const stop = p.notify?.onAction((event) => seen.push(event));
+  await vi.waitFor(() =>
+    expect(backend.listeners("sevn://notify-action")).toBe(1),
+  );
+  backend.emit("sevn://notify-action", {
+    tag: "pending:host_mac:pnd_1",
+    action: "approve",
+  });
+  expect(seen).toEqual([{ tag: "pending:host_mac:pnd_1", action: "approve" }]);
+  stop?.();
+  await vi.waitFor(() =>
+    expect(backend.unlistened).toEqual(["sevn://notify-action"]),
+  );
+  backend.emit("sevn://notify-action", { tag: "x", action: "open" });
+  expect(seen).toHaveLength(1);
+});
 
 // ---- tauri portals (D6) -------------------------------------------------------------------
 
