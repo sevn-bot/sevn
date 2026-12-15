@@ -55,8 +55,6 @@ from support.pairing import (
 )
 from support.repo import repo_root
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2")
-
 GRANTS_SUFFIX = "_device_grants"
 GRANT_COLUMNS = {"id", "device_id", "bot_id", "cap", "options", "granted_at", "revoked_at"}
 RECORD_FIELDS = GRANT_COLUMNS
