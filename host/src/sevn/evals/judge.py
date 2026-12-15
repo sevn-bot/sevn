@@ -1,6 +1,8 @@
-"""Score a routing replay with judge-jev when that binary is installed.
+"""Score with judge-jev when that binary is installed.
 
-A missing binary is skipped. The wrapper does not invent a passing verdict.
+``run_judge_jev`` is the one call into the binary: the routing replay
+(``score_routes``) and the ``JevJudge`` agent evaluator both use it. A missing
+binary is skipped. The wrapper does not invent a passing verdict.
 """
 
 from __future__ import annotations
@@ -9,8 +11,10 @@ import asyncio
 import json
 import shutil
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from sevn.decisions.base import object_dict, redact_text
 from sevn.log import logger
@@ -34,31 +38,45 @@ class RouteScore:
     predicted_target: str
 
 
-async def score_routes(rows: list[RouteScore]) -> dict[str, str]:
-    """Call judge-jev on the replay. Skip when the tool is not installed."""
+@dataclass(frozen=True, slots=True)
+class JevResult:
+    """One judge-jev call: ``scored`` carries the verdict, the others a reason."""
+
+    status: Literal["scored", "skipped", "error"]
+    verdict: str | None = None
+    reason: str = ""
+
+
+async def run_judge_jev(prompt: str, reply: str, context: Mapping[str, str]) -> JevResult:
+    """Run judge-jev on one payload. The caller scrubs ``reply`` and ``context`` first."""
     binary = _binary()
     if binary is None:
-        logger.info("judge-jev is not installed; routing judge skipped")
-        return {"status": "skipped", "reason": "judge-jev is not installed"}
-    context: dict[str, str] = {}
-    payload: dict[str, object] = {
-        "prompt": _PROMPT,
-        "reply": _reply(rows),
-        "context": context,
-    }
+        return JevResult("skipped", reason="judge-jev is not installed")
+    payload: dict[str, object] = {"prompt": prompt, "reply": reply, "context": dict(context)}
     with tempfile.TemporaryDirectory(prefix="sevn-eval-") as folder:
-        path = Path(folder) / "routing.json"
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        path = Path(folder) / "judge.json"
+        await asyncio.to_thread(path.write_text, json.dumps(payload), encoding="utf-8")
         try:
             code, stdout = await _invoke(binary, path)
         except OSError:
             logger.warning("judge-jev failed")
-            return {"status": "error", "reason": "judge-jev could not be started"}
+            return JevResult("error", reason="judge-jev could not be started")
     verdict = _verdict(code, stdout)
     if verdict is None:
         logger.warning("judge-jev failed")
-        return {"status": "error", "reason": "judge-jev did not return a verdict"}
-    return {"status": "scored", "verdict": verdict}
+        return JevResult("error", reason="judge-jev did not return a verdict")
+    return JevResult("scored", verdict=verdict)
+
+
+async def score_routes(rows: list[RouteScore]) -> dict[str, str]:
+    """Call judge-jev on the replay. Skip when the tool is not installed."""
+    result = await run_judge_jev(_PROMPT, _reply(rows), {})
+    if result.status == "skipped":
+        logger.info("judge-jev is not installed; routing judge skipped")
+        return {"status": "skipped", "reason": result.reason}
+    if result.status == "error" or result.verdict is None:
+        return {"status": "error", "reason": result.reason}
+    return {"status": "scored", "verdict": result.verdict}
 
 
 def _binary() -> Path | None:

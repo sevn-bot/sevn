@@ -55,6 +55,7 @@ from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
 from sevn.domain.shares import shared_snapshot
+from sevn.evals.report import prune as prune_eval_runs
 from sevn.genui.mcp_apps import APP_FRAME, APP_HEADERS, app_attachment
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
@@ -375,6 +376,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     state.outbox = outbox
     state.oplog = oplog
     await _retain(outbox, oplog)
+    await _prune_evals()
     browser: asyncio.Task[None] | None = None
     control_server: _ControlServer | None = None
     expiry: asyncio.Task[None] | None = None
@@ -602,6 +604,17 @@ def _ensure_home(home: Path) -> None:
 async def _retain(outbox: Outbox, oplog: OpLog) -> None:
     await outbox.prune(_OUTBOX_AGE, _OUTBOX_ROWS)
     await oplog.prune()
+
+
+async def _prune_evals() -> None:
+    """Drop eval runs past their 90-day retention (plan 0095 D5). Never fails startup."""
+    try:
+        removed = await prune_eval_runs()
+    except Exception:  # noqa: BLE001 — retention must not stop the host
+        logger.exception("eval retention failed")
+        return
+    if removed:
+        logger.info("pruned {count} old eval runs", count=removed)
 
 
 async def _retain_loop(outbox: Outbox, oplog: OpLog) -> None:
