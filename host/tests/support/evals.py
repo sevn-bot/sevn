@@ -72,8 +72,13 @@ async def evals_host(
     The job worker is bound to the host's hub unless ``worker`` is false (jobs then
     stay queued, as in the router's reroute tests).
     """
+    import importlib
+
     from support.chat import arm_home
 
+    # Protocol methods register when their api module is imported; the served app
+    # imports all of them, so a test module run alone sees the same method table.
+    importlib.import_module("sevn.http")
     arm_home(monkeypatch, tmp_path)
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     async with memory_host(tmp_path, monkeypatch, config_extra=config_extra) as host:

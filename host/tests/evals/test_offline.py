@@ -33,7 +33,6 @@ from support.evals import (
     write_dataset,
 )
 
-W3 = pytest.mark.xfail(strict=False, reason="green after W3")
 _RUN_TIMEOUT_S = 60
 
 _TWO_CASES = """\
@@ -98,7 +97,6 @@ def _cases(n: int, *, prefix: str = "case") -> str:
 # --- runner ---------------------------------------------------------------------------
 
 
-@W3
 async def test_two_case_dataset_writes_a_run_scores_and_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,7 +140,6 @@ async def test_two_case_dataset_writes_a_run_scores_and_reports(
     assert (reports_dir(tmp_path) / f"{result.run_id}.md").is_file()
 
 
-@W3
 async def test_setup_files_exist_before_the_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -174,7 +171,6 @@ cases:
     assert seen[0] == {"notes/todo.txt": "buy milk", "top.md": "# title"}
 
 
-@W3
 async def test_approvals_are_denied_unless_the_case_allows_the_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -220,7 +216,6 @@ cases:
     assert waiting == [], "the runner answers every approval; none is left for the owner"
 
 
-@W3
 async def test_concurrency_defaults_to_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = write_dataset(tmp_path / "three.yaml", _cases(3))
     gate = TurnGate()
@@ -239,7 +234,6 @@ async def test_concurrency_defaults_to_two(tmp_path: Path, monkeypatch: pytest.M
     assert len(runs(tmp_path)) == 1
 
 
-@W3
 async def test_concurrency_never_exceeds_the_bot_parallel_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -261,7 +255,6 @@ async def test_concurrency_never_exceeds_the_bot_parallel_cap(
     assert row["summary"]["cases"] == 3
 
 
-@W3
 @pytest.mark.parametrize("concurrency", [0, 5])
 async def test_concurrency_outside_one_to_four_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrency: int
@@ -277,7 +270,6 @@ async def test_concurrency_outside_one_to_four_is_refused(
     assert runs(tmp_path) == []
 
 
-@W3
 @pytest.mark.parametrize("keep", [False, True])
 async def test_workspaces_are_removed_unless_keep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: bool
@@ -294,7 +286,6 @@ async def test_workspaces_are_removed_unless_keep(
         assert not folder.exists()
 
 
-@W3
 async def test_a_case_over_its_timeout_fails_and_is_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -327,7 +318,6 @@ cases:
     assert all(item["status"] != "running" for item in turns)
 
 
-@W3
 async def test_runtime_and_model_overrides_apply_to_the_case_turns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -343,7 +333,6 @@ async def test_runtime_and_model_overrides_apply_to_the_case_turns(
     assert [item["model"] for item in turns] == ["anthropic:claude-haiku-4-5"]
 
 
-@W3
 async def test_each_case_turn_is_a_normal_traced_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, span_exporter: Any
 ) -> None:
@@ -375,7 +364,6 @@ def _cli_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, on: bool = Tru
     return asyncio.run(create_bot_offline(tmp_path))
 
 
-@W3
 @pytest.mark.parametrize(("reply", "code"), [("All done.", 0), ("nope", 1)])
 def test_cli_run_agents_exits_non_zero_when_a_case_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str, code: int
@@ -397,7 +385,6 @@ def test_cli_run_agents_exits_non_zero_when_a_case_fails(
     assert str(report) in result.stdout or f"{row['id']}.md" in result.stdout
 
 
-@W3
 def test_cli_run_agents_does_nothing_while_evals_are_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -414,7 +401,6 @@ def test_cli_run_agents_does_nothing_while_evals_are_off(
     assert not work_dir(tmp_path).exists()
 
 
-@W3
 @pytest.mark.parametrize("value", ["0", "5"])
 def test_cli_concurrency_is_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
@@ -427,7 +413,6 @@ def test_cli_concurrency_is_bounded(
     assert runs(tmp_path) == []
 
 
-@W3
 def test_cli_unknown_suite_is_a_usage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -438,7 +423,6 @@ def test_cli_unknown_suite_is_a_usage_error(
     assert runs(tmp_path) == []
 
 
-@W3
 def test_cli_unknown_bot_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _cli_home(tmp_path, monkeypatch)
     result = _cli("evals", "run", "agents", "--bot", "bot_missing")
@@ -447,7 +431,6 @@ def test_cli_unknown_bot_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert runs(tmp_path) == []
 
 
-@W3
 def test_cli_list_shows_datasets_with_their_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -463,7 +446,6 @@ def test_cli_list_shows_datasets_with_their_source(
     assert any("bundled" in line for line in lines), result.stdout
 
 
-@W3
 def test_cli_report_prints_one_run_or_the_latest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -488,7 +470,6 @@ def test_cli_report_prints_one_run_or_the_latest(
     assert "unknown eval run" in missing.output
 
 
-@W3
 def test_cli_report_json_matches_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bot_id = _cli_home(tmp_path, monkeypatch)
     write_dataset(
@@ -506,3 +487,186 @@ def test_cli_report_json_matches_the_run(tmp_path: Path, monkeypatch: pytest.Mon
     assert [(item["case"], item["evaluator"], item["passed"]) for item in body["scores"]] == [
         ("c1", "Contains", True)
     ]
+
+
+# --- convention 12: eval jobs stay on the runner's worker (fix 1485b00) -----------------
+
+
+async def _stage_job(bot_id: str, *, origin: str, status: str = "queued") -> tuple[str, str, str]:
+    """Stage a fresh agent with one job of ``origin``. Returns ``(agent_id, thread_id, job_id)``."""
+    from sevn.domain.agents import AgentService
+    from sevn.domain.ids import new_id
+    from sevn.domain.session import open_session
+    from sevn.store.db import utcnow
+    from sevn.store.models import Bot as BotRow
+    from sevn.store.models import Job as JobRow
+
+    job_id = new_id("job_")
+    async with open_session() as session:
+        bot = await session.get(BotRow, bot_id)
+        assert bot is not None
+        agent = await AgentService().stage_spawn(
+            session, bot, origin_job_id=job_id, title=f"{origin} case", summary=""
+        )
+        now = utcnow()
+        session.add(
+            JobRow(
+                id=job_id,
+                origin=origin,
+                status=status,
+                agent_id=agent.id,
+                to_bot_id=bot_id,
+                text=f"{origin} task",
+                attachments=[],
+                expects_reply=True,
+                hop=0,
+                created_at=now,
+                started_at=now if status == "started" else None,
+            )
+        )
+        await session.commit()
+    return agent.id, agent.thread_id, job_id
+
+
+def _job_status(home: Path, job_id: str) -> str:
+    return str(fetch_all(home, "SELECT status FROM jobs WHERE id = ?", (job_id,))[0]["status"])
+
+
+def _turns_of(home: Path, job_id: str) -> list[dict[str, Any]]:
+    rows = fetch_all(home, "SELECT id, status FROM turns WHERE job_ids LIKE ?", (f"%{job_id}%",))
+    return [dict(row) for row in rows]
+
+
+async def test_worker_never_claims_an_unpinned_eval_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.agents import queued_agent_ids
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.runtime.worker import current
+    from support.chat import poll_rows
+    from support.evals import send
+
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "ok"}]]))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        agent_id, _thread, job_id = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+        worker = current()
+        assert worker is not None
+        # The agent's own pump: the next-job query must skip an eval job it did not pin.
+        worker.kick(agent_id)
+        await worker.settle(agent_id)
+        await asyncio.sleep(0.3)
+        assert _job_status(tmp_path, job_id) == "queued"
+        assert _turns_of(tmp_path, job_id) == []
+        # A slot freed on the same bot: the wake-up must not claim it either.
+        sent = await send(client, bot["id"], "an ordinary message")
+        await poll_rows(
+            tmp_path,
+            "SELECT status FROM jobs WHERE id = ?",
+            (sent["job_id"],),
+            lambda rows: bool(rows) and rows[0]["status"] == "done",
+        )
+        await asyncio.sleep(0.3)
+        assert _job_status(tmp_path, job_id) == "queued"
+        assert _turns_of(tmp_path, job_id) == []
+        # The slot wake-up's candidate list leaves out eval agents the worker did not pin.
+        assert agent_id not in await queued_agent_ids(bot["id"])
+        assert agent_id in await queued_agent_ids(bot["id"], eval_agents={agent_id})
+        # Once this worker pins the agent, the job is its to run.
+        worker.pin(agent_id, runtime=None, model=None)
+        try:
+            worker.kick(agent_id)
+            await poll_rows(
+                tmp_path,
+                "SELECT status FROM jobs WHERE id = ?",
+                (job_id,),
+                lambda rows: bool(rows) and rows[0]["status"] == "done",
+            )
+        finally:
+            worker.unpin(agent_id)
+    assert [turn["status"] for turn in _turns_of(tmp_path, job_id)] == ["done"]
+
+
+async def test_startup_cancels_orphaned_eval_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.runtime.recovery import recover
+    from support.chat import insert_turn, mint_id
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+        bot = await create_bot(client)
+        queued_agent, _t1, queued_job = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+        started_agent, thread_id, started_job = await _stage_job(
+            bot["id"], origin=EVAL_ORIGIN, status="started"
+        )
+        turn_id = await insert_turn(
+            tmp_path,
+            agent_id=started_agent,
+            thread_id=thread_id,
+            job_id=started_job,
+            status="waiting",
+        )
+        pending_id = mint_id("pend_")
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            db.execute(
+                "INSERT INTO pending_requests (id, turn_id, agent_id, kind, tool_call_id, payload, "
+                "answer, status, created_at, resolved_at) VALUES "
+                "(?, ?, ?, 'approval', 'call_1', '{}', NULL, 'waiting', ?, NULL)",
+                (pending_id, turn_id, started_agent, "2026-12-15 09:00:00.000000"),
+            )
+        chat_agent, _t3, chat_job = await _stage_job(bot["id"], origin="user")
+        found = await recover()
+    assert _job_status(tmp_path, queued_job) == "cancelled"
+    assert _job_status(tmp_path, started_job) == "cancelled"
+    turns = fetch_all(tmp_path, "SELECT status FROM turns WHERE id = ?", (turn_id,))
+    assert turns[0]["status"] == "cancelled"
+    pendings = fetch_all(
+        tmp_path, "SELECT status FROM pending_requests WHERE id = ?", (pending_id,)
+    )
+    assert pendings[0]["status"] == "cancelled"
+    agents = {
+        row["id"]: row["status"] for row in fetch_all(tmp_path, "SELECT id, status FROM agents")
+    }
+    assert agents[queued_agent] == "done"
+    assert agents[started_agent] == "done"
+    assert queued_agent not in found.kick
+    assert started_agent not in found.kick
+    assert _job_status(tmp_path, chat_job) == "queued"
+    assert chat_agent in found.kick
+
+
+async def test_an_interrupted_run_leaves_no_open_eval_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.jobs import EVAL_ORIGIN
+
+    path = write_dataset(tmp_path / "two.yaml", _cases(2))
+    gate = TurnGate()
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "ok"}]], gate=gate))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        task = asyncio.create_task(_run(path, bot["id"], concurrency=1))
+        try:
+            await _until_active(gate, task, 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # The case's turn is still blocked in the model: only the runner's own
+            # clean-up can have closed its job.
+            await asyncio.sleep(0.3)
+            open_jobs = fetch_all(
+                tmp_path,
+                "SELECT id, status FROM jobs WHERE origin = ? AND status IN ('queued', 'started')",
+                (EVAL_ORIGIN,),
+            )
+        finally:
+            gate.release_all.set()
+    assert open_jobs == []
+    assert fetch_all(tmp_path, "SELECT id FROM jobs WHERE origin = ?", (EVAL_ORIGIN,)), (
+        "the case's job was queued before the interrupt"
+    )
+    (row,) = runs(tmp_path)
+    assert row["status"] == "error"

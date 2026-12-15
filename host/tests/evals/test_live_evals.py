@@ -63,7 +63,6 @@ def _cli(*args: str) -> Any:
     return CliRunner().invoke(app, list(args))
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 def test_live_agent_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     model = os.environ.get(_MODEL_ENV, "")
     if model == "" or os.environ.get(_KEY_ENV, "") == "":
