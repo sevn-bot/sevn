@@ -44,6 +44,7 @@ from sevn.domain.session import open_session
 from sevn.log import logger, redact_string
 from sevn.secrets.errors import SecretsBackendError
 from sevn.secrets.inject import resolve_ref
+from sevn.secrets.registry import register
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
@@ -70,6 +71,8 @@ TOOL_NAMES: Final[tuple[str, ...]] = (
 )
 # Characters of JSON an evaluate result may return to the model.
 EVALUATE_LIMIT: Final[int] = 16_000
+# Shortest whitespace variant of a filled secret that is worth redacting.
+_VARIANT_MIN: Final[int] = 8
 _SCROLL_STEP: Final[int] = 600
 _URL_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 
@@ -190,13 +193,27 @@ def _secret_handle(secret: str) -> str:
 async def _secret_value(handle: str, deps: TurnDeps) -> str:
     """Resolve ``handle`` host-side for this bot and agent. The value stays in this process."""
     try:
-        return await resolve_ref(handle, bot_id=deps.bot_id, agent_id=deps.agent_id or None)
+        value = await resolve_ref(handle, bot_id=deps.bot_id, agent_id=deps.agent_id or None)
     except ProtocolError as exc:
         if exc.code == "not_found":
             raise BrowserError("not_found", f"no secret {handle}; ask the user to add it") from None
         raise BrowserError("invalid_params", "invalid secret handle") from None
     except SecretsBackendError as exc:
         raise BrowserError("not_found", f"the secret store is unavailable ({exc.code})") from None
+    for variant in _page_variants(value):
+        register(handle, variant)
+    return value
+
+
+def _page_variants(value: str) -> set[str]:
+    """``value`` as a page may show it: a one-line field drops newlines, HTML collapses spaces.
+
+    Redaction matches exact values, so these forms must be registered too. Short ones are
+    left out: they would redact ordinary text.
+    """
+    one_line = value.replace("\r", "").replace("\n", "")
+    shown = {one_line, one_line.strip(), " ".join(one_line.split()), " ".join(value.split())}
+    return {item for item in shown if item != value and len(item) >= _VARIANT_MIN}
 
 
 def _checked_url(url: str) -> str:
