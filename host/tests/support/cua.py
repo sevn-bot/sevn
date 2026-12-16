@@ -15,8 +15,10 @@ import os
 import shlex
 import signal
 import stat
+import subprocess
 import sys
 import tarfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,6 +66,22 @@ class FakeDriver:
         """MCP tool calls the fake server received."""
         entries = _jsonl(self.state / "tools.jsonl")
         return [entry for entry in entries if name is None or entry["tool"] == name]
+
+    def environments(self) -> list[dict[str, Any]]:
+        """``argv``, ``env`` (variable names) and ``cua_env`` of every invocation."""
+        return _jsonl(self.state / "calls.jsonl")
+
+    def user_serve(self) -> int:
+        """Start a daemon as the user would, outside sevn; returns its pid."""
+        subprocess.Popen(  # noqa: S603 — the shim this module wrote
+            [str(self.path), "serve"], start_new_session=True
+        )
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if (pid := self.serve_pid()) is not None:
+                return pid
+            time.sleep(0.02)
+        raise AssertionError("the fake cua-driver did not start")
 
     def serve_count(self) -> int:
         return sum(1 for argv in self.calls() if argv[:1] == ["serve"])
@@ -133,9 +151,25 @@ def driver_tarball(platform_key: str, *, binary: bytes, version: str = VERSION) 
     return _tar(members)
 
 
-def evil_tarball() -> bytes:
-    """An archive whose member escapes the extraction directory."""
-    return _tar({"../escaped-cua-driver": (b"#!/bin/sh\nexit 0\n", 0o755)})
+def tarball_with(*extra: tuple[str, str, str]) -> bytes:
+    """A Linux release archive plus ``(kind, name, target)`` members.
+
+    ``kind`` is ``file`` (``target`` is its text), ``symlink`` or ``hardlink``.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for kind, name, target in (("file", "cua-driver", "#!/bin/sh\nexit 0\n"), *extra):
+            info = tarfile.TarInfo(name)
+            info.mode = 0o755
+            if kind == "file":
+                data = target.encode()
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+                continue
+            info.type = {"symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE}[kind]
+            info.linkname = target
+            archive.addfile(info)
+    return buffer.getvalue()
 
 
 def sha256(data: bytes) -> str:
