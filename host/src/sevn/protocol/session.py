@@ -21,6 +21,7 @@ from contextlib import suppress
 from typing import Self, cast
 from urllib.parse import urlsplit
 
+from sevn.computer import caps as computer_caps
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.events import AGUI_CAP
 from sevn.contracts.frames import (
@@ -487,6 +488,7 @@ class Session:
             level = (await asyncio.to_thread(profile.effective)).profile.level
         except DomainError:
             level = "restricted"
+        computer = await asyncio.to_thread(computer_caps.host_caps)
         if self._closed:
             # Revoked while authenticating: never attach a closed session.
             return
@@ -496,7 +498,12 @@ class Session:
             t="welcome",
             proto=PROTOCOL_VERSION,
             host_seq=host_seq,
-            caps=[*HOST_CAPS, *(["stream"] if self.supports_streams else []), f"control:{level}"],
+            caps=[
+                *HOST_CAPS,
+                *(["stream"] if self.supports_streams else []),
+                f"control:{level}",
+                *computer,
+            ],
         )
         self.enqueue(dump(welcome))
 

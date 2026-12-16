@@ -7,6 +7,7 @@ from typing import cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.computer.policy import scrub_call
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.ids import new_id
@@ -33,8 +34,13 @@ def auto_low(bot: BotRecord, call: ApprovalCall) -> bool:
 
 def pending_row(turn_id: str, agent_id: str, call: ApprovalCall) -> PendingRow:
     # Tool metadata (a device-grant card's text and options) sits next to the call;
-    # ``name`` and ``args`` always describe the call itself.
-    payload: dict[str, object] = {**(call.metadata or {}), "name": call.name, "args": call.args}
+    # ``name`` and ``args`` always describe the call itself. The resumed call runs
+    # from the stored messages; the card only shows these (scrubbed) arguments.
+    payload: dict[str, object] = {
+        **(call.metadata or {}),
+        "name": call.name,
+        "args": scrub_call(agent_id, call.name, call.args),
+    }
     return PendingRow(
         id=new_id("pend_"),
         turn_id=turn_id,

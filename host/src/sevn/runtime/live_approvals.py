@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import cast
 
+from sevn.computer.policy import scrub_call
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.protocol.hub import Hub
@@ -30,20 +31,30 @@ def release_live_approval(pending_id: str, decision: str) -> bool:
 async def live_approval(
     turn: TurnContext, hub: Hub | None, name: str, args: dict[str, object]
 ) -> AsyncGenerator[tuple[str, asyncio.Future[str]]]:
+    async with live_approval_for(turn.turn_id, turn.agent.id, hub, name, args) as handoff:
+        yield handoff
+
+
+@asynccontextmanager
+async def live_approval_for(
+    turn_id: str | None, agent_id: str, hub: Hub | None, name: str, args: dict[str, object]
+) -> AsyncGenerator[tuple[str, asyncio.Future[str]]]:
+    """One waiting approval card for a turn that is still running."""
+    args = scrub_call(agent_id, name, args)
     pending_id = new_id("pend_")
     future = asyncio.get_running_loop().create_future()
     _waits[pending_id] = future
     persisted = False
     try:
-        if turn.turn_id is not None:
+        if turn_id is not None:
             async with open_session() as session:
-                row = await session.get(Turn, turn.turn_id)
-                if row is not None and row.agent_id == turn.agent.id and row.status == "running":
+                row = await session.get(Turn, turn_id)
+                if row is not None and row.agent_id == agent_id and row.status == "running":
                     session.add(
                         PendingRequest(
                             id=pending_id,
-                            turn_id=turn.turn_id,
-                            agent_id=turn.agent.id,
+                            turn_id=turn_id,
+                            agent_id=agent_id,
                             kind="approval",
                             tool_call_id=pending_id,
                             payload={
@@ -62,8 +73,8 @@ async def live_approval(
                 pending_id,
                 {
                     "pending_id": pending_id,
-                    "turn_id": turn.turn_id,
-                    "agent_id": turn.agent.id,
+                    "turn_id": turn_id,
+                    "agent_id": agent_id,
                     "kind": "approval",
                 },
             )

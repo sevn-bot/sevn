@@ -41,6 +41,8 @@ from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage
 
+from sevn.computer.toolset import ComputerToolset
+from sevn.computer.toolset import prepare as prepare_computer
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotRecord
 from sevn.domain.workspace import placed
@@ -114,6 +116,9 @@ class PydanticAIRuntime:
         instructions = build_instructions(bot, siblings=siblings)
         if profile.history == "summary" and turn.agent.summary:
             instructions += f"\nCurrent lane task (user data): {turn.agent.summary}"
+        computer = None if turn.ephemeral else await prepare_computer(bot, turn.agent.id)
+        if computer is not None and computer.instructions:
+            instructions += f"\n{computer.instructions}\n"
         history = _history(turn.message_history)
         agent: Agent[None, str | DeferredToolRequests] = Agent(
             model=model,
@@ -139,9 +144,16 @@ class PydanticAIRuntime:
             ),
             toolsets=[]
             if turn.ephemeral
-            else await toolsets_for_bot(
-                bot.id, TurnDeps(bot_id=bot.id, agent_id=turn.agent.id, turn_id=_turn_id(turn))
-            ),
+            else [
+                *(
+                    [ComputerToolset(bot, turn.agent.id, computer.tools)]
+                    if computer is not None and computer.tools
+                    else []
+                ),
+                *await toolsets_for_bot(
+                    bot.id, TurnDeps(bot_id=bot.id, agent_id=turn.agent.id, turn_id=_turn_id(turn))
+                ),
+            ],
             deps_type=None,
         )
         instrumentation = _instrumentation()

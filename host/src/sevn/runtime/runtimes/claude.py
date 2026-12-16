@@ -15,6 +15,7 @@ from claude_agent_sdk import (
     CanUseTool,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    HookMatcher,
     PermissionResult,
     PermissionResultAllow,
     PermissionResultDeny,
@@ -32,12 +33,16 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import (
     ContentBlock,
     ConversationResetMessage,
+    HookEvent,
     McpServerConfig,
     RateLimitEvent,
     SystemPromptPreset,
 )
 from opentelemetry import trace
 
+from sevn.computer.claude_gate import ClaudeGate, open_gate
+from sevn.computer.errors import ComputerError
+from sevn.computer.policy import CLAUDE_PREFIX, scrub_call
 from sevn.config import Settings
 from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord, sibling_block
@@ -115,6 +120,7 @@ class SdkClaudeClient:
         model = options.get("model")
         env = options.get("env")
         mcp_servers = cast("dict[str, McpServerConfig]", options.get("mcp_servers", {}))
+        hooks = cast("dict[HookEvent, list[HookMatcher]]", options.get("hooks", {}))
         # Managed copy, then the system one, then the SDK's bundled CLI (plan 0025 D6).
         resolved = await asyncio.to_thread(installs.resolve, "claude")
         sdk_options = ClaudeAgentOptions(
@@ -131,6 +137,7 @@ class SdkClaudeClient:
             model=model if isinstance(model, str) and model != "" else None,
             env=_env_map(env),
             mcp_servers=mcp_servers,
+            hooks=hooks or None,
         )
         self._sdk = ClaudeSDKClient(sdk_options)
         await self._sdk.connect()
@@ -235,6 +242,7 @@ class ClaudeRuntime:
         self._hub = hub
         self._owned: dict[str, SdkClaudeClient] = {}
         self._turns: dict[str, TurnContext] = {}
+        self._computer: dict[str, ClaudeGate] = {}
 
     async def open(self, agent: AgentRecord) -> SessionRef:
         bot = placed(await BotService().get(agent.bot_id), agent.id)
@@ -262,6 +270,11 @@ class ClaudeRuntime:
             else ""
         )
         settings = await asyncio.to_thread(Settings.load)
+        computer = await open_gate(bot, agent.id)
+        self._computer[agent.id] = computer
+        instructions = build_instructions(bot, siblings=siblings)
+        if computer.instructions:
+            instructions += f"\n{computer.instructions}\n"
         runtime_env = await resolve_env(
             settings.runtimes.claude.env, bot_id=bot.id, agent_id=agent.id
         )
@@ -269,9 +282,10 @@ class ClaudeRuntime:
             cwd=bot.workspace_path,
             resume=agent.runtime_session_ref,
             can_use_tool=_can_use_tool,
-            system_prompt=build_instructions(bot, siblings=siblings),
+            system_prompt=instructions,
             model=_claude_model(requested_model.get() or bot.model),
-            mcp_servers={"sevn": sdk_bridge(bot, deps)},
+            mcp_servers={"sevn": sdk_bridge(bot, deps), **computer.servers},
+            hooks=computer.hooks if computer.servers else {},
             # The turn span is current here, so Claude Code nests under it (plan 0015 D6).
             env={**blanked_env(), **runtime_env, **child_env("claude", trace.get_current_span())},
         )
@@ -315,6 +329,8 @@ class ClaudeRuntime:
                 yield event
         finally:
             self._turns.pop(agent_id, None)
+            if (computer := self._computer.get(agent_id)) is not None:
+                await computer.end_turn()
 
     async def answer(self, pending_id: str, answer: PendingAnswer) -> None:
         await release_permission(pending_id, answer.decision)
@@ -327,6 +343,7 @@ class ClaudeRuntime:
         if owned is not None:
             await owned.disconnect()
         self._turns.pop(agent_id, None)
+        self._computer.pop(agent_id, None)
 
     def _client_for(self, agent_id: str) -> ClaudeClient:
         if self._shared is not None:
@@ -344,12 +361,40 @@ class ClaudeRuntime:
         turn_id = None if turn is None else turn.turn_id
         if turn_id is None or not await _turn_exists(turn_id):
             return "deny"
-        if _policy_allows(turn):
-            return "approve"
         if isinstance(request_id, str) and request_id != "":
             call_id = request_id
         else:
             call_id = new_id("call_")
+        if tool.startswith(CLAUDE_PREFIX):
+            return await self._ask_computer(agent_id, turn_id, tool, _json_object(args), call_id)
+        if _policy_allows(turn):
+            return "approve"
+        return await self._card(agent_id, turn_id, tool, _json_object(args), call_id)
+
+    async def _ask_computer(
+        self, agent_id: str, turn_id: str, tool: str, args: dict[str, object], call_id: str
+    ) -> str:
+        """Run a driver call without a card unless it is risky, and log it (plan 0060 D11)."""
+        computer = self._computer.get(agent_id)
+        if computer is None or not computer.servers:
+            return "deny"
+        try:
+            card = await computer.review(tool, args)
+            if card is not None:
+                with computer.waiting():
+                    decision = await self._card(agent_id, turn_id, tool, card, call_id)
+                if decision != "approve":
+                    return "deny"
+            await computer.admit(tool, args, call_id)
+        except ComputerError as exc:
+            logger.warning("computer action refused: {code}", code=exc.code)
+            return "deny"
+        return "approve"
+
+    async def _card(
+        self, agent_id: str, turn_id: str, tool: str, args: dict[str, object], call_id: str
+    ) -> str:
+        """Show an approval card and wait for the user's decision."""
         pending_id = new_id("pend_")
         wait = _Wait(
             future=asyncio.get_running_loop().create_future(),
@@ -362,7 +407,7 @@ class ClaudeRuntime:
             agent_id=agent_id,
             tool_call_id=call_id,
             name=tool,
-            args=_json_object(args),
+            args=scrub_call(agent_id, tool, args),
         )
         hub = self._hub
         if hub is not None:
