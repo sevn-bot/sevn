@@ -5,7 +5,8 @@
 //! `tray::status_for` / `tooltip` / `host_present`; `hotkey::choose_mode` (wayland+portal →
 //! Portal, !wayland && x11 → X11, else Fallback with the Hyprland, Omarchy and GNOME texts);
 //! `Autostart` (XDG `<config_home>/autostart/sevn-app.desktop` with `Exec=<exec> --hidden`, off by
-//! default); `launch_action` (`--toggle` → Toggle, `--hidden` → Hidden, else Focus).
+//! default); `HotkeyStatus::new(mode, hyprland)` (the `global` bind lines in portal mode under
+//! Hyprland only); `launch_action` (`--toggle` → Toggle, `--hidden` → Hidden, else Focus).
 
 mod support;
 
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 
 use sevn_app::autostart::Autostart;
 use sevn_app::error::ErrorCode;
-use sevn_app::hotkey::{self, HotkeyEnv, HotkeyMode};
+use sevn_app::hotkey::{self, HotkeyEnv, HotkeyMode, HotkeyStatus};
 use sevn_app::notify::{self, NotifyAction, NotifyActionEvent, NotifyRequest};
 use sevn_app::tray::{self, TrayStatus};
 use sevn_app::{launch_action, LaunchAction};
@@ -312,6 +313,90 @@ fn hotkey_choose_mode_follows_the_session() {
     ];
     for (name, session, expected) in table {
         assert_eq!(hotkey::choose_mode(&session), expected, "{name}");
+    }
+}
+
+#[test]
+fn hotkey_global_binds_are_the_documented_texts() {
+    // Hyprland names a portal shortcut `<app id>:<shortcut id>`.
+    let shortcut = format!("{}:{}", hotkey::APP_ID, hotkey::PORTAL_SHORTCUT_ID);
+    assert_eq!(shortcut, "bot.sevn.app:toggle");
+    assert_eq!(
+        hotkey::HYPRLAND_GLOBAL_BIND,
+        "bind = SUPER SHIFT, S, global, bot.sevn.app:toggle"
+    );
+    assert_eq!(
+        hotkey::OMARCHY_GLOBAL_BIND,
+        "hl.unbind(\"SUPER + SHIFT + S\")\nhl.bind(\"SUPER + SHIFT + S\", hl.dsp.global(\"bot.sevn.app:toggle\"))"
+    );
+}
+
+#[test]
+fn hotkey_status_adds_the_global_binds_only_for_the_portal_under_hyprland() {
+    let status = |mode, hyprland| {
+        serde_json::to_value(HotkeyStatus::new(mode, hyprland)).expect("serialise the status")
+    };
+    assert_eq!(
+        status(HotkeyMode::Portal, true),
+        serde_json::json!({
+            "mode": "portal",
+            "hyprland_global": hotkey::HYPRLAND_GLOBAL_BIND,
+            "omarchy_global": hotkey::OMARCHY_GLOBAL_BIND,
+        })
+    );
+    // Omitted (not null) everywhere else.
+    let fallback = serde_json::json!({
+        "mode": "fallback",
+        "hyprland": hotkey::HYPRLAND_BIND,
+        "omarchy": hotkey::OMARCHY_BIND,
+        "gnome": hotkey::GNOME_STEPS,
+    });
+    let table = [
+        (
+            HotkeyMode::Portal,
+            false,
+            serde_json::json!({"mode": "portal"}),
+        ),
+        (HotkeyMode::X11, true, serde_json::json!({"mode": "x11"})),
+        (HotkeyMode::X11, false, serde_json::json!({"mode": "x11"})),
+        (HotkeyMode::fallback(), true, fallback.clone()),
+        (HotkeyMode::fallback(), false, fallback),
+    ];
+    for (mode, hyprland, expected) in table {
+        let name = format!("{mode:?}, hyprland={hyprland}");
+        assert_eq!(status(mode, hyprland), expected, "{name}");
+    }
+}
+
+/// The environment is process-wide, so each case runs this same test in a child process.
+#[test]
+fn hotkey_on_hyprland_reads_the_instance_signature() {
+    const EXPECT: &str = "SEVN_TEST_ON_HYPRLAND";
+    const SIGNATURE: &str = "HYPRLAND_INSTANCE_SIGNATURE";
+    if let Ok(expected) = std::env::var(EXPECT) {
+        assert_eq!(hotkey::on_hyprland().to_string(), expected);
+        return;
+    }
+    let cases = [
+        (Some("abc_123"), "true"),
+        (Some(""), "false"),
+        (None, "false"),
+    ];
+    for (signature, expected) in cases {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        child
+            .args(["--exact", "hotkey_on_hyprland_reads_the_instance_signature"])
+            .env(EXPECT, expected)
+            .env_remove(SIGNATURE);
+        if let Some(value) = signature {
+            child.env(SIGNATURE, value);
+        }
+        let output = child.output().expect("run the child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "signature {signature:?}: {stdout}"
+        );
     }
 }
 
