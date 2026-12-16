@@ -1,6 +1,7 @@
 /**
  * Plan 0072 W1.5: one disposable `sevn serve` host for the Linux app smoke test. It accepts the
- * app's webview origin (`tauri://localhost`, W0.2 / D4) through `http.allowed_origins`.
+ * app's webview origin (`tauri://localhost`, W0.2 / D4) through `http.allowed_origins`, and
+ * the name the app dials through `http.allowed_hosts`.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +10,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 export const APP_ORIGIN = "tauri://localhost";
+/**
+ * Resolves to loopback, but the host does not treat it as a local login: over
+ * `ws://127.0.0.1` no device pairing would happen.
+ */
+export const HOST_NAME = "sevn.localhost";
 const CROCKFORD_CODE = /\b[0-9A-HJKMNP-TV-Z]{8}\b/;
 export const repo = path.resolve(import.meta.dirname, "../../../..");
 
@@ -54,14 +60,15 @@ export async function startHost(tag: string): Promise<Host> {
   const port = await freePort();
   writeFileSync(
     path.join(home, "config.toml"),
-    `[secrets]\nbackend = "age-file"\n\n[http]\nport = ${port}\nallowed_origins = ["${APP_ORIGIN}"]\n`,
+    `[secrets]\nbackend = "age-file"\n\n[http]\nport = ${port}\nallowed_origins = ["${APP_ORIGIN}"]\nallowed_hosts = ["127.0.0.1:${port}", "${HOST_NAME}:${port}"]\n`,
     "utf8",
   );
   const child = spawn(
     "uv",
     [
       "run",
-      "sevn",
+      "python",
+      "apps/linux/e2e/support/serve_seeded.py",
       "serve",
       "--home",
       home,
@@ -130,21 +137,44 @@ export function ownerShortCode(host: Host): string {
 }
 
 /**
- * Creates the "Review fixture" bot with a waiting `bot.create` approval (the web e2e seed).
- * Returns the ids it printed.
+ * Asks the host process to create the "Review fixture" bot with a waiting `bot.create` approval
+ * for `PROPOSED_BOT` (see `serve_seeded.py`).
  */
-export function seedApproval(host: Host): { bot: string; agent: string } {
-  const out = execFileSync(
-    "uv",
-    ["run", "python", "web/e2e/support/seed_bot_review.py", host.home],
-    { cwd: repo, encoding: "utf8", env: env(host.home) },
-  );
-  return JSON.parse(out) as { bot: string; agent: string };
+export function requestApproval(host: Host): void {
+  writeFileSync(path.join(host.home, "run", "seed-approval"), "", "utf8");
 }
+
+/** The bot the seeded approval creates once an owner approves it. */
+export const PROPOSED_BOT = "Proposed child";
 
 /** Ids of the approvals still waiting on the host. */
 export function waitingPendingIds(host: Host): string[] {
   const out = sevn(host, ["probe", "call", "pending.list", "{}"]);
   const result = JSON.parse(out) as { pending?: Array<{ id: string }> };
   return (result.pending ?? []).map((item) => item.id);
+}
+
+/** One approval as the host stored it: `resolved` alone does not say approved or denied. */
+export function storedApproval(
+  host: Host,
+  id: string,
+): { status: string; decision: string | null } {
+  const script = [
+    "import json, sqlite3, sys",
+    "db = sqlite3.connect(sys.argv[1])",
+    "row = db.execute('select status, answer from pending_requests where id = ?', sys.argv[2:]).fetchone()",
+    "print(json.dumps({'status': row[0], 'decision': json.loads(row[1] or '{}').get('decision')}))",
+  ].join("\n");
+  const out = execFileSync(
+    "uv",
+    ["run", "python", "-c", script, path.join(host.home, "sevn.db"), id],
+    { cwd: repo, encoding: "utf8", env: env(host.home) },
+  );
+  return JSON.parse(out) as { status: string; decision: string | null };
+}
+
+export function botNames(host: Host): string[] {
+  const out = sevn(host, ["probe", "call", "bots.list", "{}"]);
+  const result = JSON.parse(out) as { bots?: Array<{ name: string }> };
+  return (result.bots ?? []).map((bot) => bot.name);
 }
