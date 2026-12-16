@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Coroutine
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn, cast
@@ -47,6 +48,7 @@ secret_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 evals_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 service_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 runtimes_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+computer_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
 traces_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 routine_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
@@ -61,6 +63,7 @@ app.add_typer(secret_app, name="secret")
 app.add_typer(evals_app, name="evals")
 app.add_typer(service_app, name="service", help="Run the host as a launchd or systemd service.")
 app.add_typer(runtimes_app, name="runtimes", help="Install pinned copies of the CLI runtimes.")
+app.add_typer(computer_app, name="computer", help="Install the driver for computer use.")
 
 devices_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 app.add_typer(devices_app, name="devices")
@@ -275,7 +278,9 @@ def doctor(
     settings = _settings()
     paths = Paths.from_env()
     checks = sevn.system.run_checks(_host_checks(settings, paths))
-    claude_present, claude_login = _run(_claude_login())
+    # In a thread like the checks above, so doctor also works where an event loop runs.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        claude_present, claude_login = pool.submit(lambda: _run(_claude_login())).result()
     decisions = settings.decisions
     payload: dict[str, object] = {
         "home": str(paths.home.resolve()),
@@ -486,6 +491,24 @@ def service_restart() -> None:
     except ServiceError as exc:
         _service_fail(exc)
     typer.echo("restarted")
+
+
+@computer_app.command("install")
+def computer_install() -> None:
+    """Download, verify and install the pinned Cua Driver.
+
+    Computer use stays off until ``[computer_use] enabled`` and the bot's switch are both on.
+    """
+    from sevn.computer.cua_install import install, load_pins
+    from sevn.computer.errors import ComputerError
+
+    try:
+        typer.echo(f"installing Cua Driver {load_pins().version}…")
+        path = _run(install())
+    except ComputerError as exc:
+        typer.echo(f"{exc.code}: {exc.message}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"installed Cua Driver in {path}")
 
 
 @runtimes_app.command("install")
@@ -786,6 +809,7 @@ def _host_checks(settings: Settings, paths: Paths) -> dict[str, Callable[[], obj
         "platform": lambda: system.probe_platform(),
         "service": lambda: system.probe_service(),
         "runtimes": _runtimes_report,
+        "computer_use": lambda: _computer_report(settings),
     }
     if sys.platform.startswith("linux"):
         checks["bubblewrap"] = lambda: system.probe_bubblewrap(in_container=system.in_container())
@@ -796,7 +820,7 @@ def _host_checks(settings: Settings, paths: Paths) -> dict[str, Callable[[], obj
         for key in ("bubblewrap", "display", "portals", "linger"):
             checks[key] = lambda: system.NOT_APPLICABLE
     ordered = ("secrets_backend", "platform", "service", "bubblewrap", "display", "portals")
-    keys = (*ordered, "linger", "runtimes")
+    keys = (*ordered, "linger", "runtimes", "computer_use")
     return {key: checks[key] for key in keys}
 
 
@@ -809,6 +833,31 @@ def _runtimes_report() -> dict[str, dict[str, str | None]]:
         else:
             report[name] = {"source": found.source, "version": found.version}
     return report
+
+
+def _computer_report(settings: Settings) -> dict[str, object]:
+    """Computer use: both the sevn view and the driver's own doctor (plan 0060 D9)."""
+    from sevn.computer import caps
+    from sevn.computer.cua_daemon import examine
+    from sevn.computer.cua_install import missing_message, resolve_driver
+
+    report: dict[str, object] = {"enabled": settings.computer_use.enabled, "status": "off"}
+    if caps.host_wayland_partial():
+        report["wayland"] = "partial"
+    if not settings.computer_use.enabled:
+        return report
+    driver = resolve_driver(settings)
+    if driver is None:
+        return {**report, "status": "not_installed", "message": missing_message(settings)}
+    found = _run(examine(driver.path))
+    return {
+        **report,
+        "status": found.status,
+        "message": found.message,
+        "source": driver.source,
+        "version": found.version,
+        "doctor": found.raw,
+    }
 
 
 def _doctor_text(value: object) -> str:

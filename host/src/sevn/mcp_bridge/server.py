@@ -18,6 +18,7 @@ from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from pydantic_ai import Tool
 
+from sevn.computer.bridge import bridged_tools, call_bridged, is_computer_tool
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import AgentService
 from sevn.domain.bots import BotRecord, BotService
@@ -51,7 +52,18 @@ def _result(value: object, *, error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=error)
 
 
-def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object]:
+def _computer_result(content: list[object], *, error: bool) -> types.CallToolResult:
+    """A computer action's value as text, then its images. Both are already redacted."""
+    value, *images = content
+    result = _result(value, error=error)
+    blocks = [block for block in images if isinstance(block, types.ImageContent)]
+    return types.CallToolResult(content=[*result.content, *blocks], is_error=error)
+
+
+def server_for(
+    bot: BotRecord, current: Callable[[], TurnDeps], *, computer: bool = True
+) -> Server[object]:
+    """The sevn tools for one bot. ``computer=False`` leaves the driver's tools out."""
     register_feature_tools()
     remote: dict[str, RemoteTool] = {}
 
@@ -76,6 +88,8 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
             )
             for name, tool in tools().items()
         ]
+        if computer:
+            local += await bridged_tools(current())
         names = {tool.name for tool in local}
         offered: dict[str, RemoteTool] = {}
         for entry in (await McpRegistry().cli_config(bot.id)).values():
@@ -90,6 +104,9 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
         _ctx: ServerRequestContext[object], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
         selected = tools().get(params.name)
+        if selected is None and computer and is_computer_tool(params.name):
+            content, failed = await call_bridged(current(), params.name, params.arguments or {})
+            return _computer_result(content, error=failed)
         if selected is None:
             remote_tool = remote.get(params.name)
             if remote_tool is None:
@@ -119,7 +136,8 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
 
 
 def sdk_bridge(bot: BotRecord, current: Callable[[], TurnDeps]) -> McpSdkServerConfig:
-    return {"type": "sdk", "name": "sevn", "instance": server_for(bot, current)}
+    """Claude's copy. Claude reaches the driver through its own, gated entry instead."""
+    return {"type": "sdk", "name": "sevn", "instance": server_for(bot, current, computer=False)}
 
 
 @asynccontextmanager

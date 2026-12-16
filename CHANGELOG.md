@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Let bots use apps on the host through a pinned, checksum-verified Cua Driver (`sevn computer install`). It is off until both the host setting `[computer_use] enabled` and the bot's switch are on. Every action is logged with its typed text redacted, and typing into password fields, quitting apps, deleting and taking the foreground need approval.
 - Watch a bot's browser live from the chat panel's Browser tab, take over when the bot asks for help with a login or CAPTCHA, and let bots fill stored passwords from `secret://` handles without seeing them. The assist card opens the Browser view, and page snapshots redact stored secrets before they shorten long text, also when the page changes their spacing.
 - Let bots drive their own Chrome through a native CDP engine: a persistent profile per bot, DevTools only on a pipe or loopback, accessibility snapshots with element refs, and `browser.*` tools where page scripts need approval.
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.

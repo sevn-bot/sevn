@@ -441,6 +441,11 @@
           "title": "Can Create Bots",
           "type": "boolean"
         },
+        "computer_use": {
+          "default": false,
+          "title": "Computer Use",
+          "type": "boolean"
+        },
         "created_at": {
           "format": "date-time",
           "title": "Created At",

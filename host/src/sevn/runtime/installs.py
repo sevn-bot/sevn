@@ -53,6 +53,7 @@ __all__ = [
     "RuntimePin",
     "bundled_claude_path",
     "install",
+    "install_tree",
     "installed",
     "load_manifest",
     "platform_key",
@@ -321,17 +322,37 @@ def _install(name: str, *, version: str | None, sha256: str | None) -> Path:
     chosen, url, expected = _target(name, entry, pin, version, sha256)
 
     root = runtimes_root()
+    version_dir = _place(root, name, chosen, pin, url, expected)
+    _switch_current(root, root / name, chosen)
+    return version_dir
+
+
+def install_tree(root: Path, name: str, version: str, pin: PlatformPin) -> Path:
+    """Download, verify and unpack one pinned archive into ``<root>/<name>/<version>``.
+
+    For tools outside the CLI runtime manifest (cua-driver, plan 0060 D8): the same checks
+    and the same clean-up as :func:`install`, without a ``current`` link. An installed
+    version is not downloaded again.
+    """
+    if not _NAME.fullmatch(name) or not _VERSION.fullmatch(version):
+        raise InstallError("invalid_version", f"invalid install target: {name!r} {version!r}")
+    try:
+        return _place(root, name, version, pin, pin.url, pin.sha256)
+    except OSError as exc:
+        raise InstallError("install_failed", f"cannot install {name}: {exc}") from exc
+
+
+def _place(root: Path, name: str, version: str, pin: PlatformPin, url: str, expected: str) -> Path:
     directory = root / name
     _require_writable(root, directory)
-    version_dir = directory / chosen
+    version_dir = directory / version
     if (version_dir / name).is_file():
-        _switch_current(root, directory, chosen)
         return version_dir
 
     tmp = root / _TMP
     tmp.mkdir(parents=True, exist_ok=True)
-    download = _download(url, tmp, name, chosen, expected)
-    staging = Path(tempfile.mkdtemp(prefix=f"{name}-{chosen}-", dir=tmp))
+    download = _download(url, tmp, name, version, expected)
+    staging = Path(tempfile.mkdtemp(prefix=f"{name}-{version}-", dir=tmp))
     try:
         try:
             _unpack(download, staging, pin)
@@ -348,7 +369,6 @@ def _install(name: str, *, version: str | None, sha256: str | None) -> Path:
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-    _switch_current(root, directory, chosen)
     return version_dir
 
 
