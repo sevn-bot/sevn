@@ -199,8 +199,8 @@ Run these in your own terminal. Each command asks for the value. Do not paste a 
 |---|---|
 | Agent cases | The bot's normal model access: a provider key or a signed-in CLI runtime |
 | `LLMJudge` and default online sampling | `sevn secret set provider/<name>` for the judge model's provider, such as `provider/openai` |
-| `JevJudge` and the routing judge | `judge-jev` on `PATH`, with the key it needs in its own setup |
-| Decision evals with jev | `sevn secret set provider/typesafe` |
+| `JevJudge` | `judge-jev` on `PATH`, and `sevn secret set provider/typesafe` |
+| Decision evals with jev, and their `judge-jev` grade | `sevn secret set provider/typesafe`, and `judge-jev` on `PATH` for the grade |
 | Logfire | `sevn secret set logfire/token` |
 | Datadog scores | `sevn secret set datadog/api_key` |
 

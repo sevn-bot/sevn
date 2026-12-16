@@ -3,12 +3,15 @@
 ``run_judge_jev`` is the one call into the binary: the routing replay
 (``score_routes``) and the ``JevJudge`` agent evaluator both use it. A missing
 binary is skipped. The wrapper does not invent a passing verdict.
+
+``judge-jev`` gets the jev router's key in its own environment, and nowhere else.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import tempfile
 from collections.abc import Mapping
@@ -23,6 +26,7 @@ _PROMPT = (
     "Judge this routing replay. Say whether each predicted intent and target "
     "match the labeled route."
 )
+_KEY_ENV = "TYPESAFE_API_KEY"
 _VERDICTS = frozenset({"pass", "fail", "review", "escalate", "skip"})
 _CODE_VERDICT = {0: "pass", 1: "fail", 2: "review", 3: "escalate", 4: "skip"}
 
@@ -100,6 +104,19 @@ def _reply(rows: list[RouteScore]) -> str:
     return "\n".join(lines)
 
 
+async def _child_env() -> dict[str, str] | None:
+    """This process's environment plus the jev key. ``None`` (inherit) when there is no key."""
+    # Imported here: the router imports the turn runner, which imports the evaluators.
+    from sevn.decisions.jev import typesafe_key
+
+    try:
+        key = await asyncio.to_thread(typesafe_key)
+    except Exception as exc:  # noqa: BLE001 — a broken secret store must not fail the scoring
+        logger.warning("judge-jev runs without a stored key ({kind})", kind=type(exc).__name__)
+        return None
+    return None if key is None else {**os.environ, _KEY_ENV: key}
+
+
 async def _invoke(binary: Path, payload: Path) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         str(binary),
@@ -111,6 +128,7 @@ async def _invoke(binary: Path, payload: Path) -> tuple[int, str]:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
+        env=await _child_env(),
     )
     stdout, _stderr = await process.communicate()
     code = process.returncode if process.returncode is not None else 10
