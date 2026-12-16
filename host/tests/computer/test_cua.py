@@ -2,8 +2,9 @@
 
 A fake ``cua-driver`` (``fakes/fake_cua_driver.py``) stands in for the real one:
 it answers ``serve``/``call``/``doctor``/``mcp-config`` and runs a fake MCP server
-for ``mcp``. Release archives come from a loopback file server. Live tests
-(``@pytest.mark.live``) use a real driver from ``SEVN_CUA_PATH`` or ``PATH``.
+for ``mcp``. Release archives come from a loopback file server. The live gates
+(``@pytest.mark.live``) give a bot a real driver from ``SEVN_CUA_PATH`` or ``PATH`` and
+skip only on a machine that cannot run them.
 """
 
 from __future__ import annotations
@@ -24,7 +25,15 @@ from typing import Any
 import pytest
 from support.botcore import arm_configured
 from support.chat import arm_home, connected, fetch_all
-from support.computer import SEARCH, computer_bot, computer_toml, run_turn
+from support.computer import (
+    SEARCH,
+    computer_bot,
+    computer_toml,
+    eventually,
+    live_computer,
+    png_size,
+    run_turn,
+)
 from support.cua import (
     PINNED_ASSETS,
     PINNED_SHA256,
@@ -33,10 +42,10 @@ from support.cua import (
     FakeDriver,
     alive,
     driver_tarball,
-    evil_tarball,
     fake_binary,
     fake_driver,
     sha256,
+    tarball_with,
 )
 from support.fileserver import serve_files
 from support.repo import repo_root
@@ -78,7 +87,6 @@ def _pins(base_url: str, assets: dict[str, tuple[str, str]]) -> Any:
 # --- settings ----------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_settings_defaults_keep_computer_use_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -94,7 +102,6 @@ def test_settings_defaults_keep_computer_use_off(
 # --- D8: install -------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_bundled_pins_match_w0_record() -> None:
     from sevn.computer.cua_install import load_pins
 
@@ -108,7 +115,6 @@ def test_bundled_pins_match_w0_record() -> None:
         assert pins.assets[key].name == PINNED_ASSETS[key], key
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize(
     ("system", "machine", "expected"),
     [
@@ -126,7 +132,6 @@ def test_platform_key(system: str, machine: str, expected: str) -> None:
     assert platform_key(system=system, machine=machine) == expected
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize(("system", "machine"), [("Windows", "AMD64"), ("Linux", "riscv64")])
 def test_platform_key_unsupported(system: str, machine: str) -> None:
     from sevn.computer.cua_install import platform_key
@@ -137,7 +142,6 @@ def test_platform_key_unsupported(system: str, machine: str) -> None:
     assert excinfo.value.code == "unsupported_platform"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize("key", ["linux-x64", "darwin-arm64"])
 async def test_install_checks_sha256_and_refuses_mismatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
@@ -172,7 +176,6 @@ async def test_install_checks_sha256_and_refuses_mismatch(
     assert "installed" in ran.stdout
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_install_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sevn.computer.cua_install import install
 
@@ -189,16 +192,44 @@ async def test_install_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(downloads) == 1
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
+@pytest.mark.parametrize(
+    "members",
+    [
+        [("file", "../../../../outside/pwned", "x")],
+        [("file", "{outside}/pwned", "x")],
+        [("symlink", "link", "{outside}/pwned")],
+        [("symlink", "link", "../../../../outside/pwned")],
+        [("hardlink", "link", "{outside}/mine")],
+        [("hardlink", "link", "../../../../outside/mine")],
+        [("symlink", "dir", "../../../../outside"), ("file", "dir/pwned", "x")],
+    ],
+    ids=[
+        "dotdot",
+        "absolute",
+        "symlink-absolute",
+        "symlink-dotdot",
+        "hardlink-absolute",
+        "hardlink-dotdot",
+        "through-symlinked-dir",
+    ],
+)
 async def test_install_refuses_archive_escape(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, members: list[tuple[str, str, str]]
 ) -> None:
     from sevn.computer.cua_install import install
     from sevn.computer.errors import ComputerError
 
     home = tmp_path / "home"
     arm_home(monkeypatch, home)
-    archive = evil_tarball()
+    # Four levels up from ``home/runtimes/.tmp/<staging>/`` is ``tmp_path``.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mine").write_text("the user's own file", encoding="utf-8")
+    filled = [
+        (kind, name.format(outside=outside), to.format(outside=outside))
+        for kind, name, to in members
+    ]
+    archive = tarball_with(*filled)
     name = PINNED_ASSETS["linux-x64"]
     with serve_files(tmp_path / "release") as server:
         server.put(name, archive)
@@ -206,10 +237,13 @@ async def test_install_refuses_archive_escape(
         with pytest.raises(ComputerError) as excinfo:
             await install(pins=pins, platform="linux-x64")
     assert excinfo.value.code == "invalid_archive"
-    assert not list(tmp_path.rglob("escaped-cua-driver"))  # noqa: ASYNC240
+    assert [path.name for path in outside.iterdir()] == ["mine"]
+    assert (outside / "mine").stat().st_nlink == 1
+    left = [path for path in (home / "runtimes").rglob("*") if path.is_symlink() or path.is_file()]
+    assert left == []
+    assert not (home / "runtimes" / "cua-driver" / VERSION).exists()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_install_never_pipes_to_a_shell() -> None:
     """D8: never ``curl … | sh`` from code."""
     package = repo_root() / "host" / "src" / "sevn" / "computer"
@@ -221,7 +255,6 @@ def test_install_never_pipes_to_a_shell() -> None:
             assert needle not in text, (path.name, needle)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_resolve_prefers_configured_path_then_managed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
 ) -> None:
@@ -250,7 +283,6 @@ async def test_resolve_prefers_configured_path_then_managed(
 # --- D9: daemon --------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_daemon_start_health_restart_idle_stop(driver: FakeDriver) -> None:
     from sevn.computer.cua_daemon import CuaDaemon
 
@@ -283,7 +315,6 @@ async def test_daemon_start_health_restart_idle_stop(driver: FakeDriver) -> None
     await _until(lambda: driver.serve_pid() is None)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_daemon_use_defers_idle_stop(driver: FakeDriver) -> None:
     from sevn.computer.cua_daemon import CuaDaemon
 
@@ -299,7 +330,6 @@ async def test_daemon_use_defers_idle_stop(driver: FakeDriver) -> None:
         await daemon.stop()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_daemon_gives_up_after_three_tries(driver: FakeDriver) -> None:
     from sevn.computer.cua_daemon import CuaDaemon
     from sevn.computer.errors import ComputerError
@@ -318,7 +348,6 @@ async def test_daemon_gives_up_after_three_tries(driver: FakeDriver) -> None:
 # --- D10: toolset wiring -----------------------------------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize(
     ("bot_on", "host_on"), [(True, True), (True, False), (False, True), (False, False)]
 )
@@ -340,7 +369,6 @@ async def test_toolset_attached_only_when_both_switches_on(
         assert driver.calls() == [], "a switched-off host must not start cua-driver"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_guidance_carries_the_skill_notes() -> None:
     from sevn.computer.toolset import GUIDANCE
 
@@ -351,7 +379,6 @@ def test_guidance_carries_the_skill_notes() -> None:
     assert "ask" in text
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize(("bot_on", "host_on"), [(True, True), (True, False), (False, True)])
 async def test_cli_runtimes_get_cua_mcp_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver, bot_on: bool, host_on: bool
@@ -369,7 +396,6 @@ async def test_cli_runtimes_get_cua_mcp_config(
         assert driver.calls() == []
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize("bot_on", [True, False])
 async def test_claude_session_mcp_servers_include_cua(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver, bot_on: bool
@@ -408,7 +434,6 @@ def _state_then(call: tuple[str, dict[str, Any]]) -> list[Any]:
     return [SEARCH, ("get_window_state", dict(TEXTEDIT)), call]
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 async def test_actions_logged_redacted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
 ) -> None:
@@ -463,11 +488,26 @@ async def test_actions_logged_redacted(
         assert all(value not in row["payload"] for row in events)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"role": "AXTextField", "subrole": "AXSecureTextField"},
+        {"role": "AXSecureTextField"},
+        {"role": "password text"},
+    ],
+    ids=["macos-subrole", "macos-role", "at-spi"],
+)
 @pytest.mark.parametrize(("policy", "asks"), [("ask", True), ("auto", True), ("allow_all", False)])
 async def test_password_field_typing_needs_approval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver, policy: str, asks: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    driver: FakeDriver,
+    field: dict[str, str],
+    policy: str,
+    asks: bool,
 ) -> None:
+    """The label gives nothing away, so only the role or subrole can mark the field."""
+    driver.configure(elements=[{"element_index": 3, "label": "Field", **field}])
     bot, agent = await computer_bot(tmp_path, monkeypatch, driver, policy=policy)
     typed = {**TEXTEDIT, "element_token": "s0000beef:3", "text": "hunter-fixture"}
     record = await run_turn(bot, agent, _state_then(("type_text", typed)))
@@ -479,7 +519,26 @@ async def test_password_field_typing_needs_approval(
         assert len(driver.tool_calls("type_text")) == 1
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
+@pytest.mark.parametrize("view", ["0.73", "0.34"])
+async def test_snapshot_rows_are_requested_for_the_risk_check_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver, view: str
+) -> None:
+    """Current drivers send ``elements`` only when asked; 0.34 always sends them."""
+    driver.configure(view=view)
+    bot, agent = await computer_bot(tmp_path, monkeypatch, driver, policy="ask")
+    typed = {**TEXTEDIT, "element_token": "s0000beef:2", "text": "fixture-user"}
+    record = await run_turn(bot, agent, _state_then(("type_text", typed)))
+    assert record.approvals() == [], "sevn knows the field from the snapshot"
+    [call] = driver.tool_calls("get_window_state")
+    [seen] = record.returned("get_window_state")
+    assert "[2] AXTextField" in seen["tree_markdown"]
+    if view == "0.73":
+        assert call["args"]["tree_format"] == "both"
+        assert "elements" not in seen, "the model did not ask for the second copy"
+    else:
+        assert "tree_format" not in call["args"]
+
+
 async def test_plain_field_typing_runs_without_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
 ) -> None:
@@ -490,18 +549,18 @@ async def test_plain_field_typing_runs_without_approval(
     assert len(driver.tool_calls("type_text")) == 1
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.parametrize(
     "call",
     [
         ("kill_app", {"pid": 502}),
         ("bring_to_front", {"pid": 502}),
         ("click", {**TEXTEDIT, "element_token": "s0000beef:4", "delivery_mode": "foreground"}),
+        ("click", {**TEXTEDIT, "element_token": "s0000beef:5"}),
     ],
-    ids=["quit", "bring_to_front", "foreground_click"],
+    ids=["quit", "bring_to_front", "foreground_click", "click_delete"],
 )
 @pytest.mark.parametrize(("policy", "asks"), [("ask", True), ("allow_all", False)])
-async def test_quit_and_foreground_need_approval(
+async def test_quit_delete_and_foreground_need_approval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     driver: FakeDriver,
@@ -537,7 +596,6 @@ def _doctor_json(home: Path, monkeypatch: pytest.MonkeyPatch, toml: str) -> dict
     return body
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_doctor_includes_cua_doctor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
 ) -> None:
@@ -555,7 +613,6 @@ def test_doctor_includes_cua_doctor(
     assert "computer_use:" in text.stdout
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_doctor_does_not_run_the_driver_when_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
 ) -> None:
@@ -565,11 +622,7 @@ def test_doctor_does_not_run_the_driver_when_off(
     assert driver.calls() == []
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
-@pytest.mark.parametrize(
-    ("mode", "status"),
-    [("ok", "ok"), ("permission_denied", "permission_denied"), ("broken", "unavailable")],
-)
+@pytest.mark.parametrize(("mode", "status"), [("ok", "ok"), ("broken", "unavailable")])
 def test_parse_doctor(driver: FakeDriver, mode: str, status: str) -> None:
     from sevn.computer.cua_daemon import parse_doctor
 
@@ -579,49 +632,85 @@ def test_parse_doctor(driver: FakeDriver, mode: str, status: str) -> None:
     )
     report = parse_doctor(json.loads(completed.stdout))
     assert report.status == status
-    assert report.message
+    assert ("X11 display: cannot connect" in report.message) is (mode == "broken")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
-async def test_permission_denied_vs_driver_unavailable(
+def test_doctor_reads_macos_permissions_from_a_running_daemon_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
 ) -> None:
-    """Doctor output parsed: permission_denied and not_installed are distinct bot errors."""
+    """The driver's doctor has no permission check, and asking without a daemon opens its app."""
+    monkeypatch.setattr("sevn.computer.caps.host_platform", lambda: "darwin")
+    driver.configure(granted=False)
+    home = tmp_path / "home"
+    report = _doctor_json(home, monkeypatch, computer_toml(driver))["computer_use"]
+    assert report["status"] == "ok"
+    assert "permissions" not in [argv[0] for argv in driver.calls()]
+
+    driver.user_serve()
+    report = _doctor_json(home, monkeypatch, computer_toml(driver))["computer_use"]
+    assert report["status"] == "permission_denied"
+    assert "Accessibility and Screen Recording" in report["message"]
+    assert ["permissions", "status", "--json"] in driver.calls()
+
+    driver.configure(granted=True)
+    report = _doctor_json(home, monkeypatch, computer_toml(driver))["computer_use"]
+    assert report["status"] == "ok"
+
+
+def test_permission_denied_vs_driver_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
+) -> None:
+    """``permission_denied`` and ``not_installed`` are distinct in doctor and for the bot."""
     from sevn.computer.errors import ComputerError
     from sevn.computer.toolset import check_driver
     from sevn.config import Settings
 
+    def refusal() -> ComputerError:
+        with pytest.raises(ComputerError) as excinfo:
+            asyncio.run(check_driver(Settings.load()))
+        return excinfo.value
+
+    monkeypatch.setattr("sevn.computer.caps.host_platform", lambda: "darwin")
     home = tmp_path / "home"
-    driver.configure(doctor="permission_denied")
-    body = _doctor_json(home, monkeypatch, computer_toml(driver))
+    driver.configure(granted=False)
+    driver.user_serve()
+    toml = computer_toml(driver)
+    body = _doctor_json(home, monkeypatch, toml)
     assert body["computer_use"]["status"] == "permission_denied"
-    with pytest.raises(ComputerError) as denied:
-        await check_driver(Settings.load())
-    assert denied.value.code == "permission_denied"
+    denied = refusal()
+    assert denied.code == "permission_denied"
+    assert "Accessibility" in denied.message
 
     missing = tmp_path / "nowhere" / "cua-driver"
-    (home / "config.toml").write_text(
-        '[secrets]\nbackend = "age-file"\n\n[computer_use]\nenabled = true\n\n'
-        f"[computer]\ncua_path = {str(missing)!r}\n",
-        encoding="utf-8",
-    )
-    result = _doctor("--json")
-    assert json.loads(result.stdout)["computer_use"]["status"] == "not_installed"
-    with pytest.raises(ComputerError) as absent:
-        await check_driver(Settings.load())
-    assert absent.value.code == "not_installed"
-    assert denied.value.message != absent.value.message
-    assert "Accessibility" in denied.value.message or "Screen Recording" in denied.value.message
+    body = _doctor_json(home, monkeypatch, toml.replace(str(driver.path), str(missing)))
+    assert body["computer_use"]["status"] == "not_installed"
+    absent = refusal()
+    assert absent.code == "not_installed"
+    assert str(missing) in absent.message
+
+    driver.configure(granted=True, doctor="broken")
+    body = _doctor_json(home, monkeypatch, toml)
+    assert body["computer_use"]["status"] == "unavailable"
+    assert refusal().code == "driver_unavailable"
 
     driver.configure(doctor="ok")
-    (home / "config.toml").write_text(computer_toml(driver), encoding="utf-8")
-    await check_driver(Settings.load())
+    asyncio.run(check_driver(Settings.load()))
+
+
+async def test_bot_is_told_about_a_missing_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
+) -> None:
+    monkeypatch.setattr("sevn.computer.caps.host_platform", lambda: "darwin")
+    driver.configure(granted=False)
+    bot, agent = await computer_bot(tmp_path, monkeypatch, driver)
+    record = await run_turn(bot, agent, [SEARCH])
+    assert "list_windows" not in record.offered()
+    assert "lacks the Accessibility and Screen Recording permission" in record.instructions()
 
 
 # --- K-MIG (the W4 part of 0017_browser_computer) ----------------------------
 
 
-@pytest.mark.xfail(strict=False, reason="green after W4")
 def test_upgrade_from_previous_head_adds_computer_tables(tmp_path: Path) -> None:
     from alembic import command
     from sevn.store.db import _alembic_config
@@ -660,111 +749,58 @@ def test_upgrade_from_previous_head_adds_computer_tables(tmp_path: Path) -> None
 # --- live gates ----------------------------------------------------------------
 
 
-def _real_driver() -> Path:
-    configured = os.environ.get("SEVN_CUA_PATH")
-    found = Path(configured) if configured else None
-    if found is None:
-        which = shutil.which("cua-driver")
-        found = Path(which) if which else None
-    if found is None or not found.is_file():
-        pytest.skip("no cua-driver: set SEVN_CUA_PATH or put cua-driver on PATH")
-    return found
-
-
-async def _real_doctor(binary: Path) -> None:
-    from sevn.computer.cua_daemon import parse_doctor
-
-    completed = await asyncio.to_thread(
-        subprocess.run,
-        [str(binary), "doctor", "--json"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    report = parse_doctor(json.loads(completed.stdout))
-    if report.status == "permission_denied":
-        pytest.skip(f"cua-driver lacks permissions: {report.message}")
-    assert report.status == "ok", report.message
-
-
-async def _mcp_call(binary: Path, tool: str, args: dict[str, Any]) -> dict[str, Any]:
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
-
-    params = StdioServerParameters(command=str(binary), args=["mcp"], env=dict(os.environ))
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
-        result = await session.call_tool(tool, args)
-    assert not result.is_error, result
-    if result.structured_content is not None:
-        return dict(result.structured_content)
-    text = "".join(getattr(block, "text", "") for block in result.content)
-    return json.loads(text)
-
-
 @pytest.mark.live
-@pytest.mark.xfail(strict=False, reason="green after W4")
 @pytest.mark.skipif(sys.platform != "darwin", reason="gate macos-cua-tcc runs on macOS")
-async def test_live_cua_snapshot_finder(tmp_path: Path) -> None:
-    """Gate ``macos-cua-tcc``: the supervised driver snapshots a Finder window."""
-    binary = _real_driver()
-    from sevn.computer.cua_daemon import CuaDaemon
+async def test_live_cua_snapshot_finder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gate ``macos-cua-tcc``: a bot finds a Finder window and reads its elements."""
+    folder = tmp_path / f"sevn-gate-{secrets.token_hex(4)}"
+    folder.mkdir()
+    async with live_computer(tmp_path / "home", monkeypatch) as call:
+        opened = ["open", "-g", "-a", "Finder", str(folder)]
+        await asyncio.to_thread(subprocess.run, opened, check=True, timeout=30)
 
-    await _real_doctor(binary)
-    daemon = CuaDaemon(binary, idle_stop=60.0)
-    try:
-        await daemon.ensure_started()
-        assert await daemon.health() is True
-        finder = ["open", "-g", "-a", "Finder", str(tmp_path)]
-        await asyncio.to_thread(subprocess.run, finder, check=True, timeout=30)
-        windows: list[dict[str, Any]] = []
-        for _ in range(40):
-            listed = await _mcp_call(binary, "list_windows", {})
-            windows = [w for w in listed.get("windows", []) if w.get("app_name") == "Finder"]
-            if windows:
-                break
-            await asyncio.sleep(0.25)
-        assert windows, "Finder has no window"
-        state = await _mcp_call(
-            binary,
-            "get_window_state",
-            {"pid": windows[0]["pid"], "window_id": windows[0]["window_id"]},
-        )
-        assert state.get("elements"), state.keys()
-    finally:
-        await daemon.stop()
+        async def finder() -> dict[str, Any] | None:
+            rows = (await call("list_windows", {}))["windows"]
+            return next((row for row in rows if folder.name in str(row["title"])), None)
+
+        window = await eventually(finder)
+        assert window is not None, f"cua-driver does not list the Finder window {folder.name}"
+        assert window["app_name"] == "Finder"
+        target = {"pid": window["pid"], "window_id": window["window_id"]}
+        state = await call("get_window_state", {**target, "tree_format": "both"})
+    assert state["window_id"] == window["window_id"]
+    roles = {element["role"] for element in state["elements"]}
+    assert any(role.startswith("AX") for role in roles), roles
+    assert state["tree_markdown"]
 
 
 @pytest.mark.live
-@pytest.mark.xfail(strict=False, reason="green after W4")
+@pytest.mark.session_bus
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="gate linux-xvfb-cua is Linux")
-async def test_live_cua_xvfb_snapshot() -> None:
-    """Gate ``linux-xvfb-cua``: on Xvfb, the driver lists and snapshots an xterm."""
+async def test_live_cua_xvfb_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gate ``linux-xvfb-cua``: on Xvfb, a bot lists and photographs an xterm."""
     if not os.environ.get("DISPLAY"):
         pytest.skip("no DISPLAY: start Xvfb :99 and export DISPLAY=:99")
-    if shutil.which("Xvfb") is None or shutil.which("xterm") is None:
-        pytest.skip("Xvfb and xterm must be installed")
-    binary = _real_driver()
-    from sevn.computer.cua_daemon import CuaDaemon
-
+    if shutil.which("xterm") is None:
+        pytest.skip("xterm must be installed")
     title = f"sevn-xvfb-{secrets.token_hex(4)}"
     xterm = subprocess.Popen(["xterm", "-title", title])  # noqa: ASYNC220, S603, S607
-    daemon = CuaDaemon(binary, idle_stop=60.0)
     try:
-        await daemon.ensure_started()
-        found: list[dict[str, Any]] = []
-        for _ in range(40):
-            listed = await _mcp_call(binary, "list_windows", {})
-            found = [w for w in listed.get("windows", []) if title in str(w.get("title", ""))]
-            if found:
-                break
-            await asyncio.sleep(0.25)
-        assert found, "cua-driver did not list the xterm window"
-        state = await _mcp_call(
-            binary, "get_window_state", {"pid": found[0]["pid"], "window_id": found[0]["window_id"]}
-        )
-        assert state.get("elements") or state.get("tree_markdown")
+        async with live_computer(tmp_path / "home", monkeypatch) as call:
+
+            async def listed() -> dict[str, Any] | None:
+                rows = (await call("list_windows", {}))["windows"]
+                return next((row for row in rows if title in str(row["title"])), None)
+
+            window = await eventually(listed)
+            assert window is not None, "cua-driver does not list the xterm window"
+            target = {"pid": window["pid"] or xterm.pid, "window_id": window["window_id"]}
+            # xterm has no accessibility tree, so the snapshot's screenshot is the proof.
+            state = await call("get_window_state", {**target, "include_screenshot": True})
+            assert state["window_id"] == window["window_id"]
+            width, height = png_size(call.images)
+            assert width > 100, (width, height)
+            assert height > 100, (width, height)
     finally:
-        await daemon.stop()
         xterm.terminate()
         xterm.wait(timeout=10)

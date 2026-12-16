@@ -5,11 +5,15 @@ Run through the shim ``support.cua.fake_driver`` writes: the shim exports
 then execs this file. Behaviour comes from ``$FAKE_CUA_STATE/config.json``:
 
 - ``version``: what ``--version`` and ``doctor`` report (default ``0.73.7``);
-- ``doctor``: ``ok`` | ``permission_denied`` | ``broken``;
+- ``doctor``: ``ok`` | ``broken``. As in the real driver, doctor never mentions the macOS
+  permissions;
+- ``granted``: the macOS grants. ``permissions status --json`` reports them while ``serve``
+  runs, and ``unknown`` otherwise (the real one would open the app to ask);
 - ``serve``: ``ok`` (stay up until SIGTERM) | ``exit`` (exit 1 at once).
 
-Every invocation is appended to ``calls.jsonl``; ``serve`` keeps its pid in
-``serve.pid`` while it runs. ``mcp`` runs :mod:`fake_cua_mcp`.
+Every invocation is appended to ``calls.jsonl`` with the names of its environment variables
+and the values of the ``CUA_*`` ones. ``serve`` keeps its pid in ``serve.pid`` while it
+runs. ``mcp`` runs :mod:`fake_cua_mcp`.
 """
 
 from __future__ import annotations
@@ -37,7 +41,12 @@ def _config() -> dict[str, Any]:
 
 def _log(argv: list[str]) -> None:
     with (_state() / "calls.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"argv": argv, "pid": os.getpid()}) + "\n")
+        entry = {
+            "argv": argv,
+            "env": sorted(os.environ),
+            "cua_env": {key: value for key, value in os.environ.items() if key.startswith("CUA_")},
+        }
+        handle.write(json.dumps(entry) + "\n")
 
 
 def _serve_pid() -> int | None:
@@ -58,36 +67,39 @@ def _version() -> str:
 
 
 def _doctor_payload() -> dict[str, Any]:
-    mode = _config().get("doctor", "ok")
+    broken = _config().get("doctor", "ok") == "broken"
     probes: list[dict[str, Any]] = [
-        {"label": "binary", "status": "ok", "message": f"cua-driver {_version()} (fake)"},
+        {
+            "label": "binary",
+            "status": "ok",
+            "message": f"cua-driver {_version()} (fake)",
+            "detail": "git: fake",
+        },
         {"label": "install dir", "status": "ok", "message": os.environ.get("FAKE_CUA_SELF", "")},
+        # A first run warns here; a warning is not a failure.
+        {"label": "home dir", "status": "warn", "message": "does not exist yet"},
+        {"label": "telemetry", "status": "ok", "message": "disabled via environment"},
     ]
-    if mode == "permission_denied":
-        probes += [
-            {
-                "label": "Accessibility",
-                "status": "fail",
-                "message": "Accessibility permission is not granted",
-            },
-            {
-                "label": "Screen Recording",
-                "status": "fail",
-                "message": "Screen Recording permission is not granted",
-            },
-        ]
-    elif mode == "broken":
-        probes.append({"label": "daemon", "status": "fail", "message": "daemon socket refused"})
-    else:
-        probes += [
-            {"label": "Accessibility", "status": "ok", "message": "granted"},
-            {"label": "Screen Recording", "status": "ok", "message": "granted"},
-        ]
+    if broken:
+        probes.append({"label": "X11 display", "status": "err", "message": "cannot connect"})
     return {
         "build": {"version": _version(), "git_sha": "fake", "exe_sha256": "0" * 64},
-        "ok": mode == "ok",
+        "ok": not broken,
         "probes": probes,
     }
+
+
+def _permissions_payload() -> dict[str, Any]:
+    if _serve_pid() is None:
+        return {"daemon_running": False, "status": "unknown", "reason": "not running"}
+    return {**_fake_mcp().permissions(), "daemon_running": True}
+
+
+def _fake_mcp() -> Any:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import fake_cua_mcp
+
+    return fake_cua_mcp
 
 
 def _serve() -> int:
@@ -149,11 +161,11 @@ def main(argv: list[str]) -> int:
         entry = {"command": os.environ.get("FAKE_CUA_SELF", "cua-driver"), "args": ["mcp"]}
         print(json.dumps({"mcpServers": {"cua-driver": entry}}, indent=2))
         return 0
+    if command == "permissions" and argv[1:] == ["status", "--json"]:
+        print(json.dumps(_permissions_payload()))
+        return 0
     if command == "mcp":
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import fake_cua_mcp
-
-        fake_cua_mcp.main()
+        _fake_mcp().main()
         return 0
     sys.stderr.write(f"fake cua-driver: unknown command {command!r}\n")
     return 2
