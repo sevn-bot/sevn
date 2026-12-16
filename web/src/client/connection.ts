@@ -1,11 +1,7 @@
 import { methods } from "../contracts/methods.ts";
 import type { PanelMethods, PanelParams } from "./activity.ts";
-import {
-  advertisedCaps,
-  type DeviceCallFrame,
-  handleDeviceCall,
-  onCapsChange,
-} from "./device/index.ts";
+import { advertisedCaps, onCapsChange } from "./device/index.ts";
+import { deviceLink } from "./device/link.ts";
 import {
   CspBlocked,
   HostIdentityChanged,
@@ -22,10 +18,6 @@ const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
-// D10: one `device.upload` request carries at most this many bytes (the host's
-// MAX_CHUNK_BYTES); the real WebSocket closes frames over 1 MiB.
-const UPLOAD_CHUNK_BYTES = 512 * 1024;
-
 export type MethodName = keyof typeof methods;
 
 type RuntimeName =
@@ -1020,6 +1012,7 @@ function start(
   let catchUpAgain = false;
   let stopCaps: () => void = () => undefined;
   let capsVersion = 0;
+  const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
@@ -1099,6 +1092,7 @@ function start(
     close() {
       stopped = true;
       stopCaps();
+      deviceCalls.dropAll();
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
@@ -1174,6 +1168,7 @@ function start(
   function halt(error: Error, next: Status): void {
     stopped = true;
     stopCaps();
+    deviceCalls.dropAll();
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
@@ -1361,64 +1356,6 @@ function start(
     target.send(JSON.stringify({ t: "device.caps", caps }));
   }
 
-  /** D4: answer a `device.call` on the socket it came in on; media is uploaded first. */
-  function answerDeviceCall(
-    from: WebSocket,
-    frame: Record<string, unknown>,
-  ): void {
-    const call = deviceCallOf(frame);
-    if (call === null) {
-      return;
-    }
-    void handleDeviceCall(call, {
-      upload: (blob, name) => uploadMedia(call.call_id, blob, name),
-    }).then((result) => {
-      if (socket === from && from.readyState === WebSocket.OPEN) {
-        from.send(JSON.stringify(result));
-      }
-    });
-  }
-
-  /** D10: one request up to 512 KiB, else chunks under one `upload_id`. */
-  async function uploadMedia(
-    callId: string,
-    blob: Blob,
-    name: string,
-  ): Promise<string> {
-    const bytes = new Uint8Array(await blobBytes(blob));
-    const mime = blob.type || "application/octet-stream";
-    if (bytes.length <= UPLOAD_CHUNK_BYTES) {
-      const done = await request("device.upload", {
-        call_id: callId,
-        name,
-        mime,
-        data: toBase64(bytes),
-      });
-      return attachmentId(done);
-    }
-    let uploadId: string | undefined;
-    for (let offset = 0; offset < bytes.length; offset += UPLOAD_CHUNK_BYTES) {
-      const data = toBase64(
-        bytes.subarray(offset, offset + UPLOAD_CHUNK_BYTES),
-      );
-      const more = offset + UPLOAD_CHUNK_BYTES < bytes.length;
-      const reply = await request(
-        "device.upload",
-        uploadId === undefined
-          ? { call_id: callId, name, mime, data, more }
-          : { call_id: callId, upload_id: uploadId, data, more },
-      );
-      if (!more) {
-        return attachmentId(reply);
-      }
-      if (typeof reply.upload_id !== "string" || reply.upload_id === "") {
-        throw new Error("device.upload returned no upload_id");
-      }
-      uploadId = reply.upload_id;
-    }
-    throw new Error("device.upload sent nothing");
-  }
-
   function onMessage(from: WebSocket, text: string): void {
     let frame: Record<string, unknown>;
     try {
@@ -1477,7 +1414,16 @@ function start(
       return;
     }
     if (frame.t === "device.call") {
-      answerDeviceCall(from, frame);
+      // D4: the answer goes back on the socket the call came in on.
+      deviceCalls.answer(frame, (text) => {
+        if (socket === from && from.readyState === WebSocket.OPEN) {
+          from.send(text);
+        }
+      });
+      return;
+    }
+    if (frame.t === "device.cancel") {
+      deviceCalls.cancel(frame);
       return;
     }
     if (frame.t === "res") {
@@ -1498,6 +1444,7 @@ function start(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
+    deviceCalls.dropAll();
     rejectPending(new Error("closed"));
     if (stopped) {
       return;
@@ -1691,57 +1638,6 @@ function start(
       waiter.reject(error);
     }
   }
-}
-
-function deviceCallOf(frame: Record<string, unknown>): DeviceCallFrame | null {
-  const { call_id, cap, action, args, bot_id, turn_id } = frame;
-  if (
-    typeof call_id !== "string" ||
-    typeof cap !== "string" ||
-    typeof action !== "string"
-  ) {
-    return null;
-  }
-  return {
-    t: "device.call",
-    call_id,
-    cap,
-    action,
-    args: isRecord(args) ? args : {},
-    bot_id: typeof bot_id === "string" ? bot_id : "",
-    turn_id: typeof turn_id === "string" ? turn_id : "",
-  };
-}
-
-function attachmentId(reply: { attachment_id?: string | null }): string {
-  if (typeof reply.attachment_id !== "string" || reply.attachment_id === "") {
-    throw new Error("device.upload returned no attachment_id");
-  }
-  return reply.attachment_id;
-}
-
-function blobBytes(blob: Blob): Promise<ArrayBuffer> {
-  if (typeof blob.arrayBuffer === "function") {
-    return blob.arrayBuffer();
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve(reader.result as ArrayBuffer);
-    };
-    reader.onerror = () => {
-      reject(reader.error ?? new Error("could not read the file"));
-    };
-    reader.readAsArrayBuffer(blob);
-  });
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let text = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    text += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(text);
 }
 
 function withOpId(method: string, params: object): Record<string, unknown> {

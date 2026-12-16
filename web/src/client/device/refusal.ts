@@ -30,9 +30,14 @@ export type ProviderResult = {
   attachment_ids?: string[];
 };
 
-/** `upload(blob, name)` stores media on the host for this call (D10) and returns its id. */
+/**
+ * `upload(blob, name)` stores media on the host for this call (D10) and returns its id.
+ * `signal` aborts when the host stops waiting (D11d): a provider then closes what it opened
+ * and uploads nothing.
+ */
 export type DeviceEnv = {
   upload?: (blob: Blob, name: string) => Promise<string>;
+  signal?: AbortSignal;
 };
 
 export type DeviceCallFrame = {
@@ -57,10 +62,27 @@ export function upload(
   blob: Blob,
   name: string,
 ): Promise<string> {
+  if (env.signal?.aborted) {
+    return Promise.reject(env.signal.reason);
+  }
   if (env.upload === undefined) {
     return Promise.reject(new DeviceRefusal("unavailable"));
   }
   return env.upload(blob, name);
+}
+
+/** Run `clean` when the call is dropped, at once if it already was. */
+export function onAbort(
+  signal: AbortSignal | undefined,
+  clean: (reason: unknown) => void,
+): void {
+  if (signal === undefined) return;
+  if (signal.aborted) clean(signal.reason);
+  else {
+    signal.addEventListener("abort", () => clean(signal.reason), {
+      once: true,
+    });
+  }
 }
 
 export function errorName(error: unknown): string {

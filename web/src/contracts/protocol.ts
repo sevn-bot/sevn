@@ -20,6 +20,7 @@ export type Frame =
   | DeviceCaps
   | DeviceCall
   | DeviceResult
+  | DeviceCancel
   | StreamOpen
   | StreamClose;
 export type Caps = string[];
@@ -89,12 +90,14 @@ export type AttachmentIds = string[] | null;
 export type CallId1 = string;
 export type Ok = boolean;
 export type T13 = "device.result";
+export type CallId2 = string;
+export type T14 = "device.cancel";
 export type Kind = string;
 export type StreamId = string;
-export type T14 = "stream.open";
+export type T15 = "stream.open";
 export type Reason = string;
 export type StreamId1 = string;
-export type T15 = "stream.close";
+export type T16 = "stream.close";
 
 export interface Hello {
   caps: Caps;
@@ -210,14 +213,21 @@ export interface DeviceResult {
   ok: Ok;
   t: T13;
 }
+/**
+ * The host stopped waiting for a ``device.call``: drop it and answer nothing (D11d).
+ */
+export interface DeviceCancel {
+  call_id: CallId2;
+  t: T14;
+}
 export interface StreamOpen {
   kind: Kind;
   meta: JsonObject;
   stream_id: StreamId;
-  t: T14;
+  t: T15;
 }
 export interface StreamClose {
   reason: Reason;
   stream_id: StreamId1;
-  t: T15;
+  t: T16;
 }

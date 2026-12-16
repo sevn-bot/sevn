@@ -38,7 +38,9 @@ from sevn.store.models import DeviceUpload
 MAX_CHUNK_BYTES = 512 * 1024
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 UPLOAD_DIR = "device-uploads"
-_NAME_LIMIT = 200
+# Bytes, not characters: the usual file system limit for one path component.
+_NAME_LIMIT = 255
+_SUFFIX_LIMIT = 32
 _FALLBACK_NAME = "upload"
 
 
@@ -131,8 +133,12 @@ async def for_call(call_id: str) -> list[UploadRecord]:
 def clean_name(raw: str) -> str:
     """The last path component of a client's file name; never hidden, never empty."""
     last = raw.replace("\\", "/").replace("\x00", "").rsplit("/", 1)[-1].strip()
-    last = last.lstrip(".")[:_NAME_LIMIT]
-    return last or _FALLBACK_NAME
+    last = last.lstrip(".") or _FALLBACK_NAME
+    suffix = PurePosixPath(last).suffix
+    if len(suffix.encode()) > _SUFFIX_LIMIT:
+        suffix = ""
+    stem = last.removesuffix(suffix).encode()[: _NAME_LIMIT - len(suffix.encode())]
+    return stem.decode(errors="ignore") + suffix
 
 
 async def _store(call: Outstanding, partial: PartialUpload) -> UploadRecord:

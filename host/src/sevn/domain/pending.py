@@ -167,11 +167,11 @@ def _record(row: PendingRequest) -> PendingRecord:
         name=name,
         args=args,
         status=row.status,
-        card=_card(row.kind, row.payload),
+        card=device_card(row.kind, row.payload),
     )
 
 
-def _card(kind: str, payload: dict[str, object]) -> DeviceGrantCard | None:
+def device_card(kind: str, payload: dict[str, object]) -> DeviceGrantCard | None:
     """The device-grant card stored next to the call, when this approval carries one."""
     if kind != "approval" or not isinstance(payload.get("options"), list):
         return None

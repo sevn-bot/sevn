@@ -9,11 +9,16 @@
 import { askCameraPermission, cameraCall } from "./camera.ts";
 import { filesCall } from "./files.ts";
 import { askLocationPermission, locationCall } from "./location.ts";
-import { askNotifyPermission, notifyCall } from "./notify.ts";
+import {
+  askNotifyPermission,
+  notificationPermission,
+  notifyCall,
+} from "./notify.ts";
 import {
   type DeviceCallFrame,
   type DeviceEnv,
   DeviceRefusal,
+  onAbort,
   type ProviderResult,
   type RefusalReason,
   Watched,
@@ -111,10 +116,14 @@ export function wasAsked(cap: string): boolean {
 
 /**
  * Turn a capability on from Settings: the first time, ask the OS permission once. A refused
- * prompt leaves the toggle off and throws a {@link DeviceRefusal}.
+ * prompt, or a permission the browser blocked since, leaves the toggle off and throws a
+ * {@link DeviceRefusal}.
  */
 export async function enableCap(cap: string): Promise<void> {
   if (!isWebCap(cap)) throw new DeviceRefusal("unsupported");
+  if ((await permissionState(cap)) === "denied") {
+    throw new DeviceRefusal("os_permission_denied");
+  }
   if (!wasAsked(cap)) {
     await askPermission(cap);
     writeList(ASKED_KEY, [...readList(ASKED_KEY), cap]);
@@ -139,6 +148,9 @@ type PermissionsApi = {
 };
 
 async function permissionState(cap: WebCap): Promise<string> {
+  if (cap === "device.notify" && notificationPermission() === "denied") {
+    return "denied";
+  }
   const name = PERMISSION_NAMES[cap];
   const permissions = (navigator as { permissions?: PermissionsApi })
     .permissions;
@@ -188,11 +200,14 @@ export type DeviceResultFrame = {
   };
 };
 
-/** Answer one `device.call` frame; never throws. */
+/**
+ * Answer one `device.call` frame; never throws. `null` when `env.signal` aborted: the host
+ * stopped waiting, so nothing is sent (D11d).
+ */
 export async function handleDeviceCall(
   call: DeviceCallFrame,
   env: DeviceEnv = {},
-): Promise<DeviceResultFrame> {
+): Promise<DeviceResultFrame | null> {
   if (!isCapEnabled(call.cap)) return refused(call.call_id, "capability_off");
   const running: DeviceActivity = {
     call_id: call.call_id,
@@ -201,7 +216,12 @@ export async function handleDeviceCall(
   };
   activity.add(running);
   try {
-    const result = await run(call, env);
+    // Leave at once on an abort; a browser prompt that is still open may settle much later.
+    const dropped = new Promise<null>((resolve) => {
+      onAbort(env.signal, () => resolve(null));
+    });
+    const result = await Promise.race([dropped, run(call, env)]);
+    if (result === null || env.signal?.aborted) return null;
     return {
       t: "device.result",
       call_id: call.call_id,
@@ -210,6 +230,7 @@ export async function handleDeviceCall(
       attachment_ids: result.attachment_ids ?? [],
     };
   } catch (error) {
+    if (env.signal?.aborted) return null;
     return refused(
       call.call_id,
       error instanceof DeviceRefusal ? error.reason : "failed",
@@ -227,7 +248,7 @@ function run(call: DeviceCallFrame, env: DeviceEnv): Promise<ProviderResult> {
     case "device.location":
       return locationCall(call.action, args);
     case "device.notify":
-      return notifyCall(call.call_id, call.action, args);
+      return notifyCall(call.call_id, call.action, args, env.signal);
     case "device.files":
       return filesCall(call.call_id, call.action, args, env);
     default:

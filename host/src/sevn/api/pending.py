@@ -49,7 +49,9 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
     try:
         # Plan 0085 D3: a device-grant card answers with an option; ``always`` grants first.
         decision = (
-            await device_cards.answer(params.pending_id, params.option_id)
+            await device_cards.answer(
+                params.pending_id, params.option_id, by_device_id=ctx.device_id
+            )
             if params.option_id is not None
             else params.answer
         )

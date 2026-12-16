@@ -58,11 +58,11 @@ class DevicePeer(Protocol):
 
     async def close(self, code: int, reason: str) -> None: ...
 
-    # Plan 0085 D2, D4: what this session offers, and sending it one ``device.call``.
+    # Plan 0085 D2, D4: what this session offers, and sending it a ``device.*`` frame.
     @property
     def device_caps(self) -> tuple[str, ...]: ...
 
-    def send_device_call(self, frame: str) -> bool: ...
+    def send_device_frame(self, frame: str) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,6 +6,9 @@ that closes mid-call fails its calls the same way. A ``device.result`` counts
 only when it comes back on the session the call went to, with a ``call_id``
 that is still waiting; anything else is ignored. The device decides last: a
 refusal comes back as ``device_refused`` with the device's reason.
+
+When the host stops waiting (timeout, or the turn was cancelled), that session gets one
+``device.cancel`` so the device can drop the call (D11d).
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import asyncio
 from dataclasses import dataclass, field
 
 from sevn.contracts.errors import ErrorCode, JsonObject, ProtocolError
-from sevn.contracts.frames import DeviceCall, DeviceResult, dump
+from sevn.contracts.frames import DeviceCall, DeviceCancel, DeviceResult, dump
 from sevn.domain.ids import new_id
 from sevn.protocol.hub import DevicePeer, Hub
 
@@ -90,7 +93,7 @@ async def call(
     )
     waiting: asyncio.Future[DeviceResult] = asyncio.get_running_loop().create_future()
     for peer in hub.device_peers(device_id):
-        # Register first: the answer may arrive before ``send_device_call`` returns.
+        # Register first: the answer may arrive before ``send_device_frame`` returns.
         _waiting[call_id] = Outstanding(
             call_id=call_id,
             device_id=device_id,
@@ -99,7 +102,8 @@ async def call(
             peer=peer,
             result=waiting,
         )
-        if peer.send_device_call(frame):
+        if peer.send_device_frame(frame):
+            target = peer
             break
         del _waiting[call_id]
     else:
@@ -113,6 +117,10 @@ async def call(
         ) from None
     finally:
         _waiting.pop(call_id, None)
+        # ``wait_for`` cancels the future only when it gives up on it: an answer or a closed
+        # session settles it instead, and then there is nothing to cancel.
+        if waiting.cancelled():
+            target.send_device_frame(dump(DeviceCancel(t="device.cancel", call_id=call_id)))
     if result.ok:
         return result
     reason = _reason(result)

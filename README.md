@@ -101,7 +101,8 @@ profile defaults, command approvals, and available system operations.
 
 A bot can use a paired device's camera, location, notifications or files through `device.*`
 tools. Turn each capability on in **Settings → This device** on that device, then approve the
-first request from each bot in the chat. Revoke grants from the bot's **Details** tab. See
+first request from each bot in the chat, or allow it from the bot's **Details** tab, where you can
+also revoke it. See
 [Device capabilities](docs/device-capabilities.md) for details.
 
 | Platform | Capabilities |

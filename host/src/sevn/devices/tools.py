@@ -6,12 +6,16 @@ validate, offline check (``device_offline`` before any card), the owner's grant
 or an approval, then the route to the device's newest live session. The device
 still checks its own toggle and OS permission and may refuse (Global convention 11).
 
+A call that resumes after approval runs even when its tool is no longer offered (D11b): an
+offline or revoked device answers ``device_offline``, an online one decides for itself.
+
 Each routed call writes one ``audit_log`` row with the device, bot, capability and
 outcome only: no argument values, no result data, no media.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
@@ -178,6 +182,11 @@ def toolset(deps: TurnDeps) -> dict[str, object]:
     return tools
 
 
+def every_tool(deps: TurnDeps) -> dict[str, object]:
+    """All action tools, offered or not, for the calls an approval resumes (D11b)."""
+    return {name: _action_tool(deps, name, spec) for name, spec in _TOOLS.items()}
+
+
 async def invoke(
     deps: TurnDeps, name: str, args: dict[str, object], *, approved: bool = False
 ) -> dict[str, object]:
@@ -198,9 +207,11 @@ async def invoke(
     except ValidationError as exc:
         raise DomainError("invalid_params", _invalid(exc)) from None
     device_id = params.device
-    device_name = await _device_name(device_id)
+    device_name, revoked = await _device(device_id)
+    if revoked and not approved:
+        raise DomainError("not_found", f"device not found: {device_id}")
     hub = _hub()
-    if hub is None or not hub.device_peers(device_id):
+    if revoked or hub is None or not hub.device_peers(device_id):
         await _audit(deps, name, spec, device_id, "device_offline")
         raise DeviceCallError("device_offline", f"device {device_id} is offline")
     grant = await live_grant(device_id, deps.bot_id, spec.cap)
@@ -246,6 +257,10 @@ async def invoke(
         await _audit(deps, name, spec, device_id, exc.code)
         if exc.code == "device_timeout" and name == "device.notify.send":
             return {"data": {"action": "timeout"}, "attachment_ids": [], "attachments": []}
+        raise
+    except asyncio.CancelledError:
+        # D11c: the call reached the device, so a cancelled turn still leaves its row.
+        await _audit(deps, name, spec, device_id, "cancelled")
         raise
     await _audit(deps, name, spec, device_id, "ok")
     attachment_ids = list(result.attachment_ids or [])
@@ -299,12 +314,13 @@ async def _list_devices() -> dict[str, object]:
     return {"devices": devices}
 
 
-async def _device_name(device_id: str) -> str:
+async def _device(device_id: str) -> tuple[str, bool]:
+    """The device's name and whether it is revoked; an unknown id is ``not_found``."""
     async with open_session() as session:
         row = await session.get(Device, device_id)
-        if row is None or row.revoked_at is not None:
+        if row is None:
             raise DomainError("not_found", f"device not found: {device_id}")
-        return row.name
+        return row.name, row.revoked_at is not None
 
 
 async def _audit(deps: TurnDeps, name: str, spec: _Spec, device_id: str, outcome: str) -> None:
@@ -366,4 +382,5 @@ register_toolset(
     set(),
     deferred={LIST_TOOL, *_TOOLS},
     contextual=set(_TOOLS),
+    resumed=every_tool,
 )

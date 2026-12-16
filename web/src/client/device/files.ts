@@ -10,6 +10,7 @@ import {
   type DeviceEnv,
   DeviceRefusal,
   errorName,
+  onAbort,
   type ProviderResult,
   requireVisible,
   upload,
@@ -46,7 +47,7 @@ export async function filesCall(
     : [];
   const file = hasGesture()
     ? await pick(types)
-    : await viaPrompt(callId, prompt, types);
+    : await viaPrompt(callId, prompt, types, env.signal);
   const id = await upload(env, file, file.name);
   return {
     data: { name: file.name, mime: file.type, size: file.size },
@@ -64,6 +65,7 @@ function viaPrompt(
   callId: string,
   prompt: string,
   types: string[],
+  signal: AbortSignal | undefined,
 ): Promise<File> {
   return new Promise((resolve, reject) => {
     const entry: PickPrompt = {
@@ -79,6 +81,10 @@ function viaPrompt(
       },
     };
     pickPrompts.add(entry);
+    onAbort(signal, (reason) => {
+      pickPrompts.remove(entry);
+      reject(reason);
+    });
   });
 }
 

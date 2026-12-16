@@ -303,6 +303,7 @@ function WaitingCard({ item, asOf }: { item: FleetWaiting; asOf: string }) {
           kind={item.kind}
           name={item.name}
           args={item.args}
+          card={item.options.length > 0 ? item : null}
         />
       ) : (
         <QuestionCard item={item} />

@@ -6,6 +6,7 @@ import {
   type DeviceEnv,
   DeviceRefusal,
   errorName,
+  onAbort,
   type ProviderResult,
   requireVisible,
   upload,
@@ -28,11 +29,14 @@ export async function cameraCall(
   const facing = args.facing === "environment" ? "environment" : "user";
   const stream = await open(facing);
   try {
+    // The host may have stopped waiting while the browser asked for permission.
+    env.signal?.throwIfAborted();
     const media =
       action === "photo"
         ? await still(stream)
-        : await record(stream, clipSeconds(args.seconds));
-    const name = action === "photo" ? "photo.jpg" : clipName(media.type);
+        : await record(stream, clipSeconds(args.seconds), env.signal);
+    const name =
+      action === "photo" ? photoName(media.type) : clipName(media.type);
     const id = await upload(env, media, name);
     return {
       data: { mime: media.type, size: media.size },
@@ -117,11 +121,20 @@ function clipSeconds(raw: unknown): number {
   return Math.min(Math.max(Math.round(seconds), 1), CLIP_MAX_S);
 }
 
+function photoName(mime: string): string {
+  if (mime === "image/png") return "photo.png";
+  return mime === "image/webp" ? "photo.webp" : "photo.jpg";
+}
+
 function clipName(mime: string): string {
   return mime.includes("mp4") ? "clip.mp4" : "clip.webm";
 }
 
-function record(stream: MediaStream, seconds: number): Promise<Blob> {
+function record(
+  stream: MediaStream,
+  seconds: number,
+  signal: AbortSignal | undefined,
+): Promise<Blob> {
   if (typeof MediaRecorder !== "function") {
     throw new DeviceRefusal("unavailable");
   }
@@ -149,5 +162,9 @@ function record(stream: MediaStream, seconds: number): Promise<Blob> {
     const timer = setTimeout(() => {
       if (recorder.state !== "inactive") recorder.stop();
     }, seconds * 1000);
+    onAbort(signal, (reason) => {
+      reject(reason);
+      if (recorder.state !== "inactive") recorder.stop();
+    });
   });
 }

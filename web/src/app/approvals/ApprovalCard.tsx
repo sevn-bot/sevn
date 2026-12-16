@@ -12,8 +12,8 @@ export function ApprovalCard({
   kind: string;
   name: string;
   args: Record<string, unknown>;
-  /** Plan 0085 D3: a device-grant approval shows its card's options instead. */
-  card?: DeviceGrantCard | null;
+  /** Plan 0085 D3, D11a: a device-grant approval shows the call with its card's options. */
+  card?: Pick<DeviceGrantCard, "text" | "options"> | null;
 }) {
   const host = useHostClient();
   function answer(decision: "approve" | "deny"): void {
@@ -35,6 +35,8 @@ export function ApprovalCard({
     return (
       <div className="space-y-2 rounded border border-zinc-800 px-3 py-2">
         <p className="text-sm">{card.text}</p>
+        <p className="text-sm text-zinc-400">{name}</p>
+        <p className="break-words font-mono text-sm">{JSON.stringify(args)}</p>
         <div className="flex flex-wrap gap-2">
           {card.options.map((option) => (
             <button

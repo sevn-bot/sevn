@@ -154,6 +154,13 @@ class DeviceResult(_Frame):
     error: ErrorBody | None = None
 
 
+class DeviceCancel(_Frame):
+    """The host stopped waiting for a ``device.call``: drop it and answer nothing (D11d)."""
+
+    t: Literal["device.cancel"]
+    call_id: str
+
+
 class StreamOpen(_Frame):
     t: Literal["stream.open"]
     stream_id: UUID
@@ -208,6 +215,7 @@ Frame = Annotated[
     | Annotated[DeviceCaps, Tag("device.caps")]
     | Annotated[DeviceCall, Tag("device.call")]
     | Annotated[DeviceResult, Tag("device.result")]
+    | Annotated[DeviceCancel, Tag("device.cancel")]
     | Annotated[StreamOpen, Tag("stream.open")]
     | Annotated[StreamClose, Tag("stream.close")],
     Discriminator(_frame_tag),
@@ -228,6 +236,7 @@ FRAME_MODELS: tuple[type[BaseModel], ...] = (
     DeviceCaps,
     DeviceCall,
     DeviceResult,
+    DeviceCancel,
     StreamOpen,
     StreamClose,
 )

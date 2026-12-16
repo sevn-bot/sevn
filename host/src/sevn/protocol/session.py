@@ -451,8 +451,11 @@ class Session:
         """Plan 0085 D2: what this device session last advertised (none before auth)."""
         return self._device_caps
 
-    def send_device_call(self, frame: str) -> bool:
-        """Plan 0085 D4: queue one ``device.call``; ``False`` when this session cannot take it."""
+    def send_device_frame(self, frame: str) -> bool:
+        """Plan 0085 D4, D11d: queue one ``device.call`` or ``device.cancel``.
+
+        ``False`` when this session cannot take it.
+        """
         if self._closing or self._phase is not _Phase.READY or self.device_id is None:
             return False
         self.enqueue(frame)

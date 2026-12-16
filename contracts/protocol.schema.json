@@ -1339,6 +1339,26 @@
       "title": "DeviceCall",
       "type": "object"
     },
+    "DeviceCancel": {
+      "description": "The host stopped waiting for a ``device.call``: drop it and answer nothing (D11d).",
+      "properties": {
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "t": {
+          "const": "device.cancel",
+          "title": "T",
+          "type": "string"
+        }
+      },
+      "required": [
+        "t",
+        "call_id"
+      ],
+      "title": "DeviceCancel",
+      "type": "object"
+    },
     "DeviceCaps": {
       "description": "A paired device replaces the capabilities it offers (plan 0085 D2).",
       "properties": {
@@ -7852,6 +7872,9 @@
     },
     {
       "$ref": "#/$defs/DeviceResult"
+    },
+    {
+      "$ref": "#/$defs/DeviceCancel"
     },
     {
       "$ref": "#/$defs/StreamOpen"

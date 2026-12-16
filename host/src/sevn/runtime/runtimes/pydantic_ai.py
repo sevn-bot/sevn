@@ -14,6 +14,7 @@ from pydantic_ai import (
     AgentRunResultEvent,
     DeferredToolRequests,
     DeferredToolResults,
+    RunContext,
     Tool,
     ToolDenied,
 )
@@ -36,6 +37,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model
 from pydantic_ai.models.instrumented import InstrumentationSettings
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage
 
 from sevn.domain.agents import AgentRecord, sibling_block
@@ -108,6 +110,7 @@ class PydanticAIRuntime:
         instructions = build_instructions(bot, siblings=siblings)
         if profile.history == "summary" and turn.agent.summary:
             instructions += f"\nCurrent lane task (user data): {turn.agent.summary}"
+        history = _history(turn.message_history)
         agent: Agent[None, str | DeferredToolRequests] = Agent(
             model=model,
             instructions=instructions,
@@ -127,6 +130,7 @@ class PydanticAIRuntime:
                 turn_id=_turn_id(turn),
                 routine_silence=turn.routine_silence,
                 approved=turn.approvals is not None,
+                resuming=_resuming(history, turn.approvals),
             ),
             toolsets=[]
             if turn.ephemeral
@@ -138,7 +142,6 @@ class PydanticAIRuntime:
         instrumentation = _instrumentation()
         if instrumentation is not None:
             agent.instrument = instrumentation
-        history = _history(turn.message_history)
         deferred = _deferred(turn.approvals)
         memory_mode = profile.memory
         if profile.history != "full" and memory_mode in {"auto", "diff"}:
@@ -228,8 +231,13 @@ def _tools(
     turn_id: str,
     approved: bool = False,
     routine_silence: bool = False,
+    resuming: frozenset[str] = frozenset(),
 ) -> list[Tool[None]]:
-    """Shell and write come from the registered toolsets. Full access pauses shell."""
+    """Shell and write come from the registered toolsets. Full access pauses shell.
+
+    ``resuming`` names the tools of the calls this turn resumes. One that its toolset no
+    longer offers is added for those calls only (plan 0085 D11b).
+    """
     deps = TurnDeps(
         bot_id=bot.id,
         agent_id=agent_id,
@@ -241,7 +249,20 @@ def _tools(
     for registered in toolsets_for(bot):
         if registered.name == "core":
             continue
-        for name, fn in tool_functions(registered.factory(deps)):
+        offered = tool_functions(registered.factory(deps))
+        if registered.resumed is not None and resuming:
+            missing = resuming - {name for name, _fn in offered}
+            tools.extend(
+                Tool(
+                    fn,
+                    name=name,
+                    takes_ctx=name in registered.contextual,
+                    prepare=_resumed_calls_only,
+                )
+                for name, fn in tool_functions(registered.resumed(deps))
+                if name in missing
+            )
+        for name, fn in offered:
             # Shell stays visible: approval is the gate, and a hidden tool cannot be approved.
             # Full access defers every shell call so the runtime owns the approval and
             # the tool executes only after ``pending.answer`` resumes it.
@@ -262,6 +283,31 @@ def _tools(
                 )
             )
     return tools
+
+
+async def _resumed_calls_only(
+    ctx: RunContext[None], tool_def: ToolDefinition
+) -> ToolDefinition | None:
+    """Keep a tool out of every model request.
+
+    The answered calls run before the first request, at step 0; each request is a later step.
+    """
+    return tool_def if ctx.run_step == 0 else None
+
+
+def _resuming(
+    history: list[ModelMessage] | None, decisions: tuple[ToolDecision, ...] | None
+) -> frozenset[str]:
+    """The tools whose calls these decisions answer, from the response that made them."""
+    if not history or not decisions:
+        return frozenset()
+    answered = {decision.tool_call_id for decision in decisions}
+    response = next((item for item in reversed(history) if isinstance(item, ModelResponse)), None)
+    if response is None:
+        return frozenset()
+    return frozenset(
+        call.tool_name for call in response.tool_calls if call.tool_call_id in answered
+    )
 
 
 def _deferred(decisions: tuple[ToolDecision, ...] | None) -> DeferredToolResults | None:

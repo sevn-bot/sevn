@@ -43,7 +43,9 @@ def is_card(payload: dict[str, object]) -> bool:
     return isinstance(payload.get("options"), list) and isinstance(payload.get("cap"), str)
 
 
-async def answer(pending_id: str, option_id: str) -> Literal["approve", "deny"]:
+async def answer(
+    pending_id: str, option_id: str, *, by_device_id: str | None
+) -> Literal["approve", "deny"]:
     """Map a card option to the approval decision; ``always`` grants first.
 
     The grant goes to the bot that owns the waiting turn, for the device and
@@ -71,5 +73,5 @@ async def answer(pending_id: str, option_id: str) -> Literal["approve", "deny"]:
         cap = payload.get("cap")
         if not isinstance(device_id, str) or not isinstance(cap, str):
             raise DomainError("invalid_params", "the card names no device capability")
-        await grants.grant(device_id, bot_id, cap)
+        await grants.grant(device_id, bot_id, cap, by_device_id=by_device_id)
     return "approve"

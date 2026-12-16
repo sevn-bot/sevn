@@ -35,9 +35,15 @@ async def device_grants_list(_ctx: Ctx, params: DeviceGrantsListParams) -> Devic
     mutating=True,
     scope="owner",
 )
-async def device_grants_grant(_ctx: Ctx, params: DeviceGrantParams) -> DeviceGrantRecord:
+async def device_grants_grant(ctx: Ctx, params: DeviceGrantParams) -> DeviceGrantRecord:
     try:
-        return await grants.grant(params.device_id, params.bot_id, params.cap, params.options)
+        return await grants.grant(
+            params.device_id,
+            params.bot_id,
+            params.cap,
+            params.options,
+            by_device_id=ctx.device_id,
+        )
     except DomainError as exc:
         raise_protocol(exc)
 
@@ -49,8 +55,8 @@ async def device_grants_grant(_ctx: Ctx, params: DeviceGrantParams) -> DeviceGra
     mutating=True,
     scope="owner",
 )
-async def device_grants_revoke(_ctx: Ctx, params: DeviceGrantRevokeParams) -> DeviceGrantRecord:
+async def device_grants_revoke(ctx: Ctx, params: DeviceGrantRevokeParams) -> DeviceGrantRecord:
     try:
-        return await grants.revoke(params.id)
+        return await grants.revoke(params.id, by_device_id=ctx.device_id)
     except DomainError as exc:
         raise_protocol(exc)

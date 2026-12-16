@@ -13,9 +13,11 @@ from typing import Any
 
 from sqlalchemy import Select, Update, select, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.contracts.devices import DEVICE_CAPS, DeviceGrantRecord
 from sevn.contracts.errors import JsonObject
+from sevn.control import audit
 from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
@@ -40,11 +42,17 @@ async def list_grants(
 
 
 async def grant(
-    device_id: str, bot_id: str, cap: str, options: JsonObject | None = None
+    device_id: str,
+    bot_id: str,
+    cap: str,
+    options: JsonObject | None = None,
+    *,
+    by_device_id: str | None,
 ) -> DeviceGrantRecord:
     """Grant ``cap`` on ``device_id`` to ``bot_id``.
 
     Granting again while a grant is live keeps that one grant and stores the new options.
+    ``by_device_id`` is the owner's own device for the audit row (``None`` on loopback).
     """
     if cap not in DEVICE_CAPS:
         raise DomainError("invalid_params", f"unknown device capability: {cap}")
@@ -65,6 +73,8 @@ async def grant(
             )
         )
         row = await session.scalar(_live(device_id, bot_id, cap))
+        if row is not None:
+            _audit(session, "device_grants.grant", row, by_device_id)
         await session.commit()
         if row is None:
             # The upsert holds the write lock, so only a vanished device row gets here.
@@ -72,14 +82,15 @@ async def grant(
         return record(row)
 
 
-async def revoke(grant_id: str) -> DeviceGrantRecord:
-    """Set ``revoked_at``. Revoking a revoked grant returns it unchanged."""
+async def revoke(grant_id: str, *, by_device_id: str | None) -> DeviceGrantRecord:
+    """Set ``revoked_at``. Revoking a revoked grant returns it unchanged, with no audit row."""
     async with open_session() as session:
         row = await session.get(DeviceGrant, grant_id)
         if row is None:
             raise DomainError("not_found", f"device grant not found: {grant_id}")
         if row.revoked_at is None:
             row.revoked_at = utcnow()
+            _audit(session, "device_grants.revoke", row, by_device_id)
             await session.commit()
         return record(row)
 
@@ -115,6 +126,14 @@ def record(row: DeviceGrant) -> DeviceGrantRecord:
         granted_at=row.granted_at,
         revoked_at=row.revoked_at,
     )
+
+
+def _audit(session: AsyncSession, action: str, row: DeviceGrant, by_device_id: str | None) -> None:
+    """D11g: like ``bots.fs_grant``; the granted device is in ``detail``."""
+    detail = {"device_id": row.device_id, "cap": row.cap}
+    if row.options.get("precise") is True:
+        detail["precise"] = "true"
+    audit.append(session, action, device_id=by_device_id, bot_id=row.bot_id, detail=detail)
 
 
 def _live(device_id: str, bot_id: str, cap: str) -> Select[DeviceGrant]:
