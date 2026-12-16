@@ -1,7 +1,6 @@
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import { requestParams, rpcError, startHarness } from "../chat/host.ts";
 import type { Component } from "../support/components.ts";
-import { red } from "../support/red.ts";
 
 // Plan 0095 D8: web/src/app/bots/EvalsPanel.tsx exports `EvalsPanel({ botId })`.
 // It calls `evals.runs` with `bot_id`, shows the latest score per suite in an element
@@ -65,29 +64,24 @@ afterEach(async () => {
   testing.cleanup();
 });
 
-red("W5")(
-  "asks for the bot's runs and shows the latest score per suite",
-  async () => {
-    const harness = await startHarness({ "evals.runs": listed });
-    const testing = await import("@testing-library/react");
-    try {
-      const Panel = await loadEvalsPanel();
-      testing.render(<Panel botId={botId} />);
-      const core = await testing.screen.findByLabelText(
-        "Latest score for core",
-      );
-      expect(core.textContent).toContain("80%");
-      const online = testing.screen.getByLabelText("Latest score for online");
-      expect(online.textContent).toContain("95%");
-      const params = requestParams(harness.requests, "evals.runs").at(-1);
-      expect(params?.bot_id).toBe(botId);
-    } finally {
-      harness.stop();
-    }
-  },
-);
+test("asks for the bot's runs and shows the latest score per suite", async () => {
+  const harness = await startHarness({ "evals.runs": listed });
+  const testing = await import("@testing-library/react");
+  try {
+    const Panel = await loadEvalsPanel();
+    testing.render(<Panel botId={botId} />);
+    const core = await testing.screen.findByLabelText("Latest score for core");
+    expect(core.textContent).toContain("80%");
+    const online = testing.screen.getByLabelText("Latest score for online");
+    expect(online.textContent).toContain("95%");
+    const params = requestParams(harness.requests, "evals.runs").at(-1);
+    expect(params?.bot_id).toBe(botId);
+  } finally {
+    harness.stop();
+  }
+});
 
-red("W5")("the trend covers the last 30 days only", async () => {
+test("the trend covers the last 30 days only", async () => {
   const harness = await startHarness({ "evals.runs": listed });
   const testing = await import("@testing-library/react");
   try {
@@ -106,7 +100,7 @@ red("W5")("the trend covers the last 30 days only", async () => {
   }
 });
 
-red("W5")("says so when the bot has no runs", async () => {
+test("says so when the bot has no runs", async () => {
   const harness = await startHarness({ "evals.runs": { runs: [] } });
   const testing = await import("@testing-library/react");
   try {
@@ -119,7 +113,7 @@ red("W5")("says so when the bot has no runs", async () => {
   }
 });
 
-red("W5")("shows an alert when the runs cannot be loaded", async () => {
+test("shows an alert when the runs cannot be loaded", async () => {
   const harness = await startHarness({
     "evals.runs": rpcError("internal", "boom"),
   });
@@ -134,30 +128,27 @@ red("W5")("shows an alert when the runs cannot be loaded", async () => {
   }
 });
 
-red("W5")(
-  "the Details tab mounts the panel only when the host offers evals.runs",
-  async () => {
-    const harness = await startHarness({ "evals.runs": listed });
-    const testing = await import("@testing-library/react");
-    const path = "../../src/app/shell/DetailsTab.tsx";
-    const { DetailsTab } = (await import(path)) as { DetailsTab: Component };
-    const bot = {
-      id: botId,
-      name: "Nimbus",
-      runtime: "pydantic_ai",
-      model: "local",
-      instructions: "",
-      avatar: "",
-    };
-    try {
-      const first = testing.render(<DetailsTab bot={bot} available={[]} />);
-      expect(testing.screen.queryByText("Evals")).toBeNull();
-      first.unmount();
-      testing.render(<DetailsTab bot={bot} available={["evals.runs"]} />);
-      await testing.screen.findByText("Evals");
-      await testing.screen.findByLabelText("Latest score for core");
-    } finally {
-      harness.stop();
-    }
-  },
-);
+test("the Details tab mounts the panel only when the host offers evals.runs", async () => {
+  const harness = await startHarness({ "evals.runs": listed });
+  const testing = await import("@testing-library/react");
+  const path = "../../src/app/shell/DetailsTab.tsx";
+  const { DetailsTab } = (await import(path)) as { DetailsTab: Component };
+  const bot = {
+    id: botId,
+    name: "Nimbus",
+    runtime: "pydantic_ai",
+    model: "local",
+    instructions: "",
+    avatar: "",
+  };
+  try {
+    const first = testing.render(<DetailsTab bot={bot} available={[]} />);
+    expect(testing.screen.queryByText("Evals")).toBeNull();
+    first.unmount();
+    testing.render(<DetailsTab bot={bot} available={["evals.runs"]} />);
+    await testing.screen.findByText("Evals");
+    await testing.screen.findByLabelText("Latest score for core");
+  } finally {
+    harness.stop();
+  }
+});

@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from support.botcore import arm_configured, upgrade_home
-from support.chat import fetch_all, poll_rows
+from support.chat import fetch_all
 from support.evals import (
     DEFAULT_ONLINE_RUBRIC,
     JudgeCalls,
@@ -31,6 +31,7 @@ from support.evals import (
     drain_online,
     evals_host,
     evals_toml,
+    finished_turn,
     insert_run,
     insert_score,
     install_agent,
@@ -63,18 +64,6 @@ def _use_judge(model: Any) -> None:
     from sevn.evals.evaluators import use_judge_model
 
     use_judge_model(model)
-
-
-async def _finished_turn(home: Path, client: Any, bot_id: str, text: str) -> dict[str, Any]:
-    """Send ``text`` and wait for its turn to end. Returns the turn row."""
-    sent = await send(client, bot_id, text)
-    rows = await poll_rows(
-        home,
-        "SELECT id, status FROM turns WHERE job_ids LIKE ? ORDER BY started_at",
-        (f"%{sent['job_id']}%",),
-        lambda found: bool(found) and found[-1]["status"] in {"done", "failed", "cancelled"},
-    )
-    return dict(rows[-1])
 
 
 def _online_runs(home: Path) -> list[dict[str, Any]]:
@@ -179,7 +168,7 @@ async def test_finished_turns_are_not_sampled_while_off(
     _use_judge(judge_model(calls=calls))
     async with evals_host(tmp_path, monkeypatch, evals_toml(on=False, evals=_ALL)) as (_, client):
         bot = await create_bot(client)
-        turn = await _finished_turn(tmp_path, client, bot["id"], "write the summary")
+        turn = await finished_turn(tmp_path, client, bot["id"], "write the summary")
         await drain_online()
     assert turn["status"] == "done"
     assert runs(tmp_path) == []
@@ -251,7 +240,7 @@ async def test_a_finished_turn_is_scored_by_the_default_judge(
     _use_judge(judge_model(passed=True, score=0.8, reason="addressed it", calls=calls))
     async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
         bot = await create_bot(client)
-        turn = await _finished_turn(tmp_path, client, bot["id"], "summarise the meeting notes")
+        turn = await finished_turn(tmp_path, client, bot["id"], "summarise the meeting notes")
         await drain_online()
     assert turn["status"] == "done"
     (row,) = _online_runs(tmp_path)
@@ -286,7 +275,7 @@ async def test_bot_online_dataset_replaces_the_default_judge(
             "cases:\n  - name: unused\n    inputs:\n      text: hi\n"
             "evaluators:\n  - Regex: '^never$'\n",
         )
-        turn = await _finished_turn(tmp_path, client, bot["id"], "finish the task")
+        turn = await finished_turn(tmp_path, client, bot["id"], "finish the task")
         await drain_online()
     (row,) = _online_runs(tmp_path)
     found = scores(tmp_path, row["id"])
@@ -302,7 +291,7 @@ async def test_hourly_cap_stops_scoring(tmp_path: Path, monkeypatch: pytest.Monk
     async with evals_host(tmp_path, monkeypatch, config) as (_, client):
         bot = await create_bot(client)
         for index in range(3):
-            await _finished_turn(tmp_path, client, bot["id"], f"task {index}")
+            await finished_turn(tmp_path, client, bot["id"], f"task {index}")
             await drain_online()
     assert len(_online_runs(tmp_path)) == 2
 
@@ -326,7 +315,7 @@ async def test_daily_judge_budget_stops_scoring(
             started_at=datetime.now(UTC) - timedelta(days=days_ago, minutes=5),
         )
         insert_score(tmp_path, spent, evaluator="LLMJudge", cost_usd=0.02)
-        await _finished_turn(tmp_path, client, bot["id"], "do the thing")
+        await finished_turn(tmp_path, client, bot["id"], "do the thing")
         await drain_online()
     assert len(_online_runs(tmp_path)) == expected_runs
 
@@ -339,7 +328,7 @@ async def test_a_scorer_failure_never_affects_the_turn(
     async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
         bot = await create_bot(client)
         with loguru_warnings() as records:
-            turn = await _finished_turn(tmp_path, client, bot["id"], "finish up")
+            turn = await finished_turn(tmp_path, client, bot["id"], "finish up")
             await drain_online()
         replies = fetch_all(
             tmp_path,
@@ -363,7 +352,7 @@ async def test_scoring_never_blocks_turn_end(
         bot = await create_bot(client)
         try:
             turn = await asyncio.wait_for(
-                _finished_turn(tmp_path, client, bot["id"], "answer me"), timeout=15
+                finished_turn(tmp_path, client, bot["id"], "answer me"), timeout=15
             )
             assert turn["status"] == "done"
             jobs = fetch_all(tmp_path, "SELECT status FROM jobs")
@@ -388,7 +377,7 @@ async def test_only_done_turns_are_sampled(tmp_path: Path, monkeypatch: pytest.M
     _use_judge(judge_model())
     async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
         bot = await create_bot(client)
-        turn = await _finished_turn(tmp_path, client, bot["id"], "this will fail")
+        turn = await finished_turn(tmp_path, client, bot["id"], "this will fail")
         await drain_online()
     assert turn["status"] == "failed"
     assert _online_runs(tmp_path) == []
@@ -423,7 +412,7 @@ async def test_online_scoring_reads_scrubbed_text(
     async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
         with canary() as probe:
             bot = await create_bot(client)
-            await _finished_turn(tmp_path, client, bot["id"], f"remember {probe.value} please")
+            await finished_turn(tmp_path, client, bot["id"], f"remember {probe.value} please")
             await drain_online()
             assert calls.prompts, "the turn was scored"
             assert probe.value not in calls.joined()
@@ -523,10 +512,9 @@ async def test_online_score_carries_turn_trace_id(
     _use_judge(judge_model(passed=True))
     async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
         bot = await create_bot(client)
-        sent = await send(client, bot["id"], "check the trace")
-        turn = await _finished_turn_of(tmp_path, sent["job_id"])
+        turn = await finished_turn(tmp_path, client, bot["id"], "check the trace")
         await drain_online()
-    (job,) = fetch_all(tmp_path, "SELECT trace_parent FROM jobs WHERE id = ?", (sent["job_id"],))
+    (job,) = fetch_all(tmp_path, "SELECT trace_parent FROM jobs WHERE id = ?", (turn["job_id"],))
     traceparent = str(job["trace_parent"])
     trace_id = traceparent.split("-")[1]
     assert len(trace_id) == 32
@@ -535,16 +523,6 @@ async def test_online_score_carries_turn_trace_id(
     (score,) = scores(tmp_path, row["id"])
     assert score["turn_id"] == turn["id"]
     assert score["trace_id"] == trace_id
-
-
-async def _finished_turn_of(home: Path, job_id: str) -> dict[str, Any]:
-    rows = await poll_rows(
-        home,
-        "SELECT id, status FROM turns WHERE job_ids LIKE ? ORDER BY started_at",
-        (f"%{job_id}%",),
-        lambda found: bool(found) and found[-1]["status"] in {"done", "failed", "cancelled"},
-    )
-    return dict(rows[-1])
 
 
 async def test_record_correction_scrubs_state(

@@ -13,8 +13,6 @@ import pytest
 from support.chat import error_body, load_modules, ok, request
 from support.evals import evals_host, evals_toml, insert_run, insert_score
 
-W5 = pytest.mark.xfail(strict=False, reason="green after W5")
-
 _RUN_FIELDS = {
     "id",
     "kind",
@@ -56,7 +54,6 @@ def _seed(home: Path) -> dict[str, str]:
     }
 
 
-@W5
 def test_evals_methods_are_registered_read_only() -> None:
     import sevn.http  # noqa: F401  (the served app imports every api module)
     from sevn.protocol.registry import _registry
@@ -67,7 +64,6 @@ def test_evals_methods_are_registered_read_only() -> None:
         assert _registry[name].spec.mutating is False, name
 
 
-@W5
 async def test_runs_filter_by_bot_and_kind_newest_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -93,7 +89,6 @@ async def test_runs_filter_by_bot_and_kind_newest_first(
         assert len(ok(frame)["runs"]) == 5
 
 
-@W5
 @pytest.mark.parametrize(
     "params", [{"kind": "training"}, {"limit": 0}, {"limit": 100000}, {"extra": True}]
 )
@@ -106,7 +101,6 @@ async def test_runs_rejects_invalid_params(
         assert error_body(frame)["code"] == "invalid_params"
 
 
-@W5
 async def test_scores_for_one_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     load_modules("sevn.api.evals")
     async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_, client):
@@ -127,7 +121,6 @@ async def test_scores_for_one_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert judged["reason"] == "no"
 
 
-@W5
 async def test_scores_for_an_unknown_run_is_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

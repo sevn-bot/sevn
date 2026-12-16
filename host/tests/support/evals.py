@@ -105,6 +105,36 @@ async def send(client: Any, bot_id: str, text: str) -> dict[str, Any]:
     return ok(frame)
 
 
+async def finished_turn(home: Path, client: Any, bot_id: str, text: str) -> dict[str, Any]:
+    """Send ``text`` and wait until its turn has really ended. Returns the turn row.
+
+    A final status in the database is not the end of the turn: the turn's coroutine still
+    has to resume from that commit and offer the turn to online scoring. So this then waits
+    for the agent's pump task. After it, ``drain_online`` sees every scoring task.
+    (``Worker.settle`` gives up after a fixed number of loop turns, so it is not enough on a
+    loaded machine.)
+    """
+    from sevn.runtime.worker import current
+
+    from support.chat import poll_rows
+
+    sent = await send(client, bot_id, text)
+    rows = await poll_rows(
+        home,
+        "SELECT id, status, agent_id FROM turns WHERE job_ids LIKE ? ORDER BY started_at",
+        (f"%{sent['job_id']}%",),
+        lambda found: bool(found) and found[-1]["status"] in {"done", "failed", "cancelled"},
+        timeout_s=30,
+    )
+    turn = {**dict(rows[-1]), "job_id": sent["job_id"]}
+    worker = current()
+    assert worker is not None
+    pump = worker._tasks[turn["agent_id"]]
+    _done, pending = await asyncio.wait({pump}, timeout=30)
+    assert not pending, "the turn's pump did not end"
+    return turn
+
+
 async def create_bot_offline(home: Path, **extra: Any) -> str:
     """Create a bot without a session (for CLI tests). The database is upgraded first."""
     from sevn.domain.bots import BotService
@@ -495,6 +525,7 @@ __all__ = [
     "evals_host",
     "evals_toml",
     "fake_key",
+    "finished_turn",
     "insert_run",
     "insert_score",
     "install_agent",

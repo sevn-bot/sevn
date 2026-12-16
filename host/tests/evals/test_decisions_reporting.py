@@ -24,8 +24,6 @@ from support.evals import reports_dir, runs, scores
 from support.repo import repo_root
 from support.spans import finished, named, one
 
-W5 = pytest.mark.xfail(strict=False, reason="green after W5")
-
 _ANSWERS = {"message.intent": ("new_request", 0.9), "message.target_agent": ("none", 0.9)}
 
 
@@ -54,7 +52,6 @@ def _cli(*args: str) -> Any:
     return CliRunner().invoke(app, list(args))
 
 
-@W5
 def test_run_decisions_writes_a_run_row_and_a_shared_report(home: Path) -> None:
     from sevn.evals.decisions import run_decisions
 
@@ -82,7 +79,6 @@ def test_run_decisions_writes_a_run_row_and_a_shared_report(home: Path) -> None:
     assert body["context"]["cases"] >= 6
 
 
-@W5
 def test_decision_accuracies_become_scores(home: Path) -> None:
     from sevn.evals.decisions import run_decisions
 
@@ -95,7 +91,6 @@ def test_decision_accuracies_become_scores(home: Path) -> None:
         assert stored[key]["turn_id"] is None
 
 
-@W5
 def test_decision_run_is_exported_as_eval_spans(home: Path, span_exporter: Any) -> None:
     from sevn.evals.decisions import run_decisions
 
@@ -112,7 +107,6 @@ def test_decision_run_is_exported_as_eval_spans(home: Path, span_exporter: Any) 
     assert {row["evaluator"] for row in scores(home, outcome.run_id)} <= evaluators
 
 
-@W5
 def test_cli_run_decisions_writes_a_run(home: Path) -> None:
     result = _cli("evals", "run", "decisions")
     assert result.exit_code == 0, result.output
@@ -121,7 +115,6 @@ def test_cli_run_decisions_writes_a_run(home: Path) -> None:
     assert (reports_dir(home) / f"{row['id']}.json").is_file()
 
 
-@W5
 def test_cli_old_suite_alias_runs_one_decision_file(home: Path) -> None:
     result = _cli("evals", "run", "steer_vs_queue")
     assert result.exit_code == 0, result.output
