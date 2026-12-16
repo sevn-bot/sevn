@@ -11,7 +11,8 @@ Pinned wire shapes this module drives (see the 0085 test plan):
   (host -> client);
 - ``{"t": "device.result", "call_id", "ok", "data"?, "attachment_ids"?, "error"?}``
   (client -> host); a refusal's ``error`` is ``{"code": "device_refused", "message": <reason>,
-  "data": {"reason": <reason>}}``.
+  "data": {"reason": <reason>}}``;
+- ``{"t": "device.cancel", "call_id"}`` (host -> client, D11d): the host stopped waiting.
 """
 
 from __future__ import annotations
@@ -157,7 +158,9 @@ class FakeDevice:
     client: Any
     respond: Responder = answer_ok
     calls: list[dict[str, Any]] = field(default_factory=list)
+    cancels: list[str] = field(default_factory=list)
     arrived: asyncio.Event = field(default_factory=asyncio.Event)
+    cancelled: asyncio.Event = field(default_factory=asyncio.Event)
     _task: asyncio.Task[None] | None = None
 
     def start(self) -> FakeDevice:
@@ -174,6 +177,14 @@ class FakeDevice:
         await asyncio.wait_for(self.arrived.wait(), seconds)
         return self.calls[-1]
 
+    async def wait_cancel(self, seconds: float = 2.0) -> str:
+        """The latest ``device.cancel`` call id (plan 0085 D11d)."""
+        try:
+            await asyncio.wait_for(self.cancelled.wait(), seconds)
+        except TimeoutError:
+            raise AssertionError("no device.cancel frame arrived") from None
+        return self.cancels[-1]
+
     async def _serve(self) -> None:
         from sevn.transports.base import ConnectionClosed
 
@@ -182,6 +193,10 @@ class FakeDevice:
                 frame = await recv_frame(self.client, 3600)
             except (ConnectionClosed, TimeoutError):
                 return
+            if frame.get("t") == "device.cancel":
+                self.cancels.append(frame["call_id"])
+                self.cancelled.set()
+                continue
             if frame.get("t") != "device.call":
                 continue
             self.calls.append(frame)

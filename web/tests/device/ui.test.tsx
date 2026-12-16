@@ -315,17 +315,22 @@ test("the Details tab lists a bot's device grants and revokes one", async () => 
       </HostClientProvider>
     </QueryClientProvider>,
   );
-  expect(await screen.findByText(/Phone/)).toBeTruthy();
-  expect(screen.getByText(/camera/i)).toBeTruthy();
+  // Scoped to the grant's row: D11f adds device and capability pickers beside the list.
+  const revoke = await screen.findByRole("button", { name: /revoke/i });
+  const row = revoke.closest("li");
+  await waitFor(() => expect(row?.textContent).toMatch(/Phone/));
+  expect(row?.textContent).toMatch(/camera/i);
   expect(call).toHaveBeenCalledWith("device_grants.list", {
     bot_id: "bot_active",
   });
-  fireEvent.click(screen.getByRole("button", { name: /revoke/i }));
+  fireEvent.click(revoke);
   await waitFor(() =>
     expect(call).toHaveBeenCalledWith(
       "device_grants.revoke",
       expect.objectContaining({ id: "dgr_camera" }),
     ),
   );
-  await waitFor(() => expect(screen.queryByText(/Phone/)).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /revoke/i })).toBeNull(),
+  );
 });
