@@ -9,8 +9,11 @@ skipped evaluation returns an empty mapping. No test calls a model or the networ
 
 from __future__ import annotations
 
+import os
+import secrets
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.botcore import arm_configured
@@ -23,6 +26,7 @@ from support.evals import (
     verdict_value,
     verdicts,
 )
+from support.observability import loguru_warnings, store_secret
 
 
 @pytest.fixture
@@ -281,3 +285,107 @@ async def test_jev_judge_scrubs_the_reply_it_sends(
         text = log.read_text(encoding="utf-8")
         assert text != ""
         assert probe.value not in text
+
+
+# --- the jev key in judge-jev's environment (755ecb5) ------------------------------------
+
+_JEV_KEY = "provider/typesafe"
+_INHERITED = "SEVN_TEST_INHERITED"
+_jev_callers = pytest.mark.parametrize("caller", ["run_judge_jev", "score_routes"])
+
+
+async def _judge(caller: str) -> str | None:
+    """Call judge-jev through ``caller``. Returns the verdict, ``None`` when there is none."""
+    from sevn.evals.judge import RouteScore, run_judge_jev, score_routes
+
+    if caller == "run_judge_jev":
+        return (await run_judge_jev("Is it right?", "Paris.", {"request": "Capital?"})).verdict
+    row = RouteScore("a new task", "new_request", "new_request", "none", "none")
+    return (await score_routes([row])).get("verdict")
+
+
+def _one_call(log: Path) -> dict[str, Any]:
+    from fakes.fake_judge_jev import calls
+
+    (recorded,) = calls(log)
+    return recorded
+
+
+@_jev_callers
+async def test_judge_jev_gets_the_stored_key_in_its_environment_only(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    from fakes.fake_judge_jev import key_hash
+    from sevn.log import logger
+
+    key = secrets.token_urlsafe(32)
+    store_secret(_JEV_KEY, key)
+    monkeypatch.setenv(_INHERITED, "1")
+    log = _jev_on_path(tmp_path, monkeypatch)
+    before = dict(os.environ)
+    records: list[str] = []
+    sink = logger.add(lambda message: records.append(f"{message}{message.record}"), level=0)
+    try:
+        assert await _judge(caller) == "pass"
+        logger.info("the sink is live")
+    finally:
+        logger.complete()
+        logger.remove(sink)
+    recorded = _one_call(log)
+    assert recorded["key_sha256"] == key_hash(key)
+    assert _INHERITED in recorded["env_names"], "the rest of the environment is inherited"
+    assert recorded["files"], "the payload file was recorded"
+    assert key not in str(recorded["argv"])
+    assert key not in str(recorded["files"])
+    assert key not in log.read_text(encoding="utf-8")
+    assert any("the sink is live" in text for text in records)
+    assert all(key not in text for text in records)
+    assert dict(os.environ) == before, "the host's own environment is unchanged"
+
+
+@_jev_callers
+async def test_judge_jev_runs_without_a_key_when_none_is_stored(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    log = _jev_on_path(tmp_path, monkeypatch)
+    with loguru_warnings() as records:
+        assert await _judge(caller) == "pass"
+    assert _one_call(log)["key_sha256"] is None
+    assert records == [], "no key is a normal setup"
+
+
+@_jev_callers
+@pytest.mark.parametrize("kind", ["locked", "value_error"])
+async def test_judge_jev_survives_a_failing_secret_store(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, kind: str
+) -> None:
+    from sevn.decisions import jev
+    from sevn.secrets.errors import SecretsLocked
+
+    marker = f"marker-{secrets.token_hex(8)}"
+    error: Exception = SecretsLocked() if kind == "locked" else ValueError(marker)
+
+    def broken(*_args: object, **_kwargs: object) -> Any:
+        raise error
+
+    monkeypatch.setattr(jev, "open_backend", broken)
+    log = _jev_on_path(tmp_path, monkeypatch)
+    with loguru_warnings() as records:
+        assert await _judge(caller) == "pass"
+    assert _one_call(log)["key_sha256"] is None
+    (record,) = records
+    assert str(error) not in f"{record['message']}{record['extra']}{record['exception']}"
+
+
+@_jev_callers
+async def test_an_environment_key_wins_over_the_stored_one(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    from fakes.fake_judge_jev import key_hash
+
+    stored, exported = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    store_secret(_JEV_KEY, stored)
+    monkeypatch.setenv("TYPESAFE_API_KEY", exported)
+    log = _jev_on_path(tmp_path, monkeypatch)
+    assert await _judge(caller) == "pass"
+    assert _one_call(log)["key_sha256"] == key_hash(exported)
