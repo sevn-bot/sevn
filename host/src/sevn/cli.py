@@ -277,7 +277,7 @@ def doctor(
 
     settings = _settings()
     paths = Paths.from_env()
-    checks = sevn.system.run_checks(_host_checks(settings, paths))
+    checks = sevn.system.run_checks(_host_checks(settings, paths), slow={"computer_use": 15.0})
     # In a thread like the checks above, so doctor also works where an event loop runs.
     with ThreadPoolExecutor(max_workers=1) as pool:
         claude_present, claude_login = pool.submit(lambda: _run(_claude_login())).result()

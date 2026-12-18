@@ -107,12 +107,16 @@ _USERNS_DENIED = (
 
 
 def run_checks(
-    checks: Mapping[str, Callable[[], object]], timeout: float = CHECK_TIMEOUT
+    checks: Mapping[str, Callable[[], object]],
+    timeout: float = CHECK_TIMEOUT,
+    slow: Mapping[str, float] | None = None,
 ) -> dict[str, object]:
     """Run every check at once and wait at most ``timeout`` seconds for all of them.
 
-    A check still running at the deadline reports ``timeout`` (its daemon thread is left
-    behind and cannot delay exit); a check that raises reports ``error: <message>``.
+    ``slow`` gives named checks their own longer deadline (for example the driver's
+    macOS diagnostic takes several seconds). A check still running at its deadline reports
+    ``timeout`` (its daemon thread is left behind and cannot delay exit); a check that
+    raises reports ``error: <message>``.
     """
     results: dict[str, object] = {}
     guard = threading.Lock()
@@ -125,15 +129,16 @@ def run_checks(
         with guard:
             results[key] = value
 
+    started = time.monotonic()
+    limits = {key: (slow or {}).get(key, timeout) for key in checks}
     threads = [
         threading.Thread(target=work, args=(key, check), name=f"sevn-doctor-{key}", daemon=True)
         for key, check in checks.items()
     ]
     for thread in threads:
         thread.start()
-    deadline = time.monotonic() + timeout
-    for thread in threads:
-        thread.join(max(0.0, deadline - time.monotonic()))
+    for key, thread in zip(checks, threads, strict=True):
+        thread.join(max(0.0, started + limits[key] - time.monotonic()))
     with guard:
         return {key: results.get(key, "timeout") for key in checks}
 
