@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from support.botcore import arm_configured, upgrade_home
-from support.chat import fetch_all
+from support.chat import fetch_all, poll_rows
 from support.evals import (
     DEFAULT_ONLINE_RUBRIC,
     JudgeCalls,
@@ -575,3 +575,90 @@ async def test_judge_model_setting_is_used(tmp_path: Path, monkeypatch: pytest.M
     assert resolved == ["anthropic:claude-haiku-4-5"], "[evals] judge_model picks the judge"
     await LLMJudge(rubric="Is it correct?", model="openai:gpt-5-mini").evaluate_async(ctx)  # type: ignore[arg-type]
     assert resolved[-1] == "openai:gpt-5-mini", "a dataset's LLMJudge.model wins"
+
+
+# --- WV phase A fixes (d06b1b3) ------------------------------------------------------------
+
+
+def _paid_then_broken_judge() -> Any:
+    """A judge whose priced replies never parse, so ``LLMJudge`` raises after paying."""
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.usage import RequestUsage
+
+    async def respond(_messages: list[Any], _info: Any) -> ModelResponse:
+        return ModelResponse(
+            parts=[TextPart(content="not a grade")],
+            usage=RequestUsage(input_tokens=2000, output_tokens=300),
+            model_name="claude-haiku-4-5",
+            provider_name="anthropic",
+        )
+
+    return FunctionModel(respond, model_name="claude-haiku-4-5")
+
+
+async def test_a_raising_online_judge_is_an_error_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F4 online: the run still closes ``done``, with an error row and no failure."""
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Finished."}]]))
+    _use_judge(judge_model(error=RuntimeError("judge exploded")))
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
+        bot = await create_bot(client)
+        turn = await finished_turn(tmp_path, client, bot["id"], "finish up")
+        await drain_online()
+    (row,) = _online_runs(tmp_path)
+    assert row["status"] == "done"
+    assert (row["summary"]["errors"], row["summary"]["failed"]) == (1, 0)
+    (score,) = scores(tmp_path, row["id"])
+    assert score["turn_id"] == turn["id"]
+    assert score["passed"] is None
+    assert str(score["reason"]).startswith("evaluator error: ")
+    assert "judge exploded" not in str(score["reason"])
+
+
+async def test_a_paid_judge_call_is_kept_when_the_judge_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The judge's spend counts against the daily budget even when it then fails."""
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Finished."}]]))
+    _use_judge(_paid_then_broken_judge())
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
+        bot = await create_bot(client)
+        await finished_turn(tmp_path, client, bot["id"], "finish up")
+        await drain_online()
+    (score,) = scores(tmp_path)
+    assert score["passed"] is None
+    assert str(score["reason"]).startswith("evaluator error: ")
+    assert score["cost_usd"] is not None
+    assert score["cost_usd"] > 0
+
+
+async def test_drain_for_cancels_a_hanging_score_and_closes_its_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown waits a bounded time; a cancelled score leaves its run ``error``."""
+    from sevn.evals import online
+
+    held = asyncio.Event()
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Answer."}]]))
+    _use_judge(judge_model(gate=held))
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
+        bot = await create_bot(client)
+        try:
+            await finished_turn(tmp_path, client, bot["id"], "answer me")
+            await poll_rows(
+                tmp_path,
+                "SELECT status FROM eval_runs WHERE kind = 'online'",
+                (),
+                lambda rows: [item["status"] for item in rows] == ["running"],
+            )
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            await asyncio.wait_for(online.drain_for(0.2), 10)
+            assert loop.time() - started < 2
+        finally:
+            held.set()
+        (row,) = _online_runs(tmp_path)
+    assert row["status"] == "error"
+    assert row["finished_at"] is not None

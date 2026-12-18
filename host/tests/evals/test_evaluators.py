@@ -333,7 +333,8 @@ async def test_judge_jev_gets_the_stored_key_in_its_environment_only(
         logger.remove(sink)
     recorded = _one_call(log)
     assert recorded["key_sha256"] == key_hash(key)
-    assert _INHERITED in recorded["env_names"], "the rest of the environment is inherited"
+    assert _INHERITED not in recorded["env_names"], "only the sandbox allow-list is inherited"
+    assert "PATH" in recorded["env_names"]
     assert recorded["files"], "the payload file was recorded"
     assert key not in str(recorded["argv"])
     assert key not in str(recorded["files"])
@@ -389,3 +390,44 @@ async def test_an_environment_key_wins_over_the_stored_one(
     log = _jev_on_path(tmp_path, monkeypatch)
     assert await _judge(caller) == "pass"
     assert _one_call(log)["key_sha256"] == key_hash(exported)
+
+
+# --- judge-jev's environment is the sandbox allow-list (WV F1, d06b1b3) ------------------
+
+_HOST_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LOGFIRE_TOKEN", "SEVN_SECRET_X")
+
+
+@_jev_callers
+@pytest.mark.parametrize("source", ["environment", "stored", "failing_store"])
+async def test_judge_jev_gets_the_allow_list_and_the_jev_key_only(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, source: str
+) -> None:
+    from fakes.fake_judge_jev import key_hash
+    from sevn.decisions import jev
+
+    planted = {name: secrets.token_urlsafe(24) for name in _HOST_SECRETS}
+    for name, value in planted.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("HOME", str(tmp_path / "user-home"))
+    exported, stored = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    store_secret(_JEV_KEY, stored)
+    if source == "environment":
+        monkeypatch.setenv("TYPESAFE_API_KEY", exported)
+    if source == "failing_store":
+
+        def broken(*_args: object, **_kwargs: object) -> Any:
+            raise ValueError("the store is gone")
+
+        monkeypatch.setattr(jev, "open_backend", broken)
+    log = _jev_on_path(tmp_path, monkeypatch)
+    with loguru_warnings() as records:
+        assert await _judge(caller) == "pass"
+    recorded = _one_call(log)
+    names = set(recorded["env_names"])
+    assert names.isdisjoint(_HOST_SECRETS), sorted(names & set(_HOST_SECRETS))
+    assert {"PATH", "HOME"} <= names
+    text = log.read_text(encoding="utf-8")
+    assert all(value not in text for value in planted.values())
+    expected = {"environment": exported, "stored": stored, "failing_store": None}[source]
+    assert recorded["key_sha256"] == (None if expected is None else key_hash(expected))
+    assert len(records) == (1 if source == "failing_store" else 0)

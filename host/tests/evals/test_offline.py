@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -670,3 +671,322 @@ async def test_an_interrupted_run_leaves_no_open_eval_job(
     )
     (row,) = runs(tmp_path)
     assert row["status"] == "error"
+
+
+# --- WV phase A fixes (d06b1b3) ------------------------------------------------------------
+
+
+def _waiting_approval(home: Path, turn_id: str, agent_id: str, tool: str) -> str:
+    import sqlite3
+
+    from support.chat import mint_id
+
+    pending_id = mint_id("pend_")
+    with sqlite3.connect(home / "sevn.db") as db:
+        db.execute(
+            "INSERT INTO pending_requests (id, turn_id, agent_id, kind, tool_call_id, payload, "
+            "answer, status, created_at, resolved_at) VALUES "
+            "(?, ?, ?, 'approval', ?, ?, NULL, 'waiting', ?, NULL)",
+            (
+                pending_id,
+                turn_id,
+                agent_id,
+                mint_id("call_"),
+                json.dumps({"name": tool, "args": {}}),
+                "2026-12-18 09:00:00.000000",
+            ),
+        )
+    return pending_id
+
+
+def _pending_status(home: Path, pending_id: str) -> str:
+    rows = fetch_all(home, "SELECT status FROM pending_requests WHERE id = ?", (pending_id,))
+    return str(rows[0]["status"])
+
+
+def _set_job_status(home: Path, job_id: str, status: str) -> None:
+    import sqlite3
+
+    with sqlite3.connect(home / "sevn.db") as db:
+        db.execute("UPDATE jobs SET status = ? WHERE id = ?", (status, job_id))
+
+
+def _stage_second_job(home: Path, agent_id: str, bot_id: str, *, origin: str) -> str:
+    import sqlite3
+
+    from support.chat import mint_id
+
+    job_id = mint_id("job_")
+    with sqlite3.connect(home / "sevn.db") as db:
+        db.execute(
+            "INSERT INTO jobs (id, to_bot_id, agent_id, origin, text, attachments, "
+            "expects_reply, hop, status, created_at) VALUES (?, ?, ?, ?, 'later', '[]', 1, 0, "
+            "'queued', '2026-12-18 09:00:01.000000')",
+            (job_id, bot_id, agent_id, origin),
+        )
+    return job_id
+
+
+async def test_the_runner_answers_only_its_own_case_approvals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2a: a user message routed to a case agent keeps its approval for the owner."""
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.evals.agents import _until_ended
+    from support.chat import insert_turn
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (host, client):
+        bot = await create_bot(client)
+        agent_id, thread_id, case_job = await _stage_job(
+            bot["id"], origin=EVAL_ORIGIN, status="started"
+        )
+        user_job = _stage_second_job(tmp_path, agent_id, bot["id"], origin="user")
+        case_turn = await insert_turn(
+            tmp_path, agent_id=agent_id, thread_id=thread_id, job_id=case_job, status="waiting"
+        )
+        user_turn = await insert_turn(
+            tmp_path, agent_id=agent_id, thread_id=thread_id, job_id=user_job, status="waiting"
+        )
+        case_pending = _waiting_approval(tmp_path, case_turn, agent_id, "shell")
+        user_pending = _waiting_approval(tmp_path, user_turn, agent_id, "shell")
+        _set_job_status(tmp_path, case_job, "done")
+        await asyncio.wait_for(_until_ended(host.hub, case_job, agent_id, frozenset({"shell"})), 10)
+    assert _pending_status(tmp_path, case_pending) != "waiting"
+    assert _pending_status(tmp_path, user_pending) == "waiting", "another job's approval waits"
+
+
+async def test_next_queued_splits_eval_jobs_by_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2b: a pinned lane takes only eval jobs; an unpinned lane never takes one."""
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.runtime.worker import _next_queued
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+        bot = await create_bot(client)
+        mixed, _t1, eval_job = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+        user_job = _stage_second_job(tmp_path, mixed, bot["id"], origin="user")
+        user_only, _t2, only_user_job = await _stage_job(bot["id"], origin="user")
+        eval_only, _t3, _only_eval_job = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+        assert await _next_queued(mixed, evals=True) == eval_job
+        assert await _next_queued(mixed, evals=False) == user_job
+        assert await _next_queued(user_only, evals=True) is None
+        assert await _next_queued(user_only, evals=False) == only_user_job
+        assert await _next_queued(eval_only, evals=False) is None
+
+
+async def test_a_pinned_worker_leaves_a_user_job_of_its_agent_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2b end to end: the user's message runs only once the agent is unpinned."""
+    from sevn.runtime.worker import current
+    from support.chat import poll_rows
+
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "ok"}]]))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        agent_id, _thread, user_job = await _stage_job(bot["id"], origin="user")
+        worker = current()
+        assert worker is not None
+        worker.pin(agent_id, runtime=None, model=None)
+        try:
+            worker.kick(agent_id)
+            await worker.settle(agent_id)
+            await asyncio.sleep(0.3)
+            assert _job_status(tmp_path, user_job) == "queued"
+            assert _turns_of(tmp_path, user_job) == []
+        finally:
+            worker.unpin(agent_id)
+        worker.kick(agent_id)
+        await poll_rows(
+            tmp_path,
+            "SELECT status FROM jobs WHERE id = ?",
+            (user_job,),
+            lambda rows: bool(rows) and rows[0]["status"] == "done",
+        )
+
+
+_HOLDER = """import sys
+from sevn.evals.runlock import hold, note_job
+run_id, job_id = sys.argv[1], sys.argv[2]
+with hold(run_id):
+    note_job(run_id, job_id)
+    print("ready", flush=True)
+    sys.stdin.read()
+"""
+
+
+def _running_run(home: Path, bot_id: str) -> str:
+    """An offline run still ``running``, with no ``finished_at``."""
+    import sqlite3
+
+    from support.evals import insert_run
+
+    run_id = insert_run(home, kind="offline", bot_id=bot_id, status="running")
+    with sqlite3.connect(home / "sevn.db") as db:
+        db.execute("UPDATE eval_runs SET finished_at = NULL WHERE id = ?", (run_id,))
+    return run_id
+
+
+def _run_status(home: Path, run_id: str) -> tuple[str, object]:
+    (row,) = fetch_all(home, "SELECT status, finished_at FROM eval_runs WHERE id = ?", (run_id,))
+    return str(row["status"]), row["finished_at"]
+
+
+@pytest.mark.parametrize("ending", ["exits", "is_killed"])
+async def test_recovery_leaves_a_live_runner_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """F3: a run lock held by another process keeps its run and jobs; a dead one does not."""
+    import sys
+
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.runtime.recovery import recover
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+        bot = await create_bot(client)
+        run_id = _running_run(tmp_path, bot["id"])
+        _agent, _thread, job_id = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+        holder = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _HOLDER,
+            run_id,
+            job_id,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            assert holder.stdout is not None
+            assert await asyncio.wait_for(holder.stdout.readline(), 30) == b"ready\n"
+            await recover()
+            assert _job_status(tmp_path, job_id) == "queued", "a live runner keeps its job"
+            assert _run_status(tmp_path, run_id) == ("running", None)
+        finally:
+            if ending == "exits":
+                assert holder.stdin is not None
+                holder.stdin.close()
+            else:
+                holder.kill()
+            await asyncio.wait_for(holder.wait(), 10)
+        await recover()
+    assert _job_status(tmp_path, job_id) == "cancelled"
+    status, finished_at = _run_status(tmp_path, run_id)
+    assert status == "error"
+    assert finished_at is not None
+
+
+async def test_a_run_folder_without_a_lock_file_is_dead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.runtime.recovery import recover
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+        bot = await create_bot(client)
+        run_id = _running_run(tmp_path, bot["id"])
+        _agent, _thread, job_id = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+        listed = tmp_path / "evals" / "runs" / run_id / "jobs"
+        listed.mkdir(parents=True)
+        (listed / job_id).touch()
+        await recover()
+    assert _job_status(tmp_path, job_id) == "cancelled"
+    assert _run_status(tmp_path, run_id)[0] == "error"
+
+
+def _jev_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> None:
+    from fakes.fake_judge_jev import install
+
+    bin_dir = tmp_path / "bin"
+    install(bin_dir, **kwargs)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+
+
+_JEV_CASE = (
+    "  - name: judged\n    inputs:\n      text: Reply please\n"
+    "    evaluators:\n      - Contains: done\n"
+    "      - JevJudge:\n          rubric: Is it right?\n"
+)
+_FAILING_CASE = (
+    "  - name: says_nope\n    inputs:\n      text: Say nope\n"
+    "    evaluators:\n      - Contains: done\n"
+)
+_JEV_ERROR = "judge-jev error: no verdict (exit 10)"
+
+
+async def test_a_judge_jev_without_a_verdict_is_an_error_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F4: an operational judge error is neither a pass nor a fail."""
+    path = write_dataset(tmp_path / "jev.yaml", "cases:\n" + _JEV_CASE)
+    _jev_on_path(tmp_path, monkeypatch, verdict="", code=10)
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "All done."}]]))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"])
+    found = {row["evaluator"]: row for row in scores(tmp_path, result.run_id)}
+    jev = found["JevJudge"]
+    assert jev["passed"] is None
+    assert jev["score"] is None
+    assert jev["reason"] == _JEV_ERROR
+    assert found["Contains"]["passed"] == 1
+    (row,) = runs(tmp_path)
+    assert row["summary"]["errors"] == 1
+    assert row["summary"]["failed"] == 0
+    assert row["summary"]["passed"] == 0
+    assert (result.failed, result.errors) == (0, 1)
+
+
+@pytest.mark.parametrize(("with_failure", "code"), [(False, 2), (True, 1)])
+def test_cli_exit_code_tells_errors_from_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_failure: bool, code: int
+) -> None:
+    """F4: exit 2 when only an evaluator errored, 1 when a check really failed."""
+    bot_id = _cli_home(tmp_path, monkeypatch)
+    text = "cases:\n" + _JEV_CASE + (_FAILING_CASE if with_failure else "")
+    write_dataset(bot_datasets(tmp_path, bot_id) / "smoke.yaml", text)
+    _jev_on_path(tmp_path, monkeypatch, verdict="", code=10)
+    install_agent(
+        agent_model(
+            {"Say nope": [[{"kind": "text", "text": "nope"}]]},
+            default=[[{"kind": "text", "text": "All done."}]],
+        )
+    )
+    result = _cli("evals", "run", "agents", "--bot", bot_id, "--suite", "smoke")
+    assert result.exit_code == code, result.output
+    (row,) = runs(tmp_path)
+    assert row["summary"]["errors"] == 1
+    assert row["summary"]["failed"] == (1 if with_failure else 0)
+
+
+async def test_a_raising_llm_judge_is_an_error_row_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.evals.evaluators import use_judge_model
+    from support.evals import judge_model
+
+    path = write_dataset(
+        tmp_path / "judged.yaml",
+        "cases:\n  - name: judged\n    inputs:\n      text: Reply please\n"
+        "    evaluators:\n      - LLMJudge:\n          rubric: Is it right?\n",
+    )
+    use_judge_model(judge_model(error=RuntimeError("judge exploded")))
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "All done."}]]))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"])
+    (score,) = scores(tmp_path, result.run_id)
+    assert score["passed"] is None
+    assert score["score"] is None
+    assert str(score["reason"]).startswith("evaluator error: ")
+    assert "judge exploded" not in str(score["reason"])
+    (row,) = runs(tmp_path)
+    assert (row["summary"]["errors"], row["summary"]["failed"]) == (1, 0)
+
+
+def test_cli_evals_help_lists_its_commands() -> None:
+    """F5: the evals commands still hang off ``sevn evals`` after the move."""
+    result = _cli("evals", "--help")
+    assert result.exit_code == 0, result.output
+    for command in ("run", "list", "report"):
+        assert re.search(rf"^\W*{command}\b", result.output, re.MULTILINE), command
