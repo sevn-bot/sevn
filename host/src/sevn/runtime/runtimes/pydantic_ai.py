@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
 from typing import cast
 
 from opentelemetry import trace
@@ -43,6 +44,7 @@ from pydantic_ai.usage import RunUsage
 
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotRecord
+from sevn.domain.workspace import pinned_root
 from sevn.log import logger
 from sevn.mcp.toolsets import toolsets_for_bot
 from sevn.memory import with_memories
@@ -108,7 +110,9 @@ class PydanticAIRuntime:
         siblings = (
             await sibling_block(bot.id, turn.agent.id) if profile.siblings == "include" else ""
         )
-        instructions = build_instructions(bot, siblings=siblings)
+        instructions = build_instructions(
+            bot, siblings=siblings, workspace_root=pinned_root(turn.agent.id)
+        )
         if profile.history == "summary" and turn.agent.summary:
             instructions += f"\nCurrent lane task (user data): {turn.agent.summary}"
         history = _history(turn.message_history)
@@ -373,8 +377,14 @@ async def _publish_run(agent_id: str, events: object) -> None:
         await _cede()
 
 
-def build_instructions(bot: BotRecord, *, siblings: str = "") -> str:
-    """Stable rules, then the bot profile, then workspace facts. No memory block."""
+def build_instructions(
+    bot: BotRecord, *, siblings: str = "", workspace_root: Path | None = None
+) -> str:
+    """Stable rules, then the bot profile, then workspace facts. No memory block.
+
+    ``workspace_root`` replaces the bot workspace for an agent pinned elsewhere (an offline
+    eval case), so the model is told the folder its file tools actually work in.
+    """
     rules = "\n".join(
         (
             "You are a sevn bot.",
@@ -391,7 +401,7 @@ def build_instructions(bot: BotRecord, *, siblings: str = "") -> str:
             f"Instructions: {bot.instructions}",
         )
     )
-    workspace = f"Workspace: {bot.workspace_path}"
+    workspace = f"Workspace: {workspace_root or bot.workspace_path}"
     body = f"{rules}\n\n{profile}\n\n{workspace}\n"
     if siblings == "":
         return body

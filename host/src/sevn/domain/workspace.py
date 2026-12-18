@@ -575,6 +575,11 @@ def unpin_workspace(agent_id: str) -> None:
     _pinned_roots.pop(agent_id, None)
 
 
+def pinned_root(agent_id: str) -> Path | None:
+    """The workspace root ``pin_workspace`` gave this agent, or ``None``."""
+    return _pinned_roots.get(agent_id)
+
+
 def _alive(expires: datetime, now: datetime) -> bool:
     return _stamp(expires) > _stamp(now)
 

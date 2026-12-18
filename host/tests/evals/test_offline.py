@@ -990,3 +990,29 @@ def test_cli_evals_help_lists_its_commands() -> None:
     assert result.exit_code == 0, result.output
     for command in ("run", "list", "report"):
         assert re.search(rf"^\W*{command}\b", result.output, re.MULTILINE), command
+
+
+async def test_case_agent_is_told_its_case_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The prompt names the case folder the file tools work in, not the bot workspace."""
+    from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    seen: list[str] = []
+
+    def answer(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        for message in messages:
+            if isinstance(message, ModelRequest) and message.instructions:
+                seen.append(message.instructions)
+        return ModelResponse(parts=[TextPart("done")])
+
+    path = write_dataset(tmp_path / "one.yaml", _cases(1, prefix="where"))
+    install_agent(FunctionModel(answer))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"], keep=True)
+    case_root = (work_dir(tmp_path) / result.run_id / "where_0").resolve()
+    assert seen, "the case agent was never asked"
+    assert all(f"Workspace: {case_root}" in text for text in seen), seen
+    assert all(f"Workspace: {bot['workspace_path']}\n" not in text for text in seen), seen
