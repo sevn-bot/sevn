@@ -71,7 +71,7 @@ pub fn dot(status: TrayStatus) -> Image<'static> {
     let centre = (SIZE as f32 - 1.0) / 2.0;
     let radius = SIZE as f32 * 0.4;
     let mut rgba = vec![0_u8; SIZE * SIZE * 4];
-    for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = ((index % SIZE) as f32, (index / SIZE) as f32);
         if (x - centre).powi(2) + (y - centre).powi(2) <= radius * radius {
             pixel.copy_from_slice(&[r, g, b, 0xff]);

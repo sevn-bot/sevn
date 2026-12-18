@@ -49,34 +49,41 @@ async def ask(
         agent = await session.get(AgentRow, agent_id)
         if agent is None:
             raise DomainError("not_found", "agent not found")
-        session.add(
-            PendingRequest(
-                id=pending_id,
-                turn_id=turn_id,
-                agent_id=agent_id,
-                kind="question",
-                tool_call_id=None,
-                payload={
-                    "text": question,
-                    "name": "user.ask",
-                    "args": {"question": question},
-                    "options": choices,
-                    "priority": priority,
-                    "due_by": due,
-                    "blocking": blocking,
-                },
-                answer=None,
-                status="waiting",
-                created_at=now,
-                resolved_at=None,
-            )
+        pending = PendingRequest(
+            id=pending_id,
+            turn_id=turn_id,
+            agent_id=agent_id,
+            kind="question",
+            tool_call_id=None,
+            payload={
+                "text": question,
+                "name": "user.ask",
+                "args": {"question": question},
+                "options": choices,
+                "priority": priority,
+                "due_by": due,
+                "blocking": blocking,
+            },
+            answer=None,
+            status="waiting",
+            created_at=now,
+            resolved_at=None,
         )
+        from sevn.runtime.turn_store import pending_event
+
+        event = pending_event(pending)
+        session.add_all((pending, event))
         if blocking:
             turn.status = "waiting"
             agent.status = "waiting"
             agent.last_activity_at = now
             apply_lifecycle(agent, "waiting", now)
         await session.commit()
+    from sevn.runtime.worker import current
+
+    worker = current()
+    if worker is not None:
+        await worker.hub.relay(event)
     return pending_id
 
 

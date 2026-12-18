@@ -135,6 +135,7 @@ function OwnerApp() {
   const path =
     served ||
     location === devicesPath ||
+    location === thisDevicePath ||
     location === pairingPath ||
     routeFromPath(location).hostId !== null
       ? location

@@ -250,9 +250,10 @@ function FailureView({ failure }: { failure: Failure }) {
     return (
       <div role="alert" className="space-y-1 text-sm text-red-300">
         <p>
-          The host refused the connection. If it does not allow this app yet,
-          add this line to its <code>config.toml</code>, restart it, and try
-          again:
+          The host refused the connection. Check that the host is reachable at
+          this address and lists it in <code>http.allowed_hosts</code>. If it
+          does not allow this app yet, add this line under <code>[http]</code>{" "}
+          in its <code>config.toml</code>, restart it, and try again:
         </p>
         <pre className="overflow-x-auto rounded bg-zinc-900 px-2 py-1 text-zinc-100">
           <code>{allowedOriginsLine(failure.origin)}</code>

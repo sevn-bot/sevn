@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "sevn desktop app for Linux (Tauri shell around the shared web UI)"
 license-file = "../../../LICENSE"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 
 [lib]

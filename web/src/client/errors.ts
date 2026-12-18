@@ -101,9 +101,9 @@ export class KeyringLocked extends NativeError {
   }
 }
 
-/** The config line that lets a host accept a page or app at `origin` (plan 0072 D4). */
+/** The config line under `[http]` that lets a host accept a page or app at `origin` (plan 0072 D4). */
 export function allowedOriginsLine(origin: string): string {
-  return `http.allowed_origins = ["${origin}"]`;
+  return `allowed_origins = ["${origin}"]`;
 }
 
 /**
@@ -116,7 +116,7 @@ export class AppOriginRefused extends Error {
 
   constructor(origin: string) {
     super(
-      `The host refused the connection. If it does not allow this app yet, add ${allowedOriginsLine(origin)} to its config.toml, restart it, and try again.`,
+      `The host refused the connection. Check that it is reachable at this address and lists it in http.allowed_hosts; if it does not allow this app yet, add ${allowedOriginsLine(origin)} under [http] in its config.toml, restart it, and try again.`,
     );
     this.name = "AppOriginRefused";
     this.origin = origin;
