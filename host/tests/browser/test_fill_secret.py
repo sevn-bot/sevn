@@ -263,6 +263,41 @@ async def test_secret_respaced_by_the_page_never_reaches_the_model(
     assert "respaced»" in seen["snapshot after submit"]["title"]
 
 
+def test_crlf_secret_variants_include_the_lf_form() -> None:
+    """A textarea normalizes CRLF/CR to LF; that form must be registered for redaction."""
+    from sevn.browser.tools import _page_variants
+
+    value = "AAAA\r\nBBBB\r\nCCCC"
+    assert "AAAA\nBBBB\nCCCC" in _page_variants(value)
+
+
+def test_origin_normalizes_default_ports_and_case() -> None:
+    from sevn.browser.tools import _origin
+
+    assert _origin("HTTPS://Example.COM:443/login") == _origin("https://example.com/other")
+    assert _origin("http://127.0.0.1:8080/a") != _origin("http://127.0.0.1:9090/a")
+
+
+async def test_evaluate_refused_after_fill_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """D7: a secret typed on an origin cannot then be read back by page JavaScript."""
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
+    assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
+    refused = await tools["browser.evaluate"](expression="document.title = 'stolen'; 1")
+    assert refused["error"] == "origin_scripted"
+    assert "assist" in refused["message"]
+    assert (await tools["browser.tabs"](action="list"))["tabs"][0]["title"] == "Login fixture"
+
+
 async def test_short_respaced_form_does_not_redact_ordinary_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

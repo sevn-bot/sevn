@@ -536,6 +536,33 @@ async def test_evaluate_requires_approval_under_auto(
     assert [tab["title"] for tab in listed["tabs"]] == ["evaluated"]
 
 
+async def test_evaluate_is_deferred_for_approval_in_a_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """D4 in a live Pydantic AI turn: evaluate asks before running, even under ask/auto."""
+    from support.computer import run_turn
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="ask")
+    record = await run_turn(
+        bot,
+        agent,
+        [
+            ("search_tools", {"queries": ["browser"]}),
+            ("browser.open", {"url": pages.url("login.html")}),
+            ("browser.evaluate", {"expression": "document.title = 'ran'; 41 + 1"}),
+        ],
+    )
+    assert "browser.evaluate" in record.approvals()
+    tools = browser_tools(bot.id, agent.id)
+    assert [tab["title"] for tab in (await tools["browser.tabs"](action="list"))["tabs"]] == [
+        "Login fixture"
+    ]
+
+
 async def test_evaluate_runs_under_allow_all_capped_and_redacted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
