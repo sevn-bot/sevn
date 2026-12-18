@@ -12,22 +12,16 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
+import { APP_BINARY } from "./support/app.ts";
 import { clearAppKeyring } from "./support/keyring.ts";
 
-const app =
-  process.env.SEVN_APP_BINARY ??
-  path.resolve(
-    import.meta.dirname,
-    process.env.CARGO_TARGET_DIR ?? "../src-tauri/target",
-    "debug",
-    "sevn-app",
-  );
+const app = APP_BINARY;
 
 let driver: ChildProcess | undefined;
 
 export const config = {
   runner: "local",
-  specs: ["./smoke.spec.ts"],
+  specs: ["./smoke.spec.ts", "./desktop.spec.ts"],
   maxInstances: 1,
   hostname: "127.0.0.1",
   port: 4444,

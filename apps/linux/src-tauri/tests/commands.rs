@@ -240,7 +240,6 @@ fn error_codes_serialise_as_snake_case_strings() {
         (ErrorCode::Unavailable, "unavailable"),
         (ErrorCode::Cancelled, "cancelled"),
         (ErrorCode::Internal, "internal"),
-        (ErrorCode::NotImplemented, "not_implemented"),
     ];
     for (code, text) in table {
         assert_eq!(
@@ -261,12 +260,6 @@ fn command_errors_cross_ipc_as_code_and_message() {
     assert_eq!(
         serde_json::to_value(&error).expect("serialise"),
         serde_json::json!({"code": "keyring_locked", "message": "unlock the login keyring to continue"})
-    );
-    let pending = AppError::not_implemented();
-    assert_eq!(pending.code, ErrorCode::NotImplemented);
-    assert_eq!(
-        serde_json::to_value(&pending).expect("serialise")["code"],
-        serde_json::json!("not_implemented")
     );
 }
 

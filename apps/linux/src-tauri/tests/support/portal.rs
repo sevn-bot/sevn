@@ -50,6 +50,11 @@ pub enum Iface {
     Camera,
     Location,
     GlobalShortcuts,
+    /// `org.freedesktop.host.portal.Registry` accepting `Register` (not in `ALL`).
+    RegistryAccepts,
+    /// `org.freedesktop.host.portal.Registry` refusing `Register`, as when no
+    /// `<app id>.desktop` is installed (not in `ALL`).
+    RegistryRefuses,
 }
 
 pub const ALL: [Iface; 6] = [
@@ -467,14 +472,96 @@ impl Location {
     }
 }
 
-struct GlobalShortcuts;
+struct GlobalShortcuts(Arc<Shared>);
 
 #[zbus::interface(name = "org.freedesktop.portal.GlobalShortcuts")]
 impl GlobalShortcuts {
+    async fn create_session(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        options: Options,
+    ) -> OwnedObjectPath {
+        self.0
+            .record("GlobalShortcuts.CreateSession", None, &options);
+        let handle = request_path(&header, &options);
+        let session = session_path(&header, &options);
+        serve_session(conn, &self.0, &session).await;
+        let mut results = Results::new();
+        results.insert("session_handle", Variant::from(session.as_str().to_owned()));
+        respond(conn, &header, handle.clone(), self.0.response, results);
+        handle
+    }
+
+    /// Binds every shortcut asked for, with the trigger it preferred.
+    async fn bind_shortcuts(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        session_handle: OwnedObjectPath,
+        shortcuts: Vec<(String, HashMap<String, zbus::OwnedVariant>)>,
+        _parent_window: &str,
+        options: Options,
+    ) -> OwnedObjectPath {
+        let session = Some(session_handle.as_str().to_owned());
+        self.0
+            .record("GlobalShortcuts.BindShortcuts", session, &options);
+        let handle = request_path(&header, &options);
+        let bound: Vec<(String, HashMap<String, Variant<'static>>)> = shortcuts
+            .into_iter()
+            .map(|(id, info)| {
+                let text = |key: &str| {
+                    info.get(key)
+                        .and_then(|value| String::try_from(value.try_clone().ok()?).ok())
+                        .unwrap_or_default()
+                };
+                let mut out = HashMap::new();
+                out.insert("description".to_owned(), Variant::from(text("description")));
+                out.insert(
+                    "trigger_description".to_owned(),
+                    Variant::from(text("preferred_trigger")),
+                );
+                (id, out)
+            })
+            .collect();
+        let mut results = Results::new();
+        results.insert("shortcuts", Variant::from(bound));
+        respond(conn, &header, handle.clone(), self.0.response, results);
+        handle
+    }
+
     // The portal spec names this property in lower case (zbus would publish `Version`).
     #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
+    }
+}
+
+struct Registry {
+    shared: Arc<Shared>,
+    accept: bool,
+}
+
+#[zbus::interface(name = "org.freedesktop.host.portal.Registry")]
+impl Registry {
+    async fn register(
+        &self,
+        app_id: String,
+        _options: HashMap<String, zbus::OwnedVariant>,
+    ) -> zbus::fdo::Result<()> {
+        let call = Call {
+            method: "Registry.Register".to_owned(),
+            path: Some(app_id.clone()),
+            ..Call::default()
+        };
+        self.shared.calls.lock().expect("calls lock").push(call);
+        if self.accept {
+            Ok(())
+        } else {
+            Err(zbus::fdo::Error::AccessDenied(format!(
+                "no {app_id}.desktop is installed"
+            )))
+        }
     }
 }
 
@@ -506,7 +593,20 @@ impl FakePortal {
                 Iface::FileChooser => server.at(DESKTOP_PATH, FileChooser(shared)).await.map(drop),
                 Iface::Camera => server.at(DESKTOP_PATH, Camera(shared)).await.map(drop),
                 Iface::Location => server.at(DESKTOP_PATH, Location(shared)).await.map(drop),
-                Iface::GlobalShortcuts => server.at(DESKTOP_PATH, GlobalShortcuts).await.map(drop),
+                Iface::GlobalShortcuts => server
+                    .at(DESKTOP_PATH, GlobalShortcuts(shared))
+                    .await
+                    .map(drop),
+                Iface::RegistryAccepts | Iface::RegistryRefuses => server
+                    .at(
+                        DESKTOP_PATH,
+                        Registry {
+                            shared,
+                            accept: *iface == Iface::RegistryAccepts,
+                        },
+                    )
+                    .await
+                    .map(drop),
             };
             added.expect("serve a fake portal interface");
         }

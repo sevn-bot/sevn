@@ -8,7 +8,9 @@
  *
  * Run: `make test-linux-app-e2e` (Linux).
  */
+import { execFileSync } from "node:child_process";
 import { $, browser, expect } from "@wdio/globals";
+import { APP_BINARY, red } from "./support/app.ts";
 import {
   botNames,
   HOST_NAME,
@@ -92,46 +94,69 @@ describe("sevn Linux app", () => {
     expect(await pageText()).not.toMatch(/connecting|This host|No hosts yet/);
   });
 
-  it("shows an approval as a native notification and approves from it", async () => {
-    if (host === undefined || notifications === undefined) {
-      throw new Error("no host or notification server");
-    }
-    const server = notifications;
-    requestApproval(host);
-    const [pending] = await until(
-      () => waitingPendingIds(host as Host),
-      (ids) => ids.length === 1,
-      "one waiting approval on the host",
-    );
-    const notices = await until(
-      () =>
-        server.notices().filter((notice) => notice.actions.includes("approve")),
-      (found) => found.length > 0,
-      "a native approval notification",
-    );
-    const notice = notices[0];
-    if (notice === undefined) throw new Error("no notice");
-    const keys = notice.actions.filter((_, index) => index % 2 === 0);
-    expect(keys).toEqual(["open", "approve", "deny"]);
-    expect(notice.actions).toContain("Approve");
-    expect(notice.summary.trim()).not.toBe("");
+  // WF: F1, the hidden window keeps its hosts and still notifies; F11, a notice offers Open
+  // only, and the owner approves in the app on that host.
+  red("WF")(
+    "a hidden app notifies an approval; Open brings it up and it is approved there",
+    async () => {
+      if (host === undefined || notifications === undefined) {
+        throw new Error("no host or notification server");
+      }
+      const server = notifications;
+      execFileSync(APP_BINARY, ["--toggle"], {
+        stdio: "ignore",
+        timeout: 20_000,
+      });
+      await until(
+        () => browser.execute(() => document.visibilityState),
+        (state) => state === "hidden",
+        "the window hidden",
+      );
+      const earlier = server.notices().length;
+      requestApproval(host);
+      const [pending] = await until(
+        () => waitingPendingIds(host as Host),
+        (ids) => ids.length === 1,
+        "one waiting approval on the host",
+      );
+      const notices = await until(
+        () =>
+          server
+            .notices()
+            .slice(earlier)
+            .filter((notice) => notice.actions.includes("open")),
+        (found) => found.length > 0,
+        "a native approval notification",
+      );
+      const notice = notices[0];
+      if (notice === undefined) throw new Error("no notice");
+      expect(notice.actions).toEqual(["open", "Open"]);
+      expect(storedApproval(host, String(pending))).toEqual({
+        status: "waiting",
+        decision: null,
+      });
 
-    // Nothing but the notification's button answers it.
-    expect(storedApproval(host, String(pending))).toEqual({
-      status: "waiting",
-      decision: null,
-    });
-    expect(botNames(host)).not.toContain(PROPOSED_BOT);
-    server.invoke(notice.id, "approve");
-    await until(
-      () => waitingPendingIds(host as Host),
-      (ids) => !ids.includes(String(pending)),
-      "the approval answered from the notification",
-    );
-    expect(storedApproval(host, String(pending))).toEqual({
-      status: "resolved",
-      decision: "approve",
-    });
-    expect(botNames(host)).toContain(PROPOSED_BOT);
-  });
+      server.invoke(notice.id, "open");
+      await until(
+        () => browser.execute(() => document.visibilityState),
+        (state) => state === "visible",
+        "Open to bring the window up",
+      );
+      await $("//div[h2[starts-with(., 'Approvals')]]//li//button").click();
+      const form = $("//form[contains(., 'Review proposed bot')]");
+      await expect(form).toBeDisplayed({ wait: 20_000 });
+      expect(storedApproval(host, String(pending)).status).toBe("waiting");
+      await form.$("button=Approve").click();
+      await until(
+        () => waitingPendingIds(host as Host),
+        (ids) => !ids.includes(String(pending)),
+        "the approval answered in the app",
+      );
+      expect(storedApproval(host, String(pending))).toEqual({
+        status: "resolved",
+        decision: "approve",
+      });
+      expect(botNames(host)).toContain(PROPOSED_BOT);
+    },
+  );
 });

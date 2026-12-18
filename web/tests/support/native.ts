@@ -22,6 +22,8 @@ export type NativeBackend = {
   commands: () => string[];
   /** The next call of `cmd` rejects with `error` (the serialised Rust `AppError`). */
   failNext: (cmd: string, error: IpcError) => void;
+  /** Every call of `cmd` rejects with `error` until called again with null. */
+  failEvery: (cmd: string, error: IpcError | null) => void;
   /** Deliver a Rust event to every listener of `event`. */
   emit: (event: string, payload: unknown) => void;
   listeners: (event: string) => number;
@@ -78,6 +80,7 @@ export function nativeBackend(): NativeBackend {
   const pairs = new Map<string, CryptoKeyPair>();
   const profiles = new Map<string, Record<string, unknown>>();
   const failures = new Map<string, IpcError>();
+  const always = new Map<string, IpcError>();
   const handlers = new Map<string, Set<(payload: unknown) => void>>();
   const calls: Call[] = [];
   const unlistened: string[] = [];
@@ -167,6 +170,10 @@ export function nativeBackend(): NativeBackend {
       failures.delete(cmd);
       throw jsonClone(failure);
     }
+    const lasting = always.get(cmd);
+    if (lasting !== undefined) {
+      throw jsonClone(lasting);
+    }
     return jsonClone(await run(cmd, sent)) as T;
   };
 
@@ -187,6 +194,10 @@ export function nativeBackend(): NativeBackend {
     commands: () => calls.map((call) => call.cmd),
     failNext: (cmd, error) => {
       failures.set(cmd, error);
+    },
+    failEvery: (cmd, error) => {
+      if (error === null) always.delete(cmd);
+      else always.set(cmd, error);
     },
     emit: (event, payload) => {
       for (const handler of handlers.get(event) ?? []) {

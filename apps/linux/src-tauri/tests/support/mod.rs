@@ -26,7 +26,7 @@ pub fn expect_code<T: std::fmt::Debug>(result: Result<T, AppError>, code: ErrorC
     }
 }
 
-/// Unwraps an `AppResult` with the error in the panic message (RED shows `NotImplemented`).
+/// Unwraps an `AppResult` with the error in the panic message .
 #[track_caller]
 pub fn ok<T>(result: Result<T, AppError>, what: &str) -> T {
     match result {
