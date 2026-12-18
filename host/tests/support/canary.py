@@ -103,10 +103,11 @@ class Canary:
         if not self._closed:
             self._frames.append(frame)
 
-    def assert_absent(self, value: str) -> None:
-        """Fail when ``value`` appears in any capture."""
+    def assert_absent(self, value: str, *, skip: tuple[str, ...] = ()) -> None:
+        """Fail when ``value`` appears in any capture, or in any not named in ``skip``."""
+        ignored = {_known(name) for name in skip}
         for name, text in self._snapshot():
-            if value and value in text:
+            if value and value in text and name not in ignored:
                 raise AssertionError(f"canary leaked in {name}")
 
     def close(self) -> None:
