@@ -8,12 +8,22 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from pydantic_evals.evaluators import EvaluationReason
 from pydantic_evals.evaluators.evaluator import EvaluatorOutput
+from sqlalchemy import select
 
 from sevn.observability.redact import scrub
+from sevn.store.models import Event as EventRow
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from sevn.store.models import Turn as TurnRow
+
+# Tool steps a CLI runtime reports, by the kind ``record_action`` gives them.
+_STEP_TOOLS = {"command": "shell", "file.read": "file.read", "file.saved": "file.write"}
 
 
 @dataclass
@@ -87,6 +97,30 @@ def model_tool_calls(messages: list[object] | None) -> list[str] | None:
                 if call.get("part_kind") == "tool-call" and isinstance(name, str):
                     names.append(name)
     return names
+
+
+async def turn_tool_calls(session: AsyncSession, turn: TurnRow) -> list[str]:
+    """Tool names a turn called: from its Pydantic AI history, else from its ``turn.step`` events.
+
+    CLI runtimes keep no model history; they record each tool action as a step instead.
+    """
+    tools = model_tool_calls(turn.model_messages)
+    if tools is not None:
+        return tools
+    steps = await session.scalars(
+        select(EventRow.payload)
+        .where(EventRow.type == "turn.step", EventRow.entity == turn.id)
+        .order_by(EventRow.seq)
+    )
+    return [_step_tool(payload) for payload in steps]
+
+
+def _step_tool(payload: Mapping[str, object]) -> str:
+    kind = payload.get("kind")
+    if isinstance(kind, str) and kind in _STEP_TOOLS:
+        return _STEP_TOOLS[kind]
+    name = payload.get("name")
+    return name if isinstance(name, str) else "tool"
 
 
 def score_rows(

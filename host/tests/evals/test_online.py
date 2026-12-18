@@ -712,3 +712,34 @@ async def test_recovery_leaves_a_live_online_run_alone(
         await drain_online()
     (row,) = _online_runs(tmp_path)
     assert row["status"] == "done"
+
+
+async def test_online_scoring_reads_tool_steps_of_a_cli_runtime_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-16771c: a CLI runtime keeps no model history; its ``turn.step`` events are the calls."""
+    import sqlite3
+
+    from sevn.evals import online
+
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Listed it."}]]))
+    quiet = "sample_ratio = 0.0\nmax_online_per_hour = 1000\nbudget_usd_per_day = 100.0"
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=quiet)) as (_, client):
+        bot = await create_bot(client)
+        write_dataset(
+            bot_datasets(tmp_path, bot["id"]) / "live.yaml",
+            "online: true\ncases:\n  - name: unused\n    inputs:\n      text: hi\n"
+            "evaluators:\n  - ToolCalled: shell\n  - NoToolCalled\n",
+        )
+        turn = await finished_turn(tmp_path, client, bot["id"], "list the folder")
+        # What a CLI runtime leaves behind: no model history, one step per tool action.
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            db.execute("UPDATE turns SET model_messages = NULL WHERE id = ?", (turn["id"],))
+            db.execute(
+                "INSERT INTO events (type, entity, payload, created_at) VALUES (?, ?, ?, ?)",
+                ("turn.step", turn["id"], json.dumps({"kind": "command"}), "2026-12-18 09:00:00"),
+            )
+        await online.score_turn(turn["id"])
+    (row,) = _online_runs(tmp_path)
+    verdicts = {item["evaluator"]: item["passed"] for item in scores(tmp_path, row["id"])}
+    assert verdicts == {"ToolCalled": 1, "NoToolCalled": 0}, verdicts

@@ -35,10 +35,10 @@ from sevn.evals.scoring import (
     ScoreRow,
     error_row,
     message_text,
-    model_tool_calls,
     score_rows,
     summarise,
     trace_id_of,
+    turn_tool_calls,
 )
 from sevn.log import logger
 from sevn.observability.redact import scrub
@@ -177,6 +177,7 @@ async def _read_turn(turn_id: str) -> _Turn | None:
                 select(Message).where(Message.turn_id == turn_id).order_by(Message.created_at)
             )
         )
+        tool_calls = await turn_tool_calls(session, turn)
     request = "\n".join(message_text(item.parts) for item in messages if item.role == "user")
     reply = "\n".join(message_text(item.parts) for item in messages if item.role == "assistant")
     duration = 0.0
@@ -189,7 +190,7 @@ async def _read_turn(turn_id: str) -> _Turn | None:
         model=turn.model,
         request=scrub(request.strip() or job.text) or _NO_TEXT,
         reply=scrub(reply.strip()),
-        tool_calls=model_tool_calls(turn.model_messages) or [],
+        tool_calls=tool_calls,
         duration_s=duration,
         cost_usd=cost_of(turn.usage),
         trace_id=trace_id_of(job.trace_parent),

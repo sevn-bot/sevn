@@ -47,11 +47,11 @@ from sevn.evals.scoring import (
     ScoreRow,
     error_row,
     message_text,
-    model_tool_calls,
     score_row,
     score_rows,
     summarise,
     trace_id_of,
+    turn_tool_calls,
 )
 from sevn.log import logger
 from sevn.observability.spans import job_span, job_traceparent
@@ -63,7 +63,6 @@ from sevn.runtime.worker import Worker, bind, current
 from sevn.store.db import upgrade, utcnow
 from sevn.store.models import Bot as BotRow
 from sevn.store.models import EvalRun, EvalScore, Message, PendingRequest
-from sevn.store.models import Event as EventRow
 from sevn.store.models import Job as JobRow
 from sevn.store.models import Turn as TurnRow
 from sevn.store.oplog import OpLog
@@ -82,8 +81,6 @@ _POLL_S = 0.05
 _ENDED = frozenset({"done", "failed", "cancelled", "interrupted"})
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _RUNTIMES: TypeAdapter[RuntimeName] = TypeAdapter(RuntimeName)
-# Tool steps a CLI runtime reports, by the kind ``record_action`` gives them.
-_STEP_TOOLS = {"command": "shell", "file.read": "file.read", "file.saved": "file.write"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,23 +463,8 @@ async def _facts(job_id: str) -> _Facts:
             .order_by(Message.created_at)
         )
         text = "\n".join(message_text(message.parts) for message in replies).strip()
-        tools = model_tool_calls(turn.model_messages)
-        if tools is None:
-            steps = await session.scalars(
-                select(EventRow.payload).where(
-                    EventRow.type == "turn.step", EventRow.entity == turn.id
-                )
-            )
-            tools = [_step_tool(payload) for payload in steps]
+        tools = await turn_tool_calls(session, turn)
         return _Facts(job.status, turn.id, trace_id, text, tools, cost_of(turn.usage))
-
-
-def _step_tool(payload: Mapping[str, object]) -> str:
-    kind = payload.get("kind")
-    if isinstance(kind, str) and kind in _STEP_TOOLS:
-        return _STEP_TOOLS[kind]
-    name = payload.get("name")
-    return name if isinstance(name, str) else "tool"
 
 
 # --- scoring --------------------------------------------------------------------------
