@@ -52,6 +52,7 @@ from support.devices import (
 )
 from support.memory import send_frame
 from support.pairing import call, op_id, pair_device
+from support.tool_names import provider_view
 
 
 async def _silent(_call: dict[str, Any]) -> None:
@@ -242,7 +243,7 @@ async def test_an_offline_tool_is_not_offered_after_the_resume(
             await start_turn(world, name, {"device": world.phone.id}, offered=offered)
             pending = await waiting_pending(world)
             before = len(offered)
-            assert name in offered[-1], "offered while the phone was online"
+            assert provider_view(name) & set(offered[-1]), "offered while the phone was online"
             await client.close(1000, "tab closed")
             await wait_offline(world)
             await ok_call(world.owner, "pending.answer", pending_id=pending["id"], option_id=option)
@@ -251,8 +252,10 @@ async def test_an_offline_tool_is_not_offered_after_the_resume(
             await fake.stop()
         after = offered[before:]
         assert after, "the resumed turn asked the model again"
-        assert all(name not in names for names in after)
-        assert all("search_tools" in names or "device.list" in names for names in after)
+        assert all(not provider_view(name) & set(names) for names in after)
+        assert all(
+            "search_tools" in names or provider_view("device.list") & set(names) for names in after
+        )
 
 
 @pytest.mark.parametrize("stays_online", [True, False], ids=["online", "offline"])
