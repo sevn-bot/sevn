@@ -12,6 +12,7 @@ from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy, Score
 
 from sevn.config import DecisionsSettings, DecisionThresholds, Settings
 from sevn.decisions.base import (
+    INTENTS,
     Attempt,
     ContextProfile,
     RouteDecision,
@@ -28,14 +29,6 @@ from sevn.secrets.backends import open_backend
 from sevn.secrets.errors import SecretNotFound, SecretsBackendError
 
 _DASH = "\u2014"
-_INTENTS: dict[str, str] = {
-    "new_request": "start a new task",
-    "follow_up": "continue an open agent",
-    "steer": "change what a running agent is doing",
-    "answer": "answer a pending question",
-    "cancel": "stop an agent",
-    "chit_chat": "a short reply with no task",
-}
 _BUSY: dict[str, str] = {
     "queue": "wait until the running turn finishes",
     "steer": "inject this message into the running turn",
@@ -223,7 +216,7 @@ def with_default_delivery(decision: RouteDecision, context: RouterContext) -> Ro
 def _questions(context: RouterContext, ruled: RouteDecision | None) -> dict[str, Choice]:
     questions = {f"context.{name}": Choice(criteria=menu) for name, menu in _CONTEXT.items()}
     if ruled is None:
-        questions["message.intent"] = Choice(criteria=_INTENTS)
+        questions["message.intent"] = Choice(criteria=INTENTS)
         if context.open_agents:
             questions["message.target_agent"] = Choice(
                 criteria=_target_criteria(context.open_agents)

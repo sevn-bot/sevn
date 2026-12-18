@@ -11,6 +11,16 @@ from sevn.log import redact_string
 
 _STATE_LIMIT = 4000
 
+# The router's intent menu. A route with any other intent is not a decision.
+INTENTS: dict[str, str] = {
+    "new_request": "start a new task",
+    "follow_up": "continue an open agent",
+    "steer": "change what a running agent is doing",
+    "answer": "answer a pending question",
+    "cancel": "stop an agent",
+    "chit_chat": "a short reply with no task",
+}
+
 
 class ContextProfile(BaseModel):
     """Prompt sources already available to the runtime. Defaults replay legacy jobs."""

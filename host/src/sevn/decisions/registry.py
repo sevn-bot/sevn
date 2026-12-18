@@ -9,7 +9,7 @@ from math import ceil
 from time import perf_counter
 
 from sevn.config import Settings
-from sevn.decisions.base import Attempt, RouteDecision, attempt_for, redact_text
+from sevn.decisions.base import INTENTS, Attempt, RouteDecision, attempt_for, redact_text
 from sevn.decisions.cli_oneshot import CliOneShotDecider
 from sevn.decisions.default import DefaultDecider
 from sevn.decisions.jev import JevDecider, noul_score, with_default_delivery
@@ -175,13 +175,27 @@ async def _keep(
 ) -> Attempt | None:
     if attempt is None:
         return None
-    decision = attempt.decision
-    targets = {agent.id for agent in context.open_agents}
-    targeted = decision.intent in {"follow_up", "steer", "answer", "cancel"}
-    if decision.path != "rule" and targeted and decision.target_agent_id not in targets:
+    if not attempt.decision.path.startswith("rule") and not _on_menu(attempt.decision, context):
         attempt = replace(attempt, accepted=False)
     if attempt.accepted:
         return attempt
     if record:
         await record_attempt(state, attempt, bot_id=context.bot_id)
     return None
+
+
+_TARGETED = frozenset({"follow_up", "steer", "answer", "cancel"})
+
+
+def _on_menu(decision: RouteDecision, context: RouterContext) -> bool:
+    """A model route must name a known intent, and any agent it names must be open.
+
+    Models have answered with the user's sentence as the intent and an invented
+    agent id. Acting on that failed to find the agent and dropped the message.
+    """
+    if decision.intent not in INTENTS:
+        return False
+    targets = {agent.id for agent in context.open_agents}
+    if decision.target_agent_id is not None and decision.target_agent_id not in targets:
+        return False
+    return decision.intent not in _TARGETED or decision.target_agent_id is not None

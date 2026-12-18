@@ -1212,3 +1212,88 @@ def test_doctor_reports_decision_routing(tmp_path: Path, monkeypatch: pytest.Mon
     assert updated["ollama"] == "yes"
     assert updated["allow_cli_fallback"] is False
     assert updated["decisions_provider"] == "rules"
+
+
+_CAMERA = "Take a photo with my phone's camera"
+
+
+@pytest.mark.parametrize(
+    ("intent", "target"),
+    [
+        (_CAMERA, "camera_agent"),
+        (_CAMERA, None),
+        ("new_request", "camera_app"),
+        ("follow_up", "camera_app"),
+    ],
+    ids=["sentence_and_invented_target", "sentence_intent", "invented_target", "follow_invented"],
+)
+async def test_llm_route_off_menu_falls_through_to_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intent: str, target: str | None
+) -> None:
+    """A model reply outside the intent menu or the open agents is not a route."""
+    from sevn.decisions.jev import use_client
+    from sevn.decisions.registry import decide
+    from sevn.runtime.models import use_model
+
+    arm_configured(monkeypatch, tmp_path, secrets_toml("[decisions]\nallow_cli_fallback = false\n"))
+    await upgrade_home(tmp_path)
+    use_client(FakeJev(answers={"message.intent": ("new_request", 0.1)}))
+    set_provider_key()
+    use_model(function_model([{"kind": "text", "text": decision_text(intent, target, 0.95)}]))
+    try:
+        decision = await decide(_message(text=_CAMERA), _context([], runtime="claude"))
+    finally:
+        use_client(None)
+        use_model(None)
+    assert decision.path == "default"
+    assert decision.intent == "new_request"
+    assert decision.target_agent_id is None
+    rows = decision_rows(tmp_path)
+    assert [str(row["path"]) for row in rows] == ["jev", "llm", "default"]
+
+
+async def test_jev_off_menu_intent_falls_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """jev's label must be one of the intents it was offered."""
+    from sevn.decisions.jev import use_client
+    from sevn.decisions.registry import decide
+
+    arm_configured(monkeypatch, tmp_path, secrets_toml("[decisions]\nallow_cli_fallback = false\n"))
+    await upgrade_home(tmp_path)
+    use_client(FakeJev(answers={"message.intent": (_CAMERA, 0.99)}))
+    try:
+        decision = await decide(_message(text=_CAMERA), _context([], runtime="claude"))
+    finally:
+        use_client(None)
+    assert decision.path == "default"
+    assert decision.intent == "new_request"
+    assert [str(row["path"]) for row in decision_rows(tmp_path)] == ["jev", "default"]
+
+
+async def test_jev_target_outside_open_agents_falls_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.decisions.jev import use_client
+    from sevn.decisions.registry import decide
+
+    arm_configured(monkeypatch, tmp_path, secrets_toml("[decisions]\nallow_cli_fallback = false\n"))
+    await upgrade_home(tmp_path)
+    use_client(
+        FakeJev(
+            answers={
+                "message.intent": ("new_request", 0.99),
+                "message.target_agent": ("camera_app", 0.99),
+            }
+        )
+    )
+    try:
+        decision = await decide(
+            _message(text=_CAMERA),
+            _context([_agent("agent_only", "Invoice fix", "taxes", "idle")], runtime="claude"),
+        )
+    finally:
+        use_client(None)
+    assert decision.path == "default"
+    assert decision.target_agent_id == "agent_only"
+    assert [str(row["path"]) for row in decision_rows(tmp_path)] == ["jev", "default"]

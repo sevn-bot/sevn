@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reject model routes whose intent is not on the router's menu or whose target is not an open agent, so the message falls back to the default route and is stored instead of being dropped.
 - Fix turns with tools on Anthropic and OpenAI, which rejected the dotted names of `files.attach`, `system.*` and `device.*` with HTTP 400: the model now sees provider-safe aliases, and sevn keeps the dotted names in history, approvals and audit.
 - Fix device calls: the approval card in the chat and on the Fleet dashboard shows the tool and its arguments with all three options, an approved call reports `device_offline` or `capability_off` when the device changed while it waited, and stopping a turn clears the camera, prompts and banners on the device and is audited. Allow a capability, including precise location, from the bot's Details tab, audit grants, and show notifications with buttons, or where the browser refuses a system notification, as a banner in the page.
 - Let a browser act as a device: turn Camera, Location, Notifications and Files on under Settings → This device, approve each bot from a card in the chat, revoke grants from the bot's Details tab, and see a banner while a capability is in use. Photos, clips and picked files are uploaded in chunks of up to 512 KiB (10 MiB in total) and stored in the bot's workspace.
