@@ -34,16 +34,25 @@ function trials(
   portals: PlatformPortals,
   cast: string | null,
   setCast: (id: string | null) => void,
+  castRef: { current: string | null },
+  alive: { current: boolean },
 ): Partial<Record<Portal, () => Promise<string>>> {
   return {
     screenshot: () => portals.screenshot(),
     screencast: async () => {
       if (cast !== null) {
         await portals.screencastStop(cast);
+        castRef.current = null;
         setCast(null);
         return `stopped ${cast}`;
       }
       const session = await portals.screencastStart(["monitor"], false);
+      if (!alive.current) {
+        // The card went away while the portal was picking sources (plan 0072 F10).
+        await portals.screencastStop(session.session_id).catch(() => undefined);
+        return `stopped ${session.session_id}`;
+      }
+      castRef.current = session.session_id;
       setCast(session.session_id);
       return `PipeWire node ${session.node_id} (${session.session_id})`;
     },
@@ -71,16 +80,18 @@ export function PortalsCard() {
   const [cast, setCast] = useState<string | null>(null);
   // Leaving the card stops a running cast: nothing else could stop it (plan 0072 F10).
   const castRef = useRef<string | null>(null);
-  castRef.current = cast;
-  useEffect(
-    () => () => {
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
       const running = castRef.current;
       if (running !== null) {
+        castRef.current = null;
         void portals?.screencastStop(running).catch(() => undefined);
       }
-    },
-    [portals],
-  );
+    };
+  }, [portals]);
 
   useEffect(() => {
     let alive = true;
@@ -100,7 +111,7 @@ export function PortalsCard() {
   if (portals === undefined) {
     return null;
   }
-  const runs = trials(portals, cast, setCast);
+  const runs = trials(portals, cast, setCast, castRef, alive);
 
   async function attempt(portal: Portal): Promise<void> {
     const run = runs[portal];
@@ -111,6 +122,9 @@ export function PortalsCard() {
       outcome = { ok: true, text: await run() };
     } catch (caught) {
       outcome = failure(caught);
+    }
+    if (!alive.current) {
+      return;
     }
     setOutcomes((old) => ({ ...old, [portal]: outcome }));
     setBusy(null);

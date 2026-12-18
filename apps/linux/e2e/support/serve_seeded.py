@@ -25,7 +25,9 @@ SEED = Path(__file__).parents[4] / "web/e2e/support/seed_bot_review.py"
 
 
 async def _seed_on_request(home: Path) -> None:
-    while not (home / "run" / "seed-approval").exists():  # noqa: ASYNC110
+    flag = home / "run" / "seed-approval"
+    # The e2e driver creates this file from another process; there is no event to await.
+    while not flag.exists():  # noqa: ASYNC110 - polling an external test flag
         await asyncio.sleep(0.2)
     await runpy.run_path(str(SEED))["seed"](str(home))
 

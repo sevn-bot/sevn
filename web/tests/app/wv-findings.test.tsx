@@ -382,10 +382,7 @@ test("F10: leaving the card while a cast start is pending stops the late session
   });
   let startRequested = false;
   const delayed = tauriPlatform(
-    async <T,>(
-      cmd: string,
-      args?: Record<string, unknown>,
-    ): Promise<T> => {
+    async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
       if (cmd === "portal_screencast_start") {
         startRequested = true;
         await gate;

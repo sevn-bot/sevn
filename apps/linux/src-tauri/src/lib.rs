@@ -337,9 +337,8 @@ async fn notify(
         return Ok(());
     }
     notify::show(request, move |event| {
-        if event.action == "open" {
-            show_main(&app);
-        }
+        // Every action the webview receives opens the host, so show a hidden window too.
+        show_main(&app);
         if let Err(error) = app.emit_to(MAIN, notify::NOTIFY_ACTION_EVENT, event) {
             tracing::warn!(%error, "could not deliver a notification action");
         }

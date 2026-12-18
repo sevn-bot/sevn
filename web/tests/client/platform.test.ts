@@ -293,7 +293,11 @@ test("tauri profiles.put is not rejected by post-save cleanup failures", async (
   await expect(p.profiles.put(next)).resolves.toBeUndefined();
   expect(await p.profiles.get("host_mac")).toEqual(next);
   expect(
-    await verifies(second.pubkey, message, await p.keys.sign(second.key, message)),
+    await verifies(
+      second.pubkey,
+      message,
+      await p.keys.sign(second.key, message),
+    ),
   ).toBe(true);
 });
 

@@ -312,10 +312,15 @@ impl Portals {
                 format!("no running screencast {session_id}"),
             )
         })?;
-        session
-            .close()
-            .await
-            .map_err(|e| portal_error("stopping the screencast", e))
+        if let Err(error) = session.close().await {
+            // A failed close remains retryable: keep the session under its id.
+            self.casts
+                .lock()
+                .await
+                .insert(session_id.to_owned(), session);
+            return Err(portal_error("stopping the screencast", error));
+        }
+        Ok(())
     }
 
     /// Lets the user pick files; returns their URIs as the portal gave them.

@@ -280,9 +280,13 @@ export function tauriPlatform(invoke: Invoke, listen?: Listen): Platform {
       assertSameIdentity(previous, profile);
       const keyId = nativeKey(profile.device_key).key_id;
       await call<null>("profiles_put", { profile: toWire(profile) });
+      // Once saved, cleanup failures must not reject put: pairDevice's catch would delete
+      // the new key while the profile now references it.
       for (const old of existing) {
         if (old !== previous && sameProfileOrigin(old, profile)) {
-          await call<null>("profiles_delete", { host_id: old.host_id });
+          await call<null>("profiles_delete", { host_id: old.host_id }).catch(
+            () => undefined,
+          );
         }
       }
       if (
@@ -292,7 +296,7 @@ export function tauriPlatform(invoke: Invoke, listen?: Listen): Platform {
       ) {
         await call<null>("keys_delete", {
           key_id: previous.device_key.key_id,
-        });
+        }).catch(() => undefined);
       }
     },
     delete: async (hostId) => {
