@@ -152,6 +152,20 @@ test.each([
   expect(pageText()).not.toMatch(SERVED_TEXT);
 });
 
+test("the app's This device page is reachable without a serving host", async () => {
+  const dials = recordDials(await stubSockets());
+  onTauri();
+  const testing = await renderApp("/settings/this-device");
+  await testing.screen.findByRole("heading", {
+    name: "Settings → This device",
+  });
+  expect(window.location.pathname).toBe("/settings/this-device");
+  expect(pageText()).not.toMatch(SERVED_TEXT);
+  expect(testing.screen.queryByText("No hosts yet")).toBeNull();
+  await settle(testing);
+  expect(dials).toEqual([]);
+});
+
 test("the app's devices page has its own settings and no host's devices", async () => {
   const dials = recordDials(await stubSockets());
   onTauri();
