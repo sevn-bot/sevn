@@ -1046,3 +1046,29 @@ async def _network_on(client: object, bot_id: str) -> None:
             )
         )[0]
     )
+
+
+async def test_a_pinned_eval_agent_opens_claude_in_its_case_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-60cc7a: an offline eval case on Claude works in its case folder, not the bot's."""
+    from sevn.domain.workspace import pin_workspace, unpin_workspace
+    from sevn.runtime.runtimes.claude import ClaudeRuntime
+
+    _host, _client, created = await _claude_agent(tmp_path, monkeypatch)
+    agent = created["agent"]
+    case_root = tmp_path / "evals" / "work" / "evr_x" / "case_1"
+    case_root.mkdir(parents=True)
+    pin_workspace(agent.id, case_root)
+    try:
+        fake = FakeClaudeClient(script=[{"type": "result", "usage": {}}])
+        await ClaudeRuntime(client=fake).open(agent)
+        connect = fake.connects[-1]
+        assert connect["cwd"] == str(case_root.resolve())
+        prompt = connect["system_prompt"]
+        text = json.dumps(prompt, default=str)
+        assert str(case_root.resolve()) in text
+        assert str(created["workspace_path"]) not in text
+    finally:
+        unpin_workspace(agent.id)
+        await _close(created)

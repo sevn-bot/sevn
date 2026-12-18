@@ -43,6 +43,7 @@ from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.session import open_session
+from sevn.domain.workspace import placed
 from sevn.log import redact_string
 from sevn.mcp_bridge.server import open_bridge
 from sevn.protocol.hub import Hub
@@ -150,7 +151,7 @@ class AcpRuntime:
         current = self._sessions.get(agent.id)
         if current is not None:
             return SessionRef(agent.id, current.ref)
-        bot = await BotService().get(agent.bot_id)
+        bot = placed(await BotService().get(agent.bot_id), agent.id)
         if bot.access != "full" or bot.network != "on":
             raise TurnError(
                 "ACP requires full access and network on; use Pydantic AI for restricted execution"

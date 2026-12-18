@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from sqlalchemy import delete
@@ -31,6 +32,9 @@ from sevn.store.models import Agent as AgentRow
 from sevn.store.models import AgentLock, Message
 from sevn.store.models import Bot as BotRow
 from sevn.store.models import Turn as TurnRow
+
+if TYPE_CHECKING:
+    from sevn.domain.bots import BotRecord
 
 _LOCK_TTL = timedelta(minutes=10)
 _GIT_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -578,6 +582,18 @@ def unpin_workspace(agent_id: str) -> None:
 def pinned_root(agent_id: str) -> Path | None:
     """The workspace root ``pin_workspace`` gave this agent, or ``None``."""
     return _pinned_roots.get(agent_id)
+
+
+def placed(bot: BotRecord, agent_id: str) -> BotRecord:
+    """``bot`` as this agent sees it: a pinned agent's workspace is its pinned root.
+
+    Runtimes start their CLI, install skills and write their prompt from the result, so an
+    offline eval case works only in its case folder, never in the bot's real workspace.
+    """
+    root = _pinned_roots.get(agent_id)
+    if root is None:
+        return bot
+    return bot.model_copy(update={"workspace_path": str(root)})
 
 
 def _alive(expires: datetime, now: datetime) -> bool:

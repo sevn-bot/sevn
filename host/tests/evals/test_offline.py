@@ -1067,3 +1067,18 @@ cases:
     folders = sorted(item.name for item in (work_dir(tmp_path) / result.run_id).iterdir())
     assert len(folders) == 3, folders
     assert len({name.casefold() for name in folders}) == 3, folders
+
+
+async def test_every_runtime_sees_a_pinned_agent_in_its_case_folder(tmp_path: Path) -> None:
+    """MC-60cc7a: ``placed`` is what each runtime opens with; unpinned agents are unchanged."""
+    from sevn.domain.bots import BotRecord
+    from sevn.domain.workspace import pin_workspace, placed, unpin_workspace
+
+    bot = BotRecord.model_construct(id="bot_x", workspace_path=str(tmp_path / "bot"))
+    assert placed(bot, "agt_free") is bot
+    pin_workspace("agt_case", tmp_path / "case")
+    try:
+        assert placed(bot, "agt_case").workspace_path == str((tmp_path / "case").resolve())
+        assert bot.workspace_path == str(tmp_path / "bot"), "the bot record is not changed"
+    finally:
+        unpin_workspace("agt_case")
