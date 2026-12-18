@@ -782,7 +782,9 @@ async def test_live_cua_xvfb_snapshot(tmp_path: Path, monkeypatch: pytest.Monkey
     if shutil.which("xterm") is None:
         pytest.skip("xterm must be installed")
     title = f"sevn-xvfb-{secrets.token_hex(4)}"
-    xterm = subprocess.Popen(["xterm", "-title", title])  # noqa: ASYNC220, S603, S607
+    xterm = subprocess.Popen(  # noqa: ASYNC220, S603
+        ["xterm", "-title", title, "-e", "sleep", "60"]  # noqa: S607
+    )
     try:
         async with live_computer(tmp_path / "home", monkeypatch) as call:
 
