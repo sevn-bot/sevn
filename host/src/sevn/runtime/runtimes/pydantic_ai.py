@@ -18,7 +18,7 @@ from pydantic_ai import (
     Tool,
     ToolDenied,
 )
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, ToolSearch
 from pydantic_ai.capabilities.thinking import Thinking
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -130,6 +130,10 @@ class PydanticAIRuntime:
                 Compaction(report=turn.report_context),
                 RedactToolResults(),
                 FinishAfterPeerMessage(),
+                # Deferred browser and computer tools plus device tools share the catalog;
+                # the framework default of 10 matches drops `get_window_state` from a
+                # "window" search once every feature plugin registers its deferred tools.
+                ToolSearch(max_results=20),
                 *([] if turn.ephemeral else await skill_capabilities(bot)),
             ],
             tools=[]
