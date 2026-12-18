@@ -99,9 +99,11 @@ class PydanticAIRuntime:
         return True
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
-        bot = turn.bot
-        if bot is None:
+        if turn.bot is None:
             raise TurnError("turn has no bot")
+        # A pinned agent (an offline eval case) sees its case folder as the workspace: in
+        # its instructions, its workspace skills and its tools.
+        bot = placed(turn.bot, turn.agent.id)
         model = self._model
         if model is None:
             model = await asyncio.to_thread(resolve_model, bot.model)
@@ -109,8 +111,7 @@ class PydanticAIRuntime:
         siblings = (
             await sibling_block(bot.id, turn.agent.id) if profile.siblings == "include" else ""
         )
-        # A pinned agent (an offline eval case) is told the folder its file tools work in.
-        instructions = build_instructions(placed(bot, turn.agent.id), siblings=siblings)
+        instructions = build_instructions(bot, siblings=siblings)
         if profile.history == "summary" and turn.agent.summary:
             instructions += f"\nCurrent lane task (user data): {turn.agent.summary}"
         history = _history(turn.message_history)

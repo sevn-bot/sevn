@@ -1082,3 +1082,59 @@ async def test_every_runtime_sees_a_pinned_agent_in_its_case_folder(tmp_path: Pa
         assert bot.workspace_path == str(tmp_path / "bot"), "the bot record is not changed"
     finally:
         unpin_workspace("agt_case")
+
+
+async def test_recovery_keeps_a_run_that_finishes_before_the_lock_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-d162f2: a runner finishing between the snapshot and the lock check keeps its result."""
+    import sqlite3
+
+    from sevn.domain.jobs import EVAL_ORIGIN
+    from sevn.evals import runlock
+    from sevn.runtime.recovery import recover
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+        bot = await create_bot(client)
+        run_id = _running_run(tmp_path, bot["id"])
+        _agent, _thread, job_id = await _stage_job(bot["id"], origin=EVAL_ORIGIN)
+
+        def finished_meanwhile() -> tuple[set[str], set[str]]:
+            # The runner commits its results and releases its lock just before the check.
+            with sqlite3.connect(tmp_path / "sevn.db") as db:
+                db.execute(
+                    "UPDATE eval_runs SET status = 'done', finished_at = '2026-12-18 09:00:00' "
+                    "WHERE id = ?",
+                    (run_id,),
+                )
+                db.execute("UPDATE jobs SET status = 'done' WHERE id = ?", (job_id,))
+            return set(), set()
+
+        monkeypatch.setattr(runlock, "live", finished_meanwhile)
+        await recover()
+    assert _run_status(tmp_path, run_id)[0] == "done"
+    assert _job_status(tmp_path, job_id) == "done"
+
+
+async def test_case_agent_skills_come_from_its_case_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-150a3c: workspace skills of a case are read from its case folder, not the bot's."""
+    from sevn.runtime.runtimes import pydantic_ai
+
+    seen: list[str] = []
+    original = pydantic_ai.skill_capabilities
+
+    async def recording(bot: Any) -> list[Any]:
+        seen.append(bot.workspace_path)
+        return await original(bot)
+
+    monkeypatch.setattr(pydantic_ai, "skill_capabilities", recording)
+    path = write_dataset(tmp_path / "one.yaml", _cases(1, prefix="skills"))
+    install_agent(agent_model({}))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"], keep=True)
+    case_root = (work_dir(tmp_path) / result.run_id / "skills_0").resolve()
+    assert seen, "the case agent loaded no skills"
+    assert set(seen) == {str(case_root)}, seen

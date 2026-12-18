@@ -126,23 +126,38 @@ async def recover() -> Recovery:
 async def _cancel_orphaned_evals(session: AsyncSession) -> None:
     """Close eval runs, offline or online, whose runner stopped, and cancel their open jobs."""
     now = utcnow()
-    # Read the open rows first, then the live locks: a run or job written after the
+    open_statuses = ("queued", "started")
+    # Note the open rows first, then read the live locks: a run or job written after the
     # snapshot would otherwise look orphaned while its runner is alive.
-    running = list(await session.scalars(select(EvalRun).where(EvalRun.status == "running")))
-    open_jobs = list(
+    running_ids = set(await session.scalars(select(EvalRun.id).where(EvalRun.status == "running")))
+    open_job_ids = set(
         await session.scalars(
-            select(JobRow).where(
-                JobRow.origin == EVAL_ORIGIN, JobRow.status.in_(("queued", "started"))
-            )
+            select(JobRow.id).where(JobRow.origin == EVAL_ORIGIN, JobRow.status.in_(open_statuses))
         )
     )
+    # End the read so the rows below are read fresh: a runner that finished between the
+    # snapshot and the lock check has released its lock but must keep its result.
+    await session.commit()
     live_runs, live_jobs = await asyncio.to_thread(runlock.live)
-    for run in running:
-        if run.id not in live_runs:
+    dead_runs = running_ids - live_runs
+    dead_jobs = open_job_ids - live_jobs
+    if dead_runs:
+        stale = await session.scalars(
+            select(EvalRun).where(EvalRun.id.in_(dead_runs), EvalRun.status == "running")
+        )
+        for run in stale:
             run.status = "error"
             run.finished_at = now
             logger.info("closed a {kind} eval run its runner left open", kind=run.kind)
-    jobs = [job for job in open_jobs if job.id not in live_jobs]
+    jobs = (
+        list(
+            await session.scalars(
+                select(JobRow).where(JobRow.id.in_(dead_jobs), JobRow.status.in_(open_statuses))
+            )
+        )
+        if dead_jobs
+        else []
+    )
     if len(jobs) == 0:
         await session.commit()
         return
