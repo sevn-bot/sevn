@@ -17,7 +17,7 @@ provides=('sevn-app')
 conflicts=('sevn-app')
 options=('!strip' '!debug')
 _appimage="sevn-app_${pkgver}"
-source=('sevn-app.desktop' 'LICENSE')
+source=('bot.sevn.app.desktop' 'LICENSE')
 source_x86_64=("${_appimage}_amd64.AppImage::${url}/releases/download/linux-v${pkgver}/${_appimage}_amd64.AppImage")
 source_aarch64=("${_appimage}_aarch64.AppImage::${url}/releases/download/linux-v${pkgver}/${_appimage}_aarch64.AppImage")
 noextract=("${_appimage}_amd64.AppImage" "${_appimage}_aarch64.AppImage")
@@ -45,7 +45,7 @@ package() {
 export APPIMAGE=/usr/bin/sevn-app
 exec /opt/sevn-app/AppRun "$@"
 EOF
-  install -Dm644 sevn-app.desktop "${pkgdir}/usr/share/applications/sevn-app.desktop"
+  install -Dm644 bot.sevn.app.desktop "${pkgdir}/usr/share/applications/bot.sevn.app.desktop"
   local size
   for size in 32x32 128x128 512x512; do
     if [[ -f "squashfs-root/usr/share/icons/hicolor/${size}/apps/sevn-app.png" ]]; then

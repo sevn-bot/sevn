@@ -41,11 +41,7 @@ export function showHostNotification(data: Record<string, unknown>): void {
 
 // Native notifications in the Linux app (plan 0072 D5): approvals, questions and failed turns
 // from any paired host become desktop notifications; their actions come back here.
-import type {
-  NativeNotice,
-  NativeNoticeAction,
-  NoticeActionEvent,
-} from "../client/platform.ts";
+import type { NativeNotice, NoticeActionEvent } from "../client/platform.ts";
 import type { DeviceScope } from "../client/profiles.ts";
 
 export type HostEvent = { k: string; d: Record<string, unknown> };
@@ -68,12 +64,13 @@ function text(value: unknown): string | null {
 
 /**
  * The native notice for a host event, or null when the event is not one the app announces
- * (or is malformed). Only an owner gets Approve and Deny on an approval.
+ * (or is malformed). Every notice offers Open only: it cannot yet show what a bot asks, so
+ * nobody answers blind (plan 0072 F11).
  */
 export function nativeNoticeFor(
   hostId: string,
   hostName: string,
-  scope: DeviceScope,
+  _scope: DeviceScope,
   event: HostEvent,
 ): NativeNotice | null {
   const data = event.d;
@@ -84,13 +81,11 @@ export function nativeNoticeFor(
     }
     const tag = `pending:${hostId}:${pendingId}`;
     if (data.kind === "approval") {
-      const actions: NativeNoticeAction[] =
-        scope === "owner" ? ["open", "approve", "deny"] : ["open"];
       return {
         title: "Approval needed",
         body: `A bot on ${hostName} is waiting for your approval.`,
         tag,
-        actions,
+        actions: ["open"],
       };
     }
     if (data.kind === "question") {
@@ -120,8 +115,8 @@ export function nativeNoticeFor(
 const ACTIONS: ReadonlySet<string> = new Set(["open", "approve", "deny"]);
 
 /**
- * Act on a notification action. Approve and Deny answer the pending only for an owner profile;
- * anyone else (or a failed answer) gets the host opened so they can act there.
+ * Act on a notification action: open the host. Approve and Deny from an older notice open the
+ * app too; the owner answers there, where the request is shown (plan 0072 F11).
  */
 export async function handleNoticeAction(
   event: NoticeActionEvent,
@@ -138,18 +133,6 @@ export async function handleNoticeAction(
     !ACTIONS.has(event.action)
   ) {
     return "ignored";
-  }
-  if (
-    event.action !== "open" &&
-    kind === "pending" &&
-    deps.scopeFor(hostId) === "owner"
-  ) {
-    try {
-      await deps.answer(hostId, itemId, event.action as "approve" | "deny");
-      return "answered";
-    } catch {
-      // Fall through: the owner answers in the app instead.
-    }
   }
   deps.open(hostId);
   return "opened";

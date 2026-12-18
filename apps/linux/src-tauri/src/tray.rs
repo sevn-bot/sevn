@@ -30,17 +30,6 @@ pub enum TrayStatus {
     None,
 }
 
-/// `All` when every paired host is reachable, `None` when none is (or none is paired).
-pub fn status_for(reachable: usize, total: usize) -> TrayStatus {
-    if total == 0 || reachable == 0 {
-        TrayStatus::None
-    } else if reachable >= total {
-        TrayStatus::All
-    } else {
-        TrayStatus::Some
-    }
-}
-
 pub fn tooltip(status: TrayStatus, waiting: u32) -> String {
     let hosts = match status {
         TrayStatus::All => "all hosts reachable",
@@ -91,11 +80,21 @@ pub fn dot(status: TrayStatus) -> Image<'static> {
     Image::new_owned(rgba, SIZE as u32, SIZE as u32)
 }
 
-/// The live tray icon and the menu items it updates.
+/// The live tray icon and the menu items it updates. Cloning copies the handles.
 pub struct Tray<R: Runtime> {
     icon: TrayIcon<R>,
     status: MenuItem<R>,
     pub pause: CheckMenuItem<R>,
+}
+
+impl<R: Runtime> Clone for Tray<R> {
+    fn clone(&self) -> Self {
+        Self {
+            icon: self.icon.clone(),
+            status: self.status.clone(),
+            pause: self.pause.clone(),
+        }
+    }
 }
 
 impl<R: Runtime> Tray<R> {

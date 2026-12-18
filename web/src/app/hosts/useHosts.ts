@@ -15,6 +15,7 @@ import {
   type ProtocolEvent,
   type Status,
 } from "../../client/connection.ts";
+import { KeyringLocked } from "../../client/errors.ts";
 import {
   createHosts,
   type HostStatus,
@@ -353,7 +354,7 @@ export function useMultiHost(
   return { remotes, views, loaded, loadError, forget, client };
 }
 
-/** Mirrors the Rust `tray::status_for`: no paired host, or none reachable, is "none". */
+/** The tray's dot: no paired host, or none reachable, is "none"; every one reachable is "all". */
 export function trayStatus(reachable: number, total: number): TrayStatus {
   if (total === 0 || reachable === 0) {
     return "none";
@@ -414,6 +415,8 @@ export function problemText(
     case "refused":
     case "blocked":
       return error?.message ?? status;
+    case "keyring_locked":
+      return new KeyringLocked().message;
     case "unauthorized":
       return "This device is no longer paired with this host. Pair with this host or log in to continue";
     case "incompatible":

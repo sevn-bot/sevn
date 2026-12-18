@@ -92,8 +92,8 @@ jobs:
           cat SHA256SUMS
           x86=$(sha256sum "sevn-app_${version}_amd64.AppImage" | cut -d' ' -f1)
           arm=$(sha256sum "sevn-app_${version}_aarch64.AppImage" | cut -d' ' -f1)
-          cp ../apps/linux/packaging/sevn-app.desktop ../LICENSE .
-          desktop=$(sha256sum sevn-app.desktop | cut -d' ' -f1)
+          cp ../apps/linux/packaging/bot.sevn.app.desktop ../LICENSE .
+          desktop=$(sha256sum bot.sevn.app.desktop | cut -d' ' -f1)
           license=$(sha256sum LICENSE | cut -d' ' -f1)
           sed -e "s/^pkgver=.*/pkgver=${version}/" \
               -e "s/^sha256sums=.*/sha256sums=('${desktop}' '${license}')/" \
@@ -111,6 +111,6 @@ jobs:
             out/*.AppImage
             out/SHA256SUMS
             out/PKGBUILD
-            out/sevn-app.desktop
+            out/bot.sevn.app.desktop
             out/LICENSE
           if-no-files-found: error
