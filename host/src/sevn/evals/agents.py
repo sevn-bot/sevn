@@ -155,6 +155,8 @@ async def run(
     root = work_root() / run_id
     cases = list(dataset.dataset.cases)
     shared = list(dataset.dataset.evaluators)
+    names = [_case_name(case, index) for index, case in enumerate(cases)]
+    folders = _folder_names(names)
     # A host starting meanwhile sees the lock and leaves this run and its jobs alone.
     with hold(run_id):
         await _open_run(
@@ -168,8 +170,8 @@ async def run(
                     return await _run_case(
                         worker,
                         bot,
-                        root,
-                        _case_name(case, index),
+                        root / folders[index],
+                        names[index],
                         case,
                         shared,
                         pinned_runtime,
@@ -185,8 +187,9 @@ async def run(
         finally:
             if not keep:
                 await asyncio.to_thread(shutil.rmtree, root, True)
-    summary = summarise(per_case)
-    await _close_run(run_id, "done", summary, [row for rows in per_case for row in rows])
+        # Still under the lock: a host starting now must not take this run for an orphan.
+        summary = summarise(per_case)
+        await _close_run(run_id, "done", summary, [row for rows in per_case for row in rows])
     report = await write_report(run_id)
     await export_run(run_id)
     failed = _int(summary["failed"])
@@ -234,7 +237,7 @@ def _case_name(case: AgentCase, index: int) -> str:
 async def _run_case(
     worker: Worker,
     bot: BotRecord,
-    root: Path,
+    folder: Path,
     name: str,
     case: AgentCase,
     shared: Sequence[AnyEvaluator],
@@ -242,7 +245,6 @@ async def _run_case(
     model: str | None,
 ) -> list[ScoreRow]:
     inputs = case.inputs
-    folder = root / _folder_name(name)
     await asyncio.to_thread(_prepare, folder, inputs.setup.files)
     timeout = case.metadata.timeout_s if case.metadata is not None else DEFAULT_TIMEOUT_S
     loop = asyncio.get_running_loop()
@@ -277,6 +279,21 @@ async def _run_case(
 def _folder_name(name: str) -> str:
     cleaned = _UNSAFE.sub("_", name).strip("._")
     return cleaned or "case"
+
+
+def _folder_names(names: Sequence[str]) -> list[str]:
+    """One folder per case. Names that clean to the same folder, ignoring case, get a suffix."""
+    taken: set[str] = set()
+    folders: list[str] = []
+    for index, name in enumerate(names):
+        folder = _folder_name(name)
+        if folder.casefold() in taken:
+            folder = f"{folder}_{index + 1}"
+            while folder.casefold() in taken:
+                folder = f"{folder}_"
+        taken.add(folder.casefold())
+        folders.append(folder)
+    return folders
 
 
 def _prepare(folder: Path, files: Mapping[str, str]) -> None:

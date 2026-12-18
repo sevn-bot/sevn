@@ -613,7 +613,10 @@ async def _retain(outbox: Outbox, oplog: OpLog) -> None:
 
 
 async def _prune_evals() -> None:
-    """Drop eval runs past their 90-day retention (plan 0095 D5). Never fails startup."""
+    """Drop eval runs past their 90-day retention (plan 0095 D5), at startup and hourly.
+
+    Never fails startup or the retention loop.
+    """
     try:
         removed = await prune_eval_runs()
     except Exception:  # noqa: BLE001 — retention must not stop the host
@@ -630,6 +633,7 @@ async def _retain_loop(outbox: Outbox, oplog: OpLog) -> None:
             await _retain(outbox, oplog)
         except Exception:  # noqa: BLE001 — retention must not kill the host
             logger.exception("retention failed")
+        await _prune_evals()
 
 
 def _require_hub(state: AppState) -> Hub:

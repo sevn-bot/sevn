@@ -1016,3 +1016,54 @@ async def test_case_agent_is_told_its_case_workspace(
     assert seen, "the case agent was never asked"
     assert all(f"Workspace: {case_root}" in text for text in seen), seen
     assert all(f"Workspace: {bot['workspace_path']}\n" not in text for text in seen), seen
+
+
+async def test_a_run_is_closed_before_its_lock_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-4a2788: a host starting between lock release and close must not see an orphan."""
+    from sevn.evals import agents, runlock
+
+    held_at_close: list[bool] = []
+    close_run = agents._close_run  # pyright: ignore[reportPrivateUsage]
+
+    async def spying_close(run_id: str, status: str, *args: Any, **kwargs: Any) -> None:
+        live_runs, _jobs = runlock.live()
+        held_at_close.append(run_id in live_runs)
+        await close_run(run_id, status, *args, **kwargs)
+
+    monkeypatch.setattr(agents, "_close_run", spying_close)
+    path = write_dataset(tmp_path / "one.yaml", _cases(1, prefix="lock"))
+    install_agent(agent_model({}))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"])
+    assert held_at_close == [True]
+    assert _run_status(tmp_path, result.run_id)[0] == "done"
+
+
+async def test_case_names_that_clean_to_one_folder_each_get_their_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-050ff0: ``read file``, ``read_file`` and ``Read_File`` share no workspace."""
+    text = """\
+cases:
+  - name: read file
+    inputs:
+      text: Task one
+  - name: read_file
+    inputs:
+      text: Task two
+  - name: Read_File
+    inputs:
+      text: Task three
+"""
+    path = write_dataset(tmp_path / "clash.yaml", text)
+    install_agent(agent_model({}))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"], keep=True)
+    assert _run_status(tmp_path, result.run_id)[0] == "done"
+    folders = sorted(item.name for item in (work_dir(tmp_path) / result.run_id).iterdir())
+    assert len(folders) == 3, folders
+    assert len({name.casefold() for name in folders}) == 3, folders

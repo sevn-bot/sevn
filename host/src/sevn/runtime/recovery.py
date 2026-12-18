@@ -124,15 +124,11 @@ async def recover() -> Recovery:
 
 
 async def _cancel_orphaned_evals(session: AsyncSession) -> None:
-    """Cancel eval jobs left open by a runner that stopped, with their turns and agents."""
+    """Close eval runs, offline or online, whose runner stopped, and cancel their open jobs."""
     now = utcnow()
     # Read the open rows first, then the live locks: a run or job written after the
     # snapshot would otherwise look orphaned while its runner is alive.
-    running = list(
-        await session.scalars(
-            select(EvalRun).where(EvalRun.kind == "offline", EvalRun.status == "running")
-        )
-    )
+    running = list(await session.scalars(select(EvalRun).where(EvalRun.status == "running")))
     open_jobs = list(
         await session.scalars(
             select(JobRow).where(
@@ -145,7 +141,7 @@ async def _cancel_orphaned_evals(session: AsyncSession) -> None:
         if run.id not in live_runs:
             run.status = "error"
             run.finished_at = now
-            logger.info("closed an offline eval run its runner left open")
+            logger.info("closed a {kind} eval run its runner left open", kind=run.kind)
     jobs = [job for job in open_jobs if job.id not in live_jobs]
     if len(jobs) == 0:
         await session.commit()

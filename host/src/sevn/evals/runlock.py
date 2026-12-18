@@ -1,7 +1,8 @@
-"""Whether an offline eval run is still alive (plan 0095 D3).
+"""Whether an eval run is still alive (plan 0095 D3).
 
-An offline run holds an exclusive ``flock`` on ``$SEVN_HOME/evals/runs/<run_id>/lock`` for
-its whole life, and keeps one empty file per case job in ``jobs/`` beside it. The folder
+An eval run, offline or online, holds an exclusive ``flock`` on
+``$SEVN_HOME/evals/runs/<run_id>/lock`` for its whole life. An offline run also keeps one
+empty file per case job in ``jobs/`` beside it. The folder
 is removed when the run ends; the case workspaces stay apart, under ``evals/work/``. Another
 process (a starting host) reads the lock without waiting: held means the runner is alive
 and its jobs and run must be left alone. The kernel drops the lock when the runner exits,

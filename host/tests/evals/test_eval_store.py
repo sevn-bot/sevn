@@ -262,3 +262,32 @@ def test_host_startup_prunes_old_eval_runs(tmp_path: Path, monkeypatch: pytest.M
         remaining = {row["id"] for row in runs(tmp_path)}
     assert old not in remaining
     assert fresh in remaining
+
+
+async def test_the_hourly_retention_loop_prunes_eval_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MC-477a54: a host left running keeps pruning, not only at startup."""
+    from sevn import http
+
+    pruned = asyncio.Event()
+    calls: list[int] = []
+
+    async def counting_prune() -> int:
+        calls.append(1)
+        if len(calls) >= 2:
+            pruned.set()
+        return 0
+
+    class _Nothing:
+        async def prune(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(http, "prune_eval_runs", counting_prune)
+    monkeypatch.setattr(http, "_RETAIN_EVERY_S", 0.01)
+    loop_task = asyncio.create_task(http._retain_loop(_Nothing(), _Nothing()))  # pyright: ignore[reportPrivateUsage, reportArgumentType]
+    try:
+        await asyncio.wait_for(pruned.wait(), 5)
+    finally:
+        loop_task.cancel()
+    assert len(calls) >= 2

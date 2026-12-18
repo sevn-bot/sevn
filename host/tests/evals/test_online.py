@@ -662,3 +662,53 @@ async def test_drain_for_cancels_a_hanging_score_and_closes_its_run(
         (row,) = _online_runs(tmp_path)
     assert row["status"] == "error"
     assert row["finished_at"] is not None
+
+
+async def test_recovery_closes_an_online_run_a_killed_host_left_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-d405fe: an online run with no live runner is closed as ``error`` on startup."""
+    import sqlite3
+
+    from sevn.runtime.recovery import recover
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL), worker=False) as (
+        _,
+        client,
+    ):
+        bot = await create_bot(client)
+        run_id = insert_run(tmp_path, kind="online", bot_id=bot["id"], status="running")
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            db.execute("UPDATE eval_runs SET finished_at = NULL WHERE id = ?", (run_id,))
+        await recover()
+    (row,) = _online_runs(tmp_path)
+    assert row["status"] == "error"
+    assert row["finished_at"] is not None
+
+
+async def test_recovery_leaves_a_live_online_run_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a judge is still working, a starting host must not close the online run."""
+    from sevn.runtime.recovery import recover
+
+    held = asyncio.Event()
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Answer."}]]))
+    _use_judge(judge_model(passed=True, gate=held))
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
+        bot = await create_bot(client)
+        try:
+            await finished_turn(tmp_path, client, bot["id"], "answer me")
+            await poll_rows(
+                tmp_path,
+                "SELECT status FROM eval_runs WHERE kind = 'online'",
+                (),
+                lambda rows: [item["status"] for item in rows] == ["running"],
+            )
+            await recover()
+            assert [row["status"] for row in _online_runs(tmp_path)] == ["running"]
+        finally:
+            held.set()
+        await drain_online()
+    (row,) = _online_runs(tmp_path)
+    assert row["status"] == "done"
