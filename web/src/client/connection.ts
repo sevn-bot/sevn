@@ -55,6 +55,7 @@ type Bot = {
   notifications?: boolean;
   reply_aloud?: boolean;
   browser_enabled?: boolean;
+  computer_use?: boolean;
   created_by: string;
   created_by_agent_id?: string | null;
   created_from_message_id?: string | null;
@@ -549,6 +550,7 @@ export type MethodParams = PanelParams & {
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
     network?: NetworkFlag;
+    computer_use?: boolean;
     folder_id?: string;
     paused?: boolean;
     can_create_bots?: boolean;
@@ -697,7 +699,12 @@ export type MethodResult = PanelMethods & {
     host_id: string;
     version: string;
     proto: number;
-    caps: { allow_all: boolean; panel_methods?: string[] };
+    caps: {
+      allow_all: boolean;
+      panel_methods?: string[];
+      computer_use?: boolean;
+      computer_use_wayland?: boolean;
+    };
     session_scope?: DeviceScope;
     host_pubkey_fp: string;
   };

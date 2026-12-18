@@ -809,6 +809,7 @@ def _host_checks(settings: Settings, paths: Paths) -> dict[str, Callable[[], obj
         "platform": lambda: system.probe_platform(),
         "service": lambda: system.probe_service(),
         "runtimes": _runtimes_report,
+        "browser": lambda: _browser_report(settings),
         "computer_use": lambda: _computer_report(settings),
     }
     if sys.platform.startswith("linux"):
@@ -820,7 +821,7 @@ def _host_checks(settings: Settings, paths: Paths) -> dict[str, Callable[[], obj
         for key in ("bubblewrap", "display", "portals", "linger"):
             checks[key] = lambda: system.NOT_APPLICABLE
     ordered = ("secrets_backend", "platform", "service", "bubblewrap", "display", "portals")
-    keys = (*ordered, "linger", "runtimes", "computer_use")
+    keys = (*ordered, "linger", "runtimes", "browser", "computer_use")
     return {key: checks[key] for key in keys}
 
 
@@ -832,6 +833,34 @@ def _runtimes_report() -> dict[str, dict[str, str | None]]:
             report[name] = {"source": "none", "version": None}
         else:
             report[name] = {"source": found.source, "version": found.version}
+    return report
+
+
+def _browser_report(settings: Settings) -> dict[str, object]:
+    """The Chrome the browser engine would launch, its version, and headless or not (D2, D12)."""
+    from sevn.browser.chrome import resolve_chrome_executable, resolve_headless
+
+    chrome = resolve_chrome_executable(settings)
+    headless = resolve_headless(
+        settings.browser.headless, platform=sys.platform, environ=os.environ
+    )
+    report: dict[str, object] = {"chrome": None, "version": None, "headless": headless}
+    if chrome is None:
+        return report
+    report["chrome"] = str(chrome)
+    try:
+        completed = subprocess.run(  # noqa: S603 — the configured or found browser, no shell
+            [str(chrome), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return report
+    version = completed.stdout.strip()
+    if completed.returncode == 0 and version:
+        report["version"] = version[:120]
     return report
 
 

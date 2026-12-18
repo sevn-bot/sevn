@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Ship Chromium, Xvfb, x11vnc and the pinned Cua Driver in the Docker image; `-e SEVN_DISPLAY=1` starts a virtual display on `:99`. Owners can turn computer use on per bot in the bot's Settings, and `sevn doctor` reports the bots' browser and its version.
 - Let bots use apps on the host through a pinned, checksum-verified Cua Driver (`sevn computer install`). It is off until both the host setting `[computer_use] enabled` and the bot's switch are on. Every action is logged with its typed text redacted, and typing into password fields, quitting apps, deleting and taking the foreground need approval.
 - Watch a bot's browser live from the chat panel's Browser tab, take over when the bot asks for help with a login or CAPTCHA, and let bots fill stored passwords from `secret://` handles without seeing them. The assist card opens the Browser view, and page snapshots redact stored secrets before they shorten long text, also when the page changes their spacing.
 - Let bots drive their own Chrome through a native CDP engine: a persistent profile per bot, DevTools only on a pipe or loopback, accessibility snapshots with element refs, and `browser.*` tools where page scripts need approval.

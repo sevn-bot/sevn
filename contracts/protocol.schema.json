@@ -896,6 +896,18 @@
           "default": null,
           "title": "Can Create Bots"
         },
+        "computer_use": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Computer Use"
+        },
         "effort": {
           "anyOf": [
             {
@@ -6570,6 +6582,16 @@
       "properties": {
         "allow_all": {
           "title": "Allow All",
+          "type": "boolean"
+        },
+        "computer_use": {
+          "default": false,
+          "title": "Computer Use",
+          "type": "boolean"
+        },
+        "computer_use_wayland": {
+          "default": false,
+          "title": "Computer Use Wayland",
           "type": "boolean"
         },
         "panel_methods": {
