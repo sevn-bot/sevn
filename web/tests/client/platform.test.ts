@@ -273,6 +273,30 @@ test("tauri profiles cross IPC with device_key_id instead of the key handle", as
   }
 });
 
+test("tauri profiles.put is not rejected by post-save cleanup failures", async () => {
+  const { p, backend } = tauri();
+  const first = await p.keys.create();
+  const second = await p.keys.create();
+  const old = {
+    ...(await profileWith("host_old", first.key)),
+    direct_url: "wss://mac.tailnet.ts.net/ws",
+  };
+  const next = {
+    ...(await profileWith("host_mac", second.key)),
+    direct_url: "wss://mac.tailnet.ts.net/ws",
+  };
+  await p.profiles.put(old);
+  backend.failNext("profiles_delete", {
+    code: "internal",
+    message: "cleanup unavailable",
+  });
+  await expect(p.profiles.put(next)).resolves.toBeUndefined();
+  expect(await p.profiles.get("host_mac")).toEqual(next);
+  expect(
+    await verifies(second.pubkey, message, await p.keys.sign(second.key, message)),
+  ).toBe(true);
+});
+
 test("tauri keyring_locked surfaces as a typed KeyringLocked error", async () => {
   const errors = (await import(errorsPath)) as { KeyringLocked?: ErrorClass };
   expect(typeof errors.KeyringLocked).toBe("function");

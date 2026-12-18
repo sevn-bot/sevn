@@ -191,6 +191,35 @@ async def test_user_ask_emits_pending_created_question_event(
         _clear()
 
 
+async def test_shell_approval_emits_pending_created_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.runtime.worker import bind
+    from sevn.tools.shell import execute
+
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    async with connected(tmp_path, monkeypatch) as (host, _client):
+        bind(host.hub)
+        bot = await BotService().create("Nimbus", access="full")
+        agent = await AgentService().spawn(bot.id)
+        result = await execute(bot.id, agent.id, "echo hi")
+        assert result.executed is False
+        assert result.pending_id is not None
+        stored = await host.outbox.since(0)
+        created = [
+            event
+            for event in stored
+            if event.type == "pending.created"
+            and event.payload.get("pending_id") == result.pending_id
+        ]
+        assert created, "shell approvals must emit pending.created"
+        assert created[-1].payload["kind"] == "approval"
+        assert created[-1].payload["turn_id"]
+        assert created[-1].payload["agent_id"]
+
+
 async def test_answer_a_question_with_an_option(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

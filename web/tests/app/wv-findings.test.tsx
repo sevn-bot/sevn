@@ -374,6 +374,45 @@ test("F10: leaving the portal card stops a running cast", async () => {
   );
 });
 
+test("F10: leaving the card while a cast start is pending stops the late session", async () => {
+  const { backend } = onTauri();
+  let releaseStart!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+  let startRequested = false;
+  const delayed = tauriPlatform(
+    async <T,>(
+      cmd: string,
+      args?: Record<string, unknown>,
+    ): Promise<T> => {
+      if (cmd === "portal_screencast_start") {
+        startRequested = true;
+        await gate;
+      }
+      return backend.invoke<T>(cmd, args);
+    },
+    backend.listen,
+  );
+  setPlatformForTest(delayed);
+  backend.results.set("portal_screencast_start", {
+    node_id: 43,
+    session_id: "cast_late",
+  });
+  const { testing, view, row } = await renderPortals(backend);
+  testing.fireEvent.click(
+    testing.within(row).getByRole("button", { name: "Try" }),
+  );
+  await testing.waitFor(() => expect(startRequested).toBe(true));
+  view.unmount();
+  releaseStart();
+  await testing.waitFor(() =>
+    expect(stops(backend)).toEqual([
+      { cmd: "portal_screencast_stop", args: { session_id: "cast_late" } },
+    ]),
+  );
+});
+
 test("F10: leaving the card with no cast running stops nothing", async () => {
   const { backend } = onTauri();
   const { view } = await renderPortals(backend);
