@@ -1,6 +1,6 @@
 """Eval store and reports (plan 0095 D5; K-MIG, K-CANARY).
 
-Contract under test: migration ``*_evals`` (planned ``0017_evals`` on ``0016_routines``)
+Contract under test: migration ``*_evals`` (``0018_evals``, re-chained onto ``0017_device_grants``)
 creating ``eval_runs`` and ``eval_scores`` with the D5 columns; ``sevn.evals.report``
 (``write_report``, ``prune``) and the startup prune.
 """
