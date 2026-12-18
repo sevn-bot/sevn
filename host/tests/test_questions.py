@@ -176,8 +176,7 @@ async def test_user_ask_emits_pending_created_question_event(
             created = [
                 event
                 for event in stored
-                if event.type == "pending.created"
-                and event.payload.get("pending_id") == pending_id
+                if event.type == "pending.created" and event.payload.get("pending_id") == pending_id
             ]
             assert created, "user.ask must emit pending.created for the question"
             assert created[-1].payload["kind"] == "question"
