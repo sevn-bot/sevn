@@ -53,6 +53,8 @@ export function isBriefPath(path: string): boolean {
 export const hostControlPath = "/settings/host-control";
 
 export const devicesPath = "/settings/devices";
+/** Settings → This device: what bots may use on this browser (plan 0085 D6). */
+export const thisDevicePath = "/settings/this-device";
 export const secretsPath = "/settings/secrets";
 
 /** Pair this browser with another host (plan 0055 D9). */

@@ -20,6 +20,7 @@ from sevn.domain.fleet_routines import FleetRoutine, upcoming
 from sevn.domain.host_status import FleetHost, host_status, ollama_status
 from sevn.domain.metrics import FleetMetric
 from sevn.domain.metrics import tiles as metric_tiles
+from sevn.domain.pending import device_card
 from sevn.domain.session import open_session
 from sevn.domain.spend import routing_usage
 from sevn.runtime.usage import cost_of, cost_source_of, tokens_of
@@ -563,6 +564,9 @@ def _request_view(kind: str, payload: object) -> tuple[str, dict[str, object], s
     raw_name = body.get("name")
     name = raw_name if isinstance(raw_name, str) else ""
     args = _object_dict(body.get("args")) or {}
+    card = device_card(kind, body)
+    if card is not None:
+        return name, args, card.text
     raw_text = body.get("text")
     if kind == "question" and isinstance(raw_text, str) and raw_text != "":
         return name, args, raw_text

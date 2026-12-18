@@ -3,8 +3,9 @@
 ``canary()`` mints a secret, stores it in the active secret backend, and registers
 it with the redaction registry. ``assert_absent`` scans the captures this plan
 hooks: loguru sinks, the events / op_log / messages / turns tables, FunctionModel
-and FakeClaudeClient requests, frames delivered to sessions, and (plan 0015) every
-byte a loopback OTLP receiver (``support.spans``) recorded.
+and FakeClaudeClient requests, frames delivered to sessions, (plan 0015) every
+byte a loopback OTLP receiver (``support.spans``) recorded, and (plan 0085) the
+``audit_log`` table.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ CAPTURES: tuple[str, ...] = (
     "fake_claude",
     "second_session",
     "otlp",
+    "audit_log",
 )
 
 _model_requests: list[dict[str, object]] = []
@@ -109,6 +111,13 @@ class Canary:
             if value and value in text:
                 raise AssertionError(f"canary leaked in {name}")
 
+    def assert_absent_from(self, value: str, *captures: str) -> None:
+        """Fail when ``value`` appears in one of the named captures."""
+        wanted = {_known(name) for name in captures}
+        for name, text in self._snapshot():
+            if name in wanted and value and value in text:
+                raise AssertionError(f"canary leaked in {name}")
+
     def close(self) -> None:
         if self._closed:
             return
@@ -177,6 +186,7 @@ class Canary:
             ),
             "messages": _table_text(db, "messages", "SELECT * FROM messages"),
             "turns": _table_text(db, "turns", "SELECT * FROM turns"),
+            "audit_log": _table_text(db, "audit_log", "SELECT * FROM audit_log"),
         }
         model_blob = json.dumps(_model_requests[self._model_start :], default=str)
         claude_blob = "\n".join(_claude_requests[self._claude_start :])
@@ -195,6 +205,7 @@ class Canary:
             "fake_claude": claude_blob,
             "second_session": frames,
             "otlp": otlp_blob,
+            "audit_log": tables["audit_log"],
         }
         found: list[tuple[str, str]] = []
         for name in CAPTURES:

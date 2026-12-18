@@ -1,4 +1,5 @@
 import { useCall } from "../../client/hooks.ts";
+import { DeviceGrants } from "../bots/DeviceGrants.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 
 export function DetailsTab({
@@ -46,6 +47,9 @@ export function DetailsTab({
       ) : null}
       {available.includes("routines.list") ? (
         <BotRoutines botId={bot.id} />
+      ) : null}
+      {available.includes("device_grants.list") ? (
+        <DeviceGrants botId={bot.id} />
       ) : null}
     </div>
   );

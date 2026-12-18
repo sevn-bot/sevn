@@ -1,5 +1,7 @@
 import { methods } from "../contracts/methods.ts";
 import type { PanelMethods, PanelParams } from "./activity.ts";
+import { advertisedCaps, onCapsChange } from "./device/index.ts";
+import { deviceLink } from "./device/link.ts";
 import {
   CspBlocked,
   HostIdentityChanged,
@@ -16,7 +18,6 @@ const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
-
 export type MethodName = keyof typeof methods;
 
 type RuntimeName =
@@ -101,6 +102,15 @@ type Memory = {
   revision: number;
 };
 
+/** The owner card of a device-grant approval (plan 0085 D3). */
+export type DeviceGrantCard = {
+  text: string;
+  options: Array<{ id: string; label: string }>;
+  device_id: string;
+  cap: string;
+  risk: string;
+};
+
 type PendingItem = {
   id: string;
   turn_id: string;
@@ -110,6 +120,7 @@ type PendingItem = {
   name: string;
   args: Record<string, unknown>;
   status: string;
+  card?: DeviceGrantCard | null;
 };
 
 export type FleetBotStatus = "running" | "waiting" | "idle" | "quiet";
@@ -333,6 +344,18 @@ export type DeviceRecord = {
   scope: DeviceScope;
   created_at: string;
   last_seen: string | null;
+  revoked_at: string | null;
+  // Plan 0085 D2: the device capabilities it last advertised (`device.camera`, …).
+  caps: string[];
+};
+
+export type DeviceGrantRecord = {
+  id: string;
+  device_id: string;
+  bot_id: string;
+  cap: string;
+  options: Record<string, unknown>;
+  granted_at: string;
   revoked_at: string | null;
 };
 
@@ -659,6 +682,24 @@ export type MethodParams = PanelParams & {
   "devices.rename": { id: string; name: string; op_id?: string };
   "devices.revoke": { id: string; op_id?: string };
   "devices.self": Record<string, never>;
+  "device_grants.list": { device_id?: string; bot_id?: string };
+  "device_grants.grant": {
+    device_id: string;
+    bot_id: string;
+    cap: string;
+    options?: Record<string, unknown>;
+    op_id?: string;
+  };
+  "device_grants.revoke": { id: string; op_id?: string };
+  "device.upload": {
+    call_id: string;
+    data: string;
+    name?: string;
+    mime?: string;
+    more?: boolean;
+    upload_id?: string;
+    op_id?: string;
+  };
 };
 
 export type MethodResult = PanelMethods & {
@@ -762,6 +803,14 @@ export type MethodResult = PanelMethods & {
   "devices.rename": DeviceRecord;
   "devices.revoke": DeviceRecord;
   "devices.self": DeviceRecord;
+  "device_grants.list": { grants: DeviceGrantRecord[] };
+  "device_grants.grant": DeviceGrantRecord;
+  "device_grants.revoke": DeviceGrantRecord;
+  "device.upload": {
+    attachment_id?: string | null;
+    size: number;
+    upload_id?: string | null;
+  };
 };
 
 export type Status =
@@ -961,6 +1010,9 @@ function start(
   let reconnecting = false;
   let catchingUp: Promise<void> | null = null;
   let catchUpAgain = false;
+  let stopCaps: () => void = () => undefined;
+  let capsVersion = 0;
+  const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
@@ -1039,6 +1091,8 @@ function start(
     },
     close() {
       stopped = true;
+      stopCaps();
+      deviceCalls.dropAll();
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
@@ -1077,6 +1131,9 @@ function start(
   }
   // A rejection nobody awaits (a host-side refusal after `close`) is not an error.
   ready.catch(() => undefined);
+  stopCaps = onCapsChange(() => {
+    void sendCaps();
+  });
   openSocket();
   return { connection, ready };
 
@@ -1110,6 +1167,8 @@ function start(
   /** Stop for good: a refusal the client must not retry. */
   function halt(error: Error, next: Status): void {
     stopped = true;
+    stopCaps();
+    deviceCalls.dropAll();
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
@@ -1215,34 +1274,14 @@ function start(
       if (socket !== next) {
         return;
       }
-      if (device !== undefined) {
-        // A paired device: the host answers with a `challenge` (D3), never a token.
-        next.send(
-          JSON.stringify({
-            t: "hello",
-            proto: [1, 1],
-            client: "web",
-            device: device.id,
-            origin: originOf(url),
-            last_seq: lastSeq,
-            caps: ["agui_events"],
-          }),
-        );
-        return;
-      }
-      next.send(
-        JSON.stringify({
-          t: "hello",
-          proto: [1, 1],
-          client: "web",
-          device: "dev_web",
-          last_seq: lastSeq,
-          caps: ["agui_events"],
-        }),
-      );
-      if (token) {
-        next.send(JSON.stringify({ t: "auth", token }));
-      }
+      // D2: hello carries the device capabilities this browser offers right now.
+      void advertisedCaps()
+        .catch(() => [])
+        .then((deviceCaps) => {
+          if (socket === next && next.readyState === WebSocket.OPEN) {
+            sendHello(next, ["agui_events", ...deviceCaps]);
+          }
+        });
     });
     next.addEventListener("message", (event) => {
       if (socket !== next) {
@@ -1263,6 +1302,58 @@ function start(
       }
       onClose(closeCode(event));
     });
+  }
+
+  function sendHello(next: WebSocket, caps: string[]): void {
+    if (device !== undefined) {
+      // A paired device: the host answers with a `challenge` (D3), never a token.
+      next.send(
+        JSON.stringify({
+          t: "hello",
+          proto: [1, 1],
+          client: "web",
+          device: device.id,
+          origin: originOf(url),
+          last_seq: lastSeq,
+          caps,
+        }),
+      );
+      return;
+    }
+    next.send(
+      JSON.stringify({
+        t: "hello",
+        proto: [1, 1],
+        client: "web",
+        device: "dev_web",
+        last_seq: lastSeq,
+        caps,
+      }),
+    );
+    if (token) {
+      next.send(JSON.stringify({ t: "auth", token }));
+    }
+  }
+
+  /** D2: a toggle or permission change after `welcome` is sent as `device.caps`. */
+  async function sendCaps(): Promise<void> {
+    capsVersion += 1;
+    const mine = capsVersion;
+    const target = socket;
+    if (stopped || target === null || status !== "connected") {
+      return;
+    }
+    const caps = await advertisedCaps().catch(() => null);
+    if (
+      caps === null ||
+      mine !== capsVersion ||
+      socket !== target ||
+      status !== "connected" ||
+      target.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    target.send(JSON.stringify({ t: "device.caps", caps }));
   }
 
   function onMessage(from: WebSocket, text: string): void {
@@ -1322,6 +1413,19 @@ function start(
       voice.control(frame);
       return;
     }
+    if (frame.t === "device.call") {
+      // D4: the answer goes back on the socket the call came in on.
+      deviceCalls.answer(frame, (text) => {
+        if (socket === from && from.readyState === WebSocket.OPEN) {
+          from.send(text);
+        }
+      });
+      return;
+    }
+    if (frame.t === "device.cancel") {
+      deviceCalls.cancel(frame);
+      return;
+    }
     if (frame.t === "res") {
       settleResponse(frame);
       return;
@@ -1340,6 +1444,7 @@ function start(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
+    deviceCalls.dropAll();
     rejectPending(new Error("closed"));
     if (stopped) {
       return;
