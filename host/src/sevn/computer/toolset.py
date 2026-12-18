@@ -35,6 +35,7 @@ from sevn.computer.gateway import (
 )
 from sevn.computer.policy import asks, memory_for, risk
 from sevn.config import Settings
+from sevn.control.native import restricted_host
 from sevn.domain.bots import BotRecord
 from sevn.log import logger
 
@@ -104,7 +105,7 @@ class Prepared:
 async def prepare(bot: BotRecord, agent_id: str) -> Prepared:
     """The tools and instructions for ``bot``; both empty unless both switches are on."""
     settings = await asyncio.to_thread(Settings.load)
-    if not computer_enabled(bot, settings):
+    if not computer_enabled(bot, settings) or await restricted_host():
         return Prepared({}, "")
     try:
         tools = await catalog(settings, agent_id)

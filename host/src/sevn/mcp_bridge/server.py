@@ -104,19 +104,19 @@ def server_for(
         _ctx: ServerRequestContext[object], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
         selected = tools().get(params.name)
-        if selected is None and computer and is_computer_tool(params.name):
-            content, failed = await call_bridged(current(), params.name, params.arguments or {})
-            return _computer_result(content, error=failed)
         if selected is None:
             remote_tool = remote.get(params.name)
-            if remote_tool is None:
-                return _result("Unknown sevn tool", error=True)
-            try:
-                return await call_remote(
-                    bot.id, remote_tool, params.arguments or {}, deps=current()
-                )
-            except Exception:  # noqa: BLE001 — no upstream credential data crosses the bridge
-                return _result("MCP tool is not available", error=True)
+            if remote_tool is not None:
+                try:
+                    return await call_remote(
+                        bot.id, remote_tool, params.arguments or {}, deps=current()
+                    )
+                except Exception:  # noqa: BLE001 — no upstream credential data crosses the bridge
+                    return _result("MCP tool is not available", error=True)
+            if computer and is_computer_tool(params.name):
+                content, failed = await call_bridged(current(), params.name, params.arguments or {})
+                return _computer_result(content, error=failed)
+            return _result("Unknown sevn tool", error=True)
         try:
             arguments = cast(
                 "dict[str, object]",

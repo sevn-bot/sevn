@@ -36,21 +36,19 @@ from sevn.browser.page import Page, PageError
 from sevn.browser.persistence import record_profile
 from sevn.browser.redaction import redact_browser_credential_paths
 from sevn.browser.snapshot import RefMap, take
+from sevn.computer.approvals import require_approval
+from sevn.computer.errors import ComputerError
 from sevn.config import Settings
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.bots import BotRecord
-from sevn.domain.errors import DomainError
-from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.log import logger, redact_string
+from sevn.runtime.approvals import record_pending_approval
+from sevn.sandbox.policy import allow_all_enabled
 from sevn.secrets.errors import SecretsBackendError
 from sevn.secrets.inject import resolve_ref
 from sevn.secrets.registry import register
-from sevn.store.db import utcnow
-from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
-from sevn.store.models import PendingRequest
-from sevn.store.models import Turn as TurnRow
 from sevn.tools.registry import TurnDeps, register_toolset
 
 # Search order: Pydantic AI's deferred-tool search returns at most 10 matches and breaks
@@ -93,6 +91,8 @@ class _State:
     dialogs_handled: set[str] = field(default_factory=set[str])
     # Origins where ``browser.evaluate`` ran: page scripts there may read typed input (D7).
     scripted: set[str] = field(default_factory=set[str])
+    # Origins where a secret was filled: page scripts must not run there either (D7).
+    secret_filled: set[str] = field(default_factory=set[str])
 
 
 _states: dict[str, _State] = {}
@@ -169,7 +169,12 @@ async def _active_page(state: _State) -> Page:
 
 def _origin(url: str) -> str:
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}".lower()
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port
+    default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    authority = host if port is None or default else f"{host}:{port}"
+    return f"{scheme}://{authority}"
 
 
 async def view_session(bot_id: str) -> CDPSession | None:
@@ -216,7 +221,7 @@ def _page_variants(value: str) -> set[str]:
     """
     lines = value.replace("\r\n", "\n").replace("\r", "\n")
     shown: set[str] = set()
-    for form in (value, lines.replace("\n", " "), lines.replace("\n", "")):
+    for form in (value, lines, lines.replace("\n", " "), lines.replace("\n", "")):
         collapsed = _HTML_SPACE.sub(" ", form)
         shown |= {form, form.strip(), collapsed, collapsed.strip(), " ".join(form.split())}
     return {item for item in shown if item != value and len(item) >= _VARIANT_MIN}
@@ -285,49 +290,13 @@ async def _approval_policy(bot_id: str) -> str:
 
 
 async def _ask_approval(agent_id: str, expression: str) -> str:
-    """Record a waiting approval for one ``browser.evaluate`` call (the shell pattern)."""
-    pending_id = new_id("pend_")
-    now = utcnow()
-    async with open_session() as session:
-        agent = await session.get(AgentRow, agent_id)
-        if agent is None:
-            raise DomainError("not_found", "agent not found")
-        turn_id = new_id("turn_")
-        session.add(
-            TurnRow(
-                id=turn_id,
-                agent_id=agent_id,
-                thread_id=agent.thread_id,
-                job_ids=[],
-                status="waiting",
-                model="",
-                usage={},
-                model_messages=None,
-                started_at=now,
-                finished_at=None,
-            )
-        )
-        await session.flush()
-        session.add(
-            PendingRequest(
-                id=pending_id,
-                turn_id=turn_id,
-                agent_id=agent_id,
-                kind="approval",
-                tool_call_id=None,
-                payload={
-                    "name": "browser.evaluate",
-                    "args": {"expression": redact_string(expression)},
-                    "risk": "high",
-                },
-                answer=None,
-                status="waiting",
-                created_at=now,
-                resolved_at=None,
-            )
-        )
-        await session.commit()
-    return pending_id
+    """Record a waiting approval for one ``browser.evaluate`` call."""
+    return await record_pending_approval(
+        agent_id,
+        "browser.evaluate",
+        {"expression": redact_string(expression)},
+        risk="high",
+    )
 
 
 def browser_toolset(deps: TurnDeps) -> dict[str, object]:
@@ -476,17 +445,40 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         """
 
         async def body() -> ToolResult:
-            if not deps.approved and await _approval_policy(bot_id) != "allow_all":
-                pending_id = await _ask_approval(deps.agent_id, expression)
-                return {
-                    "error": "approval_required",
-                    "message": "browser.evaluate runs after the user approves it",
-                    "pending_id": pending_id,
-                }
+            if (
+                not deps.approved
+                and await _approval_policy(bot_id) != "allow_all"
+                and not allow_all_enabled()
+            ):
+                if deps.turn_id:
+                    try:
+                        await require_approval(
+                            deps.turn_id,
+                            deps.agent_id,
+                            "browser.evaluate",
+                            {"expression": redact_string(expression)},
+                            "runs page JavaScript",
+                        )
+                    except ComputerError as exc:
+                        return {"error": "approval_required", "message": exc.message}
+                else:
+                    pending_id = await _ask_approval(deps.agent_id, expression)
+                    return {
+                        "error": "approval_required",
+                        "message": "browser.evaluate runs after the user approves it",
+                        "pending_id": pending_id,
+                    }
             state = await _state(bot_id)
             page = await _active_page(state)
+            origin = _origin(await page.url())
+            if origin in state.secret_filled:
+                raise BrowserError(
+                    "origin_scripted",
+                    "browser.fill_secret ran on this site, so scripts must not read it; "
+                    "ask the user with browser.assist instead",
+                )
             # Recorded before the script runs: it can leave listeners behind even if it throws.
-            state.scripted.add(_origin(await page.url()))
+            state.scripted.add(origin)
             value, truncated = _capped(_redacted(await page.evaluate(expression)))
             return {"value": value, "truncated": truncated}
 
@@ -540,7 +532,8 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             handle = _secret_handle(secret)
             state = await _state(bot_id)
             page, element = await _element(state, ref)
-            if _origin(await page.url()) in state.scripted:
+            origin = _origin(await page.url())
+            if origin in state.scripted:
                 raise BrowserError(
                     "origin_scripted",
                     "browser.evaluate ran on this site, so its scripts could read the secret; "
@@ -553,6 +546,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                 raise BrowserError(
                     "invalid_params", "the secret could not be typed there"
                 ) from None
+            state.secret_filled.add(origin)
             return {"filled": True}
 
         return await _guard(body)
@@ -575,8 +569,16 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
 
 
 def browser_allowed(bot: BotRecord) -> bool:
-    """The toolset is offered to bots whose browser switch is on."""
-    return bot.browser_enabled
+    """The toolset is offered to bots whose browser switch is on, outside a restricted host."""
+    if not bot.browser_enabled:
+        return False
+    from sevn.control import profile
+    from sevn.domain.errors import DomainError
+
+    try:
+        return profile.effective().profile.level != "restricted"
+    except DomainError:
+        return True
 
 
 register_toolset("browser", browser_toolset, set(), browser_allowed, deferred=set(TOOL_NAMES))

@@ -51,9 +51,11 @@ def computer_enabled(bot: BotRecord, settings: Settings) -> bool:
 
 async def require_enabled(bot_id: str) -> tuple[BotRecord, Settings]:
     """Read both switches now. A CLI session can outlive a change of either."""
+    from sevn.control.native import restricted_host
+
     bot = await BotService().get(bot_id)
     settings = await asyncio.to_thread(Settings.load)
-    if not computer_enabled(bot, settings):
+    if not computer_enabled(bot, settings) or await restricted_host():
         raise ComputerError("disabled", "computer use is off for this bot or this host")
     return bot, settings
 

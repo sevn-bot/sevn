@@ -39,9 +39,16 @@ async def require_approval(turn_id: str, agent_id: str, tool: str, args: Args, r
             f"This {reason}, so the user must approve it. They have been asked. "
             "Repeat exactly the same call to continue once they answer.",
         )
-    _open.pop(key, None)
     if task.cancelled() or task.exception() is not None or task.result() != "approve":
+        _open.pop(key, None)
         raise ComputerError("approval_denied", "the user did not approve this action")
+    # One decision covers one call: only the waiter that consumes the task may run.
+    if _open.get(key) is not task:
+        raise ComputerError(
+            "approval_required",
+            "That approval was already used by another call; ask the user again.",
+        )
+    _open.pop(key, None)
 
 
 async def _decision(turn_id: str, agent_id: str, tool: str, args: Args, reason: str) -> str:
