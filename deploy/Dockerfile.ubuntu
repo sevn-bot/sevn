@@ -41,10 +41,24 @@ COPY pyproject.toml uv.lock ./
 COPY host/pyproject.toml host/pyproject.toml
 RUN uv sync --frozen --no-dev --no-install-project --package sevn
 
+# The Cua Driver (plan 0060 D8, D12) comes from the same pinned installer as on a host:
+# `sevn computer install` picks the linux-x64 or linux-arm64 asset for the build
+# platform and checks its SHA-256 from host/src/sevn/computer/cua_pins.json before
+# extracting. The case guard fails the build if the stage runs for another arch than
+# TARGETARCH (an empty TARGETARCH means a classic, non-BuildKit build).
+ARG TARGETARCH
+# host/pyproject.toml force-includes ../skills into the wheel.
+COPY skills skills
 COPY host/src host/src
-RUN uv sync --frozen --no-dev --package sevn \
+RUN case "${TARGETARCH:-}:$(uname -m)" in \
+        :*|amd64:x86_64|arm64:aarch64) ;; \
+        *) echo "TARGETARCH=${TARGETARCH} but the stage runs on $(uname -m)" >&2; exit 1 ;; \
+    esac \
+    && uv sync --frozen --no-dev --package sevn \
     && SEVN_HOME=/tmp/sevn-home SEVN_RUNTIMES_DIR=/opt/sevn/runtimes \
        /src/.venv/bin/sevn runtimes install --all \
+    && SEVN_HOME=/tmp/sevn-home SEVN_RUNTIMES_DIR=/opt/sevn/runtimes \
+       /src/.venv/bin/sevn computer install \
     && rm -rf /opt/sevn/runtimes/.tmp /tmp/sevn-home \
     && chmod -R a+rX,go-w /opt/sevn
 
@@ -85,6 +99,7 @@ COPY host/pyproject.toml host/pyproject.toml
 RUN uv sync --frozen --no-dev --no-install-project --package sevn
 
 COPY host/alembic.ini host/alembic.ini
+COPY skills skills
 COPY host/src host/src
 COPY --from=web /src/web/dist host/src/sevn/_web
 RUN uv sync --frozen --no-dev --package sevn \

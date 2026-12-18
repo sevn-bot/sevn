@@ -16,6 +16,7 @@ import {
   useTicks,
 } from "../../client/hooks.ts";
 import { ApprovalCard } from "../approvals/ApprovalCard.tsx";
+import { BotComputerSettings } from "../bots/ComputerSettings.tsx";
 import { McpServers } from "../bots/McpServers.tsx";
 import { MemoriesPanel } from "../bots/MemoriesPanel.tsx";
 import { Provenance } from "../bots/Provenance.tsx";
@@ -585,6 +586,7 @@ function ChatView({
             <McpServers botId={botId} hostId={hostId} />
             <MemoriesPanel botId={botId} />
             <SandboxSettings botId={botId} />
+            <BotComputerSettings botId={botId} />
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"

@@ -239,12 +239,12 @@ async def test_browser_toolset_registered_deferred_and_gated_by_bot_switch(
 
 
 def test_migrations_single_head() -> None:
-    """K-MIG: one head; this plan's revision sits on 0016_routines."""
+    """K-MIG: one head; this plan's revision sits on the prior head (0017_device_grants)."""
     versions = repo_root() / "host" / "src" / "sevn" / "store" / "migrations" / "versions"
     assert len(list(versions.glob("*_browser_computer.py"))) == 1
     ours = revision_ending("_browser_computer")
     assert script_head()
-    assert down_revision_of(ours) == "0016_routines"
+    assert down_revision_of(ours) == "0017_device_grants"
 
 
 def _insert_bot_at_0016(path: Path) -> None:

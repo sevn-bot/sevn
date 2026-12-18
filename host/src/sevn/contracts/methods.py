@@ -81,6 +81,10 @@ class SystemCaps(BaseModel):
 
     allow_all: bool
     panel_methods: list[str] = Field(default_factory=list)
+    # Plan 0060 D10/D13: the host `[computer_use] enabled` switch, and whether a
+    # Wayland session limits the driver to X11/XWayland windows.
+    computer_use: bool = False
+    computer_use_wayland: bool = False
 
 
 class SystemInfoResult(BaseModel):
@@ -199,6 +203,9 @@ class BotsUpdateParams(BaseModel):
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
     network: NetworkFlag | None = None
+    # The bot's half of computer use (plan 0060 D10); the host switch is
+    # `[computer_use] enabled` in config.toml.
+    computer_use: bool | None = None
     folder_id: str | None = None
     paused: bool | None = None
     can_create_bots: bool | None = None

@@ -197,6 +197,32 @@ Every shell command, at every level, gets only `PATH` (without the host's own vi
 
 Host sandbox mode defaults to `enforced`. A missing mode file means enforced. An owner can switch it with `host.set_sandbox_mode` only after confirming with the phrase `I understand`. `allow_all` skips ordinary shell approvals outside restricted profiles. Shell confinement and named system approvals still apply. The host emits an audit event, and `system.info` reports `caps.allow_all` so clients keep a banner up. Setting the mode back to `enforced` restores each bot's own level. The default config leaves `allow_all` off.
 
+## Browser
+
+Bots drive a Chrome or Chromium of their own over the DevTools protocol with the `browser.*` tools: snapshot the page's accessibility tree, then click, type and navigate by reference. Each bot has its own profile under `$SEVN_HOME/browser/<bot_id>/`, so its cookies and logins persist. The browser tools are on for every bot by default (the bot's `browser_enabled` column).
+
+The host uses `[browser] chrome_path` from `config.toml` when set, otherwise the first Chrome, Chromium or Brave it finds (the macOS app bundles, then `google-chrome`, `chromium` and similar on `PATH`). The browser is visible on a Mac or a Linux desktop session and headless without a display; `[browser] headless = true|false` overrides that. `sevn doctor` reports the Chrome it would launch, its version, and whether it runs headless.
+
+`browser.evaluate` always waits for approval unless the bot runs under `allow_all`. `browser.fill_secret` types a stored secret into a field without the value entering the bot's context, and is refused on a page where the bot has run its own script. When a site needs you to log in or solve a challenge, the bot asks for help: open the browser view from the card, act in the page, then press **Done**. Routine runs cannot ask and report it instead.
+
+## Computer use
+
+Computer use lets a bot drive desktop apps through [Cua Driver](https://github.com/trycua/cua): list windows, read an app's accessibility tree, click, type and take screenshots. It needs two switches: the host's `[computer_use] enabled = true` in `config.toml`, and the bot's own **Computer use** checkbox in the bot's Settings (owner only). With the host switch off the checkbox is disabled. Every driver call is logged with the bot and agent that made it. Typing into password fields, quitting or deleting through an app's controls, and foreground requests go through `approval.risk`, so under `ask` they wait for approval.
+
+Install the pinned driver with `sevn computer install`. It downloads the release for your OS and CPU, checks its SHA-256 against the pins shipped with sevn, and installs it under `$SEVN_HOME/runtimes/cua-driver/<version>/`. To run a copy you installed yourself, set `[computer] cua_path` to its executable; sevn then never falls back to the managed one. `sevn doctor` shows the driver's status under `computer_use`.
+
+On macOS the driver runs from its app bundle, `CuaDriver.app`. Grant it **Accessibility** and **Screen Recording** in System Settings → Privacy & Security the first time it asks; the grants belong to the bundle's signed identity.
+
+On Linux the driver works on X11. On a Wayland session (Omarchy/Hyprland, GNOME, KDE) it can drive X11 and XWayland windows only: the host reports `wayland: partial` in `sevn doctor`, bots see only windows that have an X11 id, and they are told to use the `browser.*` tools for anything else. The bots' browser runs natively on Wayland when it can.
+
+In Docker, the image ships Chromium, Xvfb, x11vnc and the pinned Linux driver for amd64 and arm64. Chromium runs headless by default. Start the container with `-e SEVN_DISPLAY=1` to run `Xvfb :99` and export `DISPLAY=:99`, which gives the browser a screen to run headful on and the driver a desktop to drive. `sevn doctor` then reports `display: x11`. Chromium's own sandbox needs user namespaces, which Docker's default seccomp profile blocks; there the image starts Chromium with `--no-sandbox` and the container is the boundary, as for the shell sandbox.
+
+Known limits:
+
+- A click at window pixels, a drag, or a control labelled in a language other than English is logged but not recognised as quit or delete, so it is not held for approval. Only clicks on an accessibility element are scored by label.
+- A `cua-driver` you configure outside sevn, such as an MCP entry in your own Codex, OpenCode or Cursor configuration, or a shell command that runs `cua-driver`, bypasses sevn's switches, approvals and action log.
+- On Claude, the text of a failed driver call reaches the model without redaction.
+
 ## Observability
 
 The host exports OpenTelemetry traces, logs and metrics to Logfire, a Datadog Agent, Datadog's agentless intake, or any OTLP collector. Each message is one trace, from the `job` span through routing and the turn to each tool call. Export is off until you set `[observability] exporter` in `$SEVN_HOME/config.toml` or store a Logfire token with `sevn secret set logfire/token`. Header values are `secret://` references, secrets are scrubbed from every span and log record, and message text is recorded as size and hash only unless `capture_content` is on. `sevn doctor --check` sends a test export, and `sevn traces test` sends one span with a redacted canary and prints its trace id. Setup recipes, the trace shape and the failure policy are in [docs/observability.md](docs/observability.md).

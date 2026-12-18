@@ -14,6 +14,15 @@
 # volume so a volume never hides them. Log in inside the container, for
 # example `docker exec -it sevn claude login`; the login lands in /home/sevn
 # (mount a volume there to keep it).
+#
+# Browser and computer use (plan 0060 D12): Debian's chromium is on PATH, where
+# the browser engine finds it (headless unless a display is up). With
+# SEVN_DISPLAY=1, deploy/entrypoint.sh starts `Xvfb :99` and exports DISPLAY=:99,
+# so Chromium runs headful and the Cua Driver (installed under
+# /opt/sevn/runtimes/cua-driver) has an X11 screen to drive. x11vnc is there for
+# the Desktop source of plan 0075; nothing starts it yet.
+# deploy/chromium-sandbox.sh adds --no-sandbox only where the container cannot
+# create user namespaces (Docker's default seccomp profile).
 
 FROM node:22 AS web
 
@@ -44,10 +53,24 @@ COPY pyproject.toml uv.lock ./
 COPY host/pyproject.toml host/pyproject.toml
 RUN uv sync --frozen --no-dev --no-install-project --package sevn
 
+# The Cua Driver (plan 0060 D8, D12) comes from the same pinned installer as on a host:
+# `sevn computer install` picks the linux-x64 or linux-arm64 asset for the build
+# platform and checks its SHA-256 from host/src/sevn/computer/cua_pins.json before
+# extracting. The case guard fails the build if the stage runs for another arch than
+# TARGETARCH (an empty TARGETARCH means a classic, non-BuildKit build).
+ARG TARGETARCH
+# host/pyproject.toml force-includes ../skills into the wheel.
+COPY skills skills
 COPY host/src host/src
-RUN uv sync --frozen --no-dev --package sevn \
+RUN case "${TARGETARCH:-}:$(uname -m)" in \
+        :*|amd64:x86_64|arm64:aarch64) ;; \
+        *) echo "TARGETARCH=${TARGETARCH} but the stage runs on $(uname -m)" >&2; exit 1 ;; \
+    esac \
+    && uv sync --frozen --no-dev --package sevn \
     && SEVN_HOME=/tmp/sevn-home SEVN_RUNTIMES_DIR=/opt/sevn/runtimes \
        /src/.venv/bin/sevn runtimes install --all \
+    && SEVN_HOME=/tmp/sevn-home SEVN_RUNTIMES_DIR=/opt/sevn/runtimes \
+       /src/.venv/bin/sevn computer install \
     && rm -rf /opt/sevn/runtimes/.tmp /tmp/sevn-home \
     && chmod -R a+rX,go-w /opt/sevn
 
@@ -57,7 +80,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates curl git \
+       chromium fonts-liberation xvfb x11vnc xauth \
     && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /tmp/.X11-unix \
+    && chmod 1777 /tmp/.X11-unix \
     && groupadd --gid 10001 sevn \
     && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/sevn sevn \
     && mkdir -p /data \
@@ -68,6 +94,8 @@ ENV SEVN_RUNTIMES_DIR=/opt/sevn/runtimes
 RUN for name in claude opencode codex cursor-agent; do \
         ln -s "/opt/sevn/runtimes/$name/current/$name" "/usr/local/bin/$name"; \
     done
+COPY --chmod=0755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chmod=0644 deploy/chromium-sandbox.sh /etc/chromium.d/sevn-sandbox
 
 WORKDIR /app
 
@@ -82,6 +110,7 @@ COPY host/pyproject.toml host/pyproject.toml
 RUN uv sync --frozen --no-dev --no-install-project --package sevn
 
 COPY host/alembic.ini host/alembic.ini
+COPY skills skills
 COPY host/src host/src
 COPY --from=web /src/web/dist host/src/sevn/_web
 RUN uv sync --frozen --no-dev --package sevn \
@@ -95,4 +124,5 @@ USER sevn
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8787/health || exit 1
 
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["sevn", "serve", "--host", "0.0.0.0", "--port", "8787", "--allow-remote-bind"]

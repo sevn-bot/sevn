@@ -187,6 +187,7 @@ class BotService:
         notifications: bool | None = None,
         reply_aloud: bool | None = None,
         network: NetworkFlag | None = None,
+        computer_use: bool | None = None,
         backup_runtime: RuntimeName | None = None,
         backup_model: str | None = None,
         fields: set[str],
@@ -219,6 +220,7 @@ class BotService:
                 notifications=notifications,
                 reply_aloud=reply_aloud,
                 network=network,
+                computer_use=computer_use,
                 backup_runtime=backup_runtime,
                 backup_model=backup_model,
             )
@@ -268,6 +270,7 @@ def _apply(
     notifications: bool | None,
     reply_aloud: bool | None,
     network: NetworkFlag | None,
+    computer_use: bool | None,
     backup_runtime: RuntimeName | None,
     backup_model: str | None,
 ) -> dict[str, object]:
@@ -320,6 +323,9 @@ def _apply(
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
+    if "computer_use" in fields and computer_use is not None:
+        row.computer_use = computer_use
+        applied["computer_use"] = computer_use
     if "backup_runtime" in fields:
         row.backup_runtime = backup_runtime
         applied["backup_runtime"] = backup_runtime

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from sevn import __version__
 from sevn.api import secrets as secret_api
+from sevn.computer import caps as computer_caps
 from sevn.contracts.methods import (
     METHODS,
     SyncSinceParams,
@@ -52,6 +53,7 @@ _REGISTERED_GENUI = (
 async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
     identity = ctx.hub.identity
     allow_all = await asyncio.to_thread(allow_all_enabled)
+    computer = await asyncio.to_thread(computer_caps.host_caps)
     return SystemInfoResult(
         host_id=identity.host_id,
         version=__version__,
@@ -59,6 +61,8 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
         caps=SystemCaps(
             allow_all=allow_all,
             panel_methods=sorted(name for name, spec in METHODS.items() if not spec.mutating),
+            computer_use=computer_caps.CAP in computer,
+            computer_use_wayland=computer_caps.WAYLAND_PARTIAL in computer,
         ),
         host_pubkey_fp=identity.host_pubkey_fp,
         session_scope=ctx.scope,
