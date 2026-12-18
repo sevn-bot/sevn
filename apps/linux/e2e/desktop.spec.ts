@@ -88,7 +88,7 @@ describe("sevn Linux app on the desktop", () => {
         "javascript:alert(1)",
         "sevn://oauth/callback?code=x",
         "http://example.invalid/plain",
-        "http://127.0.0.1:9/local",
+        "http://127.0.0.1:8787/local",
         "https://example.invalid/fence",
       ];
       await browser.execute((hrefs: string[]) => {
@@ -116,7 +116,7 @@ describe("sevn Linux app on the desktop", () => {
       await sleep(1000);
       expect([...open.uris()].sort()).toEqual(
         [
-          "http://127.0.0.1:9/local",
+          "http://127.0.0.1:8787/local",
           "https://example.invalid/a?x=1",
           "https://example.invalid/fence",
         ].sort(),
