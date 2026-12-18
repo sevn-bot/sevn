@@ -158,6 +158,7 @@ async def run_turn(
     return record
 
 
+TEXTEDIT = {"pid": 502, "window_id": 12}
 SEARCH: Call = ("search_tools", {"queries": ["window", "list_windows", "type_text", "click"]})
 
 
@@ -214,9 +215,17 @@ class ComputerHost:
 
 @asynccontextmanager
 async def computer_host(
-    home: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver, **bot: Any
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    driver: FakeDriver,
+    *,
+    running_turn: bool = True,
+    **bot: Any,
 ) -> AsyncIterator[ComputerHost]:
-    """``bot`` takes the options of :func:`computer_bot`."""
+    """``bot`` takes the options of :func:`computer_bot`.
+
+    ``running_turn=False`` leaves the agent idle, for tests that send a message.
+    """
     from sevn.computer.gateway import close_computer
     from sevn.runtime.worker import bind
 
@@ -224,13 +233,15 @@ async def computer_host(
         load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
         bind(host.hub)
         record, agent = await computer_bot(home, monkeypatch, driver, **bot)
-        turn_id = await insert_turn(
-            home,
-            agent_id=agent.id,
-            thread_id=agent.thread_id,
-            job_id=mint_id("job_"),
-            status="running",
-        )
+        turn_id = ""
+        if running_turn:
+            turn_id = await insert_turn(
+                home,
+                agent_id=agent.id,
+                thread_id=agent.thread_id,
+                job_id=mint_id("job_"),
+                status="running",
+            )
         try:
             yield ComputerHost(home, host.hub, client, record, agent, turn_id)
         finally:

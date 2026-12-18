@@ -27,6 +27,7 @@ from support.botcore import arm_configured
 from support.chat import arm_home, connected, fetch_all
 from support.computer import (
     SEARCH,
+    TEXTEDIT,
     computer_bot,
     computer_toml,
     eventually,
@@ -49,8 +50,6 @@ from support.cua import (
 )
 from support.fileserver import serve_files
 from support.repo import repo_root
-
-TEXTEDIT = {"pid": 502, "window_id": 12}
 
 
 @pytest.fixture
@@ -239,9 +238,8 @@ async def test_install_refuses_archive_escape(
     assert excinfo.value.code == "invalid_archive"
     assert [path.name for path in outside.iterdir()] == ["mine"]
     assert (outside / "mine").stat().st_nlink == 1
-    left = [path for path in (home / "runtimes").rglob("*") if path.is_symlink() or path.is_file()]
-    assert left == []
-    assert not (home / "runtimes" / "cua-driver" / VERSION).exists()
+    left = [path.name for path in (home / "runtimes").rglob("*")]
+    assert left == [".tmp"], "no download, staging directory or install"
 
 
 def test_install_never_pipes_to_a_shell() -> None:
