@@ -234,6 +234,9 @@ test("a picked file is uploaded with device.upload before the device.result", as
 
 const chunkBytes = 512 * 1024;
 
+/** The chunked upload moves over a megabyte; leave room for a loaded machine. */
+const slow = { timeout: 20_000 };
+
 function pattern(size: number): Uint8Array {
   const bytes = new Uint8Array(size);
   for (let index = 0; index < size; index += 1) {
@@ -306,7 +309,7 @@ test("a file over 512 KiB is uploaded in chunks with more and upload_id", async 
         ok: true,
         attachment_ids: ["att_big"],
       });
-    });
+    }, slow);
     const uploads = inbox
       .filter((frame) => frame.t === "req" && frame.m === "device.upload")
       .map((frame) => frame.p as Record<string, unknown>);
@@ -337,7 +340,8 @@ test("a file over 512 KiB is uploaded in chunks with more and upload_id", async 
       offset += piece.length;
     }
     expect(offset).toBe(bytes.length);
-    expect(joined).toEqual(bytes);
+    // Every byte, without the slow element diff of `toEqual` on a megabyte.
+    expect(joined.findIndex((byte, at) => byte !== bytes[at])).toBe(-1);
     const resultIndex = inbox.findIndex((frame) => frame.t === "device.result");
     const lastUpload = inbox.findLastIndex(
       (frame) => frame.t === "req" && frame.m === "device.upload",
@@ -347,4 +351,4 @@ test("a file over 512 KiB is uploaded in chunks with more and upload_id", async 
   } finally {
     server.stop();
   }
-});
+}, 30_000);

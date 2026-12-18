@@ -80,8 +80,13 @@ async def grant(world: World, cap: str, options: dict[str, Any] | None = None) -
     )
 
 
-async def start_turn(world: World, name: str, args: dict[str, Any]) -> None:
-    """Send a message whose scripted turn finds the device tool ``name`` and calls it."""
+async def start_turn(
+    world: World, name: str, args: dict[str, Any], *, offered: list[list[str]] | None = None
+) -> None:
+    """Send a message whose scripted turn finds the device tool ``name`` and calls it.
+
+    ``offered`` receives the tool names of each model request.
+    """
     from fakes.models import function_model
     from sevn.runtime.models import use_model
     from sevn.runtime.worker import bind
@@ -92,7 +97,8 @@ async def start_turn(world: World, name: str, args: dict[str, Any]) -> None:
                 [{"kind": "tool", "name": "search_tools", "args": {"queries": [name]}}],
                 [{"kind": "tool", "name": name, "args": args}],
                 [{"kind": "text", "text": "Done."}],
-            ]
+            ],
+            offered=offered,
         )
     )
     bind(world.host.hub)

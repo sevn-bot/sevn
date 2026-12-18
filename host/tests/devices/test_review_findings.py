@@ -53,8 +53,6 @@ from support.devices import (
 from support.memory import send_frame
 from support.pairing import call, op_id, pair_device
 
-red = pytest.mark.xfail(strict=False, reason="green after WV-fix")
-
 
 async def _silent(_call: dict[str, Any]) -> None:
     """A device that never answers."""
@@ -112,7 +110,6 @@ async def test_pending_list_carries_the_call_with_its_card(
         ]
 
 
-@red
 @UNGRANTED
 async def test_fleet_overview_carries_the_card_text_and_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, cap: str, args: dict[str, Any]
@@ -138,7 +135,6 @@ async def test_fleet_overview_carries_the_card_text_and_the_call(
 # --- F2: a call approved after the device changed (D11b) ------------------------------------
 
 
-@red
 @pytest.mark.parametrize(
     ("policy", "tool", "cap", "args", "answer"),
     [
@@ -183,7 +179,6 @@ async def test_approved_after_the_device_went_offline(
         assert fake.calls == []
 
 
-@red
 async def test_approved_after_the_capability_was_switched_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,7 +204,6 @@ async def test_approved_after_the_capability_was_switched_off(
         assert [row["outcome"] for row in rows] == ["device_refused"]
 
 
-@red
 async def test_approved_after_the_device_was_revoked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -234,10 +228,61 @@ async def test_approved_after_the_device_was_revoked(
         assert fake.calls == []
 
 
+@pytest.mark.parametrize("option", ["allow_once", "deny"])
+async def test_an_offline_tool_is_not_offered_after_the_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    """Only the answered call may use the hidden tool; the model never sees it again."""
+    name = "device.camera.photo"
+    offered: list[list[str]] = []
+    async with device_world(tmp_path, monkeypatch) as world:
+        client = await online(world, ["device.camera"])
+        fake = FakeDevice(client).start()
+        try:
+            await start_turn(world, name, {"device": world.phone.id}, offered=offered)
+            pending = await waiting_pending(world)
+            before = len(offered)
+            assert name in offered[-1], "offered while the phone was online"
+            await client.close(1000, "tab closed")
+            await wait_offline(world)
+            await ok_call(world.owner, "pending.answer", pending_id=pending["id"], option_id=option)
+            await finished_turn(world)
+        finally:
+            await fake.stop()
+        after = offered[before:]
+        assert after, "the resumed turn asked the model again"
+        assert all(name not in names for names in after)
+        assert all("search_tools" in names or "device.list" in names for names in after)
+
+
+@pytest.mark.parametrize("stays_online", [True, False], ids=["online", "offline"])
+async def test_denying_a_card_runs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stays_online: bool
+) -> None:
+    async with device_world(tmp_path, monkeypatch) as world:
+        client = await online(world, ["device.camera"])
+        fake = FakeDevice(client).start()
+        try:
+            await start_turn(world, "device.camera.photo", {"device": world.phone.id})
+            pending = await waiting_pending(world)
+            if not stays_online:
+                await client.close(1000, "tab closed")
+                await wait_offline(world)
+            await ok_call(world.owner, "pending.answer", pending_id=pending["id"], option_id="deny")
+            turn = await finished_turn(world)
+        finally:
+            await fake.stop()
+        messages = str(turn["model_messages"])
+        assert "Unknown tool name" not in messages
+        assert "device_offline" not in messages
+        assert fake.calls == []
+        assert audit_rows(world.home, "device.camera.photo") == []
+        assert audit_rows(world.home, "device_grants.grant") == []
+
+
 # --- F3 / F4: cancelled and timed-out calls (D11c, D11d) ------------------------------------
 
 
-@red
 def test_device_cancel_frame_round_trips() -> None:
     from sevn.contracts.frames import FRAME_MODELS, dump, parse
 
@@ -247,7 +292,6 @@ def test_device_cancel_frame_round_trips() -> None:
     assert parse(dump(frame)) == frame
 
 
-@red
 async def test_cancelling_the_turn_audits_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -276,7 +320,6 @@ async def test_cancelling_the_turn_audits_the_call(
         assert row["detail"] == {"cap": "device.camera"}
 
 
-@red
 async def test_cancelling_the_turn_tells_the_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -294,7 +337,6 @@ async def test_cancelling_the_turn_tells_the_device(
             await fake.stop()
 
 
-@red
 async def test_a_timeout_tells_only_the_session_the_call_went_to(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -316,7 +358,6 @@ async def test_a_timeout_tells_only_the_session_the_call_went_to(
             await newer.stop()
 
 
-@red
 async def test_an_answered_call_is_never_cancelled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,7 +382,6 @@ async def test_an_answered_call_is_never_cancelled(
 # --- F9: grants are audited (D11g) ----------------------------------------------------------
 
 
-@red
 async def test_grant_and_revoke_are_audited(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -377,7 +417,6 @@ async def test_grant_and_revoke_are_audited(
             assert row["outcome"] == "ok"
 
 
-@red
 async def test_a_grant_from_an_owner_device_names_that_device(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -396,7 +435,6 @@ async def test_a_grant_from_an_owner_device_names_that_device(
         assert row["detail"]["device_id"] == world.phone.id
 
 
-@red
 async def test_always_allow_audits_the_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -457,7 +495,6 @@ async def _workspace(world: World) -> Path:
     return Path((await BotService().get(world.bot_id)).workspace_path)
 
 
-@red
 async def test_an_unusable_upload_path_is_a_typed_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -473,7 +510,6 @@ async def test_an_unusable_upload_path_is_a_typed_error(
         assert list(outside.iterdir()) == []
 
 
-@red
 @pytest.mark.parametrize(
     "stem",
     ["a" * 300, "界" * 100, "x" + "😀" * 80],

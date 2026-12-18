@@ -5,8 +5,8 @@
  * - the device card in Chat and on the Fleet dashboard shows the card text, the tool name and
  *   the arguments, with the three options, and answers `pending.answer` with `option_id`;
  *   Fleet reads `text`, `options`, `name` and `args` of the `fleet.overview` waiting item;
- * - `notify.send` with `actions` uses the page banner unless the browser supports actions
- *   (`Notification.maxActions`), and any call does when `new Notification` throws;
+ * - `notify.send` with `actions` uses the page banner, because a page notification has no
+ *   action buttons, and any call does when `new Notification` throws;
  * - `DeviceGrants` creates a grant: selects labelled Device (value = device id) and Capability
  *   (value = `device.<cap>`), a "Precise location" checkbox shown only for location, and an
  *   "Allow access" button that calls `device_grants.grant`;
@@ -23,7 +23,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createElement } from "react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { HostClient } from "../../src/client/connection.ts";
 import {
   loadChat,
@@ -32,7 +32,6 @@ import {
   startHarness,
 } from "../chat/host.ts";
 import { loadComponent } from "../support/components.ts";
-import { red } from "../support/red.ts";
 
 type DeviceModule = {
   isCapEnabled: (cap: string) => boolean;
@@ -106,7 +105,7 @@ const CALLS = [
 ];
 
 for (const item of CALLS) {
-  red("WV-fix")(`the chat card shows the ${item.tool} call`, async () => {
+  test(`the chat card shows the ${item.tool} call`, async () => {
     const harness = await startHarness({
       "messages.list": { messages: [], next_cursor: null },
       "agents.list": {
@@ -202,42 +201,39 @@ function fleetOverview(item: (typeof CALLS)[number]): Record<string, unknown> {
 }
 
 for (const item of CALLS) {
-  red("WV-fix")(
-    `the Fleet dashboard shows the ${item.tool} card and answers with option_id`,
-    async () => {
-      const harness = await startHarness({
-        "fleet.overview": fleetOverview(item),
-        "pending.answer": { id: "pend_card", status: "resolved" },
+  test(`the Fleet dashboard shows the ${item.tool} card and answers with option_id`, async () => {
+    const harness = await startHarness({
+      "fleet.overview": fleetOverview(item),
+      "pending.answer": { id: "pend_card", status: "resolved" },
+    });
+    const testing = await import("@testing-library/react");
+    try {
+      const Dashboard = await loadDashboard();
+      testing.render(createElement(Dashboard));
+      const row = (await testing.screen.findByText("Clean up")).closest("li");
+      if (row === null) throw new Error("no waiting card");
+      const card = testing.within(row);
+      card.getByText(item.text);
+      expect(row.textContent).toContain(item.tool);
+      expect(row.textContent).toContain(item.detail);
+      card.getByRole("button", { name: "Allow once" });
+      card.getByRole("button", { name: "Deny" });
+      expect(card.queryByRole("button", { name: "Approve" })).toBeNull();
+      card.getByRole("button", { name: "Always allow for this bot" }).click();
+      await testing.waitFor(() => {
+        expect(requestParams(harness.requests, "pending.answer")).toHaveLength(
+          1,
+        );
       });
-      const testing = await import("@testing-library/react");
-      try {
-        const Dashboard = await loadDashboard();
-        testing.render(createElement(Dashboard));
-        const row = (await testing.screen.findByText("Clean up")).closest("li");
-        if (row === null) throw new Error("no waiting card");
-        const card = testing.within(row);
-        card.getByText(item.text);
-        expect(row.textContent).toContain(item.tool);
-        expect(row.textContent).toContain(item.detail);
-        card.getByRole("button", { name: "Allow once" });
-        card.getByRole("button", { name: "Deny" });
-        expect(card.queryByRole("button", { name: "Approve" })).toBeNull();
-        card.getByRole("button", { name: "Always allow for this bot" }).click();
-        await testing.waitFor(() => {
-          expect(
-            requestParams(harness.requests, "pending.answer"),
-          ).toHaveLength(1);
-        });
-        const [params] = requestParams(harness.requests, "pending.answer");
-        expect(params?.pending_id).toBe("pend_card");
-        expect(params?.option_id).toBe("always");
-        expect(params).not.toHaveProperty("answer");
-      } finally {
-        testing.cleanup();
-        harness.stop();
-      }
-    },
-  );
+      const [params] = requestParams(harness.requests, "pending.answer");
+      expect(params?.pending_id).toBe("pend_card");
+      expect(params?.option_id).toBe("always");
+      expect(params).not.toHaveProperty("answer");
+    } finally {
+      testing.cleanup();
+      harness.stop();
+    }
+  });
 }
 
 // --- F5: notify falls back to the page banner ----------------------------------------------
@@ -264,64 +260,55 @@ function grantedNotifications(options: {
   return shown;
 }
 
-red("WV-fix")(
-  "notify with actions uses the page banner without action support",
-  async () => {
+test("notify with actions uses the page banner without action support", async () => {
+  const InUse = await loadComponent("../../src/app/device/InUse.tsx", "InUse");
+  const device = await loadDevice();
+  device.setCapEnabled("device.notify", true);
+  const shown = grantedNotifications({});
+  render(createElement(InUse as never));
+  const pending = device.handleDeviceCall(
+    deviceCall("device.notify", "send", {
+      title: "Deploy?",
+      body: "Ship it?",
+      actions: ["Yes", "No"],
+    }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog.textContent).toContain("Deploy?");
+  fireEvent.click(screen.getByRole("button", { name: "No" }));
+  expect(await pending).toMatchObject({ ok: true, data: { action: "No" } });
+  expect(shown).not.toHaveBeenCalled();
+});
+
+for (const actions of [undefined, ["Yes", "No"]]) {
+  const label = actions === undefined ? "without" : "with";
+  test(`notify ${label} actions uses the page banner when new Notification throws`, async () => {
     const InUse = await loadComponent(
       "../../src/app/device/InUse.tsx",
       "InUse",
     );
     const device = await loadDevice();
     device.setCapEnabled("device.notify", true);
-    const shown = grantedNotifications({});
+    grantedNotifications({ maxActions: 2, refuse: true });
     render(createElement(InUse as never));
     const pending = device.handleDeviceCall(
       deviceCall("device.notify", "send", {
         title: "Deploy?",
         body: "Ship it?",
-        actions: ["Yes", "No"],
+        ...(actions === undefined ? {} : { actions }),
       }),
     );
     const dialog = await screen.findByRole("alertdialog");
-    expect(dialog.textContent).toContain("Deploy?");
-    fireEvent.click(screen.getByRole("button", { name: "No" }));
-    expect(await pending).toMatchObject({ ok: true, data: { action: "No" } });
-    expect(shown).not.toHaveBeenCalled();
-  },
-);
-
-for (const actions of [undefined, ["Yes", "No"]]) {
-  const label = actions === undefined ? "without" : "with";
-  red("WV-fix")(
-    `notify ${label} actions uses the page banner when new Notification throws`,
-    async () => {
-      const InUse = await loadComponent(
-        "../../src/app/device/InUse.tsx",
-        "InUse",
-      );
-      const device = await loadDevice();
-      device.setCapEnabled("device.notify", true);
-      grantedNotifications({ maxActions: 2, refuse: true });
-      render(createElement(InUse as never));
-      const pending = device.handleDeviceCall(
-        deviceCall("device.notify", "send", {
-          title: "Deploy?",
-          body: "Ship it?",
-          ...(actions === undefined ? {} : { actions }),
-        }),
-      );
-      const dialog = await screen.findByRole("alertdialog");
-      const button = dialog.querySelector("button");
-      if (button === null) throw new Error("the banner has no button");
-      const chosen = button.textContent;
-      if (actions !== undefined) expect(chosen).toBe("Yes");
-      fireEvent.click(button);
-      expect(await pending).toMatchObject({
-        ok: true,
-        data: { action: chosen },
-      });
-    },
-  );
+    const button = dialog.querySelector("button");
+    if (button === null) throw new Error("the banner has no button");
+    const chosen = button.textContent;
+    if (actions !== undefined) expect(chosen).toBe("Yes");
+    fireEvent.click(button);
+    expect(await pending).toMatchObject({
+      ok: true,
+      data: { action: chosen },
+    });
+  });
 }
 
 // --- F7: a grant can be made from Details --------------------------------------------------
@@ -426,7 +413,7 @@ function granted(call: ReturnType<typeof vi.fn>): Record<string, unknown>[] {
     .map(([, params]) => params as Record<string, unknown>);
 }
 
-red("WV-fix")("Details grants precise location on a device", async () => {
+test("Details grants precise location on a device", async () => {
   const call = await renderGrants();
   await choose("device.location");
   expect(screen.queryByRole("option", { name: "Old phone" })).toBeNull();
@@ -443,7 +430,7 @@ red("WV-fix")("Details grants precise location on a device", async () => {
   expect(screen.getByText(/\(precise\)/)).toBeTruthy();
 });
 
-red("WV-fix")("precise is offered and sent only for location", async () => {
+test("precise is offered and sent only for location", async () => {
   const call = await renderGrants();
   await choose("device.location");
   fireEvent.click(screen.getByRole("checkbox", { name: "Precise location" }));
@@ -462,7 +449,7 @@ red("WV-fix")("precise is offered and sent only for location", async () => {
   expect(params?.options ?? {}).toEqual({});
 });
 
-red("WV-fix")("a refused grant shows the host's error", async () => {
+test("a refused grant shows the host's error", async () => {
   await renderGrants(true);
   await choose("device.camera");
   fireEvent.click(screen.getByRole("button", { name: "Allow access" }));
@@ -472,7 +459,7 @@ red("WV-fix")("a refused grant shows the host's error", async () => {
 
 // --- F12: PNG stills and blocked toggles ---------------------------------------------------
 
-red("WV-fix")("a PNG still is uploaded as photo.png", async () => {
+test("a PNG still is uploaded as photo.png", async () => {
   const device = await loadDevice();
   device.setCapEnabled("device.camera", true);
   const track = { kind: "video", stop: vi.fn() };
@@ -495,40 +482,35 @@ red("WV-fix")("a PNG still is uploaded as photo.png", async () => {
   expect(upload).toHaveBeenCalledWith(png, "photo.png");
 });
 
-red("WV-fix")(
-  "a capability the browser blocked later cannot be switched On",
-  async () => {
-    const DeviceCaps = await loadComponent(
-      "../../src/app/settings/DeviceCaps.tsx",
-      "DeviceCaps",
-    );
-    const device = await loadDevice();
-    let state = "granted";
-    vi.stubGlobal("navigator", {
-      ...navigator,
-      mediaDevices: {
-        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [] }),
-      },
-      permissions: { query: vi.fn(async () => ({ state })) },
-    });
-    render(createElement(DeviceCaps as never));
-    const checked = () =>
-      screen
-        .getByRole("switch", { name: "Camera" })
-        .getAttribute("aria-checked");
-    const flip = () =>
-      fireEvent.click(screen.getByRole("switch", { name: "Camera" }));
-    flip();
-    await waitFor(() => expect(checked()).toBe("true"));
-    flip();
-    await waitFor(() => expect(checked()).toBe("false"));
+test("a capability the browser blocked later cannot be switched On", async () => {
+  const DeviceCaps = await loadComponent(
+    "../../src/app/settings/DeviceCaps.tsx",
+    "DeviceCaps",
+  );
+  const device = await loadDevice();
+  let state = "granted";
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    mediaDevices: {
+      getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [] }),
+    },
+    permissions: { query: vi.fn(async () => ({ state })) },
+  });
+  render(createElement(DeviceCaps as never));
+  const checked = () =>
+    screen.getByRole("switch", { name: "Camera" }).getAttribute("aria-checked");
+  const flip = () =>
+    fireEvent.click(screen.getByRole("switch", { name: "Camera" }));
+  flip();
+  await waitFor(() => expect(checked()).toBe("true"));
+  flip();
+  await waitFor(() => expect(checked()).toBe("false"));
 
-    state = "denied";
-    flip();
-    expect((await screen.findByRole("alert")).textContent).toMatch(
-      /blocked|denied/i,
-    );
-    expect(checked()).toBe("false");
-    expect(device.isCapEnabled("device.camera")).toBe(false);
-  },
-);
+  state = "denied";
+  flip();
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /blocked|denied/i,
+  );
+  expect(checked()).toBe("false");
+  expect(device.isCapEnabled("device.camera")).toBe(false);
+});
