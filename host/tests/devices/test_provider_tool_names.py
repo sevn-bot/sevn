@@ -48,8 +48,6 @@ from support.device_world import (
 from support.devices import FakeDevice, audit_rows
 from support.pairing import call, op_id
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after D12")
-
 SAFE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 PHOTO_TOOL = "device.camera.photo"
 PHOTO = b"\xff\xd8\xff\xe0d12-fixture-jpeg\x00\x01"
