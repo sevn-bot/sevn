@@ -38,6 +38,8 @@ DEVICE_COLUMNS = {
     "created_at",
     "last_seen",
     "revoked_at",
+    # plan 0085 D2: 0017_device_grants adds the advertised caps (JSON, nullable)
+    "caps",
 }
 # K-MIG: this plan's revision is the one ending in "_devices" (planned 0011_devices); its
 # parent is whatever head it was chained onto, so a re-chain at merge keeps these green.
@@ -324,6 +326,7 @@ def test_upgrade_from_previous_head(tmp_path: Path) -> None:
     assert columns == DEVICE_COLUMNS
     assert nullable["pubkey_x25519"] is True
     assert nullable["revoked_at"] is True
+    assert nullable["caps"] is True
     assert nullable["pubkey_ed25519"] is False
     assert nullable["scope"] is False
 

@@ -207,11 +207,13 @@ async def test_pause_sets_paused_reason_user_and_resume_clears(routines_session:
 def test_migrations_single_head() -> None:
     from alembic.script import ScriptDirectory
     from sevn.store.db import _alembic_config
+    from support.migrations import down_revision_of, script_head
 
+    # K-MIG: a later plan's migration may follow 0016_routines, so pin the chain, not the head.
     script = ScriptDirectory.from_config(_alembic_config())
-    (head,) = script.get_heads()
-    assert head == "0016_routines"
-    assert script.get_revision(head).down_revision == "0015_genui_secrets"
+    history = {revision.revision for revision in script.walk_revisions(head=script_head())}
+    assert "0016_routines" in history
+    assert down_revision_of("0016_routines") == "0015_genui_secrets"
 
 
 def test_upgrade_from_previous_head(tmp_path: Path) -> None:

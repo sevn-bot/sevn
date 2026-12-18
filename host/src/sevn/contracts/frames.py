@@ -123,6 +123,44 @@ class Tick(_Frame):
     d: JsonObject
 
 
+class DeviceCaps(_Frame):
+    """A paired device replaces the capabilities it offers (plan 0085 D2)."""
+
+    t: Literal["device.caps"]
+    caps: list[str]
+
+
+class DeviceCall(_Frame):
+    """The host asks one live session of a device to run one action (plan 0085 D4)."""
+
+    t: Literal["device.call"]
+    call_id: str
+    # The full ``device.<cap>`` name.
+    cap: str
+    action: str
+    args: JsonObject
+    bot_id: str
+    turn_id: str
+
+
+class DeviceResult(_Frame):
+    """The device answers one ``device.call``; a refusal is ``ok: false`` with ``error``."""
+
+    t: Literal["device.result"]
+    call_id: str
+    ok: bool
+    data: JsonObject | None = None
+    attachment_ids: list[str] | None = None
+    error: ErrorBody | None = None
+
+
+class DeviceCancel(_Frame):
+    """The host stopped waiting for a ``device.call``: drop it and answer nothing (D11d)."""
+
+    t: Literal["device.cancel"]
+    call_id: str
+
+
 class StreamOpen(_Frame):
     t: Literal["stream.open"]
     stream_id: UUID
@@ -174,6 +212,10 @@ Frame = Annotated[
     | Annotated[Res, Tag("res")]
     | Annotated[Evt, Tag("evt")]
     | Annotated[Tick, Tag("tick")]
+    | Annotated[DeviceCaps, Tag("device.caps")]
+    | Annotated[DeviceCall, Tag("device.call")]
+    | Annotated[DeviceResult, Tag("device.result")]
+    | Annotated[DeviceCancel, Tag("device.cancel")]
     | Annotated[StreamOpen, Tag("stream.open")]
     | Annotated[StreamClose, Tag("stream.close")],
     Discriminator(_frame_tag),
@@ -191,6 +233,10 @@ FRAME_MODELS: tuple[type[BaseModel], ...] = (
     Res,
     Evt,
     Tick,
+    DeviceCaps,
+    DeviceCall,
+    DeviceResult,
+    DeviceCancel,
     StreamOpen,
     StreamClose,
 )

@@ -25,6 +25,8 @@ class ApprovalCall:
     tool_call_id: str
     name: str
     args: dict[str, object]
+    # What the tool attached to ``ApprovalRequired`` (plan 0085: the device-grant card).
+    metadata: dict[str, object] | None = None
 
 
 @dataclass(slots=True)

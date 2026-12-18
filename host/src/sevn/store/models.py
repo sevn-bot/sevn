@@ -698,6 +698,57 @@ class Device(Base):
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
     last_seen: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
+    # Plan 0085 D2: the capabilities the device last advertised. NULL reads as none.
+    caps: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+
+
+class DeviceGrant(Base):
+    """An owner grant letting one bot use one device capability (plan 0085 D3).
+
+    Revoking sets ``revoked_at``; rows are never deleted. At most one live grant
+    exists per ``(device_id, bot_id, cap)``.
+    """
+
+    __tablename__ = "device_grants"
+    __table_args__ = (
+        Index("ix_device_grants_bot_id", "bot_id"),
+        Index(
+            "uq_device_grants_live",
+            "device_id",
+            "bot_id",
+            "cap",
+            unique=True,
+            sqlite_where=text("revoked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
+    cap: Mapped[str] = mapped_column(String, nullable=False)
+    options: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    granted_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(_IsoDateTime, nullable=True)
+
+
+class DeviceUpload(Base):
+    """One file a device uploaded for a call (plan 0085 D4, D10); bytes in the workspace."""
+
+    __tablename__ = "device_uploads"
+    __table_args__ = (Index("ix_device_uploads_call_id", "call_id"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    call_id: Mapped[str] = mapped_column(String, nullable=False)
+    device_id: Mapped[str] = mapped_column(String, nullable=False)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
+    turn_id: Mapped[str] = mapped_column(String, nullable=False)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    mime: Mapped[str] = mapped_column(String, nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    path: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
 
 
 class PairingTicket(Base):

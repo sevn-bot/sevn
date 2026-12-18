@@ -35,6 +35,7 @@ class RegisteredToolset:
     condition: ToolsetCondition
     deferred: set[str]
     contextual: set[str]
+    resumed: ToolsetFactory | None = None
 
 
 def always(_bot: BotRecord) -> bool:
@@ -53,8 +54,14 @@ def register_toolset(
     *,
     deferred: set[str] | None = None,
     contextual: set[str] | None = None,
+    resumed: ToolsetFactory | None = None,
 ) -> None:
-    """Register ``factory``. A second registration of ``name`` replaces the first."""
+    """Register ``factory``. A second registration of ``name`` replaces the first.
+
+    ``factory`` may offer fewer tools by the time an approval resumes its turn. ``resumed``
+    builds every tool of the set, so an answered call still runs; the runtime takes only the
+    answered tools from it and never shows them to the model.
+    """
     _toolsets[name] = RegisteredToolset(
         name=name,
         factory=factory,
@@ -62,6 +69,7 @@ def register_toolset(
         condition=condition,
         deferred=set() if deferred is None else set(deferred),
         contextual=set() if contextual is None else set(contextual),
+        resumed=resumed,
     )
 
 
@@ -105,6 +113,7 @@ def register_feature_tools() -> None:
         "sevn.tools.delegate",
         "sevn.tools.genui",
         "sevn.tools.secrets",
+        "sevn.devices.tools",
     ):
         importlib.import_module(module)
     from sevn.tools.shell import shell_toolset

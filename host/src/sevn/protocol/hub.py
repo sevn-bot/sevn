@@ -58,6 +58,12 @@ class DevicePeer(Protocol):
 
     async def close(self, code: int, reason: str) -> None: ...
 
+    # Plan 0085 D2, D4: what this session offers, and sending it a ``device.*`` frame.
+    @property
+    def device_caps(self) -> tuple[str, ...]: ...
+
+    def send_device_frame(self, frame: str) -> bool: ...
+
 
 @dataclass(frozen=True, slots=True)
 class SyncPage:
@@ -117,6 +123,14 @@ class Hub:
         peers.pop(id(peer), None)
         if not peers:
             del self._device_peers[device_id]
+
+    def device_peers(self, device_id: str) -> list[DevicePeer]:
+        """Live sessions of one device, newest first (plan 0085 D4)."""
+        return list(reversed(self._device_peers.get(device_id, {}).values()))
+
+    def online_device_ids(self) -> list[str]:
+        """Devices with at least one live session, in the order they first connected."""
+        return list(self._device_peers)
 
     async def close_device(self, device_id: str) -> None:
         """Close every live session of a revoked device with 4003 ``revoked`` (D2)."""

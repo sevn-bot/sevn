@@ -81,6 +81,26 @@ export const methods = {
     params: "ControlSetParams",
     result: "ProfileResult",
   },
+  "device.upload": {
+    mutating: true,
+    params: "DeviceUploadParams",
+    result: "DeviceUploadResult",
+  },
+  "device_grants.grant": {
+    mutating: true,
+    params: "DeviceGrantParams",
+    result: "DeviceGrantRecord",
+  },
+  "device_grants.list": {
+    mutating: false,
+    params: "DeviceGrantsListParams",
+    result: "DeviceGrantsListResult",
+  },
+  "device_grants.revoke": {
+    mutating: true,
+    params: "DeviceGrantRevokeParams",
+    result: "DeviceGrantRecord",
+  },
   "devices.list": {
     mutating: false,
     params: "DevicesListParams",

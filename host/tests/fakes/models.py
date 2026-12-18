@@ -51,13 +51,15 @@ def function_model(
     gate: TurnGate | None = None,
     pause: asyncio.Event | None = None,
     recorded: asyncio.Event | None = None,
+    offered: list[list[str]] | None = None,
 ) -> Any:
     """Return a FunctionModel that streams ``script`` and records each request.
 
     A flat list of steps is one model response. A list of lists is one response
     per request; further requests repeat the last response. A ``pause`` event
     is awaited after the response has been streamed, while the turn is still open.
-    ``recorded`` is set as soon as the request has been recorded.
+    ``recorded`` is set as soon as the request has been recorded. ``offered`` receives the
+    names of the function tools each request offers.
     """
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -72,6 +74,8 @@ def function_model(
         return chosen
 
     def _record(messages: list[Any], info: Any) -> None:
+        if offered is not None:
+            offered.append([tool.name for tool in info.function_tools])
         note_model_request(
             {
                 "model_name": model_name,

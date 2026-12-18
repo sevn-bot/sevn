@@ -24,6 +24,7 @@ from support.genui import (
     wait_for_event,
 )
 from support.migrations import down_revision_of, revision_ending, script_head
+from support.tool_names import provider_view
 
 
 def render_call(payload):
@@ -119,7 +120,8 @@ async def test_ui_action_resolves_waiting_tool(tmp_path, monkeypatch):
             ok(await action(client, data={"answer": "yes"}))
             await finish(tmp_path, job_id)
         assert any(
-            result.tool_name == "user.ask" and "yes" in str(result.content) for result in results
+            result.tool_name in provider_view("user.ask") and "yes" in str(result.content)
+            for result in results
         )
         assert not fetch_all(tmp_path, "SELECT id FROM jobs WHERE origin=?", ("ui",))
 

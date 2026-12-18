@@ -17,6 +17,10 @@ export type Frame =
   | Res
   | Evt
   | Tick
+  | DeviceCaps
+  | DeviceCall
+  | DeviceResult
+  | DeviceCancel
   | StreamOpen
   | StreamClose;
 export type Caps = string[];
@@ -74,12 +78,26 @@ export type S = number;
 export type T9 = "evt";
 export type K1 = string;
 export type T10 = "tick";
+export type Caps2 = string[];
+export type T11 = "device.caps";
+export type Action = string;
+export type BotId = string;
+export type CallId = string;
+export type Cap = string;
+export type T12 = "device.call";
+export type TurnId = string;
+export type AttachmentIds = string[] | null;
+export type CallId1 = string;
+export type Ok = boolean;
+export type T13 = "device.result";
+export type CallId2 = string;
+export type T14 = "device.cancel";
 export type Kind = string;
 export type StreamId = string;
-export type T11 = "stream.open";
+export type T15 = "stream.open";
 export type Reason = string;
 export type StreamId1 = string;
-export type T12 = "stream.close";
+export type T16 = "stream.close";
 
 export interface Hello {
   caps: Caps;
@@ -165,14 +183,51 @@ export interface Tick {
   k: K1;
   t: T10;
 }
+/**
+ * A paired device replaces the capabilities it offers (plan 0085 D2).
+ */
+export interface DeviceCaps {
+  caps: Caps2;
+  t: T11;
+}
+/**
+ * The host asks one live session of a device to run one action (plan 0085 D4).
+ */
+export interface DeviceCall {
+  action: Action;
+  args: JsonObject;
+  bot_id: BotId;
+  call_id: CallId;
+  cap: Cap;
+  t: T12;
+  turn_id: TurnId;
+}
+/**
+ * The device answers one ``device.call``; a refusal is ``ok: false`` with ``error``.
+ */
+export interface DeviceResult {
+  attachment_ids?: AttachmentIds;
+  call_id: CallId1;
+  data?: JsonObject | null;
+  error?: ErrorBody | null;
+  ok: Ok;
+  t: T13;
+}
+/**
+ * The host stopped waiting for a ``device.call``: drop it and answer nothing (D11d).
+ */
+export interface DeviceCancel {
+  call_id: CallId2;
+  t: T14;
+}
 export interface StreamOpen {
   kind: Kind;
   meta: JsonObject;
   stream_id: StreamId;
-  t: T11;
+  t: T15;
 }
 export interface StreamClose {
   reason: Reason;
   stream_id: StreamId1;
-  t: T12;
+  t: T16;
 }

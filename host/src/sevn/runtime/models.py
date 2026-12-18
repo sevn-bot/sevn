@@ -23,6 +23,7 @@ from sevn.config import Settings
 from sevn.log import logger
 from sevn.paths import Paths
 from sevn.runtime.errors import ModelError
+from sevn.runtime.tool_names import provider_safe
 from sevn.secrets.backends import open_backend
 from sevn.secrets.errors import SecretNotFound, SecretsBackendError
 
@@ -105,7 +106,15 @@ def use_model(model: Model | None) -> None:
 
 
 def resolve_model(name: str) -> Model:
-    """Build a model for ``name``. API keys come from the secret backend and are not logged."""
+    """Build a model for ``name``. API keys come from the secret backend and are not logged.
+
+    Every model is wrapped by ``provider_safe``, so providers see tool names they accept while
+    sevn keeps its dotted names (plan 0085 D12).
+    """
+    return provider_safe(_resolve(name))
+
+
+def _resolve(name: str) -> Model:
     chosen = _override
     if chosen is not None:
         return chosen
