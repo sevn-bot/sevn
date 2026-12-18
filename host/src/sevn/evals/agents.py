@@ -42,12 +42,15 @@ from sevn.evals.errors import EvalsError
 from sevn.evals.evaluators import AgentOutcome
 from sevn.evals.export import export_run
 from sevn.evals.report import write_report
+from sevn.evals.runlock import hold, note_job, work_root
 from sevn.evals.scoring import (
     ScoreRow,
+    error_row,
     message_text,
     model_tool_calls,
     score_row,
     score_rows,
+    summarise,
     trace_id_of,
 )
 from sevn.log import logger
@@ -85,11 +88,12 @@ _STEP_TOOLS = {"command": "shell", "file.read": "file.read", "file.saved": "file
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """A finished offline run: its id, how many cases failed, and its rows."""
+    """A finished offline run: its id, how many cases failed or errored, and its rows."""
 
     run_id: str
     suite: str
     failed: int
+    errors: int
     summary: dict[str, object]
     scores: tuple[ScoreRow, ...]
     report: tuple[Path, Path]
@@ -103,10 +107,6 @@ class _Facts:
     text: str
     tool_calls: list[str]
     cost_usd: float | None
-
-
-def work_root() -> Path:
-    return Paths.from_env().home / "evals" / "work"
 
 
 @asynccontextmanager
@@ -152,38 +152,53 @@ async def run(
     bot = await _bot(bot_id)
     lanes = min(concurrency, max(1, Settings.load().bots.max_parallel_agents))
     run_id = new_id("evr_")
-    await _open_run(run_id, dataset.name, bot, pinned_runtime or bot.runtime, model or bot.model)
     root = work_root() / run_id
     cases = list(dataset.dataset.cases)
     shared = list(dataset.dataset.evaluators)
-    try:
-        gate = asyncio.Semaphore(lanes)
+    # A host starting meanwhile sees the lock and leaves this run and its jobs alone.
+    with hold(run_id):
+        await _open_run(
+            run_id, dataset.name, bot, pinned_runtime or bot.runtime, model or bot.model
+        )
+        try:
+            gate = asyncio.Semaphore(lanes)
 
-        async def one(index: int, case: AgentCase) -> list[ScoreRow]:
-            async with gate:
-                return await _run_case(
-                    worker, bot, root, _case_name(case, index), case, shared, pinned_runtime, model
-                )
+            async def one(index: int, case: AgentCase) -> list[ScoreRow]:
+                async with gate:
+                    return await _run_case(
+                        worker,
+                        bot,
+                        root,
+                        _case_name(case, index),
+                        case,
+                        shared,
+                        pinned_runtime,
+                        model,
+                    )
 
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(one(index, case)) for index, case in enumerate(cases)]
-        per_case = [task.result() for task in tasks]
-    except BaseException:
-        await asyncio.shield(_close_run(run_id, "error", _summary([])))
-        raise
-    finally:
-        if not keep:
-            await asyncio.to_thread(shutil.rmtree, root, True)
-    summary = _summary(per_case)
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(one(index, case)) for index, case in enumerate(cases)]
+            per_case = [task.result() for task in tasks]
+        except BaseException:
+            await asyncio.shield(_close_run(run_id, "error", summarise([])))
+            raise
+        finally:
+            if not keep:
+                await asyncio.to_thread(shutil.rmtree, root, True)
+    summary = summarise(per_case)
     await _close_run(run_id, "done", summary, [row for rows in per_case for row in rows])
     report = await write_report(run_id)
     await export_run(run_id)
     failed = _int(summary["failed"])
-    logger.info("offline eval run finished: {failed} failed", failed=failed)
+    errors = _int(summary["errors"])
+    logger.info(
+        "offline eval run finished: {failed} failed, {errors} errors", failed=failed, errors=errors
+    )
     return RunResult(
         run_id=run_id,
         suite=dataset.name,
         failed=failed,
+        errors=errors,
         summary=summary,
         scores=tuple(row for rows in per_case for row in rows),
         report=report,
@@ -304,6 +319,7 @@ async def _enqueue(
                 agent_id = agent.id
                 pin_workspace(agent_id, folder)
                 worker.pin(agent_id, runtime=runtime, model=model)
+                note_job(folder.parent.name, job_id)
                 session.add(
                     JobRow(
                         id=job_id,
@@ -339,19 +355,23 @@ async def _enqueue(
 
 
 async def _until_ended(hub: Hub, job_id: str, agent_id: str, allowed: frozenset[str]) -> None:
-    """Answer this agent's approvals until its job ends (convention 12)."""
+    """Answer the approvals of this case's job until it ends (convention 12).
+
+    Only approvals of turns that carry ``job_id`` are answered. Any other request of
+    the agent (a user message routed to it) is left for the owner.
+    """
     while True:
         async with open_session() as session:
             status = await session.scalar(select(JobRow.status).where(JobRow.id == job_id))
-            waiting = list(
-                await session.scalars(
-                    select(PendingRequest)
-                    .where(PendingRequest.agent_id == agent_id)
-                    .where(PendingRequest.kind == "approval")
-                    .where(PendingRequest.status == "waiting")
-                    .order_by(PendingRequest.created_at)
-                )
+            requests = await session.execute(
+                select(PendingRequest, TurnRow.job_ids)
+                .join(TurnRow, TurnRow.id == PendingRequest.turn_id)
+                .where(PendingRequest.agent_id == agent_id)
+                .where(PendingRequest.kind == "approval")
+                .where(PendingRequest.status == "waiting")
+                .order_by(PendingRequest.created_at)
             )
+            waiting = [pending for pending, job_ids in requests if job_id in job_ids]
         for pending in waiting:
             tool = pending.payload.get("name")
             decision = "approve" if isinstance(tool, str) and tool in allowed else "deny"
@@ -474,12 +494,11 @@ async def _evaluate(
         label = evaluator.get_default_evaluation_name()
         try:
             output = await evaluator.evaluate_async(ctx)
-        except Exception as exc:  # noqa: BLE001 — one broken evaluator fails its row, not the run
+        except Exception as exc:  # noqa: BLE001 — a broken evaluator is an error row, not the run
             logger.warning(
                 "evaluator {label} failed ({kind})", label=label, kind=type(exc).__name__
             )
-            reason = f"evaluator failed: {type(exc).__name__}"
-            rows.append(_row(name, label, facts, passed=False, reason=reason))
+            rows.append(error_row(name, label, exc, turn_id=facts.turn_id, trace_id=facts.trace_id))
             continue
         rows.extend(_rows(name, label, output, facts))
     return rows
@@ -503,24 +522,6 @@ def _row(
     )
 
 
-def _summary(per_case: Sequence[Sequence[ScoreRow]]) -> dict[str, object]:
-    """D5 summary: cases, passed, failed (any failed row), and the mean of scored values."""
-    failed = sum(1 for rows in per_case if any(row.passed is False for row in rows))
-    values: list[float] = []
-    for rows in per_case:
-        for row in rows:
-            if row.passed is not None:
-                values.append(1.0 if row.passed else 0.0)
-            elif row.score is not None and 0.0 <= row.score <= 1.0:
-                values.append(row.score)
-    return {
-        "cases": len(per_case),
-        "passed": len(per_case) - failed,
-        "failed": failed,
-        "score": sum(values) / len(values) if values else None,
-    }
-
-
 def _int(value: object) -> int:
     return value if isinstance(value, int) else 0
 
@@ -541,7 +542,7 @@ async def _open_run(run_id: str, suite: str, bot: BotRecord, runtime: str, model
                 started_at=utcnow(),
                 finished_at=None,
                 status="running",
-                summary=_summary([]),
+                summary=summarise([]),
             )
         )
         await session.commit()

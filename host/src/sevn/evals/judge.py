@@ -4,14 +4,14 @@
 (``score_routes``) and the ``JevJudge`` agent evaluator both use it. A missing
 binary is skipped. The wrapper does not invent a passing verdict.
 
-``judge-jev`` gets the jev router's key in its own environment, and nowhere else.
+``judge-jev`` gets the sandbox's allow-listed environment plus the jev router's key, and
+the key goes nowhere else.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
 import shutil
 import tempfile
 from collections.abc import Mapping
@@ -21,6 +21,7 @@ from typing import Literal
 
 from sevn.decisions.base import object_dict, redact_text
 from sevn.log import logger
+from sevn.sandbox.env import child_env
 
 _PROMPT = (
     "Judge this routing replay. Say whether each predicted intent and target "
@@ -64,11 +65,11 @@ async def run_judge_jev(prompt: str, reply: str, context: Mapping[str, str]) -> 
             code, stdout = await _invoke(binary, path)
         except OSError:
             logger.warning("judge-jev failed")
-            return JevResult("error", reason="judge-jev could not be started")
+            return JevResult("error", reason="could not be started")
     verdict = _verdict(code, stdout)
     if verdict is None:
         logger.warning("judge-jev failed")
-        return JevResult("error", reason="judge-jev did not return a verdict")
+        return JevResult("error", reason=f"no verdict (exit {code})")
     return JevResult("scored", verdict=verdict)
 
 
@@ -79,7 +80,7 @@ async def score_routes(rows: list[RouteScore]) -> dict[str, str]:
         logger.info("judge-jev is not installed; routing judge skipped")
         return {"status": "skipped", "reason": result.reason}
     if result.status == "error" or result.verdict is None:
-        return {"status": "error", "reason": result.reason}
+        return {"status": "error", "reason": f"judge-jev: {result.reason}"}
     return {"status": "scored", "verdict": result.verdict}
 
 
@@ -104,17 +105,24 @@ def _reply(rows: list[RouteScore]) -> str:
     return "\n".join(lines)
 
 
-async def _child_env() -> dict[str, str] | None:
-    """This process's environment plus the jev key. ``None`` (inherit) when there is no key."""
+async def _child_env() -> dict[str, str]:
+    """The sandbox allow-list (no provider key, token or ``SEVN_SECRET_*``) plus the jev key.
+
+    The key is ``TYPESAFE_API_KEY`` from this process's environment, else the stored
+    ``provider/typesafe``, as for the router. Without one, the child gets no key.
+    """
     # Imported here: the router imports the turn runner, which imports the evaluators.
     from sevn.decisions.jev import typesafe_key
 
+    env = child_env()
     try:
         key = await asyncio.to_thread(typesafe_key)
     except Exception as exc:  # noqa: BLE001 — a broken secret store must not fail the scoring
         logger.warning("judge-jev runs without a stored key ({kind})", kind=type(exc).__name__)
-        return None
-    return None if key is None else {**os.environ, _KEY_ENV: key}
+        return env
+    if key is not None:
+        env[_KEY_ENV] = key
+    return env
 
 
 async def _invoke(binary: Path, payload: Path) -> tuple[int, str]:

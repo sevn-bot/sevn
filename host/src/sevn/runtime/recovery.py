@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -14,12 +15,13 @@ from sevn.domain.jobs import EVAL_ORIGIN
 from sevn.domain.pending import latest_response_tool_call_ids
 from sevn.domain.session import open_session
 from sevn.domain.workspace import drop_locks
+from sevn.evals import runlock
 from sevn.log import logger
 from sevn.runtime.base import ToolDecision
 from sevn.secrets.refs import remove_agent_refs
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
-from sevn.store.models import Event, Message
+from sevn.store.models import EvalRun, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import PendingRequest as PendingRow
 from sevn.store.models import Turn as TurnRow
@@ -62,8 +64,10 @@ async def recover() -> Recovery:
     lists agents that own a queued job; the caller starts a pump for each of
     them.
 
-    Eval jobs still queued or started are cancelled first: their runner's pins
-    died with its process, and no other worker may run them (plan 0095 D3).
+    Eval jobs still queued or started are cancelled first when their runner is gone:
+    its pins died with its process, and no other worker may run them (plan 0095 D3).
+    A runner still alive (another process holding its run lock) keeps its jobs, and
+    an offline run left ``running`` by a runner that is gone is marked ``error``.
     """
     answered: list[AnsweredTurn] = []
     async with open_session() as session:
@@ -121,16 +125,28 @@ async def recover() -> Recovery:
 
 async def _cancel_orphaned_evals(session: AsyncSession) -> None:
     """Cancel eval jobs left open by a runner that stopped, with their turns and agents."""
-    jobs = list(
-        await session.scalars(
+    live_runs, live_jobs = await asyncio.to_thread(runlock.live)
+    now = utcnow()
+    stale_runs = await session.scalars(
+        select(EvalRun).where(EvalRun.kind == "offline", EvalRun.status == "running")
+    )
+    for run in stale_runs:
+        if run.id not in live_runs:
+            run.status = "error"
+            run.finished_at = now
+            logger.info("closed an offline eval run its runner left open")
+    jobs = [
+        job
+        for job in await session.scalars(
             select(JobRow).where(
                 JobRow.origin == EVAL_ORIGIN, JobRow.status.in_(("queued", "started"))
             )
         )
-    )
+        if job.id not in live_jobs
+    ]
     if len(jobs) == 0:
+        await session.commit()
         return
-    now = utcnow()
     open_turns = list(
         await session.scalars(
             select(TurnRow).where(TurnRow.status.in_(("queued", "running", "waiting")))

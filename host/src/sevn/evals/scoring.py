@@ -6,7 +6,7 @@ the worker.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -23,6 +23,15 @@ class GradedReason(EvaluationReason):
     score: float | None = None
 
 
+@dataclass
+class ErroredReason(EvaluationReason):
+    """The evaluator could not judge (a judge-jev operational error): not a pass, not a fail."""
+
+
+ERRORED = "error"
+"""``ErroredReason.value``: a string, so the row stores no verdict and no score."""
+
+
 @dataclass(frozen=True, slots=True)
 class ScoreRow:
     """One evaluator result for one case, as stored in ``eval_scores``."""
@@ -34,6 +43,8 @@ class ScoreRow:
     reason: str
     turn_id: str | None
     trace_id: str | None
+    error: bool = False
+    """The evaluator could not judge. Stored as no verdict and no score; counted in ``errors``."""
 
 
 def trace_id_of(traceparent: str | None) -> str | None:
@@ -96,6 +107,8 @@ def _result(
 ) -> ScoreRow:
     reason = ""
     score: float | None = None
+    if isinstance(value, ErroredReason):
+        return score_row(name, label, turn_id, trace_id, reason=value.reason or "", error=True)
     if isinstance(value, EvaluationReason):
         score = value.score if isinstance(value, GradedReason) else None
         reason = value.reason or ""
@@ -116,6 +129,7 @@ def score_row(
     passed: bool | None = None,
     score: float | None = None,
     reason: str = "",
+    error: bool = False,
 ) -> ScoreRow:
     return ScoreRow(
         case=name,
@@ -125,15 +139,64 @@ def score_row(
         reason=scrub(reason),
         turn_id=turn_id,
         trace_id=trace_id,
+        error=error,
     )
 
 
+def error_row(
+    name: str, label: str, exc: Exception, *, turn_id: str | None, trace_id: str | None
+) -> ScoreRow:
+    """The row of an evaluator that raised: an error, never a failed check.
+
+    The reason names the exception type only, or an ``EvalsError``'s own message, which
+    never carries a value.
+    """
+    from sevn.evals.errors import EvalsError
+
+    detail = exc.message if isinstance(exc, EvalsError) else type(exc).__name__
+    return score_row(
+        name, label, turn_id, trace_id, reason=f"evaluator error: {detail}", error=True
+    )
+
+
+def summarise(per_case: Sequence[Sequence[ScoreRow]]) -> dict[str, object]:
+    """D5 summary: cases, passed, failed, errors, and the mean of the scored values.
+
+    A case with a failed check is ``failed``. A case with no failed check but an evaluator
+    that could not judge is an ``error``. Every other case ``passed``.
+    """
+    failed = sum(1 for rows in per_case if any(row.passed is False for row in rows))
+    errors = sum(
+        1
+        for rows in per_case
+        if not any(row.passed is False for row in rows) and any(row.error for row in rows)
+    )
+    values: list[float] = []
+    for rows in per_case:
+        for row in rows:
+            if row.passed is not None:
+                values.append(1.0 if row.passed else 0.0)
+            elif row.score is not None and 0.0 <= row.score <= 1.0:
+                values.append(row.score)
+    return {
+        "cases": len(per_case),
+        "passed": len(per_case) - failed - errors,
+        "failed": failed,
+        "errors": errors,
+        "score": sum(values) / len(values) if values else None,
+    }
+
+
 __all__ = [
+    "ERRORED",
+    "ErroredReason",
     "GradedReason",
     "ScoreRow",
+    "error_row",
     "message_text",
     "model_tool_calls",
     "score_row",
     "score_rows",
+    "summarise",
     "trace_id_of",
 ]

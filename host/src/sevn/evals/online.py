@@ -30,7 +30,15 @@ from sevn.domain.session import open_session
 from sevn.evals.datasets import AgentInputs, AgentMetadata, DatasetError, bots_root, load_dataset
 from sevn.evals.evaluators import AgentOutcome, LLMJudge
 from sevn.evals.export import export_run
-from sevn.evals.scoring import ScoreRow, message_text, model_tool_calls, score_rows, trace_id_of
+from sevn.evals.scoring import (
+    ScoreRow,
+    error_row,
+    message_text,
+    model_tool_calls,
+    score_rows,
+    summarise,
+    trace_id_of,
+)
 from sevn.log import logger
 from sevn.observability.redact import scrub
 from sevn.observability.spans import detached_context
@@ -101,6 +109,23 @@ async def drain() -> None:
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+async def drain_for(seconds: float) -> None:
+    """Shutdown: wait up to ``seconds`` for online scoring, then cancel what is left.
+
+    A cancelled scoring task still closes its run as ``error``, with what it scored.
+    """
+    loop = asyncio.get_running_loop()
+    pending = {task for task in _tasks if task.get_loop() is loop and not task.done()}
+    if not pending:
+        return
+    _done, late = await asyncio.wait(pending, timeout=seconds)
+    for task in late:
+        task.cancel()
+    if late:
+        logger.info("online evals cancelled at shutdown: {count}", count=len(late))
+        await asyncio.gather(*late, return_exceptions=True)
+
+
 async def _sampled(turn_id: str) -> None:
     try:
         await score_turn(turn_id)
@@ -121,10 +146,12 @@ async def score_turn(turn_id: str) -> None:
     run_id = await _admit(turn)
     if run_id is None:
         return
+    rows: list[tuple[ScoreRow, float | None]] = []
     try:
-        rows = await _evaluate(turn, evaluators)
+        await _evaluate(turn, evaluators, rows)
     except BaseException:
-        await asyncio.shield(_close(run_id, "error", []))
+        # Keep what was scored, so a paid judge call still counts against the budget.
+        await asyncio.shield(_close(run_id, "error", rows))
         raise
     await _close(run_id, "done", rows)
     await export_run(run_id)
@@ -218,7 +245,7 @@ async def _admit(turn: _Turn) -> str | None:
                     started_at=now,
                     finished_at=None,
                     status="running",
-                    summary={"cases": 1, "passed": 0, "failed": 0, "score": None},
+                    summary={"cases": 1, "passed": 0, "failed": 0, "errors": 0, "score": None},
                 )
             )
             await session.commit()
@@ -226,8 +253,12 @@ async def _admit(turn: _Turn) -> str | None:
 
 
 async def _evaluate(
-    turn: _Turn, evaluators: list[OnlineEvaluator]
-) -> list[tuple[ScoreRow, float | None]]:
+    turn: _Turn, evaluators: list[OnlineEvaluator], rows: list[tuple[ScoreRow, float | None]]
+) -> None:
+    """Append one row per result to ``rows``, each with the judge cost of its evaluator.
+
+    An evaluator that raises is an error row; the cost of what it called is kept.
+    """
     outcome = AgentOutcome(
         text=turn.reply,
         tool_calls=turn.tool_calls,
@@ -246,35 +277,36 @@ async def _evaluate(
         attributes={},
         metrics={},
     )
-    rows: list[tuple[ScoreRow, float | None]] = []
     for evaluator in evaluators:
         label = evaluator.get_default_evaluation_name()
         with capture_run_messages() as messages:
-            output = await evaluator.evaluate_async(ctx)
+            try:
+                output = await evaluator.evaluate_async(ctx)
+            except Exception as exc:  # noqa: BLE001 — a broken evaluator is an error row
+                logger.warning(
+                    "online evaluator {label} failed ({kind})",
+                    label=label,
+                    kind=type(exc).__name__,
+                )
+                produced = [
+                    error_row(
+                        turn.turn_id, label, exc, turn_id=turn.turn_id, trace_id=turn.trace_id
+                    )
+                ]
+            else:
+                produced = score_rows(
+                    turn.turn_id, label, output, turn_id=turn.turn_id, trace_id=turn.trace_id
+                )
         cost, _source = price_responses(
             message for message in messages if isinstance(message, ModelResponse)
         )
-        produced = score_rows(
-            turn.turn_id, label, output, turn_id=turn.turn_id, trace_id=turn.trace_id
-        )
         rows.extend((row, cost if index == 0 else None) for index, row in enumerate(produced))
-    return rows
 
 
 async def _close(run_id: str, status: str, rows: list[tuple[ScoreRow, float | None]]) -> None:
-    failed = status != "done" or any(row.passed is False for row, _cost in rows)
-    values: list[float] = []
-    for row, _cost in rows:
-        if row.passed is not None:
-            values.append(1.0 if row.passed else 0.0)
-        elif row.score is not None and 0.0 <= row.score <= 1.0:
-            values.append(row.score)
-    summary: dict[str, object] = {
-        "cases": 1,
-        "passed": 0 if failed else 1,
-        "failed": 1 if failed else 0,
-        "score": sum(values) / len(values) if values else None,
-    }
+    summary = summarise([[row for row, _cost in rows]])
+    if status != "done":
+        summary.update(passed=0, failed=1, errors=0)
     async with open_session() as session:
         run = await session.get(EvalRun, run_id)
         if run is None:
@@ -346,6 +378,7 @@ __all__ = [
     "DEFAULT_RUBRIC",
     "corrections_path",
     "drain",
+    "drain_for",
     "maybe_sample",
     "record_correction",
     "score_turn",

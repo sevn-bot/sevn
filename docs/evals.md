@@ -19,7 +19,9 @@ The environment variable `SEVN_DECISIONS__EVALS_ON=true` does the same. Restart 
 
 ## Before you run agent evals
 
-**Do not chat with a bot while an offline agent eval is running on it.** Each case runs as a temporary agent of that bot, and the router can send a message you write in the meantime to one of those agents. Your message then ends up in an eval case, and the case's score is wrong. Wait for the run to finish, or create a bot used only for evals.
+**Do not chat with a bot while an offline agent eval is running on it.** Each case runs as a temporary agent of that bot, and the router can send a message you write in the meantime to one of those agents. The case's score is not affected: the runner answers only its own case's approvals, and your message runs with the bot's own model and settings. But your message ends up in the eval case's thread instead of your conversation. Wait for the run to finish, or create a bot used only for evals.
+
+A host started during a run leaves the run alone. If the runner stops early, the next host start cancels the run's open jobs and marks the run `error`.
 
 Agent evals call the bot's real model, so they cost what the same messages would cost in a chat. Judges cost extra.
 
@@ -91,6 +93,8 @@ Never put a secret in a dataset. A file that holds a secret the host knows, or t
 
 Judges see the request, the reply and the rubric, with secrets masked. A skipped check is not stored, so it counts as neither a pass nor a fail.
 
+A check that could not run is an **error**, not a failure: `judge-jev` exits without a verdict (for example with no key), a judge model cannot be reached, or an evaluator raises. Its row has no verdict and no score, and its reason starts with `judge-jev error:` or `evaluator error:`. A case with an error and no failed check counts under `errors` in the run's summary, not under `failed`.
+
 ## Running
 
 ```bash
@@ -111,7 +115,7 @@ sevn evals report <run_id>
 | `--concurrency <1-4>` | Cases run at the same time. The default is 2. |
 | `--keep` | Keep the case workspaces under `$SEVN_HOME/evals/work/`. |
 
-Each case gets its own empty workspace, not the bot's. The command prints one line per check and the report path. It exits with 0 when every case passed, 1 when a case failed, and 2 when nothing could run, so it can gate a CI job.
+Each case gets its own empty workspace, not the bot's. The command prints one line per check and the report path. It exits with 0 when every case passed, 1 when a case failed, and 2 when nothing could run or, with no failed case, a check could not run. It can gate a CI job.
 
 Reports are written to `$SEVN_HOME/evals/reports/<run_id>.json` and `.md`. `sevn evals report` prints one again, or the latest run's. Runs and reports are deleted after 90 days.
 
@@ -193,7 +197,7 @@ LLM Observability shows evaluations only for traces it holds, which needs the `d
 
 ## Keys
 
-Run these in your own terminal. Each command asks for the value. Do not paste a key into a chat or a dataset.
+Run these in your own terminal. Each command asks for the value. Do not paste a key into a chat or a dataset. `judge-jev` runs with only the basic environment (`PATH`, `HOME`, locale and similar) plus `TYPESAFE_API_KEY`, so it never sees your other keys.
 
 | Feature | Needs |
 |---|---|

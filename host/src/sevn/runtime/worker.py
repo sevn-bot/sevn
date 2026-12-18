@@ -158,7 +158,8 @@ class Worker:
 
         A pinned agent has no failover backup. ``unpin`` restores the bot's choice.
         Only a worker that pinned an agent claims its eval jobs, so a host on the
-        same store leaves an eval runner's jobs alone.
+        same store leaves an eval runner's jobs alone, and that worker claims nothing
+        else of the agent.
         """
         self._pins[agent_id] = _Pin(runtime, model)
 
@@ -595,7 +596,12 @@ async def _job_queued(job_id: str) -> bool:
 
 
 async def _next_queued(agent_id: str, *, evals: bool) -> str | None:
-    """The agent's oldest queued job. Eval jobs only when this worker pinned the agent."""
+    """The agent's oldest queued job of the right kind.
+
+    A worker that pinned the agent runs only its eval jobs; any other job of that agent
+    (a user message routed to it) is left to an unpinned worker, which runs it with the
+    bot's own runtime and model. Every other agent: everything but eval jobs.
+    """
     query = (
         select(JobRow.id)
         .where(JobRow.agent_id == agent_id)
@@ -603,7 +609,9 @@ async def _next_queued(agent_id: str, *, evals: bool) -> str | None:
         .order_by(JobRow.created_at, JobRow.id)
         .limit(1)
     )
-    if not evals:
+    if evals:
+        query = query.where(JobRow.origin == EVAL_ORIGIN)
+    else:
         query = query.where(JobRow.origin != EVAL_ORIGIN)
     async with open_session() as session:
         return await session.scalar(query)

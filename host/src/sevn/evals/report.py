@@ -119,7 +119,8 @@ def _markdown(run: EvalRun, rows: Sequence[EvalScore]) -> str:
         f"- Runtime: {_cell(run.runtime)} · model: {_cell(run.model)}",
         f"- Status: {run.status}",
         f"- Cases: {summary.get('cases', 0)} · passed: {summary.get('passed', '—')}"
-        f" · failed: {summary.get('failed', '—')} · score: {_score(summary.get('score'))}",
+        f" · failed: {summary.get('failed', '—')} · errors: {summary.get('errors', 0)}"
+        f" · score: {_score(summary.get('score'))}",
         "",
         "| Case | Evaluator | Result | Reason |",
         "|------|-----------|--------|--------|",

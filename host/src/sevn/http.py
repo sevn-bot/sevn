@@ -47,6 +47,7 @@ import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
 import sevn.api.skills as skill_api
 import sevn.api.voice as voice_api
+import sevn.evals.online as online_evals
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
@@ -84,6 +85,7 @@ from sevn.tools.bots import recover_peer_replies, set_fanout_clock
 from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
+_ONLINE_EVALS_DRAIN_S = 5.0
 _REGISTERED = (
     activity_api.read_history,
     files_api.list_files,
@@ -442,6 +444,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
                 await routines
         if worker is not None:
             await worker.aclose()
+        await online_evals.drain_for(_ONLINE_EVALS_DRAIN_S)
         await outbox.aclose()
         await oplog.aclose()
 

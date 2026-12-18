@@ -3,7 +3,9 @@
 Every evaluator reads an ``AgentOutcome``: the reply text, the tool names called, the
 case workspace, the duration and the cost. A pass or fail is an ``EvaluationReason``
 whose reason says why it failed. A skipped evaluation is an empty mapping: an unknown
-cost, file checks without a workspace, and ``JevJudge`` without ``judge-jev``.
+cost, file checks without a workspace, and ``JevJudge`` without ``judge-jev``. A judge
+that could not judge (``judge-jev`` with no verdict) returns an ``ErroredReason``: neither
+a pass nor a fail, counted as an error.
 
 Judges see only scrubbed text (``observability.redact.scrub``), and their reasons are
 scrubbed before they are returned.
@@ -26,7 +28,7 @@ from pydantic_evals.evaluators.llm_as_a_judge import judge_input_output
 from sevn.config import Settings
 from sevn.evals.errors import EvalsError
 from sevn.evals.judge import run_judge_jev
-from sevn.evals.scoring import GradedReason
+from sevn.evals.scoring import ERRORED, ErroredReason, GradedReason
 from sevn.observability.redact import scrub
 from sevn.runtime.models import cheapest_configured_model, resolve_model
 
@@ -321,13 +323,13 @@ class JevJudge(Evaluator[object, object, object]):
         )
         if result.status == "skipped" or result.verdict == "skip":
             return _skipped()
+        if result.status == "error":
+            return ErroredReason(value=ERRORED, reason=f"judge-jev error: {result.reason}")
         if result.verdict == "pass":
             return EvaluationReason(value=True, reason="judge-jev: pass")
         if result.verdict == "fail":
             return EvaluationReason(value=False, reason="judge-jev: fail")
-        if result.verdict is not None:
-            return EvaluationReason(value=False, reason=f"judge-jev: {result.verdict}")
-        return EvaluationReason(value=False, reason=result.reason)
+        return EvaluationReason(value=False, reason=f"judge-jev: {result.verdict}")
 
 
 EVALUATORS: tuple[type[Evaluator[object, object, object]], ...] = (
