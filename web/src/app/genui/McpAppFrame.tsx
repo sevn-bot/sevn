@@ -1,12 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import { useHostClient } from "../../client/hooks.ts";
+import { hasServingHost } from "../../client/platform.ts";
 import { providerLink } from "../secrets/SecretFieldCard.tsx";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function McpAppFrame({
+/** The Linux app cannot serve the sandboxed frame page yet (plan 0072 F7). */
+export const APP_UNSUPPORTED =
+  "This attachment cannot be shown in the Linux app yet. Open this chat in a browser to use it.";
+
+export function McpAppFrame(props: {
+  attachmentId: string;
+  surfaceId: string;
+  title?: string;
+  paired?: { botId: string; messageId: string };
+}) {
+  if (!hasServingHost()) {
+    return (
+      <section>
+        <p className="rounded border border-zinc-800 px-3 py-2 text-sm text-zinc-400">
+          {APP_UNSUPPORTED}
+        </p>
+      </section>
+    );
+  }
+  return <SandboxedFrame {...props} />;
+}
+
+function SandboxedFrame({
   attachmentId,
   surfaceId,
   title = "MCP app",

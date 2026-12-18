@@ -13,7 +13,6 @@ pub enum ErrorCode {
     Unavailable,
     Cancelled,
     Internal,
-    NotImplemented,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -29,10 +28,6 @@ impl AppError {
             code,
             message: message.into(),
         }
-    }
-
-    pub fn not_implemented() -> Self {
-        Self::new(ErrorCode::NotImplemented, "not implemented")
     }
 }
 

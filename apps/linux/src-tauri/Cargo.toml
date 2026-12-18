@@ -19,7 +19,7 @@ path = "src/main.rs"
 tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
-ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "global_shortcuts", "screenshot", "screencast", "file_chooser", "camera", "location"] }
+ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "open_uri", "global_shortcuts", "screenshot", "screencast", "file_chooser", "camera", "location"] }
 base64 = "=0.23.1"
 ed25519-dalek = "=3.0.0"
 futures-util = "=0.3.34"

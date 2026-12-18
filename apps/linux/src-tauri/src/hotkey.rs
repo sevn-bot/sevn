@@ -117,16 +117,14 @@ where
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use futures_util::StreamExt;
 
-    // A host app has no app id of its own; registering one gives the shortcut a stable name
-    // (`bot.sevn.app:toggle`). Older portals lack the registry, which only costs the name.
-    match ashpd::AppID::try_from(APP_ID) {
-        Ok(app_id) => {
-            if let Err(error) = ashpd::register_host_app(app_id).await {
-                tracing::info!(%error, "the portal did not register the app id");
-            }
-        }
-        Err(error) => tracing::warn!(%error, "invalid app id"),
-    }
+    // A host app has no app id of its own. Registering `bot.sevn.app` (the portal looks up
+    // `bot.sevn.app.desktop`) names the shortcut `bot.sevn.app:toggle`, which a Hyprland
+    // `global` bind needs. If the portal refuses, the bind line would name nothing, so the
+    // hotkey falls back to the manual bind (plan 0072 F4).
+    let app_id = ashpd::AppID::try_from(APP_ID).map_err(|e| e.to_string())?;
+    ashpd::register_host_app(app_id)
+        .await
+        .map_err(|e| format!("the portal did not register {APP_ID}: {e}"))?;
     let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
     let session = portal
         .create_session(Default::default())

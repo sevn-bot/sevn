@@ -4,6 +4,7 @@ import {
   CspBlocked,
   HostIdentityChanged,
   IncompatibleHost,
+  KeyringLocked,
   ProtocolError,
   Unauthorized,
 } from "./errors.ts";
@@ -776,7 +777,9 @@ export type Status =
   | "unauthorized"
   | "incompatible"
   | "identity_changed"
-  | "blocked";
+  | "blocked"
+  /** The Linux app's keyring is locked: the device key cannot sign yet; it keeps redialling. */
+  | "keyring_locked";
 
 export type ProtocolEvent = {
   s: number;
@@ -1184,9 +1187,16 @@ function start(
     let deviceSig: string;
     try {
       deviceSig = await signAuth(auth.key, nonce, origin, auth.hostFp);
-    } catch {
+    } catch (error) {
       if (!stopped && socket === target) {
-        halt(new Unauthorized("device key cannot sign"), "unauthorized");
+        if (error instanceof KeyringLocked) {
+          // Not a refusal: redial with the normal backoff until the keyring is unlocked.
+          socket = null;
+          target.close();
+          onClose(1000, "keyring_locked");
+        } else {
+          halt(new Unauthorized("device key cannot sign"), "unauthorized");
+        }
       }
       return;
     }
@@ -1343,7 +1353,8 @@ function start(
     }
   }
 
-  function onClose(code: number): void {
+  /** `waiting` is the status shown until the next dial (a locked keyring keeps its own). */
+  function onClose(code: number, waiting: Status = "reconnecting"): void {
     if (connectTimer !== undefined) {
       clearTimeout(connectTimer);
       connectTimer = undefined;
@@ -1372,7 +1383,7 @@ function start(
       return;
     }
     reconnecting = true;
-    emitStatus("reconnecting");
+    emitStatus(waiting);
     const wait = backoff;
     backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     timer = setTimeout(() => {

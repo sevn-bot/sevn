@@ -7,6 +7,7 @@ pub mod autostart;
 pub mod error;
 pub mod hotkey;
 pub mod keys;
+pub mod links;
 pub mod notify;
 pub mod portals;
 pub mod profiles;
@@ -102,8 +103,13 @@ fn apply_launch<R: Runtime>(app: &AppHandle<R>, action: LaunchAction) {
 struct Native {
     /// Set from the tray menu: `notify` shows nothing while paused.
     paused: AtomicBool,
-    /// `None` when no StatusNotifier host runs (the tray is skipped).
+    /// `None` until a StatusNotifier host shows the tray. The lock is only held to copy or
+    /// store the handles, never across a tray call (those run on the main thread).
     tray: Mutex<Option<tray::Tray<tauri::Wry>>>,
+    /// Whether the tray exists: closing the window then hides it instead of quitting.
+    has_tray: AtomicBool,
+    /// The latest status and waiting count, for a tray that appears later.
+    last: Mutex<(tray::TrayStatus, u32)>,
     /// The hotkey mode that actually took effect, settled once at start.
     hotkey: tokio::sync::OnceCell<hotkey::HotkeyMode>,
     autostart: autostart::Autostart,
@@ -114,9 +120,16 @@ impl Native {
         Self {
             paused: AtomicBool::new(false),
             tray: Mutex::new(None),
+            has_tray: AtomicBool::new(false),
+            last: Mutex::new((tray::TrayStatus::None, 0)),
             hotkey: tokio::sync::OnceCell::new(),
             autostart: autostart::Autostart::new(config_home(), launcher()),
         }
+    }
+
+    /// A copy of the tray handles, taken without holding the lock across any call.
+    fn tray(&self) -> Option<tray::Tray<tauri::Wry>> {
+        self.tray.lock().ok().and_then(|slot| slot.clone())
     }
 }
 
@@ -176,28 +189,62 @@ async fn settle_hotkey(app: AppHandle) -> hotkey::HotkeyMode {
     }
 }
 
-/// Starts the tray when a StatusNotifier host would show it; otherwise logs once and skips.
-fn start_tray(app: &AppHandle) {
-    let present = tauri::async_runtime::block_on(async {
-        match zbus::Connection::session().await {
+/// How often the app looks for a StatusNotifier host while it has no tray.
+const TRAY_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Follows the StatusNotifier host for the app's lifetime (plan 0072 F6): the tray is built
+/// as soon as a host (waybar, quickshell, GNOME's AppIndicator extension) is there, also when
+/// the bar starts after the app, and gets the latest status and count. Without a host it logs
+/// once and keeps looking.
+async fn follow_tray(app: AppHandle) {
+    let mut logged = false;
+    loop {
+        let present = match zbus::Connection::session().await {
             Ok(conn) => tray::host_present(&conn).await,
             Err(_) => false,
+        };
+        if present {
+            let handle = app.clone();
+            if app.run_on_main_thread(move || build_tray(&handle)).is_err() {
+                tracing::warn!("the main loop is gone; the tray is skipped");
+            }
+            return;
         }
-    });
-    if !present {
-        tracing::info!("no StatusNotifier host on the session bus; the tray is skipped");
-        return;
+        if !logged {
+            tracing::info!("no StatusNotifier host on the session bus; the tray is skipped");
+            logged = true;
+        }
+        tokio::time::sleep(TRAY_POLL).await;
     }
+}
+
+/// Builds the tray on the main thread and shows the latest status on it.
+fn build_tray(app: &AppHandle) {
     // libappindicator panics when the library is missing; that only costs the tray.
     let built = std::panic::catch_unwind(AssertUnwindSafe(|| tray::Tray::build(app)));
-    match built {
-        Ok(Ok(icon)) => {
-            if let Ok(mut slot) = app.state::<Native>().tray.lock() {
-                *slot = Some(icon);
-            }
+    let icon = match built {
+        Ok(Ok(icon)) => icon,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "the tray icon could not be built");
+            return;
         }
-        Ok(Err(error)) => tracing::warn!(%error, "the tray icon could not be built"),
-        Err(_) => tracing::warn!("no AppIndicator library; the tray is skipped"),
+        Err(_) => {
+            tracing::warn!("no AppIndicator library; the tray is skipped");
+            return;
+        }
+    };
+    let native = app.state::<Native>();
+    if let Ok(mut slot) = native.tray.lock() {
+        *slot = Some(icon.clone());
+    }
+    native.has_tray.store(true, Ordering::SeqCst);
+    let (status, waiting) = native
+        .last
+        .lock()
+        .map(|last| *last)
+        .unwrap_or((tray::TrayStatus::None, 0));
+    if let Err(error) = icon.set(status, waiting) {
+        tracing::warn!(%error, "the tray status could not be shown");
     }
 }
 
@@ -207,10 +254,8 @@ fn on_menu(app: &AppHandle, id: &str) {
         tray::MENU_PAUSE => {
             let native = app.state::<Native>();
             let paused = native
-                .tray
-                .lock()
-                .ok()
-                .and_then(|slot| slot.as_ref().and_then(|tray| tray.pause.is_checked().ok()))
+                .tray()
+                .and_then(|tray| tray.pause.is_checked().ok())
                 .unwrap_or(!native.paused.load(Ordering::Relaxed));
             native.paused.store(paused, Ordering::Relaxed);
         }
@@ -308,11 +353,12 @@ async fn tray_set(
     status: tray::TrayStatus,
     waiting: u32,
 ) -> AppResult<()> {
-    let slot = native
-        .tray
-        .lock()
-        .map_err(|_| AppError::new(ErrorCode::Internal, "the tray state is unusable"))?;
-    match slot.as_ref() {
+    // Remember the status first, so a tray built meanwhile shows it (F6); then call the tray
+    // with no lock held, as its calls wait for the main thread (F2).
+    if let Ok(mut last) = native.last.lock() {
+        *last = (status, waiting);
+    }
+    match native.tray() {
         Some(icon) => icon
             .set(status, waiting)
             .map_err(|error| AppError::new(ErrorCode::Internal, format!("tray: {error}"))),
@@ -425,7 +471,23 @@ pub fn run() {
         .manage(Native::new())
         .setup(move |app| {
             let handle = app.handle().clone();
-            start_tray(&handle);
+            tauri::async_runtime::spawn(follow_tray(handle.clone()));
+            // The main window comes from `tauri.conf.json` (`create: false`) so new-window
+            // requests can be handled: never a second window; links go to the browser (F7).
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == MAIN)
+                .cloned()
+                .ok_or("no main window in tauri.conf.json")?;
+            tauri::WebviewWindowBuilder::from_config(&handle, &config)?
+                .on_new_window(|url, _features| {
+                    links::open(url);
+                    tauri::webview::NewWindowResponse::Deny
+                })
+                .build()?;
             let settle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let native = settle.state::<Native>();
@@ -445,9 +507,8 @@ pub fn run() {
                 let has_tray = window
                     .app_handle()
                     .state::<Native>()
-                    .tray
-                    .lock()
-                    .is_ok_and(|slot| slot.is_some());
+                    .has_tray
+                    .load(Ordering::SeqCst);
                 if has_tray {
                     api.prevent_close();
                     let _ = window.hide();

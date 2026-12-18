@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NativeError } from "../../client/errors.ts";
 import {
   type PlatformPortals,
@@ -69,6 +69,18 @@ export function PortalsCard() {
   );
   const [busy, setBusy] = useState<Portal | null>(null);
   const [cast, setCast] = useState<string | null>(null);
+  // Leaving the card stops a running cast: nothing else could stop it (plan 0072 F10).
+  const castRef = useRef<string | null>(null);
+  castRef.current = cast;
+  useEffect(
+    () => () => {
+      const running = castRef.current;
+      if (running !== null) {
+        void portals?.screencastStop(running).catch(() => undefined);
+      }
+    },
+    [portals],
+  );
 
   useEffect(() => {
     let alive = true;
