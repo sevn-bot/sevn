@@ -263,14 +263,12 @@ def _cua_pins() -> dict[str, object]:
     return loaded
 
 
-@pytest.mark.xfail(strict=False, reason="green after W5")
 def test_image_installs_chromium_xvfb_and_x11vnc() -> None:
     _from, final = _final(_dockerfile("Dockerfile"))
     packages = _installed_packages(final)
     assert {"chromium", "xvfb", "x11vnc"} <= packages, packages
 
 
-@pytest.mark.xfail(strict=False, reason="green after W5")
 def test_image_installs_pinned_cua_driver_with_checksum() -> None:
     """D12 + D8: the Linux cua-driver build at the pinned version, SHA-256 checked."""
     text = _dockerfile("Dockerfile")
@@ -290,7 +288,6 @@ def test_image_installs_pinned_cua_driver_with_checksum() -> None:
     assert "install.sh" not in body
 
 
-@pytest.mark.xfail(strict=False, reason="green after W5")
 def test_image_entrypoint_keeps_cmd() -> None:
     _from, final = _final(_dockerfile("Dockerfile"))
     copies = [line for line in final if re.match(r"(?i)^COPY\s", line) and "entrypoint.sh" in line]
@@ -332,7 +329,6 @@ def _run_entrypoint(tmp_path: Path, env_extra: dict[str, str]) -> tuple[str, Pat
     return completed.stdout, record
 
 
-@pytest.mark.xfail(strict=False, reason="green after W5")
 def test_entrypoint_starts_xvfb_when_sevn_display_is_set(tmp_path: Path) -> None:
     out, record = _run_entrypoint(tmp_path, {"SEVN_DISPLAY": "1"})
     try:
@@ -346,7 +342,6 @@ def test_entrypoint_starts_xvfb_when_sevn_display_is_set(tmp_path: Path) -> None
                 os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGTERM)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W5")
 def test_entrypoint_without_sevn_display_starts_nothing(tmp_path: Path) -> None:
     out, record = _run_entrypoint(tmp_path, {})
     assert "display=:99" not in out

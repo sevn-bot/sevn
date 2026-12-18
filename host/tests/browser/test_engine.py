@@ -711,7 +711,6 @@ async def test_debug_endpoint_not_on_non_loopback(
         await pipe_mode.close()
 
 
-@pytest.mark.xfail(strict=False, reason="green after W5")
 def test_doctor_reports_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """W5: ``sevn doctor`` names the Chrome it would launch, so a container shows chromium."""
     from sevn.cli import app
