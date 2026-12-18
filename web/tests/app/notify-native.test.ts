@@ -6,6 +6,7 @@ import {
   nativeNoticeFor,
 } from "../../src/app/notify.ts";
 import type { DeviceScope } from "../../src/client/profiles.ts";
+import { red } from "../support/red.ts";
 
 /**
  * Plan 0072 D5, W1.3: native notifications in the Linux app.
@@ -15,9 +16,12 @@ import type { DeviceScope } from "../../src/client/profiles.ts";
  *   `pending:<hostId>:<pending_id>`, actions owner ? open/approve/deny : open; kind=question →
  *   same tag, open; `turn.finished` status=failed → tag `turn:<hostId>:<turn_id>`, open;
  *   anything else or a malformed payload → null.
- * - `handleNoticeAction({tag, action}, deps)`: approve/deny on a pending tag answers only when
- *   `scopeFor(host) === "owner"` ("answered"); otherwise it never answers and opens the host
- *   ("opened"); open → open(host) ("opened"); a malformed tag or unknown action → "ignored".
+ * - `handleNoticeAction({tag, action}, deps)`: open → open(host) ("opened"); a malformed tag or
+ *   unknown action → "ignored".
+ *
+ * WF (operator decision, plan row F11): a notice cannot yet say what it asks, so every notice
+ * offers Open only, for owners too, and an approve/deny action (an old notice) never answers:
+ * it opens the app ("opened"). The scope tests below stay as regression guards.
  */
 
 const HOST = "host_6giyhl5vrqjpbthvtlx5xf2va4";
@@ -52,11 +56,11 @@ function deps(scope: DeviceScope | undefined) {
 
 // ---- nativeNoticeFor ----------------------------------------------------------------------
 
-test("an approval for an owner offers open, approve and deny", () => {
+red("WF")("an approval for an owner offers Open only", () => {
   const notice = nativeNoticeFor(HOST, NAME, "owner", pending("approval"));
   expect(notice).not.toBeNull();
   expect(notice?.tag).toBe(`pending:${HOST}:pnd_01`);
-  expect(notice?.actions).toEqual(["open", "approve", "deny"]);
+  expect(notice?.actions).toEqual(["open"]);
   expect(notice?.title.trim()).not.toBe("");
   expect(typeof notice?.body).toBe("string");
   expect(`${notice?.title} ${notice?.body}`).toContain(NAME);
@@ -121,20 +125,21 @@ test("malformed payloads are silent, never a throw", () => {
 
 // ---- handleNoticeAction -------------------------------------------------------------------
 
-test("approve and deny from an owner profile answer the pending", async () => {
-  for (const decision of ["approve", "deny"] as const) {
-    const d = deps("owner");
-    const result = await handleNoticeAction(
-      { tag: `pending:${HOST}:pnd_01`, action: decision },
-      d.deps,
-    );
-    expect(result, decision).toBe("answered");
-    expect(d.answer).toHaveBeenCalledTimes(1);
-    expect(d.answer).toHaveBeenCalledWith(HOST, "pnd_01", decision);
-    expect(d.scopeFor).toHaveBeenCalledWith(HOST);
-    expect(d.open).not.toHaveBeenCalled();
-  }
-});
+red("WF")(
+  "approve and deny from an owner profile never answer from a notice; they open the app",
+  async () => {
+    for (const decision of ["approve", "deny"] as const) {
+      const d = deps("owner");
+      const result = await handleNoticeAction(
+        { tag: `pending:${HOST}:pnd_01`, action: decision },
+        d.deps,
+      );
+      expect(result, decision).toBe("opened");
+      expect(d.answer).not.toHaveBeenCalled();
+      expect(d.open).toHaveBeenCalledWith(HOST);
+    }
+  },
+);
 
 test("approve and deny never answer without the owner scope", async () => {
   for (const scope of ["member", "read_only", undefined] as const) {

@@ -4,7 +4,14 @@
  * the name the app dials through `http.allowed_hosts`.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -53,8 +60,18 @@ function env(home: string): NodeJS.ProcessEnv {
   };
 }
 
+/** tmpfs when there is one: a slow disk stalled a host's first migrations (WV). */
+function scratchRoot(): string {
+  try {
+    accessSync("/dev/shm", constants.W_OK);
+    return "/dev/shm";
+  } catch {
+    return tmpdir();
+  }
+}
+
 export async function startHost(tag: string): Promise<Host> {
-  const home = path.join(tmpdir(), `sevn-0072-${tag}-${process.pid}`);
+  const home = path.join(scratchRoot(), `sevn-0072-${tag}-${process.pid}`);
   rmSync(home, { recursive: true, force: true });
   mkdirSync(home, { recursive: true });
   const port = await freePort();
