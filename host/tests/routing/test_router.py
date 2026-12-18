@@ -1162,3 +1162,45 @@ async def _assert_consumed_turn_done(home: Path, client: object, job_id: object)
     )
     assert cancelled["status"] == "done"
     assert fetch_all(home, "SELECT status FROM jobs WHERE id=?", (job_id,))[0]["status"] == "done"
+
+
+async def test_off_menu_llm_route_still_starts_a_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model route with a sentence for an intent and an invented agent id is
+    rejected. The message is stored and starts a new task instead of vanishing."""
+    from sevn.decisions.jev import use_client
+    from sevn.runtime.models import use_model
+    from sevn.runtime.worker import bind
+    from support.botcore import decision_text, set_provider_key
+
+    text = "Take a photo with my phone's camera"
+    load_modules("sevn.api.bots", "sevn.api.messages")
+    use_client(FakeJev(answers={"message.intent": ("new_request", 0.1)}))
+    use_model(
+        function_model(
+            [
+                [{"kind": "text", "text": decision_text(text, "camera_agent", 0.95)}],
+                [{"kind": "text", "text": "ok"}],
+            ]
+        )
+    )
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            bind(host.hub)
+            set_provider_key()
+            bot = await _create_bot(client)
+            sent = await _send(client, bot["id"], text)
+            agents = fetch_all(tmp_path, "SELECT id, bot_id FROM agents")
+            assert [row["id"] for row in agents] == [sent["agent_id"]]
+            messages = fetch_all(
+                tmp_path, "SELECT agent_id, parts FROM messages WHERE role = 'user'"
+            )
+            assert len(messages) == 1
+            assert messages[0]["agent_id"] == sent["agent_id"]
+            assert text in str(messages[0]["parts"])
+            paths = [row["path"] for row in fetch_all(tmp_path, "SELECT path FROM decision_log")]
+            assert paths[-1] == "default"
+            assert "llm" in paths
+    finally:
+        _clear()

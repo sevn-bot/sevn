@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reject model routes whose intent is not on the router's menu or whose target is not an open agent, so the message falls back to the default route and is stored instead of being dropped.
 - Add scheduled routines with missed-run policies and silent history, signed local webhooks, notification priorities, and optional local speech transcription and playback.
 - Hide private workspace paths from file listings and previews regardless of filename case.
 
