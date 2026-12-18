@@ -17,7 +17,6 @@ import {
   until,
 } from "../support/direct.ts";
 import { type NativeBackend, nativeBackend } from "../support/native.ts";
-import { red } from "../support/red.ts";
 
 /**
  * Plan 0072 WF (the WV findings), web side. Decisions in the wave plan's "Wave WF" table.
@@ -131,62 +130,56 @@ const authCount = (host: DirectHost) =>
 
 // ---- F1: a hidden window keeps its hosts --------------------------------------------------
 
-red("WF")(
-  "F1: in the app, hiding the page keeps the paired connection and its events",
-  async () => {
-    const mock = await stubSockets();
-    const { platform } = onTauri();
-    const { host, profile } = await pairedHost(mock, platform);
-    const hosts = await createHosts([profile]);
-    const seen: number[] = [];
-    hosts.onEvent((_id, event) => seen.push(event.s));
-    hosts.start();
-    try {
-      await until(() => hosts.status("host_b") === "connected");
-      setVisibility("hidden");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(hosts.status("host_b")).toBe("connected");
-      expect(host.connections).toHaveLength(1);
-      host.event(1, "pending.created", { pending_id: "pending_1" });
-      await until(() => seen.length === 1);
-      expect(seen).toEqual([1]);
-    } finally {
-      hosts.stop();
-    }
-  },
-);
-
-red("WF")(
-  "F1: a hidden app still raises the native notice for an approval",
-  async () => {
-    const mock = await stubSockets();
-    const { platform, backend } = onTauri();
-    const { host } = await pairedHost(mock, platform);
-    const testing = await import("@testing-library/react");
-    const app = (await import("../../src/app/App.tsx")) as {
-      default: () => React.ReactNode;
-    };
-    testing.render(createElement(app.default));
-    await testing.screen.findByRole(
-      "button",
-      { name: "Newsletter" },
-      { timeout: 4000 },
-    );
+test("F1: in the app, hiding the page keeps the paired connection and its events", async () => {
+  const mock = await stubSockets();
+  const { platform } = onTauri();
+  const { host, profile } = await pairedHost(mock, platform);
+  const hosts = await createHosts([profile]);
+  const seen: number[] = [];
+  hosts.onEvent((_id, event) => seen.push(event.s));
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_b") === "connected");
     setVisibility("hidden");
     await new Promise((resolve) => setTimeout(resolve, 100));
-    host.event(1, "pending.created", {
-      pending_id: "pending_1",
-      kind: "approval",
-    });
-    await testing.waitFor(() =>
-      expect(backend.calls.filter((c) => c.cmd === "notify")).toEqual([
-        expect.objectContaining({
-          args: expect.objectContaining({ tag: "pending:host_b:pending_1" }),
-        }),
-      ]),
-    );
-  },
-);
+    expect(hosts.status("host_b")).toBe("connected");
+    expect(host.connections).toHaveLength(1);
+    host.event(1, "pending.created", { pending_id: "pending_1" });
+    await until(() => seen.length === 1);
+    expect(seen).toEqual([1]);
+  } finally {
+    hosts.stop();
+  }
+});
+
+test("F1: a hidden app still raises the native notice for an approval", async () => {
+  const mock = await stubSockets();
+  const { platform, backend } = onTauri();
+  const { host } = await pairedHost(mock, platform);
+  const testing = await import("@testing-library/react");
+  const app = (await import("../../src/app/App.tsx")) as {
+    default: () => React.ReactNode;
+  };
+  testing.render(createElement(app.default));
+  await testing.screen.findByRole(
+    "button",
+    { name: "Newsletter" },
+    { timeout: 4000 },
+  );
+  setVisibility("hidden");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  host.event(1, "pending.created", {
+    pending_id: "pending_1",
+    kind: "approval",
+  });
+  await testing.waitFor(() =>
+    expect(backend.calls.filter((c) => c.cmd === "notify")).toEqual([
+      expect.objectContaining({
+        args: expect.objectContaining({ tag: "pending:host_b:pending_1" }),
+      }),
+    ]),
+  );
+});
 
 test("F1: a browser still closes paired connections while hidden and reopens them", async () => {
   const mock = await stubSockets();
@@ -208,64 +201,56 @@ test("F1: a browser still closes paired connections while hidden and reopens the
 
 // ---- F3: a locked keyring is not "no longer paired" ---------------------------------------
 
-red("WF")(
-  "F3: a locked keyring gives keyring_locked, redials with backoff and connects once unlocked",
-  async () => {
-    const mock = await stubSockets();
-    const { platform, backend } = onTauri();
-    const { host, profile } = await pairedHost(mock, platform);
-    const seen: string[] = [];
-    backend.failEvery("keys_sign", LOCKED);
-    const hosts = await createHosts([profile]);
-    hosts.onStatus((_id, status) => seen.push(status));
-    hosts.start();
-    try {
-      await until(() => hosts.status("host_b") === "keyring_locked");
-      // The normal backoff (500 ms first), not a tight loop.
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      expect(host.connections).toHaveLength(1);
-      await until(() => host.connections.length >= 2, 3000);
-      await until(() => hosts.status("host_b") === "keyring_locked", 3000);
-      expect(authCount(host)).toBe(0);
-      backend.failEvery("keys_sign", null);
-      await until(() => hosts.status("host_b") === "connected", 6000);
-      expect(authCount(host)).toBe(1);
-      expect(seen).not.toContain("unauthorized");
-    } finally {
-      hosts.stop();
-    }
-  },
-);
-
-red("WF")(
-  "F3: the app shows the keyring message for a locked keyring, not 'no longer paired'",
-  async () => {
-    const mock = await stubSockets();
-    const { platform, backend } = onTauri();
-    await pairedHost(mock, platform);
-    backend.failEvery("keys_sign", LOCKED);
-    const testing = await import("@testing-library/react");
-    const app = (await import("../../src/app/App.tsx")) as {
-      default: () => React.ReactNode;
-    };
-    testing.render(createElement(app.default));
-    const region = await testing.screen.findByRole("region", {
-      name: "Omarchy",
-    });
-    await testing.waitFor(
-      () => expect(region.textContent).toMatch(/the login keyring is locked/i),
-      { timeout: 3000 },
-    );
-    expect(region.textContent).not.toMatch(/no longer paired/i);
+test("F3: a locked keyring gives keyring_locked, redials with backoff and connects once unlocked", async () => {
+  const mock = await stubSockets();
+  const { platform, backend } = onTauri();
+  const { host, profile } = await pairedHost(mock, platform);
+  const seen: string[] = [];
+  backend.failEvery("keys_sign", LOCKED);
+  const hosts = await createHosts([profile]);
+  hosts.onStatus((_id, status) => seen.push(status));
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_b") === "keyring_locked");
+    // The normal backoff (500 ms first), not a tight loop.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(host.connections).toHaveLength(1);
+    await until(() => host.connections.length >= 2, 3000);
+    await until(() => hosts.status("host_b") === "keyring_locked", 3000);
+    expect(authCount(host)).toBe(0);
     backend.failEvery("keys_sign", null);
-    await testing
-      .within(region)
-      .findByRole("img", { name: "reachable" }, { timeout: 6000 });
-    expect(region.textContent).not.toMatch(
-      /keyring is locked|no longer paired/i,
-    );
-  },
-);
+    await until(() => hosts.status("host_b") === "connected", 6000);
+    expect(authCount(host)).toBe(1);
+    expect(seen).not.toContain("unauthorized");
+  } finally {
+    hosts.stop();
+  }
+});
+
+test("F3: the app shows the keyring message for a locked keyring, not 'no longer paired'", async () => {
+  const mock = await stubSockets();
+  const { platform, backend } = onTauri();
+  await pairedHost(mock, platform);
+  backend.failEvery("keys_sign", LOCKED);
+  const testing = await import("@testing-library/react");
+  const app = (await import("../../src/app/App.tsx")) as {
+    default: () => React.ReactNode;
+  };
+  testing.render(createElement(app.default));
+  const region = await testing.screen.findByRole("region", {
+    name: "Omarchy",
+  });
+  await testing.waitFor(
+    () => expect(region.textContent).toMatch(/the login keyring is locked/i),
+    { timeout: 3000 },
+  );
+  expect(region.textContent).not.toMatch(/no longer paired/i);
+  backend.failEvery("keys_sign", null);
+  await testing
+    .within(region)
+    .findByRole("img", { name: "reachable" }, { timeout: 6000 });
+  expect(region.textContent).not.toMatch(/keyring is locked|no longer paired/i);
+});
 
 test.each([
   ["not_found", "no device key dk_x"],
@@ -295,37 +280,34 @@ test.each([
 const CARD_TEXT =
   "This attachment cannot be shown in the Linux app yet. Open this chat in a browser to use it.";
 
-red("WF")(
-  "F7: an MCP App card in the app says it cannot be shown, with no frame",
-  async () => {
-    const harness = await startHarness({ "apps.read": { html: "<p>x</p>" } });
-    const testing = await import("@testing-library/react");
-    try {
-      onTauri();
-      const McpAppFrame = await loadComponent(
-        "../../src/app/genui/McpAppFrame.tsx",
-        "McpAppFrame",
+test("F7: an MCP App card in the app says it cannot be shown, with no frame", async () => {
+  const harness = await startHarness({ "apps.read": { html: "<p>x</p>" } });
+  const testing = await import("@testing-library/react");
+  try {
+    onTauri();
+    const McpAppFrame = await loadComponent(
+      "../../src/app/genui/McpAppFrame.tsx",
+      "McpAppFrame",
+    );
+    for (const paired of [undefined, { botId: "bot_1", messageId: "m_1" }]) {
+      const { container, unmount } = testing.render(
+        createElement(McpAppFrame, {
+          attachmentId: "fixture",
+          surfaceId: "frame",
+          title: "MCP app",
+          ...(paired === undefined ? {} : { paired }),
+        }),
       );
-      for (const paired of [undefined, { botId: "bot_1", messageId: "m_1" }]) {
-        const { container, unmount } = testing.render(
-          createElement(McpAppFrame, {
-            attachmentId: "fixture",
-            surfaceId: "frame",
-            title: "MCP app",
-            ...(paired === undefined ? {} : { paired }),
-          }),
-        );
-        await testing.screen.findByText(CARD_TEXT);
-        expect(container.querySelector("iframe")).toBeNull();
-        unmount();
-      }
-      expect(requestParams(harness.requests, "apps.read")).toEqual([]);
-    } finally {
-      testing.cleanup();
-      harness.stop();
+      await testing.screen.findByText(CARD_TEXT);
+      expect(container.querySelector("iframe")).toBeNull();
+      unmount();
     }
-  },
-);
+    expect(requestParams(harness.requests, "apps.read")).toEqual([]);
+  } finally {
+    testing.cleanup();
+    harness.stop();
+  }
+});
 
 test("F7: in a browser the MCP App card is still the sandboxed frame", async () => {
   const testing = await import("@testing-library/react");
@@ -372,7 +354,7 @@ async function renderPortals(backend: NativeBackend) {
 const stops = (backend: NativeBackend) =>
   backend.calls.filter((call) => call.cmd === "portal_screencast_stop");
 
-red("WF")("F10: leaving the portal card stops a running cast", async () => {
+test("F10: leaving the portal card stops a running cast", async () => {
   const { backend } = onTauri();
   backend.results.set("portal_screencast_start", {
     node_id: 42,

@@ -8,7 +8,6 @@
  */
 import { execFileSync } from "node:child_process";
 import { $, browser, expect } from "@wdio/globals";
-import { red } from "./support/app.ts";
 import {
   type FakeWatcher,
   type OpenUriPortal,
@@ -78,7 +77,7 @@ describe("sevn Linux app on the desktop", () => {
     await watcher?.stop();
   });
 
-  red("WF")(
+  it(
     "F7: a target=_blank link opens https and loopback http through the OpenURI portal, nothing else",
     async () => {
       portal = await startOpenUriPortal();
@@ -131,7 +130,7 @@ describe("sevn Linux app on the desktop", () => {
     },
   );
 
-  red("WF")(
+  it(
     "F6: a tray host that starts after the app gets the icon with the latest status",
     async () => {
       await invoke("tray_set", { status: "all", waiting: 3 });
@@ -153,7 +152,7 @@ describe("sevn Linux app on the desktop", () => {
     },
   );
 
-  red("WF")(
+  it(
     "F2: Pause clicks while the tray updates never hang the app",
     async () => {
       // A fresh app that finds the tray host at start, so this needs no F6.

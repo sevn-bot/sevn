@@ -32,7 +32,6 @@ fn the_tauri_identifier_is_the_portal_app_id() {
 }
 
 #[test]
-#[ignore = "green after WF"]
 fn the_packaged_desktop_file_is_named_after_the_app_id() {
     let mut desktops: Vec<String> = std::fs::read_dir(linux().join("packaging"))
         .expect("apps/linux/packaging")
@@ -53,7 +52,6 @@ fn the_packaged_desktop_file_is_named_after_the_app_id() {
 }
 
 #[test]
-#[ignore = "green after WF"]
 fn the_aur_package_installs_the_app_id_desktop_file() {
     let pkgbuild = read(&linux().join("packaging/aur/PKGBUILD"));
     assert!(
@@ -72,7 +70,6 @@ fn the_aur_package_installs_the_app_id_desktop_file() {
 }
 
 #[test]
-#[ignore = "green after WF"]
 fn the_release_ships_the_app_id_desktop_file() {
     let root = linux()
         .parent()

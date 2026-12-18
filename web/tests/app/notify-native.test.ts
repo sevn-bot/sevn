@@ -6,7 +6,6 @@ import {
   nativeNoticeFor,
 } from "../../src/app/notify.ts";
 import type { DeviceScope } from "../../src/client/profiles.ts";
-import { red } from "../support/red.ts";
 
 /**
  * Plan 0072 D5, W1.3: native notifications in the Linux app.
@@ -56,7 +55,7 @@ function deps(scope: DeviceScope | undefined) {
 
 // ---- nativeNoticeFor ----------------------------------------------------------------------
 
-red("WF")("an approval for an owner offers Open only", () => {
+test("an approval for an owner offers Open only", () => {
   const notice = nativeNoticeFor(HOST, NAME, "owner", pending("approval"));
   expect(notice).not.toBeNull();
   expect(notice?.tag).toBe(`pending:${HOST}:pnd_01`);
@@ -125,21 +124,18 @@ test("malformed payloads are silent, never a throw", () => {
 
 // ---- handleNoticeAction -------------------------------------------------------------------
 
-red("WF")(
-  "approve and deny from an owner profile never answer from a notice; they open the app",
-  async () => {
-    for (const decision of ["approve", "deny"] as const) {
-      const d = deps("owner");
-      const result = await handleNoticeAction(
-        { tag: `pending:${HOST}:pnd_01`, action: decision },
-        d.deps,
-      );
-      expect(result, decision).toBe("opened");
-      expect(d.answer).not.toHaveBeenCalled();
-      expect(d.open).toHaveBeenCalledWith(HOST);
-    }
-  },
-);
+test("approve and deny from an owner profile never answer from a notice; they open the app", async () => {
+  for (const decision of ["approve", "deny"] as const) {
+    const d = deps("owner");
+    const result = await handleNoticeAction(
+      { tag: `pending:${HOST}:pnd_01`, action: decision },
+      d.deps,
+    );
+    expect(result, decision).toBe("opened");
+    expect(d.answer).not.toHaveBeenCalled();
+    expect(d.open).toHaveBeenCalledWith(HOST);
+  }
+});
 
 test("approve and deny never answer without the owner scope", async () => {
   for (const scope of ["member", "read_only", undefined] as const) {

@@ -55,7 +55,6 @@ fn the_shortcut_binds_once_the_registry_accepts_the_app_id() {
 }
 
 #[test]
-#[ignore = "green after WF"]
 fn a_refused_registration_is_not_a_bound_shortcut() {
     RUNTIME.block_on(async {
         let (bound, methods, registered) = bind_with(Iface::RegistryRefuses).await;

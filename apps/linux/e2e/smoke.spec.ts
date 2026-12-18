@@ -10,7 +10,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { $, browser, expect } from "@wdio/globals";
-import { APP_BINARY, red } from "./support/app.ts";
+import { APP_BINARY } from "./support/app.ts";
 import {
   botNames,
   HOST_NAME,
@@ -96,7 +96,7 @@ describe("sevn Linux app", () => {
 
   // WF: F1, the hidden window keeps its hosts and still notifies; F11, a notice offers Open
   // only, and the owner approves in the app on that host.
-  red("WF")(
+  it(
     "a hidden app notifies an approval; Open brings it up and it is approved there",
     async () => {
       if (host === undefined || notifications === undefined) {

@@ -1,4 +1,4 @@
-/** Plan 0072: the built app under test, and the marker for tests a later wave greens. */
+/** Plan 0072: the built app under test. */
 import path from "node:path";
 
 export const APP_BINARY =
@@ -10,9 +10,3 @@ export const APP_BINARY =
     "sevn-app",
   );
 
-/** `it` when SEVN_RUN_MARKED=1, otherwise `it.skip` (the body is kept). */
-export const red = (wave: string) => (name: string, fn: () => Promise<void>) =>
-  (process.env.SEVN_RUN_MARKED === "1" ? it : it.skip)(
-    `${name} [green after ${wave}]`,
-    fn,
-  );
