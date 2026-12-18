@@ -89,6 +89,8 @@ Never put a secret in a dataset. A file that holds a secret the host knows, or t
 | `LLMJudge: <rubric>` | a model judges that the reply meets the rubric |
 | `JevJudge: <rubric>` | `judge-jev` judges that the reply meets the rubric; skipped when it is not installed |
 
+Tool checks count only the scored turn's own calls, by the name the runtime called each tool. On Pydantic AI those are sevn's tool names, such as `read_file` or `files.attach`. Claude, Codex and ACP agents use their own names, such as `Bash` or `Read`, so a dataset that checks tools is written for one runtime.
+
 `LLMJudge: {rubric, model}` picks a judge model. Without one, it uses `evals.judge_model`, then the cheapest model you have a key for. `LLMJudge` also stores a score from 0 to 1 beside its verdict.
 
 Judges see the request, the reply and the rubric, with secrets masked. A skipped check is not stored, so it counts as neither a pass nor a fail.

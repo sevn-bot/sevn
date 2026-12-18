@@ -79,7 +79,12 @@ async def record_action(
         output=redact_string(event.text or "")[:8192],
         exit_code=exit_code,
     )
-    await hub.emit("turn.step", turn_id, {"bot_id": bot_id, **action.model_dump(exclude={"seq"})})
+    # ``tool`` keeps the name the runtime called the tool by: ``name`` may be its path or command.
+    await hub.emit(
+        "turn.step",
+        turn_id,
+        {"bot_id": bot_id, "tool": tool, **action.model_dump(exclude={"seq"})},
+    )
 
 
 async def history(params: HistoryParams) -> HistoryResult:

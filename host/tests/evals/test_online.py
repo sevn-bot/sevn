@@ -729,7 +729,7 @@ async def test_online_scoring_reads_tool_steps_of_a_cli_runtime_turn(
         write_dataset(
             bot_datasets(tmp_path, bot["id"]) / "live.yaml",
             "online: true\ncases:\n  - name: unused\n    inputs:\n      text: hi\n"
-            "evaluators:\n  - ToolCalled: shell\n  - NoToolCalled\n",
+            "evaluators:\n  - ToolCalled: Bash\n  - NoToolCalled\n",
         )
         turn = await finished_turn(tmp_path, client, bot["id"], "list the folder")
         # What a CLI runtime leaves behind: no model history, one step per tool action.
@@ -737,9 +737,163 @@ async def test_online_scoring_reads_tool_steps_of_a_cli_runtime_turn(
             db.execute("UPDATE turns SET model_messages = NULL WHERE id = ?", (turn["id"],))
             db.execute(
                 "INSERT INTO events (type, entity, payload, created_at) VALUES (?, ?, ?, ?)",
-                ("turn.step", turn["id"], json.dumps({"kind": "command"}), "2026-12-18 09:00:00"),
+                (
+                    "turn.step",
+                    turn["id"],
+                    json.dumps({"kind": "command", "tool": "Bash", "name": "ls"}),
+                    "2026-12-18 09:00:00",
+                ),
             )
         await online.score_turn(turn["id"])
     (row,) = _online_runs(tmp_path)
     verdicts = {item["evaluator"]: item["passed"] for item in scores(tmp_path, row["id"])}
     assert verdicts == {"ToolCalled": 1, "NoToolCalled": 0}, verdicts
+
+
+def _set_turn(
+    home: Path, turn_id: str, *, history: list[object], steps: list[dict[str, Any]]
+) -> None:
+    """Rewrite a finished turn's stored history and its ``turn.step`` events."""
+    import sqlite3
+
+    with sqlite3.connect(home / "sevn.db") as db:
+        db.execute(
+            "UPDATE turns SET model_messages = ? WHERE id = ?", (json.dumps(history), turn_id)
+        )
+        db.execute("DELETE FROM events WHERE type = 'turn.step' AND entity = ?", (turn_id,))
+        for step in steps:
+            db.execute(
+                "INSERT INTO events (type, entity, payload, created_at) VALUES (?, ?, ?, ?)",
+                ("turn.step", turn_id, json.dumps(step), "2026-12-18 09:00:00"),
+            )
+
+
+async def _score_with(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evaluators: str,
+    *,
+    history: list[object],
+    steps: list[dict[str, Any]],
+) -> list[tuple[str, int]]:
+    from sevn.evals import online
+
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Done."}]]))
+    quiet = "sample_ratio = 0.0\nmax_online_per_hour = 1000\nbudget_usd_per_day = 100.0"
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=quiet)) as (_, client):
+        bot = await create_bot(client)
+        write_dataset(
+            bot_datasets(tmp_path, bot["id"]) / "live.yaml",
+            "online: true\ncases:\n  - name: unused\n    inputs:\n      text: hi\n"
+            f"evaluators:\n{evaluators}",
+        )
+        turn = await finished_turn(tmp_path, client, bot["id"], "carry on")
+        _set_turn(tmp_path, turn["id"], history=history, steps=steps)
+        await online.score_turn(turn["id"])
+    (row,) = _online_runs(tmp_path)
+    return [(item["evaluator"], item["passed"]) for item in scores(tmp_path, row["id"])]
+
+
+async def test_online_tool_checks_ignore_earlier_turns_in_the_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-223659: the stored history holds earlier turns' calls; only this turn's count."""
+    earlier_call = {
+        "kind": "response",
+        "parts": [{"part_kind": "tool-call", "tool_name": "read_file", "args": {}}],
+    }
+    verdicts = await _score_with(
+        tmp_path,
+        monkeypatch,
+        "  - NoToolCalled\n  - ToolCalled: read_file\n",
+        history=[earlier_call],
+        steps=[],
+    )
+    assert dict(verdicts) == {"NoToolCalled": 1, "ToolCalled": 0}, verdicts
+
+
+async def test_online_tool_checks_use_the_runtime_tool_names_and_skip_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-b69e92: steps keep the called tool's name; a delegate report is not a call."""
+    steps = [
+        {"kind": "file.read", "tool": "read_file", "name": "notes/a.txt"},
+        {"kind": "file.saved", "tool": "edit_file", "name": "notes/a.txt"},
+        {"kind": "subagent", "subagent_kind": "research", "task": "t", "result": "r"},
+    ]
+    verdicts = await _score_with(
+        tmp_path,
+        monkeypatch,
+        "  - ToolCalled: read_file\n  - ToolCalled: edit_file\n"
+        "  - ToolCalled: {name: tool, min: 0, max: 0}\n",
+        history=[],
+        steps=steps,
+    )
+    assert len(verdicts) == 3, verdicts
+    assert all(passed == 1 for _name, passed in verdicts), verdicts
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "kind"),
+    [
+        ("read_file", {"path": "a.txt"}, "file.read"),
+        ("Read", {"file_path": "/w/a.txt"}, "file.read"),
+        ("Bash", {"command": "ls"}, "command"),
+        ("commandExecution", {"command": "ls"}, "tool"),
+        ("Fetch the page", {}, "tool"),
+    ],
+)
+async def test_a_tool_step_records_the_called_tool_name(
+    tool: str, args: dict[str, object], kind: str
+) -> None:
+    """MC-b69e92: Pydantic AI, Claude, Codex and ACP steps all keep the name they called."""
+    from sevn.runtime.activity import record_action
+    from sevn.runtime.events import RuntimeEvent
+
+    emitted: list[dict[str, Any]] = []
+
+    class _Hub:
+        async def emit(self, _type: str, _entity: str, payload: dict[str, Any]) -> None:
+            emitted.append(payload)
+
+    started = RuntimeEvent(kind="tool_call_started", name=tool, args=args)
+    finished = RuntimeEvent(kind="tool_call_finished", name=tool, text="ok")
+    await record_action(_Hub(), "bot_x", "agt_x", "turn_x", finished, started)  # pyright: ignore[reportArgumentType]
+    (payload,) = emitted
+    assert payload["tool"] == tool
+    assert payload["kind"] == kind
+
+
+async def test_concurrent_online_scores_respect_the_daily_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-3bbf60: turns finishing together are not all admitted against the same spend."""
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.usage import RequestUsage
+    from sevn.evals import online
+
+    released = asyncio.Event()
+
+    async def slow_paid_grade(_messages: list[Any], _info: Any) -> ModelResponse:
+        await released.wait()
+        return ModelResponse(
+            parts=[TextPart(content="not a grade")],
+            usage=RequestUsage(input_tokens=2000, output_tokens=300),
+            model_name="claude-haiku-4-5",
+            provider_name="anthropic",
+        )
+
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Finished."}]]))
+    _use_judge(FunctionModel(slow_paid_grade, model_name="claude-haiku-4-5"))
+    # One judge call costs more than the whole day's budget.
+    tight = "sample_ratio = 0.0\nmax_online_per_hour = 1000\nbudget_usd_per_day = 0.000001"
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=tight)) as (_, client):
+        bot = await create_bot(client)
+        first = await finished_turn(tmp_path, client, bot["id"], "first task")
+        second = await finished_turn(tmp_path, client, bot["id"], "second task")
+        scoring = asyncio.gather(online.score_turn(first["id"]), online.score_turn(second["id"]))
+        await asyncio.sleep(0.3)
+        released.set()
+        await asyncio.wait_for(scoring, 30)
+    assert len(_online_runs(tmp_path)) == 1, "the second turn must see the first judge's spend"

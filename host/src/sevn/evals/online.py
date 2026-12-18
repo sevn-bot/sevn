@@ -61,7 +61,7 @@ type OnlineEvaluator = Evaluator[AgentInputs, object, AgentMetadata]
 
 _rng = random.Random()  # noqa: S311 — sampling, not security
 _tasks: set[asyncio.Task[None]] = set()
-_admission: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+_scoring: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,19 +145,23 @@ async def score_turn(turn_id: str) -> None:
         return
     evaluators = await asyncio.to_thread(_online_evaluators, turn.bot_id)
     run_id = new_id("evr_")
-    # Held from before the row exists until it is closed: a host starting meanwhile
-    # leaves the run alone, and one left ``running`` by a killed host is closed then.
-    with hold(run_id):
-        if not await _admit(turn, run_id):
-            return
-        rows: list[tuple[ScoreRow, float | None]] = []
-        try:
-            await _evaluate(turn, evaluators, rows)
-        except BaseException:
-            # Keep what was scored, so a paid judge call still counts against the budget.
-            await asyncio.shield(_close(run_id, "error", rows))
-            raise
-        await _close(run_id, "done", rows)
+    # One turn is scored at a time, from admission until its cost is stored: a turn
+    # admitted meanwhile would otherwise see the budget before this judge's spend.
+    lock = _scoring.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+    # The run lock is held from before the row exists until it is closed: a host starting
+    # meanwhile leaves the run alone, and one left ``running`` by a killed host is closed then.
+    async with lock:
+        with hold(run_id):
+            if not await _admit(turn, run_id):
+                return
+            rows: list[tuple[ScoreRow, float | None]] = []
+            try:
+                await _evaluate(turn, evaluators, rows)
+            except BaseException:
+                # Keep what was scored, so a paid judge call still counts against the budget.
+                await asyncio.shield(_close(run_id, "error", rows))
+                raise
+            await _close(run_id, "done", rows)
     await export_run(run_id)
 
 
@@ -214,45 +218,45 @@ def _online_evaluators(bot_id: str) -> list[OnlineEvaluator]:
 
 
 async def _admit(turn: _Turn, run_id: str) -> bool:
-    """Open the run when the hourly cap and the daily judge budget allow it."""
+    """Open the run when the hourly cap and the daily judge budget allow it.
+
+    The caller holds the scoring lock, so no other online run is being judged.
+    """
     settings = Settings.load().evals
-    loop = asyncio.get_running_loop()
-    lock = _admission.setdefault(loop, asyncio.Lock())
-    async with lock:
-        now = utcnow()
-        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        async with open_session() as session:
-            recent = await session.scalar(
-                select(func.count())
-                .select_from(EvalRun)
-                .where(EvalRun.kind == ONLINE_KIND, EvalRun.started_at >= now - timedelta(hours=1))
+    now = utcnow()
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    async with open_session() as session:
+        recent = await session.scalar(
+            select(func.count())
+            .select_from(EvalRun)
+            .where(EvalRun.kind == ONLINE_KIND, EvalRun.started_at >= now - timedelta(hours=1))
+        )
+        if (recent or 0) >= settings.max_online_per_hour:
+            logger.info("online evals skipped a turn: hourly cap reached")
+            return False
+        spent = await session.scalar(
+            select(func.coalesce(func.sum(EvalScore.cost_usd), 0.0))
+            .join(EvalRun, EvalRun.id == EvalScore.run_id)
+            .where(EvalRun.kind == ONLINE_KIND, EvalRun.started_at >= day)
+        )
+        if float(spent or 0.0) >= settings.budget_usd_per_day:
+            logger.info("online evals skipped a turn: daily judge budget reached")
+            return False
+        session.add(
+            EvalRun(
+                id=run_id,
+                kind=ONLINE_KIND,
+                suite=ONLINE_SUITE,
+                bot_id=turn.bot_id,
+                runtime=turn.runtime,
+                model=turn.model,
+                started_at=now,
+                finished_at=None,
+                status="running",
+                summary={"cases": 1, "passed": 0, "failed": 0, "errors": 0, "score": None},
             )
-            if (recent or 0) >= settings.max_online_per_hour:
-                logger.info("online evals skipped a turn: hourly cap reached")
-                return False
-            spent = await session.scalar(
-                select(func.coalesce(func.sum(EvalScore.cost_usd), 0.0))
-                .join(EvalRun, EvalRun.id == EvalScore.run_id)
-                .where(EvalRun.kind == ONLINE_KIND, EvalRun.started_at >= day)
-            )
-            if float(spent or 0.0) >= settings.budget_usd_per_day:
-                logger.info("online evals skipped a turn: daily judge budget reached")
-                return False
-            session.add(
-                EvalRun(
-                    id=run_id,
-                    kind=ONLINE_KIND,
-                    suite=ONLINE_SUITE,
-                    bot_id=turn.bot_id,
-                    runtime=turn.runtime,
-                    model=turn.model,
-                    started_at=now,
-                    finished_at=None,
-                    status="running",
-                    summary={"cases": 1, "passed": 0, "failed": 0, "errors": 0, "score": None},
-                )
-            )
-            await session.commit()
+        )
+        await session.commit()
     return True
 
 

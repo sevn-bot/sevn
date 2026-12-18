@@ -22,8 +22,9 @@ if TYPE_CHECKING:
 
     from sevn.store.models import Turn as TurnRow
 
-# Tool steps a CLI runtime reports, by the kind ``record_action`` gives them.
-_STEP_TOOLS = {"command": "shell", "file.read": "file.read", "file.saved": "file.write"}
+# The ``turn.step`` kinds ``record_action`` gives a tool call. Other steps (a delegate's
+# ``subagent`` report) are not tool calls.
+_ACTION_KINDS = frozenset({"command", "file.read", "file.saved", "tool"})
 
 
 @dataclass
@@ -78,49 +79,32 @@ def message_text(parts: list[object]) -> str:
     return "".join(found)
 
 
-def model_tool_calls(messages: list[object] | None) -> list[str] | None:
-    """Tool names from Pydantic AI history, or ``None`` when the runtime keeps none."""
-    if not messages:
-        return None
-    names: list[str] = []
-    for message in messages:
-        if not isinstance(message, Mapping):
-            continue
-        item = cast("Mapping[str, object]", message)
-        parts = item.get("parts")
-        if item.get("kind") != "response" or not isinstance(parts, list):
-            continue
-        for part in cast("list[object]", parts):
-            if isinstance(part, Mapping):
-                call = cast("Mapping[str, object]", part)
-                name = call.get("tool_name")
-                if call.get("part_kind") == "tool-call" and isinstance(name, str):
-                    names.append(name)
-    return names
-
-
 async def turn_tool_calls(session: AsyncSession, turn: TurnRow) -> list[str]:
-    """Tool names a turn called: from its Pydantic AI history, else from its ``turn.step`` events.
+    """Tool names this turn called, in order, as the runtime named them.
 
-    CLI runtimes keep no model history; they record each tool action as a step instead.
+    Read from the turn's own ``turn.step`` events, which every runtime records, rather than
+    from ``model_messages``: that archive also holds earlier turns' calls. The names are the
+    runtime's: sevn's tools on Pydantic AI (``read_file``, ``files.attach``), the CLI's own
+    on Claude (``Bash``, ``Read``), Codex or an ACP agent.
     """
-    tools = model_tool_calls(turn.model_messages)
-    if tools is not None:
-        return tools
     steps = await session.scalars(
         select(EventRow.payload)
         .where(EventRow.type == "turn.step", EventRow.entity == turn.id)
         .order_by(EventRow.seq)
     )
-    return [_step_tool(payload) for payload in steps]
+    names: list[str] = []
+    for payload in steps:
+        name = _step_tool(payload)
+        if name is not None:
+            names.append(name)
+    return names
 
 
-def _step_tool(payload: Mapping[str, object]) -> str:
-    kind = payload.get("kind")
-    if isinstance(kind, str) and kind in _STEP_TOOLS:
-        return _STEP_TOOLS[kind]
-    name = payload.get("name")
-    return name if isinstance(name, str) else "tool"
+def _step_tool(payload: Mapping[str, object]) -> str | None:
+    if payload.get("kind") not in _ACTION_KINDS:
+        return None
+    tool = payload.get("tool")
+    return tool if isinstance(tool, str) and tool != "" else None
 
 
 def score_rows(
@@ -228,7 +212,6 @@ __all__ = [
     "ScoreRow",
     "error_row",
     "message_text",
-    "model_tool_calls",
     "score_row",
     "score_rows",
     "summarise",
