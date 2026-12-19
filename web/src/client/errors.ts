@@ -101,6 +101,19 @@ export class KeyringLocked extends NativeError {
   }
 }
 
+/**
+ * The Secret Service that holds keys and profiles cannot be reached right now. Retried like a
+ * locked keyring; the profile and key remain intact.
+ */
+export class KeyringUnavailable extends NativeError {
+  constructor(
+    message = "The Secret Service is unavailable: make sure a keyring service is running and try again",
+  ) {
+    super("keyring_unavailable", message);
+    this.name = "KeyringUnavailable";
+  }
+}
+
 /** The config line under `[http]` that lets a host accept a page or app at `origin` (plan 0072 D4). */
 export function allowedOriginsLine(origin: string): string {
   return `allowed_origins = ["${origin}"]`;

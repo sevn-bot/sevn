@@ -7,6 +7,7 @@ import {
   HostIdentityChanged,
   IncompatibleHost,
   KeyringLocked,
+  KeyringUnavailable,
   ProtocolError,
   Unauthorized,
 } from "./errors.ts";
@@ -828,7 +829,9 @@ export type Status =
   | "identity_changed"
   | "blocked"
   /** The Linux app's keyring is locked: the device key cannot sign yet; it keeps redialling. */
-  | "keyring_locked";
+  | "keyring_locked"
+  /** The Secret Service is unreachable right now; retry like a locked keyring. */
+  | "keyring_unavailable";
 
 export type ProtocolEvent = {
   s: number;
@@ -1248,11 +1251,19 @@ function start(
       deviceSig = await signAuth(auth.key, nonce, origin, auth.hostFp);
     } catch (error) {
       if (!stopped && socket === target) {
-        if (error instanceof KeyringLocked) {
-          // Not a refusal: redial with the normal backoff until the keyring is unlocked.
+        if (
+          error instanceof KeyringLocked ||
+          error instanceof KeyringUnavailable
+        ) {
+          // Not a refusal: redial with the normal backoff until the keyring is usable.
           socket = null;
           target.close();
-          onClose(1000, "keyring_locked");
+          onClose(
+            1000,
+            error instanceof KeyringLocked
+              ? "keyring_locked"
+              : "keyring_unavailable",
+          );
         } else {
           halt(new Unauthorized("device key cannot sign"), "unauthorized");
         }

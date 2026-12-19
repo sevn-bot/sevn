@@ -306,20 +306,20 @@ impl Portals {
 
     /// Ends a screencast `screencast_start` returned.
     pub async fn screencast_stop(&self, session_id: &str) -> AppResult<()> {
-        let session = self.casts.lock().await.remove(session_id).ok_or_else(|| {
-            AppError::new(
+        // Hold the map lock across Close so a concurrent stop waits: it sees the session
+        // only while the close failed, and never gets `not_found` while a close is in flight.
+        let mut casts = self.casts.lock().await;
+        let Some(session) = casts.get(session_id) else {
+            return Err(AppError::new(
                 ErrorCode::NotFound,
                 format!("no running screencast {session_id}"),
-            )
-        })?;
-        if let Err(error) = session.close().await {
-            // A failed close remains retryable: keep the session under its id.
-            self.casts
-                .lock()
-                .await
-                .insert(session_id.to_owned(), session);
-            return Err(portal_error("stopping the screencast", error));
-        }
+            ));
+        };
+        session
+            .close()
+            .await
+            .map_err(|e| portal_error("stopping the screencast", e))?;
+        casts.remove(session_id);
         Ok(())
     }
 

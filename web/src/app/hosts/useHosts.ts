@@ -15,7 +15,7 @@ import {
   type ProtocolEvent,
   type Status,
 } from "../../client/connection.ts";
-import { KeyringLocked } from "../../client/errors.ts";
+import { KeyringLocked, KeyringUnavailable } from "../../client/errors.ts";
 import {
   createHosts,
   type HostStatus,
@@ -417,6 +417,8 @@ export function problemText(
       return error?.message ?? status;
     case "keyring_locked":
       return new KeyringLocked().message;
+    case "keyring_unavailable":
+      return new KeyringUnavailable().message;
     case "unauthorized":
       return "This device is no longer paired with this host. Pair with this host or log in to continue";
     case "incompatible":

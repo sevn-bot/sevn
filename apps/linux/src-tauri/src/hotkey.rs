@@ -130,16 +130,17 @@ where
         .create_session(Default::default())
         .await
         .map_err(|e| e.to_string())?;
+    // Subscribe before binding so a press right after the portal accepts the shortcut is seen.
+    let mut activated = portal
+        .receive_activated()
+        .await
+        .map_err(|e| e.to_string())?;
     let shortcut =
         NewShortcut::new(PORTAL_SHORTCUT_ID, "Show or hide sevn").preferred_trigger(PORTAL_TRIGGER);
     portal
         .bind_shortcuts(&session, &[shortcut], None, Default::default())
         .await
         .and_then(|request| request.response())
-        .map_err(|e| e.to_string())?;
-    let mut activated = portal
-        .receive_activated()
-        .await
         .map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn(async move {
         // The session lives as long as this listener.

@@ -24,11 +24,25 @@ from sevn.http import create_app
 SEED = Path(__file__).parents[4] / "web/e2e/support/seed_bot_review.py"
 
 
+async def _wait_for_flag(flag: Path) -> None:
+    """Wait until the e2e driver creates ``flag`` from outside this process."""
+    loop = asyncio.get_running_loop()
+    ready: asyncio.Future[None] = loop.create_future()
+
+    def poll() -> None:
+        if ready.done():
+            return
+        if flag.exists():
+            ready.set_result(None)
+            return
+        loop.call_later(0.2, poll)
+
+    poll()
+    await ready
+
+
 async def _seed_on_request(home: Path) -> None:
-    flag = home / "run" / "seed-approval"
-    # The e2e driver creates this file from another process; there is no event to await.
-    while not flag.exists():  # noqa: ASYNC110 - polling an external test flag
-        await asyncio.sleep(0.2)
+    await _wait_for_flag(home / "run" / "seed-approval")
     await runpy.run_path(str(SEED))["seed"](str(home))
 
 

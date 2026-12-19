@@ -6,7 +6,7 @@
  */
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import { KeyringLocked, NativeError } from "./errors.ts";
+import { KeyringLocked, KeyringUnavailable, NativeError } from "./errors.ts";
 import {
   type DeviceKey,
   exportPublicKey,
@@ -207,9 +207,13 @@ function nativeError(error: unknown): Error {
   if (typeof error === "object" && error !== null) {
     const { code, message } = error as { code?: unknown; message?: unknown };
     if (typeof code === "string" && typeof message === "string") {
-      return code === "keyring_locked"
-        ? new KeyringLocked(message)
-        : new NativeError(code, message);
+      if (code === "keyring_locked") {
+        return new KeyringLocked(message);
+      }
+      if (code === "keyring_unavailable") {
+        return new KeyringUnavailable(message);
+      }
+      return new NativeError(code, message);
     }
   }
   return new NativeError(
@@ -283,10 +287,12 @@ export function tauriPlatform(invoke: Invoke, listen?: Listen): Platform {
       // Once saved, cleanup failures must not reject put: pairDevice's catch would delete
       // the new key while the profile now references it.
       for (const old of existing) {
-        if (old !== previous && sameProfileOrigin(old, profile)) {
-          await call<null>("profiles_delete", { host_id: old.host_id }).catch(
-            () => undefined,
-          );
+        try {
+          if (old !== previous && sameProfileOrigin(old, profile)) {
+            await call<null>("profiles_delete", { host_id: old.host_id });
+          }
+        } catch {
+          // A malformed old row or a failed delete leaves the saved profile intact.
         }
       }
       if (

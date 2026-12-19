@@ -29,6 +29,63 @@ function failure(caught: unknown): Outcome {
   };
 }
 
+const RETRY_STOP_MS = [100, 250, 500, 1000];
+const inFlightStops = new WeakMap<
+  PlatformPortals,
+  Map<string, Promise<void>>
+>();
+const failedStops = new WeakMap<PlatformPortals, Set<string>>();
+
+/**
+ * Stops a cast once, sharing an in-flight stop and retrying a transient portal failure
+ * (plan 0072 F10). Failed ids stay recorded so a later mount can retry them.
+ */
+async function stopCast(
+  portals: PlatformPortals,
+  sessionId: string,
+): Promise<void> {
+  let pending = inFlightStops.get(portals);
+  if (pending === undefined) {
+    pending = new Map();
+    inFlightStops.set(portals, pending);
+  }
+  const existing = pending.get(sessionId);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const run = (async () => {
+    let last: unknown;
+    for (let attempt = 0; attempt <= RETRY_STOP_MS.length; attempt += 1) {
+      try {
+        await portals.screencastStop(sessionId);
+        failedStops.get(portals)?.delete(sessionId);
+        return;
+      } catch (error) {
+        last = error;
+        if (attempt === RETRY_STOP_MS.length) {
+          break;
+        }
+        await new Promise((resolve) =>
+          setTimeout(resolve, RETRY_STOP_MS[attempt]),
+        );
+      }
+    }
+    let failed = failedStops.get(portals);
+    if (failed === undefined) {
+      failed = new Set();
+      failedStops.set(portals, failed);
+    }
+    failed.add(sessionId);
+    throw last;
+  })();
+  pending.set(sessionId, run);
+  try {
+    await run;
+  } finally {
+    pending.delete(sessionId);
+  }
+}
+
 /** What each "Try" button runs; the result is shown as text. */
 function trials(
   portals: PlatformPortals,
@@ -41,7 +98,7 @@ function trials(
     screenshot: () => portals.screenshot(),
     screencast: async () => {
       if (cast !== null) {
-        await portals.screencastStop(cast);
+        await stopCast(portals, cast);
         castRef.current = null;
         setCast(null);
         return `stopped ${cast}`;
@@ -49,7 +106,7 @@ function trials(
       const session = await portals.screencastStart(["monitor"], false);
       if (!alive.current) {
         // The card went away while the portal was picking sources (plan 0072 F10).
-        await portals.screencastStop(session.session_id).catch(() => undefined);
+        await stopCast(portals, session.session_id).catch(() => undefined);
         return `stopped ${session.session_id}`;
       }
       castRef.current = session.session_id;
@@ -83,12 +140,16 @@ export function PortalsCard() {
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
+    if (portals !== undefined) {
+      for (const failed of failedStops.get(portals) ?? []) {
+        void stopCast(portals, failed).catch(() => undefined);
+      }
+    }
     return () => {
       alive.current = false;
       const running = castRef.current;
-      if (running !== null) {
-        castRef.current = null;
-        void portals?.screencastStop(running).catch(() => undefined);
+      if (portals !== undefined && running !== null) {
+        void stopCast(portals, running).catch(() => undefined);
       }
     };
   }, [portals]);
