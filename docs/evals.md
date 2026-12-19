@@ -23,6 +23,23 @@ The environment variable `SEVN_DECISIONS__EVALS_ON=true` does the same. Restart 
 
 A host started during a run leaves the run alone. If the runner stops early, the next host start cancels the run's open jobs and marks the run `error`.
 
+### What a case can change
+
+A case runs with the bot's real instructions, memories and tools, but it cannot change the bot or anything outside its own workspace. Only these tools run:
+
+- `read_file`, `write_file`, `edit_file`, `list_dir`, `grep` and `files.attach`, in the case's workspace. They can also read the Shared folder, but not write to it.
+- `shell`, in the same sandbox as in a chat. It can write only to the case's workspace, and it has no access to the Shared folder.
+- Tools that only read: `agent.list`, `agent.read`, `bot.list`, `bot.get`, `history.search`, `history.read`, `memory.search`, `routine.list`, `secret.list`, `skill.list` and `skill.read_file`.
+- `delegate`, whose sub-agent has the same limits.
+
+Every other tool is offered to the model but not carried out. That covers saving memories, changing routines, messaging or creating bots, asking the user, installing software, device tools and all tools of your MCP servers. The model is told that the call was recorded but not carried out. The call still counts for `ToolCalled` and `NoToolCalled`. A tool that sevn gains later is also not carried out until it is added to the list above.
+
+Two effects remain. If the bot's network access is on, a case's shell commands can reach the network, as in a chat. And the host connects to the bot's MCP servers to list their tools.
+
+Agent evals run on the `pydantic_ai` and `claude` runtimes. Codex, OpenCode and other ACP agents bring their own shell, file tools and MCP servers, which sevn cannot limit to the case. `sevn evals run agents` refuses them with an error before any case runs. For a bot on one of those runtimes, pass `--runtime pydantic_ai` or `--runtime claude`.
+
+### Cost
+
 Agent evals call the bot's real model, so they cost what the same messages would cost in a chat. Judges cost extra.
 
 ## Writing a dataset
@@ -56,7 +73,7 @@ evaluators:
 | `inputs.text` | The message sent to the bot. Required. |
 | `inputs.setup.files` | Files written to the case's workspace first. Paths must stay inside the workspace. |
 | `inputs.attachments` | Workspace paths named to the bot as attached files. |
-| `inputs.allow_tools` | Tools whose approval requests are approved. Every other approval request is denied. |
+| `inputs.allow_tools` | Tools whose approval requests are approved. Every other approval request is denied. This does not make a tool run that [a case cannot use](#what-a-case-can-change). |
 | `expected_output` | A note for readers. No evaluator reads it. |
 | `metadata.tags` | Free labels. |
 | `metadata.timeout_s` | Time limit, 1 to 600 seconds. The default is 300. |
@@ -89,13 +106,13 @@ Never put a secret in a dataset. A file that holds a secret the host knows, or t
 | `LLMJudge: <rubric>` | a model judges that the reply meets the rubric |
 | `JevJudge: <rubric>` | `judge-jev` judges that the reply meets the rubric; skipped when it is not installed |
 
-Tool checks count only the scored turn's own calls, by the name the runtime called each tool. On Pydantic AI those are sevn's tool names, such as `read_file` or `files.attach`. Claude, Codex and ACP agents use their own names, such as `Bash` or `Read`, so a dataset that checks tools is written for one runtime.
+Tool checks count only the scored turn's own calls, by the name the runtime called each tool. On Pydantic AI those are sevn's tool names, such as `read_file` or `files.attach`. Claude puts a prefix before them, such as `mcp__sevn__read_file`, so a dataset that checks tools is written for one runtime.
 
 `LLMJudge: {rubric, model}` picks a judge model. Without one, it uses `evals.judge_model`, then the cheapest model you have a key for. `LLMJudge` also stores a score from 0 to 1 beside its verdict.
 
 Judges see the request, the reply and the rubric, with secrets masked. A skipped check is not stored, so it counts as neither a pass nor a fail. A case where every check was skipped counts under `skipped` in the run's summary, not under `passed`.
 
-A check that could not run is an **error**, not a failure: `judge-jev` exits without a verdict (for example with no key), a judge model cannot be reached, or an evaluator raises. Its row has no verdict and no score, and its reason starts with `judge-jev error:` or `evaluator error:`. A case with an error and no failed check counts under `errors` in the run's summary, not under `failed`.
+A check that could not run is an **error**, not a failure: `judge-jev` exits without a verdict (for example with no key), a judge model cannot be reached, a judge takes too long, or an evaluator raises. `judge-jev` is stopped after 2 minutes, and any check after 3. Its row has no verdict and no score, and its reason starts with `judge-jev error:` or `evaluator error:`. A case with an error and no failed check counts under `errors` in the run's summary, not under `failed`.
 
 ## Running
 
@@ -113,7 +130,7 @@ sevn evals report <run_id>
 |---|---|
 | `--suite <name>` | Only the dataset with this name. |
 | `--skill <name>` | Only the datasets of this skill. |
-| `--runtime`, `--model` | Use another runtime or model than the bot's. |
+| `--runtime`, `--model` | Use another runtime (`pydantic_ai` or `claude`) or model than the bot's. |
 | `--concurrency <1-4>` | Cases run at the same time. The default is 2. |
 | `--keep` | Keep the case workspaces under `$SEVN_HOME/evals/work/`. |
 

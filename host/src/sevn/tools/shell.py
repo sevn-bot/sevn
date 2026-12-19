@@ -31,6 +31,7 @@ from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
 from sevn.store.models import PendingRequest
 from sevn.store.models import Turn as TurnRow
+from sevn.tools.case_guard import in_case
 from sevn.tools.registry import TurnDeps, register_toolset
 
 # One command may run this long. Past it the whole process group is stopped.
@@ -64,6 +65,7 @@ class _Target:
     network_on: bool
     root: Path
     git_metadata: Path | None = None
+    include_shared: bool = True
 
 
 async def execute(
@@ -168,6 +170,7 @@ async def _load(bot_id: str, agent_id: str, *, restricted: bool) -> _Target:
             network_on=row.network == "on",
             root=place.root,
             git_metadata=place.git_metadata,
+            include_shared=not in_case(agent_id),
         )
 
 
@@ -190,10 +193,18 @@ def _make_tmp(path: Path) -> None:
 def _argv(command: str, target: _Target) -> list[str]:
     if target.access == "isolated":
         return isolated_command(
-            command, root=target.root, network=target.network_on, git_metadata=target.git_metadata
+            command,
+            root=target.root,
+            network=target.network_on,
+            git_metadata=target.git_metadata,
+            include_shared=target.include_shared,
         )
     return workspace_argv(
-        command, root=target.root, network=target.network_on, git_metadata=target.git_metadata
+        command,
+        root=target.root,
+        network=target.network_on,
+        git_metadata=target.git_metadata,
+        include_shared=target.include_shared,
     )
 
 
@@ -254,8 +265,13 @@ class ProcessResult:
     truncated: bool
 
 
-async def run_process(argv: list[str], cwd: Path, env: dict[str, str]) -> ProcessResult:
-    """Run ``argv`` in its own session so a timeout or cancel stops every child."""
+async def run_process(
+    argv: list[str], cwd: Path, env: dict[str, str], *, limit_s: float | None = None
+) -> ProcessResult:
+    """Run ``argv`` in its own session so a timeout or cancel stops every child.
+
+    ``limit_s`` replaces the shell tool's ``TIMEOUT_SECONDS``.
+    """
     process = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
@@ -273,7 +289,7 @@ async def run_process(argv: list[str], cwd: Path, env: dict[str, str]) -> Proces
     timed_out = False
     try:
         (out, out_cut), (err, err_cut), _code = await asyncio.wait_for(
-            collected, timeout=TIMEOUT_SECONDS
+            collected, timeout=TIMEOUT_SECONDS if limit_s is None else limit_s
         )
     except TimeoutError:
         timed_out = True
