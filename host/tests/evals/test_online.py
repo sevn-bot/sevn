@@ -678,6 +678,66 @@ async def test_drain_for_cancels_a_hanging_score_and_closes_its_run(
     assert row["finished_at"] is not None
 
 
+async def test_a_hanging_online_judge_is_an_error_and_frees_the_next_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-194e7f: the judge's time is bounded, so later turns are still scored."""
+    from sevn.evals import online
+
+    monkeypatch.setattr("sevn.evals.scoring.CHECK_TIMEOUT_S", 0.5)
+    held = asyncio.Event()
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Answer."}]]))
+    _use_judge(judge_model(gate=held))
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=_ALL)) as (_, client):
+        bot = await create_bot(client)
+        await finished_turn(tmp_path, client, bot["id"], "answer me")
+        await asyncio.wait_for(online.drain(), 10)
+        _use_judge(judge_model())
+        await finished_turn(tmp_path, client, bot["id"], "answer me again")
+        await asyncio.wait_for(online.drain(), 10)
+    first, second = _online_runs(tmp_path)
+    assert (first["status"], first["summary"]["errors"]) == ("done", 1)
+    (row,) = scores(tmp_path, first["id"])
+    assert row["reason"] == "evaluator error: no result within 0.5s"
+    assert second["summary"]["passed"] == 1
+
+
+async def test_a_cancelled_online_run_keeps_no_passing_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-7d16f5: a check that passed before the cancel does not make the run a pass."""
+    from sevn.evals import online
+
+    held = asyncio.Event()
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "Answer."}]]))
+    _use_judge(judge_model(gate=held))
+    quiet = "sample_ratio = 0.0\nmax_online_per_hour = 1000\nbudget_usd_per_day = 100.0"
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=quiet)) as (_, client):
+        bot = await create_bot(client)
+        write_dataset(
+            bot_datasets(tmp_path, bot["id"]) / "live.yaml",
+            "online: true\ncases:\n  - name: unused\n    inputs:\n      text: hi\n"
+            "evaluators:\n  - Contains: Answer\n  - LLMJudge: Is it right?\n",
+        )
+        turn = await finished_turn(tmp_path, client, bot["id"], "answer me")
+        task = asyncio.create_task(online.score_turn(turn["id"]))
+        await poll_rows(
+            tmp_path,
+            "SELECT status FROM eval_runs WHERE kind = 'online'",
+            (),
+            lambda rows: [item["status"] for item in rows] == ["running"],
+        )
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    (row,) = _online_runs(tmp_path)
+    assert row["status"] == "error"
+    assert [item["evaluator"] for item in scores(tmp_path, row["id"])] == ["Contains"]
+    assert (row["summary"]["passed"], row["summary"]["failed"]) == (0, 1)
+    assert row["summary"]["score"] is None
+
+
 async def test_recovery_closes_an_online_run_a_killed_host_left_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

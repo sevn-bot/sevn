@@ -73,14 +73,20 @@ def workspace_argv(
 
 
 def isolated_command(
-    command: str, *, root: Path, network: bool, git_metadata: Path | None = None
+    command: str,
+    *,
+    root: Path,
+    network: bool,
+    git_metadata: Path | None = None,
+    include_shared: bool = True,
 ) -> list[str]:
     """Prepare the isolated docker argv and the shared mount."""
     workspace = root.absolute()
     with directory(workspace):
         pass
-    shared = shared_dir()
-    shared.mkdir(parents=True, exist_ok=True)
+    shared = shared_dir() if include_shared else None
+    if shared is not None:
+        shared.mkdir(parents=True, exist_ok=True)
     return isolated_argv(
         command, workspace=workspace, shared=shared, network=network, git_metadata=git_metadata
     )

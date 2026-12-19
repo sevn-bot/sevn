@@ -75,6 +75,7 @@ from sevn.store.models import DecisionLog, Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import Turn as TurnRow
 from sevn.tools.bots import complete_peer_job
+from sevn.tools.case_guard import require_case_runtime
 from sevn.tools.routine import mark_jobs_silent
 
 
@@ -400,6 +401,7 @@ class TurnRunner:
             end_inbound(token)
 
     async def _open(self, agent: AgentRecord, bot: BotRecord) -> None:
+        require_case_runtime(agent.id, agent.runtime)
         token = requested_model.set(bot.model)
         try:
             await self._runtime.open(agent)

@@ -6,11 +6,12 @@ the worker.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-from pydantic_evals.evaluators import EvaluationReason
+from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 from pydantic_evals.evaluators.evaluator import EvaluatorOutput
 from sqlalchemy import select
 
@@ -25,6 +26,10 @@ if TYPE_CHECKING:
 # The ``turn.step`` kinds ``record_action`` gives a tool call. Other steps (a delegate's
 # ``subagent`` report) are not tool calls.
 _ACTION_KINDS = frozenset({"command", "file.read", "file.saved", "tool"})
+
+CHECK_TIMEOUT_S = 180.0
+"""The longest one evaluator may take. Longer than ``judge.JUDGE_TIMEOUT_S``, so a hanging
+judge-jev is reported as that."""
 
 
 @dataclass
@@ -84,8 +89,8 @@ async def turn_tool_calls(session: AsyncSession, turn: TurnRow) -> list[str]:
 
     Read from the turn's own ``turn.step`` events, which every runtime records, rather than
     from ``model_messages``: that archive also holds earlier turns' calls. The names are the
-    runtime's: sevn's tools on Pydantic AI (``read_file``, ``files.attach``), the CLI's own
-    on Claude (``Bash``, ``Read``), Codex or an ACP agent.
+    runtime's: sevn's tools on Pydantic AI (``read_file``), the same with a server prefix on
+    Claude (``mcp__sevn__read_file``), the CLI's own on Codex or an ACP agent.
     """
     steps = await session.scalars(
         select(EventRow.payload)
@@ -105,6 +110,26 @@ def _step_tool(payload: Mapping[str, object]) -> str | None:
         return None
     tool = payload.get("tool")
     return tool if isinstance(tool, str) and tool != "" else None
+
+
+async def bounded_evaluate[I, O, M](
+    evaluator: Evaluator[I, O, M], ctx: EvaluatorContext[I, O, M]
+) -> EvaluatorOutput:
+    """Run one evaluator. Raises ``EvalsError`` when it takes longer than ``CHECK_TIMEOUT_S``.
+
+    A judge that never answers would otherwise hold its run, and online also the scoring
+    lock, forever.
+    """
+    from sevn.evals.errors import EvalsError
+
+    limit = asyncio.timeout(CHECK_TIMEOUT_S)
+    try:
+        async with limit:
+            return await evaluator.evaluate_async(ctx)
+    except TimeoutError as exc:
+        if limit.expired():
+            raise EvalsError(f"no result within {CHECK_TIMEOUT_S:g}s") from exc
+        raise
 
 
 def score_rows(
@@ -214,6 +239,7 @@ __all__ = [
     "ErroredReason",
     "GradedReason",
     "ScoreRow",
+    "bounded_evaluate",
     "error_row",
     "message_text",
     "score_row",
