@@ -6,10 +6,17 @@ import {
   CspBlocked,
   HostIdentityChanged,
   IncompatibleHost,
+  KeyringLocked,
+  KeyringUnavailable,
   ProtocolError,
   Unauthorized,
 } from "./errors.ts";
-import { fingerprint, signAuth, verifyChallenge } from "./keys.ts";
+import {
+  type DeviceKey,
+  fingerprint,
+  signAuth,
+  verifyChallenge,
+} from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
 import { uploadVoice, VoiceFrames } from "./voice.ts";
 
@@ -820,7 +827,11 @@ export type Status =
   | "unauthorized"
   | "incompatible"
   | "identity_changed"
-  | "blocked";
+  | "blocked"
+  /** The Linux app's keyring is locked: the device key cannot sign yet; it keeps redialling. */
+  | "keyring_locked"
+  /** The Secret Service is unreachable right now; retry like a locked keyring. */
+  | "keyring_unavailable";
 
 export type ProtocolEvent = {
   s: number;
@@ -878,8 +889,11 @@ export type HostClient = VoiceMethods & {
  */
 export type DeviceAuth = {
   id: string;
-  /** Non-extractable Ed25519 private key; it signs in place. */
-  key: CryptoKey;
+  /**
+   * The device key: a non-extractable WebCrypto key (web) or a handle to the Linux app's
+   * Secret Service key. It signs through `platform().keys`, never leaving its store.
+   */
+  key: DeviceKey;
   /** The pinned host public key (base64url) and its fingerprint (`host_pubkey_fp`). */
   hostPubkey: string;
   hostFp: string;
@@ -1235,9 +1249,24 @@ function start(
     let deviceSig: string;
     try {
       deviceSig = await signAuth(auth.key, nonce, origin, auth.hostFp);
-    } catch {
+    } catch (error) {
       if (!stopped && socket === target) {
-        halt(new Unauthorized("device key cannot sign"), "unauthorized");
+        if (
+          error instanceof KeyringLocked ||
+          error instanceof KeyringUnavailable
+        ) {
+          // Not a refusal: redial with the normal backoff until the keyring is usable.
+          socket = null;
+          target.close();
+          onClose(
+            1000,
+            error instanceof KeyringLocked
+              ? "keyring_locked"
+              : "keyring_unavailable",
+          );
+        } else {
+          halt(new Unauthorized("device key cannot sign"), "unauthorized");
+        }
       }
       return;
     }
@@ -1439,7 +1468,8 @@ function start(
     }
   }
 
-  function onClose(code: number): void {
+  /** `waiting` is the status shown until the next dial (a locked keyring keeps its own). */
+  function onClose(code: number, waiting: Status = "reconnecting"): void {
     if (connectTimer !== undefined) {
       clearTimeout(connectTimer);
       connectTimer = undefined;
@@ -1469,7 +1499,7 @@ function start(
       return;
     }
     reconnecting = true;
-    emitStatus("reconnecting");
+    emitStatus(waiting);
     const wait = backoff;
     backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     timer = setTimeout(() => {

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "sevn-app",
+  "mainBinaryName": "sevn-app",
+  "version": "0.0.0",
+  "identifier": "bot.sevn.app",
+  "build": {
+    "frontendDist": "../../../web/dist",
+    "beforeBuildCommand": "pnpm -C ../../web build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "sevn",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 480,
+        "minHeight": 400,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost wss: ws:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; script-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png"],
+    "category": "Utility",
+    "shortDescription": "sevn desktop app",
+    "linux": {
+      "appimage": { "bundleMediaFramework": false }
+    }
+  }
+}

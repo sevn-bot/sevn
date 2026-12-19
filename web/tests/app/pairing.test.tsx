@@ -135,3 +135,25 @@ test("a refused plain ws:// URL shows the rule and the owner toggle", async () =
   await testing.screen.findByText("Paired with LAN box");
   expect(calls.map((call) => call.allowPlainWs)).toEqual([false, true]);
 });
+test("an origin refusal shows a [http] line and reachability/allowed_hosts hint", async () => {
+  const testing = await import("@testing-library/react");
+  const errors = (await import(errorsPath)) as {
+    AppOriginRefused: new (origin: string) => Error;
+  };
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: () =>
+        Promise.reject(new errors.AppOriginRefused("tauri://localhost")),
+    }),
+  );
+  await fill("wss://linux.tailnet.ts.net/ws", "K7M2Q9XR");
+  await testing.screen.findByText(/allowed_hosts/);
+  expect(
+    await testing.screen.findAllByText(
+      'allowed_origins = ["tauri://localhost"]',
+    ),
+  ).toHaveLength(1);
+  expect(document.body.textContent ?? "").toContain("[http]");
+  expect(document.body.textContent ?? "").not.toContain("http.allowed_origins");
+});

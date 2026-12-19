@@ -1,5 +1,7 @@
 import { useState } from "react";
 import {
+  AppOriginRefused,
+  allowedOriginsLine,
   CspBlocked,
   DirectUrlRefused,
   HostIdentityChanged,
@@ -24,6 +26,7 @@ export type PairedHost = { host_id: string; name: string };
 
 type Failure =
   | { kind: "csp"; origin: string }
+  | { kind: "origin"; origin: string }
   | { kind: "refused"; message: string }
   | { kind: "other"; message: string };
 
@@ -243,6 +246,21 @@ function FailureView({ failure }: { failure: Failure }) {
       </div>
     );
   }
+  if (failure.kind === "origin") {
+    return (
+      <div role="alert" className="space-y-1 text-sm text-red-300">
+        <p>
+          The host refused the connection. Check that the host is reachable at
+          this address and lists it in <code>http.allowed_hosts</code>. If it
+          does not allow this app yet, add this line under <code>[http]</code>{" "}
+          in its <code>config.toml</code>, restart it, and try again:
+        </p>
+        <pre className="overflow-x-auto rounded bg-zinc-900 px-2 py-1 text-zinc-100">
+          <code>{allowedOriginsLine(failure.origin)}</code>
+        </pre>
+      </div>
+    );
+  }
   return (
     <p role="alert" className="text-sm text-red-300">
       {failure.message}
@@ -253,6 +271,9 @@ function FailureView({ failure }: { failure: Failure }) {
 function describe(error: unknown): Failure {
   if (error instanceof CspBlocked) {
     return { kind: "csp", origin: error.origin };
+  }
+  if (error instanceof AppOriginRefused) {
+    return { kind: "origin", origin: error.origin };
   }
   if (error instanceof DirectUrlRefused) {
     return { kind: "refused", message: error.message };

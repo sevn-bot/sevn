@@ -15,20 +15,25 @@ import {
   type ProtocolEvent,
   type Status,
 } from "../../client/connection.ts";
+import { KeyringLocked, KeyringUnavailable } from "../../client/errors.ts";
 import {
   createHosts,
   type HostStatus,
   type Hosts,
 } from "../../client/hosts.ts";
+import { platform, type TrayStatus } from "../../client/platform.ts";
 import {
   deleteProfile,
   type HostProfile,
-  memoryProfileStore,
-  openProfileStore,
   type ProfileStore,
 } from "../../client/profiles.ts";
 
-import { showHostNotification } from "../notify.ts";
+import {
+  handleNoticeAction,
+  nativeNoticeFor,
+  showHostNotification,
+} from "../notify.ts";
+import { go } from "../routes.ts";
 
 export type HostView = {
   host_id: string;
@@ -61,17 +66,12 @@ const REFRESH_KINDS = new Set([
 ]);
 const POLL_MS = 30_000;
 
-let shared: ProfileStore | null = null;
-
-/** The browser's profile store: IndexedDB when the browser has it, else memory. */
+/**
+ * This device's profile store: IndexedDB when the browser has it, else memory; the Secret
+ * Service in the Linux app (plan 0072).
+ */
 export function profileStore(): ProfileStore {
-  if (shared === null) {
-    shared =
-      typeof indexedDB === "undefined"
-        ? memoryProfileStore()
-        : openProfileStore(indexedDB);
-  }
-  return shared;
+  return platform().profiles;
 }
 
 /** Whether two WebSocket URLs have the same origin (a malformed URL matches nothing). */
@@ -87,21 +87,28 @@ export type MultiHost = {
   /** Paired profiles other than the serving host. */
   remotes: HostProfile[];
   views: HostView[];
+  /** False until the stored profiles have been read once. */
+  loaded: boolean;
+  /** Why the stored profiles could not be read (a locked keyring in the Linux app). */
+  loadError: string | null;
   forget: (hostId: string) => Promise<string | undefined>;
   /** A paired host's client, once its connection has been up at least once; else null. */
   client: (hostId: string) => HostClient | null;
 };
 
 /**
- * @param local the serving host's id (empty until `system.info` answers), status and URL.
+ * @param local the serving host's id (empty until `system.info` answers), status and URL;
+ *   null when no host serves the page (the Linux app).
  * @param version bump to reload profiles (after a pairing).
  */
 export function useMultiHost(
-  local: { hostId: string; status: Status; url: string },
+  local: { hostId: string; status: Status; url: string } | null,
   version: number,
   reload: () => void,
 ): MultiHost {
   const [profiles, setProfiles] = useState<HostProfile[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, HostStatus>>({});
   const [data, setData] = useState<Record<string, HostData>>({});
   const hostsRef = useRef<Hosts | null>(null);
@@ -117,9 +124,19 @@ export function useMultiHost(
         (list) => {
           if (alive) {
             setProfiles(list);
+            setLoaded(true);
+            setLoadError(null);
           }
         },
-        () => undefined,
+        (error: unknown) => {
+          if (alive) {
+            setLoadError(
+              error instanceof Error
+                ? error.message
+                : "Could not read the paired hosts",
+            );
+          }
+        },
       );
     return () => {
       alive = false;
@@ -129,8 +146,9 @@ export function useMultiHost(
   // The serving host's own profile (same origin) is used by the page's own connection.
   const remotes = profiles.filter(
     (profile) =>
-      profile.host_id !== local.hostId &&
-      !sameOrigin(profile.direct_url, local.url),
+      local === null ||
+      (profile.host_id !== local.hostId &&
+        !sameOrigin(profile.direct_url, local.url)),
   );
   const remoteKey = remotes
     .map((profile) => `${profile.host_id}|${profile.device_id}`)
@@ -170,6 +188,8 @@ export function useMultiHost(
     });
     const offEvent = hosts.onEvent((hostId, event) => {
       if (event.k === "notify") showHostNotification(event.d);
+      const profile = remotes.find((item) => item.host_id === hostId);
+      if (profile !== undefined) showNativeNotice(profile, event);
       if (REFRESH_KINDS.has(event.k)) {
         refresh(hostId);
       }
@@ -195,8 +215,39 @@ export function useMultiHost(
     };
   }, [remoteKey]);
 
-  const localId = local.hostId;
-  const localConnected = local.status === "connected";
+  // The Linux app's notification actions (plan 0072 D5): Approve and Deny answer only for an
+  // owner profile; everything else opens the app on the host's waiting items.
+  const profilesRef = useRef<HostProfile[]>(profiles);
+  profilesRef.current = profiles;
+  useEffect(() => {
+    const notify = platform().notify;
+    if (notify === undefined) {
+      return;
+    }
+    return notify.onAction((event) => {
+      void handleNoticeAction(event, {
+        scopeFor: (hostId) =>
+          profilesRef.current.find((profile) => profile.host_id === hostId)
+            ?.scope,
+        answer: async (hostId, pendingId, decision) => {
+          const hosts = hostsRef.current;
+          if (hosts === null) {
+            throw new Error("not connected");
+          }
+          await hosts.call(hostId, "pending.answer", {
+            pending_id: pendingId,
+            answer: decision,
+          });
+        },
+        open: () => {
+          go("/");
+        },
+      });
+    });
+  }, []);
+
+  const localId = local?.hostId ?? "";
+  const localConnected = local?.status === "connected";
   useEffect(() => {
     if (!localConnected || localId === "") {
       return;
@@ -246,16 +297,18 @@ export function useMultiHost(
   );
 
   const views: HostView[] = [];
-  const own = data[localId];
-  views.push({
-    host_id: localId === "" ? "local" : localId,
-    name: "This host",
-    local: true,
-    reachable: localConnected,
-    available: localConnected && own?.fleetOk !== false,
-    bots: own?.bots ?? [],
-    waiting: own?.waiting ?? [],
-  });
+  if (local !== null) {
+    const own = data[localId];
+    views.push({
+      host_id: localId === "" ? "local" : localId,
+      name: "This host",
+      local: true,
+      reachable: localConnected,
+      available: localConnected && own?.fleetOk !== false,
+      bots: own?.bots ?? [],
+      waiting: own?.waiting ?? [],
+    });
+  }
   for (const profile of remotes) {
     const status = statuses[profile.host_id] ?? "idle";
     const reachable = status === "connected";
@@ -278,13 +331,47 @@ export function useMultiHost(
     }
     views.push(view);
   }
+  // The Linux app's tray: how many paired hosts answer, and how much waits on them.
+  const reachableCount = remotes.filter(
+    (profile) => statuses[profile.host_id] === "connected",
+  ).length;
+  const waitingCount = remotes.reduce(
+    (sum, profile) => sum + (data[profile.host_id]?.waiting.length ?? 0),
+    0,
+  );
+  useEffect(() => {
+    void platform()
+      .tray?.set(trayStatus(reachableCount, remotes.length), waitingCount)
+      .catch(() => undefined);
+  }, [reachableCount, remotes.length, waitingCount]);
+
   const client = useCallback(
     (hostId: string): HostClient | null =>
       hosts !== null && opened.has(hostId) ? hosts.client(hostId) : null,
     [hosts, opened],
   );
 
-  return { remotes, views, forget, client };
+  return { remotes, views, loaded, loadError, forget, client };
+}
+
+/** The tray's dot: no paired host, or none reachable, is "none"; every one reachable is "all". */
+export function trayStatus(reachable: number, total: number): TrayStatus {
+  if (total === 0 || reachable === 0) {
+    return "none";
+  }
+  return reachable >= total ? "all" : "some";
+}
+
+/** In the Linux app, announce approvals, questions and failed turns natively. */
+function showNativeNotice(profile: HostProfile, event: ProtocolEvent): void {
+  const notice = platform().notify
+    ? nativeNoticeFor(profile.host_id, profile.name, profile.scope, event)
+    : null;
+  if (notice !== null) {
+    void platform()
+      .notify?.show(notice)
+      .catch(() => undefined);
+  }
 }
 
 async function fetchHost(
@@ -328,6 +415,10 @@ export function problemText(
     case "refused":
     case "blocked":
       return error?.message ?? status;
+    case "keyring_locked":
+      return new KeyringLocked().message;
+    case "keyring_unavailable":
+      return new KeyringUnavailable().message;
     case "unauthorized":
       return "This device is no longer paired with this host. Pair with this host or log in to continue";
     case "incompatible":

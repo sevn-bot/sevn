@@ -8,8 +8,25 @@
  * the bytes.
  *
  * A device private key is a non-extractable WebCrypto key: it signs in place and never leaves
- * the browser's key store.
+ * the browser's key store. In the Linux app (plan 0072) the key is a handle to a Secret Service
+ * item and Rust signs; either way signing goes through `platform().keys`.
  */
+import { platform } from "./platform.ts";
+
+/** A handle to a device key the Linux app holds in the Secret Service (plan 0072 D3a). */
+export type NativeKey = { readonly native: true; readonly key_id: string };
+
+/** A device key: a non-extractable WebCrypto key (web) or a native handle (Linux app). */
+export type DeviceKey = CryptoKey | NativeKey;
+
+export function isNativeKey(key: unknown): key is NativeKey {
+  return (
+    typeof key === "object" &&
+    key !== null &&
+    (key as { native?: unknown }).native === true &&
+    typeof (key as { key_id?: unknown }).key_id === "string"
+  );
+}
 
 const ED25519 = { name: "Ed25519" } as const;
 const NONCE_BYTES = 32;
@@ -116,17 +133,27 @@ export async function authMessage(
   );
 }
 
-/** `device_sig` for an `auth` frame, signed in place by the non-extractable device key. */
+/** An Ed25519 signature by a WebCrypto private key, as base64url. */
+export async function signWithCryptoKey(
+  key: CryptoKey,
+  message: Uint8Array,
+): Promise<string> {
+  return toBase64Url(
+    new Uint8Array(
+      await crypto.subtle.sign(ED25519, key, Uint8Array.from(message)),
+    ),
+  );
+}
+
+/** `device_sig` for an `auth` frame, signed in place by the platform's device key. */
 export async function signAuth(
-  deviceKey: CryptoKey,
+  deviceKey: DeviceKey,
   nonce: string,
   origin: string,
   hostFp: string,
 ): Promise<string> {
   const message = await authMessage(nonce, origin, hostFp);
-  return toBase64Url(
-    new Uint8Array(await crypto.subtle.sign(ED25519, deviceKey, message)),
-  );
+  return platform().keys.sign(deviceKey, message);
 }
 
 /**

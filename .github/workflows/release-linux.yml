@@ -1,0 +1,116 @@
+name: release-linux
+
+# Plan 0072 D7: build the Linux app's AppImages for x86_64 and arm64, write SHA256SUMS, and
+# fill the AUR PKGBUILD (apps/linux/packaging/aur) with their checksums. Everything is kept as
+# workflow artifacts: attaching the AppImages to a release and pushing the PKGBUILD to the AUR
+# (sevn-app-bin) are manual operator steps.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libxdo-dev libsecret-1-dev libpipewire-0.3-dev libclang-dev clang patchelf file \
+            libfuse2t64
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          # A release build never restores a cache another workflow could have written.
+          package-manager-cache: false
+
+      - name: Build the AppImage
+        run: make build-linux-app
+
+      - name: Collect the AppImage
+        run: |
+          mkdir -p out
+          cp apps/linux/src-tauri/target/release/bundle/appimage/*.AppImage out/
+          ls -l out
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: appimage-${{ matrix.runner }}
+          path: out/*.AppImage
+          if-no-files-found: error
+
+  checksums:
+    needs: appimage
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download the AppImages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: appimage-*
+          path: out
+          merge-multiple: true
+
+      - name: SHA256SUMS and the PKGBUILD
+        run: |
+          version=$(jq -r .version apps/linux/src-tauri/tauri.conf.json)
+          cd out
+          test -f "sevn-app_${version}_amd64.AppImage"
+          test -f "sevn-app_${version}_aarch64.AppImage"
+          sha256sum ./*.AppImage | sed 's#  \./#  #' > SHA256SUMS
+          cat SHA256SUMS
+          x86=$(sha256sum "sevn-app_${version}_amd64.AppImage" | cut -d' ' -f1)
+          arm=$(sha256sum "sevn-app_${version}_aarch64.AppImage" | cut -d' ' -f1)
+          cp ../apps/linux/packaging/bot.sevn.app.desktop ../LICENSE .
+          desktop=$(sha256sum bot.sevn.app.desktop | cut -d' ' -f1)
+          license=$(sha256sum LICENSE | cut -d' ' -f1)
+          sed -e "s/^pkgver=.*/pkgver=${version}/" \
+              -e "s/^sha256sums=.*/sha256sums=('${desktop}' '${license}')/" \
+              -e "/^ *'[0-9a-f]\{64\}')\$/d" \
+              -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${x86}')/" \
+              -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${arm}')/" \
+              ../apps/linux/packaging/aur/PKGBUILD > PKGBUILD
+          cat PKGBUILD
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sevn-app-linux
+          path: |
+            out/*.AppImage
+            out/SHA256SUMS
+            out/PKGBUILD
+            out/bot.sevn.app.desktop
+            out/LICENSE
+          if-no-files-found: error

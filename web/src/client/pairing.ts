@@ -2,17 +2,20 @@
  * The device side of pairing (plan 0055 D1, D6, D7, D8).
  *
  * A device reads a `sevn://pair` link (QR) or takes a host address plus a short code, makes
- * its own non-extractable Ed25519 key for that host, and proves the one-time ticket over a
+ * its own Ed25519 key for that host through `platform().keys` (a non-extractable WebCrypto key
+ * in a browser, a Secret Service key in the Linux app), and proves the one-time ticket over a
  * direct WebSocket: `hello`, then `pair.complete`. The host answers `paired` and closes; the
  * profile is stored only then, and the device reconnects with the D3 handshake.
  */
 import {
+  AppOriginRefused,
   CspBlocked,
   DirectUrlRefused,
   HostIdentityChanged,
   Unauthorized,
 } from "./errors.ts";
-import { exportPublicKey, fingerprint, generateDeviceKey } from "./keys.ts";
+import { fingerprint } from "./keys.ts";
+import { platform } from "./platform.ts";
 import {
   checkDirectUrl,
   type DeviceScope,
@@ -110,41 +113,50 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
       "this page is not a secure context: open it over https:// or on localhost to pair",
     );
   }
-  const keys = await generateDeviceKey();
-  const devicePubkey = await exportPublicKey(keys.publicKey);
-  const paired = await exchange(url, {
-    ticket: options.ticket,
-    device_pubkey_ed25519: devicePubkey,
-    device_name: options.deviceName,
-    platform: options.platform ?? "web",
-    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-  });
-  const hostFp = await fingerprint(paired.host_pubkey).catch(() => null);
-  if (
-    hostFp === null ||
-    (options.expectedFp !== undefined && hostFp !== options.expectedFp) ||
-    (options.expectedHostId !== undefined &&
-      paired.host_id !== options.expectedHostId)
-  ) {
-    throw new HostIdentityChanged();
+  const device = platform();
+  const { key, pubkey: devicePubkey } = await device.keys.create();
+  try {
+    const paired = await exchange(url, {
+      ticket: options.ticket,
+      device_pubkey_ed25519: devicePubkey,
+      device_name: options.deviceName,
+      platform: options.platform ?? "web",
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      // Hosts refuse unknown origins; the app's origin is never same-origin (plan 0072 D4).
+      appOrigin:
+        device.kind === "tauri" ? globalThis.location?.origin : undefined,
+    });
+    const hostFp = await fingerprint(paired.host_pubkey).catch(() => null);
+    if (
+      hostFp === null ||
+      (options.expectedFp !== undefined && hostFp !== options.expectedFp) ||
+      (options.expectedHostId !== undefined &&
+        paired.host_id !== options.expectedHostId)
+    ) {
+      throw new HostIdentityChanged();
+    }
+    const profile: HostProfile = {
+      host_id: paired.host_id,
+      name: hostName(url),
+      host_pubkey: paired.host_pubkey,
+      host_pubkey_fp: hostFp,
+      transport: "direct",
+      direct_url: url,
+      allow_plain_ws: options.allowPlainWs === true,
+      device_id: paired.device_id,
+      device_key: key,
+      scope: paired.scope,
+    };
+    if (options.privateNetworks !== undefined) {
+      profile.private_networks = [...options.privateNetworks];
+    }
+    await saveProfile(options.store, profile);
+    return profile;
+  } catch (error) {
+    // A key that no profile holds is dropped (a no-op in a browser).
+    await device.keys.delete(key).catch(() => undefined);
+    throw error;
   }
-  const profile: HostProfile = {
-    host_id: paired.host_id,
-    name: hostName(url),
-    host_pubkey: paired.host_pubkey,
-    host_pubkey_fp: hostFp,
-    transport: "direct",
-    direct_url: url,
-    allow_plain_ws: options.allowPlainWs === true,
-    device_id: paired.device_id,
-    device_key: keys.privateKey,
-    scope: paired.scope,
-  };
-  if (options.privateNetworks !== undefined) {
-    profile.private_networks = [...options.privateNetworks];
-  }
-  await saveProfile(options.store, profile);
-  return profile;
 }
 
 type Complete = {
@@ -153,6 +165,8 @@ type Complete = {
   device_name: string;
   platform: string;
   timeoutMs: number;
+  /** Set in the Linux app: a socket closed before it opened is reported as an Origin refusal. */
+  appOrigin: string | undefined;
 };
 
 function exchange(url: string, complete: Complete): Promise<PairedFrame> {
@@ -160,6 +174,7 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
   return new Promise<PairedFrame>((resolve, reject) => {
     let settled = false;
     let challenged = false;
+    let opened = false;
     let socket: WebSocket | null = null;
     const onViolation = (event: Event): void => {
       // Browsers that do not throw from the constructor report the connect-src block here.
@@ -208,9 +223,10 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
       );
       return;
     }
-    const opened = socket;
-    opened.addEventListener("open", () => {
-      opened.send(
+    const live = socket;
+    live.addEventListener("open", () => {
+      opened = true;
+      live.send(
         JSON.stringify({
           t: "hello",
           proto: [1, 1],
@@ -222,7 +238,7 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
         }),
       );
       // D1: `pair.complete` is the first frame after `hello`.
-      opened.send(
+      live.send(
         JSON.stringify({
           t: "pair.complete",
           ticket: complete.ticket,
@@ -232,7 +248,7 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
         }),
       );
     });
-    opened.addEventListener("message", (event) => {
+    live.addEventListener("message", (event) => {
       const frame = parseFrame(event);
       if (frame?.t === "challenge") {
         challenged = true;
@@ -251,8 +267,12 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
       const paired = pairedFrame(frame);
       finish(paired ?? new Error("the host sent a malformed paired frame"));
     });
-    opened.addEventListener("close", (event) => {
+    live.addEventListener("close", (event) => {
       const code = "code" in event ? (event as CloseEvent).code : 1005;
+      if (!opened && complete.appOrigin !== undefined) {
+        finish(new AppOriginRefused(complete.appOrigin));
+        return;
+      }
       finish(
         code === 4001
           ? new Unauthorized("the host refused this pairing code")

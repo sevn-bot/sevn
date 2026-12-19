@@ -1,0 +1,57 @@
+# Maintainer: the sevn project <https://github.com/sevn-bot/sevn>
+# Plan 0072 D7: sevn-app-bin, the Linux app's AppImage unpacked under /opt/sevn-app.
+# release-linux.yml fills pkgver and the checksums (the desktop file and LICENSE ship next to
+# this PKGBUILD in the AUR repo); pushing to the AUR is manual.
+pkgname=sevn-app-bin
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="sevn desktop app: chat with your sevn hosts and answer their approvals"
+arch=('x86_64' 'aarch64')
+url="https://github.com/sevn-bot/sevn"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsecret' 'xdg-desktop-portal' 'libayatana-appindicator' 'pipewire' 'hicolor-icon-theme')
+optdepends=('gnome-keyring: a Secret Service for the device keys'
+            'xdg-desktop-portal-hyprland: the global hotkey and screen capture on Hyprland'
+            'xdg-desktop-portal-gtk: the file chooser')
+provides=('sevn-app')
+conflicts=('sevn-app')
+options=('!strip' '!debug')
+_appimage="sevn-app_${pkgver}"
+source=('bot.sevn.app.desktop' 'LICENSE')
+source_x86_64=("${_appimage}_amd64.AppImage::${url}/releases/download/linux-v${pkgver}/${_appimage}_amd64.AppImage")
+source_aarch64=("${_appimage}_aarch64.AppImage::${url}/releases/download/linux-v${pkgver}/${_appimage}_aarch64.AppImage")
+noextract=("${_appimage}_amd64.AppImage" "${_appimage}_aarch64.AppImage")
+sha256sums=('334377e6263c64d8e0d0cc38f712e4ac5476f14bef77526672115ccc64e0c820'
+            '949d03123720f86f3b32fb23448e072b84878981d67ef1e401930bf6de7e4311')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+prepare() {
+  local image="${_appimage}_amd64.AppImage"
+  [[ "${CARCH}" == "aarch64" ]] && image="${_appimage}_aarch64.AppImage"
+  chmod +x "${image}"
+  rm -rf squashfs-root
+  "./${image}" --appimage-extract >/dev/null
+}
+
+package() {
+  install -d "${pkgdir}/opt/sevn-app"
+  cp -a squashfs-root/. "${pkgdir}/opt/sevn-app/"
+  chmod -R u=rwX,go=rX "${pkgdir}/opt/sevn-app"
+
+  install -Dm755 /dev/stdin "${pkgdir}/usr/bin/sevn-app" <<'EOF'
+#!/bin/sh
+# Start at login writes $APPIMAGE into its autostart entry: point it at this launcher.
+export APPIMAGE=/usr/bin/sevn-app
+exec /opt/sevn-app/AppRun "$@"
+EOF
+  install -Dm644 bot.sevn.app.desktop "${pkgdir}/usr/share/applications/bot.sevn.app.desktop"
+  local size
+  for size in 32x32 128x128 512x512; do
+    if [[ -f "squashfs-root/usr/share/icons/hicolor/${size}/apps/sevn-app.png" ]]; then
+      install -Dm644 "squashfs-root/usr/share/icons/hicolor/${size}/apps/sevn-app.png" \
+        "${pkgdir}/usr/share/icons/hicolor/${size}/apps/sevn-app.png"
+    fi
+  done
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

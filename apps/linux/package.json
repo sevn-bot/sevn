@@ -1,0 +1,23 @@
+{
+  "name": "sevn-app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "e2e": "wdio run e2e/wdio.conf.ts"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/mocha": "10.0.10",
+    "@types/node": "^24.13.3",
+    "@wdio/cli": "10.2.0",
+    "@wdio/globals": "10.2.0",
+    "@wdio/local-runner": "10.2.0",
+    "@wdio/mocha-framework": "10.2.0",
+    "@wdio/spec-reporter": "10.2.0",
+    "dbus-next": "0.10.2",
+    "webdriverio": "10.2.0"
+  },
+  "packageManager": "pnpm@11.8.0"
+}

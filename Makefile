@@ -40,7 +40,7 @@ typecheck:
 	@if [ -f web/tsconfig.app.json ]; then pnpm --dir web exec tsc --noEmit -p tsconfig.app.json && pnpm --dir web exec tsc --noEmit -p tsconfig.node.json; else echo "skip: web not present"; fi
 	@if [ -d edge ]; then pnpm --dir edge exec tsc --noEmit; else echo "skip: edge not present"; fi
 
-test: test-host test-web test-link test-edge test-apple
+test: test-host test-web test-link test-edge test-apple test-linux-app
 
 test-host:
 	@status=0; \
@@ -131,3 +131,54 @@ wheel: build-web
 	uv run --no-project python -c "import glob, sys, zipfile; whl = glob.glob('dist/sevn-*-py3-none-any.whl'); sys.exit(None if len(whl) == 1 and 'sevn/_web/index.html' in zipfile.ZipFile(whl[0]).namelist() else 'the wheel has no sevn/_web/index.html')"
 	cd dist && if command -v sha256sum >/dev/null 2>&1; then sha256sum sevn-*-py3-none-any.whl; else shasum -a 256 sevn-*-py3-none-any.whl; fi > SHA256SUMS
 	cat dist/SHA256SUMS
+
+# Linux desktop app (plan 0072). Linux only: Tauri needs WebKitGTK, and the tests need a
+# Secret Service, so they run on a private D-Bus with an unlocked gnome-keyring. Its keyrings
+# live in a test-only XDG_DATA_HOME under the crate's (ignored) target directory, so the login
+# collection (the `default` alias) exists, is unlocked with a fixed test password, and the
+# developer's own keyrings are never touched. Live tests carry `live` in their name and stay
+# excluded under RUN_MARKED=1.
+.PHONY: test-linux-app
+
+LINUX_APP_MANIFEST := apps/linux/src-tauri/Cargo.toml
+LINUX_APP_KEYRINGS := $(CURDIR)/apps/linux/src-tauri/target/test-keyrings
+LINUX_APP_TEST_FLAGS :=
+ifeq ($(RUN_MARKED),1)
+LINUX_APP_TEST_FLAGS := -- --include-ignored --skip live
+endif
+
+test-linux-app:
+	@if [ ! -d apps/linux/src-tauri ]; then echo "skip: linux-app not present"; exit 0; fi; \
+	if [ "$$(uname -s)" != "Linux" ]; then echo "skip: linux-app needs Linux"; exit 0; fi; \
+	if [ "$${SEVN_SKIP_LINUX_APP:-}" = "1" ]; then echo "skip: SEVN_SKIP_LINUX_APP=1 (the linux-app CI jobs run it)"; exit 0; fi; \
+	if [ ! -f web/dist/index.html ]; then pnpm --dir web build || exit $$?; fi; \
+	mkdir -p "$(LINUX_APP_KEYRINGS)" && \
+	XDG_DATA_HOME="$(LINUX_APP_KEYRINGS)" dbus-run-session -- sh -c 'printf "sevn-test-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --no-fail-fast --manifest-path $(LINUX_APP_MANIFEST) $(LINUX_APP_TEST_FLAGS)'
+
+# Plan 0072 D7: the AppImage through the Tauri bundler (the web build runs as its
+# beforeBuildCommand). Lists the AppImage it wrote.
+.PHONY: build-linux-app test-linux-app-e2e
+
+LINUX_APP_TARGET = $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),$(CURDIR)/apps/linux/src-tauri/target)
+
+build-linux-app:
+	@if [ "$$(uname -s)" != "Linux" ]; then echo "build-linux-app needs Linux" >&2; exit 1; fi
+	pnpm --dir web install --frozen-lockfile
+	pnpm --dir apps/linux install --frozen-lockfile
+	pnpm --dir apps/linux tauri build --bundles appimage
+	@ls -l "$(LINUX_APP_TARGET)"/release/bundle/appimage/*.AppImage
+
+# Plan 0072 D8: the WebdriverIO smoke (apps/linux/e2e) against the debug app through
+# tauri-driver, on a private session bus with an unlocked test keyring and a virtual X server.
+# Needs `cargo install tauri-driver --version 2.2.0 --locked`, WebKitWebDriver
+# (webkit2gtk-driver), xvfb and the host's Python environment (`make setup`).
+test-linux-app-e2e:
+	@if [ "$$(uname -s)" != "Linux" ]; then echo "skip: linux-app needs Linux"; exit 0; fi; \
+	driver="$${TAURI_DRIVER:-$$(command -v tauri-driver || echo "$$HOME/.cargo/bin/tauri-driver")}"; \
+	if [ ! -x "$$driver" ]; then echo "tauri-driver not found: cargo install tauri-driver --version 2.2.0 --locked" >&2; exit 1; fi; \
+	pnpm --dir web install --frozen-lockfile && pnpm --dir web build && \
+	pnpm --dir apps/linux install --frozen-lockfile && \
+	pnpm --dir apps/linux tauri build --debug --no-bundle && \
+	mkdir -p "$(LINUX_APP_KEYRINGS)-e2e" && \
+	SEVN_RUN_MARKED="$(RUN_MARKED)" TAURI_DRIVER="$$driver" CARGO_TARGET_DIR="$(LINUX_APP_TARGET)" \
+	XDG_DATA_HOME="$(LINUX_APP_KEYRINGS)-e2e" dbus-run-session -- sh -c 'printf "sevn-test-keyring" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && xvfb-run -a pnpm --dir apps/linux exec wdio run e2e/wdio.conf.ts'

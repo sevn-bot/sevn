@@ -161,6 +161,65 @@ async def _answered_run(home: Path, agent_id: str, job_id: str) -> None:
     assert rows[0]["agent_id"] == agent_id
 
 
+async def test_user_ask_emits_pending_created_question_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.runtime.worker import bind
+
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    _install({"question": "Which day?"})
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            bind(host.hub)
+            _sent, pending_id = await _asked(client, tmp_path)
+            stored = await host.outbox.since(0)
+            created = [
+                event
+                for event in stored
+                if event.type == "pending.created" and event.payload.get("pending_id") == pending_id
+            ]
+            assert created, "user.ask must emit pending.created for the question"
+            assert created[-1].payload["kind"] == "question"
+            row = fetch_all(
+                tmp_path,
+                "SELECT turn_id, agent_id FROM pending_requests WHERE id = ?",
+                (pending_id,),
+            )[0]
+            assert created[-1].payload["turn_id"] == row["turn_id"]
+            assert created[-1].payload["agent_id"] == row["agent_id"]
+    finally:
+        _clear()
+
+
+async def test_shell_approval_emits_pending_created_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.runtime.worker import bind
+    from sevn.tools.shell import execute
+
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    async with connected(tmp_path, monkeypatch) as (host, _client):
+        bind(host.hub)
+        bot = await BotService().create("Nimbus", access="full")
+        agent = await AgentService().spawn(bot.id)
+        result = await execute(bot.id, agent.id, "echo hi")
+        assert result.executed is False
+        assert result.pending_id is not None
+        stored = await host.outbox.since(0)
+        created = [
+            event
+            for event in stored
+            if event.type == "pending.created"
+            and event.payload.get("pending_id") == result.pending_id
+        ]
+        assert created, "shell approvals must emit pending.created"
+        assert created[-1].payload["kind"] == "approval"
+        assert created[-1].payload["turn_id"]
+        assert created[-1].payload["agent_id"]
+
+
 async def test_answer_a_question_with_an_option(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

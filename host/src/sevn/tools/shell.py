@@ -220,21 +220,28 @@ async def _ask(agent_id: str, command: str, risk: Risk) -> str:
             )
         )
         await session.flush()
-        session.add(
-            PendingRequest(
-                id=pending_id,
-                turn_id=turn_id,
-                agent_id=agent_id,
-                kind="approval",
-                tool_call_id=None,
-                payload={"name": "shell", "args": {"command": command}, "risk": risk},
-                answer=None,
-                status="waiting",
-                created_at=now,
-                resolved_at=None,
-            )
+        pending = PendingRequest(
+            id=pending_id,
+            turn_id=turn_id,
+            agent_id=agent_id,
+            kind="approval",
+            tool_call_id=None,
+            payload={"name": "shell", "args": {"command": command}, "risk": risk},
+            answer=None,
+            status="waiting",
+            created_at=now,
+            resolved_at=None,
         )
+        from sevn.runtime.turn_store import pending_event
+
+        event = pending_event(pending)
+        session.add_all((pending, event))
         await session.commit()
+    from sevn.runtime.worker import current
+
+    worker = current()
+    if worker is not None:
+        await worker.hub.relay(event)
     return pending_id
 
 

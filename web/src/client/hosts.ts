@@ -15,6 +15,7 @@ import {
   type Status,
 } from "./connection.ts";
 import { DirectUrlRefused } from "./errors.ts";
+import { platform } from "./platform.ts";
 import { checkDirectUrl, type HostProfile } from "./profiles.ts";
 
 /** A connection status, `idle` before `start`/after `stop`, `refused` by the D7 check. */
@@ -157,7 +158,9 @@ export function createHosts(options: {
   }
 
   function onVisibility(): void {
-    if (!running) {
+    // The Linux app keeps its hosts while the window is hidden: that is when its
+    // notifications and tray count matter (plan 0072 F1).
+    if (!running || platform().kind === "tauri") {
       return;
     }
     const hidden = document.visibilityState === "hidden";

@@ -74,3 +74,64 @@ export class CspBlocked extends Error {
     this.origin = origin;
   }
 }
+
+/**
+ * A Linux app command failed (plan 0072 D3). Carries the Rust `{code, message}` unchanged.
+ */
+export class NativeError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "NativeError";
+    this.code = code;
+  }
+}
+
+/**
+ * The Secret Service collection that holds this app's keys and profiles is locked. The app
+ * never unlocks it from a background call; the user unlocks the login keyring and retries.
+ */
+export class KeyringLocked extends NativeError {
+  constructor(
+    message = "The login keyring is locked: unlock it (for example in Seahorse) and try again",
+  ) {
+    super("keyring_locked", message);
+    this.name = "KeyringLocked";
+  }
+}
+
+/**
+ * The Secret Service that holds keys and profiles cannot be reached right now. Retried like a
+ * locked keyring; the profile and key remain intact.
+ */
+export class KeyringUnavailable extends NativeError {
+  constructor(
+    message = "The Secret Service is unavailable: make sure a keyring service is running and try again",
+  ) {
+    super("keyring_unavailable", message);
+    this.name = "KeyringUnavailable";
+  }
+}
+
+/** The config line under `[http]` that lets a host accept a page or app at `origin` (plan 0072 D4). */
+export function allowedOriginsLine(origin: string): string {
+  return `allowed_origins = ["${origin}"]`;
+}
+
+/**
+ * The host closed a pairing socket before it opened, as a host's Origin guard does for an
+ * origin it does not know (plan 0072 D4). Raised only in the app, whose origin
+ * (`tauri://localhost`) no host allows by default.
+ */
+export class AppOriginRefused extends Error {
+  readonly origin: string;
+
+  constructor(origin: string) {
+    super(
+      `The host refused the connection. Check that it is reachable at this address and lists it in http.allowed_hosts; if it does not allow this app yet, add ${allowedOriginsLine(origin)} under [http] in its config.toml, restart it, and try again.`,
+    );
+    this.name = "AppOriginRefused";
+    this.origin = origin;
+  }
+}

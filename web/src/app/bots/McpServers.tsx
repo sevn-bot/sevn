@@ -6,12 +6,16 @@ import {
   useCall,
   useHostClient,
 } from "../../client/hooks.ts";
+import { hasServingHost } from "../../client/platform.ts";
 import {
   oauthCallbackPath,
   rememberOAuthHost,
 } from "../oauth/OAuthCallback.tsx";
 
 type Props = { botId: string; hostId?: string | null };
+
+/** The client callback the host accepts from an app, whose pages have no https address. */
+const APP_CALLBACK = "sevn://oauth/callback";
 
 export function McpServers(props: Props) {
   const [query] = useState(createQueryClient);
@@ -56,7 +60,9 @@ function McpSettings({ botId, hostId }: Props) {
       const result = await host.call("mcp.oauth_start", {
         server_id: server.id,
         grant,
-        redirect_uri: new URL(oauthCallbackPath, location.origin).href,
+        redirect_uri: hasServingHost()
+          ? new URL(oauthCallbackPath, location.origin).href
+          : APP_CALLBACK,
       });
       if (hostId && result.state) rememberOAuthHost(hostId, result.state);
       if (result.user_code)
@@ -92,12 +98,15 @@ function McpSettings({ botId, hostId }: Props) {
           </label>
           {server.auth === "oauth" ? (
             <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => void signIn(server, "authorization_code")}
-              >
-                {server.signed_in ? "Sign in again" : "Sign in"}
-              </button>
+              {/* No provider can redirect back into the Linux app: device code only. */}
+              {hasServingHost() ? (
+                <button
+                  type="button"
+                  onClick={() => void signIn(server, "authorization_code")}
+                >
+                  {server.signed_in ? "Sign in again" : "Sign in"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => void signIn(server, "device_code")}
@@ -121,7 +130,7 @@ function McpSettings({ botId, hostId }: Props) {
               {" "}
               ·{" "}
               <a href={device.uri} target="_blank" rel="noreferrer">
-                Open provider
+                {hasServingHost() ? "Open provider" : device.uri}
               </a>
             </>
           ) : null}
