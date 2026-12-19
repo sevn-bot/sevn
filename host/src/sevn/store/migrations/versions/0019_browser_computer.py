@@ -5,8 +5,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0018_browser_computer"
-down_revision = "0017_device_grants"
+revision = "0019_browser_computer"
+down_revision = "0018_evals"
 branch_labels = None
 depends_on = None
 
