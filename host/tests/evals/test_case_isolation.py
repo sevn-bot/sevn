@@ -248,11 +248,17 @@ async def test_a_case_cannot_write_to_shared(
     from sevn.sandbox.policy import shared_dir
     from sevn.tools import files, shell
 
-    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+    async with evals_host(tmp_path / "home", monkeypatch, evals_toml(), worker=False) as (
+        _host,
+        client,
+    ):
+        # Shared is beside the workspaces folder: here, outside the sevn home.
+        monkeypatch.setenv("SEVN_WORKSPACES", str(tmp_path / "bots" / "workspaces"))
         bot = await create_bot(client)
         agent_id = (await AgentService().spawn(bot["id"])).id
         shared = shared_dir()
         shared.mkdir(parents=True, exist_ok=True)
+        (shared / "kept.txt").write_text("kept", encoding="utf-8")
         target = shared / "note.txt"
         root = tmp_path / "case"
         root.mkdir()
@@ -263,8 +269,12 @@ async def test_a_case_cannot_write_to_shared(
                     await files.write_file(bot["id"], agent_id, str(target), "x")
             else:
                 result = await shell.execute(
-                    bot["id"], agent_id, f"echo in > in.txt; echo x > '{target}'", approved=True
+                    bot["id"],
+                    agent_id,
+                    f"echo in > in.txt; cat '{shared / 'kept.txt'}'; echo x > '{target}'",
+                    approved=True,
                 )
+                assert "kept" not in result.stdout, "MC-660e5d: nor read it from the shell"
                 assert result.executed
                 assert result.returncode != 0
                 assert (root / "in.txt").read_text(encoding="utf-8") == "in\n"
@@ -273,6 +283,37 @@ async def test_a_case_cannot_write_to_shared(
             unpin_workspace(agent_id)
         await files.write_file(bot["id"], agent_id, str(target), "x")
         assert target.read_text(encoding="utf-8") == "x", "outside a case nothing changed"
+
+
+async def test_a_case_cannot_reach_the_bots_git_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-6657c8: a bot that has used worktrees keeps its git data in the sevn home."""
+    from sevn.domain.agents import AgentService
+    from sevn.domain.workspace import open_place, pin_workspace, unpin_workspace
+    from sevn.paths import Paths
+    from sevn.tools import shell
+
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_host, client):
+        bot = await create_bot(client)
+        agent_id = (await AgentService().spawn(bot["id"])).id
+        metadata = Paths.from_env().home / "git" / bot["id"]
+        metadata.mkdir(parents=True)
+        config = metadata / "config"
+        config.write_text("original", encoding="utf-8")
+        assert (await open_place(agent_id)).git_metadata == metadata
+        root = tmp_path / "case"
+        root.mkdir()
+        pin_workspace(agent_id, root)
+        try:
+            command = f"echo in > in.txt; cat '{config}'; echo changed > '{config}'"
+            result = await shell.execute(bot["id"], agent_id, command, approved=True)
+        finally:
+            unpin_workspace(agent_id)
+    assert result.executed
+    assert (root / "in.txt").read_text(encoding="utf-8") == "in\n", "the sandbox itself ran"
+    assert "original" not in result.stdout
+    assert config.read_text(encoding="utf-8") == "original"
 
 
 async def test_the_bridge_claude_uses_is_held_to_the_same_list(

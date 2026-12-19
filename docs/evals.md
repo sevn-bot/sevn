@@ -28,7 +28,7 @@ A host started during a run leaves the run alone. If the runner stops early, the
 A case runs with the bot's real instructions, memories and tools, but it cannot change the bot or anything outside its own workspace. Only these tools run:
 
 - `read_file`, `write_file`, `edit_file`, `list_dir`, `grep` and `files.attach`, in the case's workspace. They can also read the Shared folder, but not write to it.
-- `shell`, in the same sandbox as in a chat. It can write only to the case's workspace, and it has no access to the Shared folder.
+- `shell`, in the same sandbox as in a chat. It can write only to the case's workspace, and it has no access to the Shared folder or to the git data of the bot's worktrees.
 - Tools that only read: `agent.list`, `agent.read`, `bot.list`, `bot.get`, `history.search`, `history.read`, `memory.search`, `routine.list`, `secret.list`, `skill.list` and `skill.read_file`.
 - `delegate`, whose sub-agent has the same limits.
 

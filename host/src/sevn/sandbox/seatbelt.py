@@ -49,8 +49,9 @@ def argv(
     shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
+    hidden: Path | None = None,
 ) -> list[str]:
-    """Run ``command`` under ``sevn-workspace.sb``."""
+    """Run ``command`` under ``sevn-workspace.sb``. It cannot read ``hidden``."""
     paths = Paths.from_env()
     home = Path(os.environ.get("HOME", str(Path.home()))).expanduser().resolve()
     return [
@@ -65,6 +66,8 @@ def argv(
         f"SHARED={shared or workspace}",
         "-D",
         f"GIT_METADATA={git_metadata or workspace}",
+        "-D",
+        f"HIDDEN={hidden or ''}",
         "-D",
         f"NETWORK={'on' if network else 'off'}",
         "-D",
