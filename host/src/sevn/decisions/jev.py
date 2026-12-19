@@ -326,7 +326,7 @@ def _choice(response: object, name: str) -> tuple[str, float] | None:
 async def _resolve_client(*, routing: bool = False) -> _Jev | None:
     if _client is not None:
         return _client
-    key = await asyncio.to_thread(_typesafe_key)
+    key = await asyncio.to_thread(typesafe_key)
     if key is None:
         return None
     model = Settings.load().decisions.jev_model
@@ -337,7 +337,8 @@ async def _resolve_client(*, routing: bool = False) -> _Jev | None:
     return cast("_Jev", client)
 
 
-def _typesafe_key() -> str | None:
+def typesafe_key() -> str | None:
+    """``TYPESAFE_API_KEY``, else the stored ``provider/typesafe``. Blocks on the store."""
     env = os.environ.get("TYPESAFE_API_KEY", "").strip()
     if env != "":
         return env

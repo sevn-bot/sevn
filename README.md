@@ -203,7 +203,9 @@ The host exports OpenTelemetry traces, logs and metrics to Logfire, a Datadog Ag
 
 ## Evals
 
-`decisions.evals_on` defaults to false. `sevn evals run decisions` then prints `evals disabled`, replays nothing, and exports no decision state. When `evals_on` is true, the same command replays the synthetic routing cases in `host/evals/decisions/` and writes a local JSON report. A missing `judge-jev` binary skips the judge. The report keeps the original intent and target scores separate from steer/queue precision, recall, confusion matrix and always-queue baseline. Context scores compare selected sources with labels. There is no evidence yet that trimming improves replies. The source-selection eval measures selection errors, not reply quality.
+Evals are off until you set `decisions.evals_on = true`. `sevn evals run agents --bot <bot_id>` then runs YAML datasets on a bot and grades the replies with fixed checks, an LLM judge or `judge-jev`. The host also scores a small sample of finished turns in the background, within an hourly cap and a daily judge budget. `sevn evals run decisions` replays labelled messages through the router.
+
+Scores are stored on the host, shown under a bot's **Details**, written as JSON and Markdown reports, and exported to Logfire and Datadog when an exporter is on. Do not chat with a bot while an agent eval runs on it: your message could be routed into an eval case. Datasets, evaluators, keys and export are described in [docs/evals.md](docs/evals.md).
 
 ## Development
 

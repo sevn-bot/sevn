@@ -857,3 +857,44 @@ class BotSkill(Base):
     name: Mapped[str] = mapped_column(String, primary_key=True)
     pinned_revision: Mapped[str | None] = mapped_column(String)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class EvalRun(Base):
+    """One eval run: an offline suite, an online scoring, or the decision suite (plan 0095)."""
+
+    __tablename__ = "eval_runs"
+    __table_args__ = (
+        CheckConstraint("kind IN ('offline', 'online', 'decisions')", name="ck_eval_runs_kind"),
+        Index("ix_eval_runs_started_at", "started_at"),
+        Index("ix_eval_runs_bot_id", "bot_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    suite: Mapped[str] = mapped_column(String, nullable=False)
+    bot_id: Mapped[str | None] = mapped_column(String)
+    runtime: Mapped[str] = mapped_column(String, nullable=False)
+    model: Mapped[str] = mapped_column(String, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    summary: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+
+
+class EvalScore(Base):
+    """One evaluator result for one case (or one scored turn) of an eval run."""
+
+    __tablename__ = "eval_scores"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        String, ForeignKey("eval_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    case: Mapped[str] = mapped_column(String, nullable=False)
+    turn_id: Mapped[str | None] = mapped_column(String)
+    evaluator: Mapped[str] = mapped_column(String, nullable=False)
+    score: Mapped[float | None] = mapped_column(Float)
+    passed: Mapped[bool | None] = mapped_column(Boolean)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    cost_usd: Mapped[float | None] = mapped_column(Float)
+    trace_id: Mapped[str | None] = mapped_column(String)

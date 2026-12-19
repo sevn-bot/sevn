@@ -27,10 +27,11 @@ from sevn.decisions.registry import begin_inbound, end_inbound, inbound_hits
 from sevn.domain.agents import AgentRecord, AgentService
 from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.ids import new_id
-from sevn.domain.jobs import job_lock
+from sevn.domain.jobs import EVAL_ORIGIN, job_lock
 from sevn.domain.pending import PendingService
 from sevn.domain.session import open_session
 from sevn.domain.workspace import drop_locks
+from sevn.evals.online import maybe_sample
 from sevn.log import logger, redact_string
 from sevn.memory.context import capture_after_turn
 from sevn.memory.store import MemoryStore
@@ -636,6 +637,8 @@ class TurnRunner:
                 session.add(event)
             await drop_locks(session, agent.id)
             await session.commit()
+            if job.origin != EVAL_ORIGIN:
+                maybe_sample(turn_id)
             await capture_after_turn(agent.id, job.text)
             for event in events:
                 await self._hub.relay(event)

@@ -23,6 +23,7 @@ from sevn.config import Settings
 from sevn.domain.errors import DomainError
 from sevn.domain.routines import RoutineService, TriggerKind
 from sevn.errors import ConfigError
+from sevn.evals.cli import evals_app
 from sevn.http import AppState, create_app, web_dist_path
 from sevn.paths import Paths
 from sevn.probe import ProbeError, call_method, events_since, parse_params
@@ -44,7 +45,6 @@ app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 probe_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 contracts_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 secret_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
-evals_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 service_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 runtimes_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
@@ -394,24 +394,6 @@ def secret_migrate(
             err=True,
         )
         raise typer.Exit(code=1)
-
-
-@evals_app.command("run")
-def evals_run(suite: str) -> None:
-    """Replay one synthetic suite. Nothing runs unless ``evals_on`` is set."""
-    if suite != "decisions":
-        typer.echo(f"unknown eval suite: {suite}", err=True)
-        raise typer.Exit(code=2)
-    from sevn.evals.decisions import run_decisions
-    from sevn.evals.errors import EvalsError
-
-    try:
-        outcome = run_decisions()
-    except EvalsError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(code=1) from exc
-    if outcome.disabled:
-        typer.echo("evals disabled")
 
 
 @service_app.command("install")

@@ -22,6 +22,7 @@ dependencies = [
     "opentelemetry-sdk==1.45.1",
     "pydantic>=2.12",
     "pydantic-ai-slim[anthropic,openai,google]==2.57.0",
+    "pydantic-evals==2.57.0",
     "pydantic-settings>=2.16.0",
     "pyrage>=1.4.0",
     "pyyaml==6.0.3",

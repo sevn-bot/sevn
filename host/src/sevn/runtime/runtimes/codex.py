@@ -13,6 +13,7 @@ from sevn.control.native import require_native_access, restricted_host
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotService
 from sevn.domain.session import open_session
+from sevn.domain.workspace import placed
 from sevn.log import redact_string
 from sevn.mcp_bridge.server import open_bridge
 from sevn.protocol.hub import Hub
@@ -201,7 +202,7 @@ class CodexRuntime:
         lane = self._lanes.get(agent.id)
         if lane is not None:
             return SessionRef(agent.id, lane.thread_id)
-        bot = await BotService().get(agent.bot_id)
+        bot = placed(await BotService().get(agent.bot_id), agent.id)
         await install_skills(bot, "codex")
         process = await self._running()
         async with AsyncExitStack() as stack:

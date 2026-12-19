@@ -34,6 +34,7 @@ import sevn.api.control as control_api
 import sevn.api.device_grants as device_grant_api
 import sevn.api.device_uploads as device_upload_api
 import sevn.api.devices as device_api
+import sevn.api.evals as evals_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
 import sevn.api.mcp as mcp_api
@@ -46,6 +47,7 @@ import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
 import sevn.api.skills as skill_api
 import sevn.api.voice as voice_api
+import sevn.evals.online as online_evals
 import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
@@ -55,6 +57,7 @@ from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
 from sevn.domain.errors import DomainError
 from sevn.domain.shares import shared_snapshot
+from sevn.evals.report import prune as prune_eval_runs
 from sevn.genui.mcp_apps import APP_FRAME, APP_HEADERS, app_attachment
 from sevn.identity import HostIdentity, load_or_create
 from sevn.log import logger
@@ -82,6 +85,7 @@ from sevn.tools.bots import recover_peer_replies, set_fanout_clock
 from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
+_ONLINE_EVALS_DRAIN_S = 5.0
 _REGISTERED = (
     activity_api.read_history,
     files_api.list_files,
@@ -119,6 +123,8 @@ _REGISTERED = (
     memory_api.memories_update,
     memory_api.memories_delete,
     memory_api.memories_pin,
+    evals_api.evals_runs,
+    evals_api.evals_scores,
     fleet_api.fleet_overview,
     fleet_api.fleet_brief,
     routine_api.routines_list,
@@ -308,7 +314,7 @@ async def _lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     """Telemetry wraps the host: it starts before the store opens and flushes last (D2)."""
     state = _state(app)
     await asyncio.to_thread(_ensure_home, Paths.from_env().home)
-    telemetry = await asyncio.to_thread(_start_observability, state.settings)
+    telemetry = await asyncio.to_thread(start_observability, state.settings)
     traced = app if telemetry.exporter != "none" and isinstance(app, FastAPI) else None
     if traced is not None:
         _instrument(traced)
@@ -331,7 +337,7 @@ async def _lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         await asyncio.to_thread(telemetry.shutdown)
 
 
-def _start_observability(settings: Settings) -> ObservabilityHandle:
+def start_observability(settings: Settings) -> ObservabilityHandle:
     """Never raises: tracing must not fail startup. Off reads no host identity."""
     try:
         if choose_exporter(settings) == "none":
@@ -375,6 +381,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     state.outbox = outbox
     state.oplog = oplog
     await _retain(outbox, oplog)
+    await _prune_evals()
     browser: asyncio.Task[None] | None = None
     control_server: _ControlServer | None = None
     expiry: asyncio.Task[None] | None = None
@@ -437,6 +444,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
                 await routines
         if worker is not None:
             await worker.aclose()
+        await online_evals.drain_for(_ONLINE_EVALS_DRAIN_S)
         await outbox.aclose()
         await oplog.aclose()
 
@@ -604,6 +612,20 @@ async def _retain(outbox: Outbox, oplog: OpLog) -> None:
     await oplog.prune()
 
 
+async def _prune_evals() -> None:
+    """Drop eval runs past their 90-day retention (plan 0095 D5), at startup and hourly.
+
+    Never fails startup or the retention loop.
+    """
+    try:
+        removed = await prune_eval_runs()
+    except Exception:  # noqa: BLE001 — retention must not stop the host
+        logger.exception("eval retention failed")
+        return
+    if removed:
+        logger.info("pruned {count} old eval runs", count=removed)
+
+
 async def _retain_loop(outbox: Outbox, oplog: OpLog) -> None:
     while True:
         await asyncio.sleep(_RETAIN_EVERY_S)
@@ -611,6 +633,7 @@ async def _retain_loop(outbox: Outbox, oplog: OpLog) -> None:
             await _retain(outbox, oplog)
         except Exception:  # noqa: BLE001 — retention must not kill the host
             logger.exception("retention failed")
+        await _prune_evals()
 
 
 def _require_hub(state: AppState) -> Hub:

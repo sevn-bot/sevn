@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -618,6 +618,71 @@ class RoutineRunsResult(BaseModel):
     runs: list[RoutineRunRecord]
 
 
+type EvalKind = Literal["offline", "online", "decisions"]
+
+
+class EvalRunRecord(BaseModel):
+    """One stored eval run. ``summary`` holds its case counts and mean score."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    kind: EvalKind
+    suite: str
+    bot_id: str | None
+    runtime: str
+    model: str
+    started_at: datetime
+    finished_at: datetime | None
+    status: str
+    summary: JsonObject
+
+    @field_validator("started_at", "finished_at")
+    @classmethod
+    def _with_offset(cls, value: datetime | None) -> datetime | None:
+        """SQLite drops the offset. Clients would read a value without one as local time."""
+        return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+
+class EvalScoreRecord(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    run_id: str
+    case: str
+    turn_id: str | None
+    evaluator: str
+    score: float | None
+    passed: bool | None
+    reason: str
+    cost_usd: float | None
+    trace_id: str | None
+
+
+class EvalsRunsParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str | None = None
+    kind: EvalKind | None = None
+    limit: int = Field(default=50, ge=1, le=500)
+    before: str | None = None
+    """A run id: only the runs listed after it, which is the next page."""
+
+
+class EvalsRunsResult(BaseModel):
+    runs: list[EvalRunRecord]
+
+
+class EvalsScoresParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+
+
+class EvalsScoresResult(BaseModel):
+    scores: list[EvalScoreRecord]
+
+
 class RoutineIdParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -855,6 +920,8 @@ METHODS: dict[str, MethodSpec] = {
         _spec("device_grants.grant", DeviceGrantParams, DeviceGrantRecord, mutating=True),
         _spec("device_grants.revoke", DeviceGrantRevokeParams, DeviceGrantRecord, mutating=True),
         _spec("device.upload", DeviceUploadParams, DeviceUploadResult, mutating=True),
+        _spec("evals.runs", EvalsRunsParams, EvalsRunsResult, mutating=False),
+        _spec("evals.scores", EvalsScoresParams, EvalsScoresResult, mutating=False),
         _spec("routines.list", RoutinesListParams, RoutinesListResult, mutating=False),
         _spec("routines.create", RoutinesCreateParams, RoutinesCreateResult, mutating=True),
         _spec("routines.update", RoutinesUpdateParams, RoutineRecord, mutating=True),

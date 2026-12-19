@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import Counter
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fakes.fake_jev import FakeJev
-from support.botcore import arm_configured, secrets_toml
+from support.botcore import arm_configured, secrets_toml, upgrade_home
 from support.repo import repo_root
 
 _REPORT_DAY = "2026-10-18"
@@ -47,16 +48,18 @@ def test_evals_off_by_default_runs_nothing(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_evals_on_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Plan 0095 D7 moves the report under $SEVN_HOME/evals/reports/, so the report is
+    # read from the path run_decisions returns; the accuracy maths stay pinned here.
     from freezegun import freeze_time
-    from sevn.cli import app
     from sevn.decisions.jev import use_client
-    from typer.testing import CliRunner
+    from sevn.evals.decisions import run_decisions
 
     arm_configured(
         monkeypatch,
         tmp_path,
         secrets_toml("[decisions]\nevals_on = true\n"),
     )
+    asyncio.run(upgrade_home(tmp_path))
     _clear_report()
     use_client(
         FakeJev(
@@ -68,9 +71,10 @@ def test_evals_on_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     )
     try:
         with freeze_time(f"{_REPORT_DAY}T12:00:00+00:00"):
-            result = CliRunner().invoke(app, ["evals", "run", "decisions"])
-        assert result.exit_code == 0, result.output
-        body = json.loads(_report_path().read_text(encoding="utf-8"))
+            outcome = run_decisions()
+        assert outcome.disabled is False
+        assert outcome.path is not None
+        body = json.loads(outcome.path.read_text(encoding="utf-8"))
     finally:
         use_client(None)
         _clear_report()
@@ -125,6 +129,7 @@ def test_specialized_dataset_writes_report_without_routing_judge(
     from sevn.evals import decisions
 
     arm_configured(monkeypatch, tmp_path, secrets_toml("[decisions]\nevals_on = true\n"))
+    asyncio.run(upgrade_home(tmp_path))
     folder = tmp_path / "host" / "evals" / "decisions"
     folder.mkdir(parents=True)
     (folder / "specialized.jsonl").write_text(

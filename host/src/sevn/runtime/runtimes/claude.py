@@ -44,6 +44,7 @@ from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotService
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
+from sevn.domain.workspace import placed
 from sevn.log import logger
 from sevn.mcp_bridge.server import sdk_bridge
 from sevn.observability.propagate import child_env
@@ -236,7 +237,7 @@ class ClaudeRuntime:
         self._turns: dict[str, TurnContext] = {}
 
     async def open(self, agent: AgentRecord) -> SessionRef:
-        bot = await BotService().get(agent.bot_id)
+        bot = placed(await BotService().get(agent.bot_id), agent.id)
         await require_native_access("Claude")
         if bot.access != "full" or bot.network != "on":
             raise TurnError(

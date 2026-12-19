@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC
 
 from sqlalchemy import select
@@ -13,7 +14,7 @@ from sevn.contracts.kinds import RuntimeName
 from sevn.domain.agents import AgentService, occupying, queued_agent_ids
 from sevn.domain.bots import BotService
 from sevn.domain.errors import DomainError
-from sevn.domain.jobs import job_lock, park_job
+from sevn.domain.jobs import EVAL_ORIGIN, job_lock, park_job
 from sevn.domain.session import open_session
 from sevn.log import logger
 from sevn.observability.spans import detached_context
@@ -79,6 +80,12 @@ class _Board:
         self._cancelled.discard(turn_id)
 
 
+@dataclass(frozen=True, slots=True)
+class _Pin:
+    runtime: RuntimeName | None
+    model: str | None
+
+
 class Worker:
     """Run queued jobs one turn at a time per agent, up to the host cap."""
 
@@ -100,6 +107,7 @@ class Worker:
         self._cancelling_agents: set[str] = set()
         self._reserved: set[str] = set()
         self._board = _Board()
+        self._pins: dict[str, _Pin] = {}
         self._closed = False
 
     @property
@@ -144,6 +152,19 @@ class Worker:
                 if await self._cancel(turn_id) != "cancelled":
                     raise DomainError("invalid_params", "message already finished")
             await park_job(job_id, agent_id, start_new=start_new)
+
+    def pin(self, agent_id: str, *, runtime: RuntimeName | None, model: str | None) -> None:
+        """Run this agent's turns on ``runtime`` / ``model`` instead of the bot's (eval cases).
+
+        A pinned agent has no failover backup. ``unpin`` restores the bot's choice.
+        Only a worker that pinned an agent claims its eval jobs, so a host on the
+        same store leaves an eval runner's jobs alone, and that worker claims nothing
+        else of the agent.
+        """
+        self._pins[agent_id] = _Pin(runtime, model)
+
+    def unpin(self, agent_id: str) -> None:
+        self._pins.pop(agent_id, None)
 
     def kick(self, agent_id: str) -> None:
         """Wake the agent's pump. Safe to call again while a turn is running."""
@@ -341,7 +362,7 @@ class Worker:
                     if agent_id in self._again:
                         continue
                     return
-                job_id = await _next_queued(agent_id)
+                job_id = await _next_queued(agent_id, evals=agent_id in self._pins)
                 if job_id is None:
                     if agent_id in self._again:
                         continue
@@ -432,6 +453,13 @@ class Worker:
     ) -> tuple[RuntimeSelection, RuntimeSelection | None]:
         agent = await AgentService().get(agent_id)
         bot = await BotService().get(agent.bot_id)
+        pin = self._pins.get(agent_id)
+        if pin is not None:
+            name = pin.runtime or agent.runtime
+            chosen = RuntimeSelection(
+                name, pin.model or bot.model, self._for_runtime(name), transfer=False
+            )
+            return chosen, None
         async with open_session() as session:
             previous = await session.scalar(
                 select(TurnRow.runtime)
@@ -480,7 +508,7 @@ class Worker:
         slots = limit - active
         if slots <= 0:
             return
-        for other in await queued_agent_ids(agent.bot_id):
+        for other in await queued_agent_ids(agent.bot_id, eval_agents=self._pins.keys()):
             if other == agent_id or slots <= 0:
                 continue
             candidate = await AgentService().get(other)
@@ -567,15 +595,26 @@ async def _job_queued(job_id: str) -> bool:
     return status == "queued"
 
 
-async def _next_queued(agent_id: str) -> str | None:
+async def _next_queued(agent_id: str, *, evals: bool) -> str | None:
+    """The agent's oldest queued job of the right kind.
+
+    A worker that pinned the agent runs only its eval jobs; any other job of that agent
+    (a user message routed to it) is left to an unpinned worker, which runs it with the
+    bot's own runtime and model. Every other agent: everything but eval jobs.
+    """
+    query = (
+        select(JobRow.id)
+        .where(JobRow.agent_id == agent_id)
+        .where(JobRow.status == "queued")
+        .order_by(JobRow.created_at, JobRow.id)
+        .limit(1)
+    )
+    if evals:
+        query = query.where(JobRow.origin == EVAL_ORIGIN)
+    else:
+        query = query.where(JobRow.origin != EVAL_ORIGIN)
     async with open_session() as session:
-        return await session.scalar(
-            select(JobRow.id)
-            .where(JobRow.agent_id == agent_id)
-            .where(JobRow.status == "queued")
-            .order_by(JobRow.created_at, JobRow.id)
-            .limit(1)
-        )
+        return await session.scalar(query)
 
 
 async def _turn_status(turn_id: str) -> str:

@@ -84,6 +84,13 @@ def redact_string(text: str) -> str:
     return _redact_text(text, registered_secrets())
 
 
+def contains_secret(text: str) -> bool:
+    """Whether ``text`` holds a registered secret value or a known key shape."""
+    if any(value in text for value, _name in registered_secrets()):
+        return True
+    return any(pattern.search(text) is not None for pattern in _PATTERNS)
+
+
 def redact(record: Record) -> None:
     secrets = registered_secrets()
     record["message"] = _redact_text(str(record["message"]), secrets)

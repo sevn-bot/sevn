@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from typing import cast
 
 from opentelemetry import trace
@@ -18,6 +18,7 @@ from pydantic_ai import (
     Tool,
     ToolDenied,
 )
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.capabilities.thinking import Thinking
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -42,11 +43,12 @@ from pydantic_ai.usage import RunUsage
 
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotRecord
+from sevn.domain.workspace import placed
 from sevn.log import logger
 from sevn.mcp.toolsets import toolsets_for_bot
 from sevn.memory import with_memories
 from sevn.memory.context import memory_snapshot, retain_snapshot
-from sevn.observability.spans import capture_content, tracing_on
+from sevn.observability.spans import capture_content, note_agent_span, tracing_on
 from sevn.runtime.activity import safe_output
 from sevn.runtime.base import PendingAnswer, SessionRef, ToolDecision, TurnContext
 from sevn.runtime.compaction import Compaction
@@ -97,9 +99,11 @@ class PydanticAIRuntime:
         return True
 
     async def run_turn(self, turn: TurnContext) -> AsyncIterator[RuntimeEvent]:
-        bot = turn.bot
-        if bot is None:
+        if turn.bot is None:
             raise TurnError("turn has no bot")
+        # A pinned agent (an offline eval case) sees its case folder as the workspace: in
+        # its instructions, its workspace skills and its tools.
+        bot = placed(turn.bot, turn.agent.id)
         model = self._model
         if model is None:
             model = await asyncio.to_thread(resolve_model, bot.model)
@@ -117,6 +121,7 @@ class PydanticAIRuntime:
             output_type=[str, DeferredToolRequests],
             capabilities=[
                 _thinking(bot.effort),
+                _NoteAgentSpan(),
                 Compaction(report=turn.report_context),
                 RedactToolResults(),
                 FinishAfterPeerMessage(),
@@ -169,6 +174,8 @@ class PydanticAIRuntime:
         try:
             if getattr(model, "stream_function", "stream") is None and deferred is None:
                 result = await agent.run(prompt, message_history=history)
+                for event in _run_tool_events(result.new_messages()):
+                    yield event
                 output = result.output
                 text = output if isinstance(output, str) else None
                 if text:
@@ -322,6 +329,17 @@ def _deferred(decisions: tuple[ToolDecision, ...] | None) -> DeferredToolResults
     return results
 
 
+class _NoteAgentSpan(AbstractCapability[None]):
+    """Ties the turn to its agent-run span, so its eval scores can join that span.
+
+    ``before_run`` runs inside the instrumentation's own run span.
+    """
+
+    async def before_run(self, ctx: RunContext[None]) -> None:
+        _ = ctx
+        note_agent_span()
+
+
 def _instrumentation() -> InstrumentationSettings | None:
     """Model and tool spans for this turn on the provider global now (plan 0015 D4, D5).
 
@@ -456,6 +474,18 @@ def _from_tool_result(part: object) -> RuntimeEvent | None:
         text=output,
         exit_code=code,
     )
+
+
+def _run_tool_events(messages: Sequence[ModelMessage]) -> Iterator[RuntimeEvent]:
+    """The tool events of a finished run, for a model that does not stream.
+
+    ``messages`` are the run's own, so a call from an earlier turn is never repeated.
+    """
+    for message in messages:
+        for part in message.parts:
+            event = _from_tool_call(part) or _from_tool_result(part)
+            if event is not None:
+                yield event
 
 
 def _from_result(event: AgentRunResultEvent[object]) -> RuntimeEvent:

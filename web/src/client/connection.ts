@@ -209,6 +209,34 @@ export type RoutineSchedule = {
   silent_allowed?: boolean;
 };
 
+export type EvalKind = "offline" | "online" | "decisions";
+
+export type EvalRun = {
+  id: string;
+  kind: EvalKind;
+  suite: string;
+  bot_id: string | null;
+  runtime: string;
+  model: string;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  summary: Record<string, unknown>;
+};
+
+export type EvalScore = {
+  id: string;
+  run_id: string;
+  case: string;
+  turn_id: string | null;
+  evaluator: string;
+  score: number | null;
+  passed: boolean | null;
+  reason: string;
+  cost_usd: number | null;
+  trace_id: string | null;
+};
+
 export type RoutineRun = {
   id: string;
   routine_id: string;
@@ -679,6 +707,13 @@ export type MethodParams = PanelParams & {
   "routines.cancel": { routine_id: string; op_id?: string };
   "routines.test": { routine_id: string; op_id?: string };
   "routines.runs": { routine_id: string; limit?: number };
+  "evals.runs": {
+    bot_id?: string;
+    kind?: EvalKind;
+    limit?: number;
+    before?: string;
+  };
+  "evals.scores": { run_id: string };
   "pairing.start": {
     name?: string | null;
     scope?: DeviceScope;
@@ -800,6 +835,8 @@ export type MethodResult = PanelMethods & {
   "routines.cancel": Routine;
   "routines.test": { job_id: string };
   "routines.runs": { runs: RoutineRun[] };
+  "evals.runs": { runs: EvalRun[] };
+  "evals.scores": { scores: EvalScore[] };
   "pairing.start": {
     ticket: string;
     qr_uri: string;

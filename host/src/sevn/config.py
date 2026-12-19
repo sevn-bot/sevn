@@ -127,6 +127,16 @@ class DecisionsSettings(BaseModel):
     thresholds: DecisionThresholds = Field(default_factory=DecisionThresholds)
 
 
+class EvalsSettings(BaseModel):
+    """Online scoring knobs (plan 0095 D2, D4). The switch stays ``decisions.evals_on``."""
+
+    sample_ratio: float = Field(default=0.05, ge=0.0, le=1.0)
+    judge_model: str = ""
+    """``LLMJudge`` model when a dataset names none. Empty: the cheapest configured model."""
+    max_online_per_hour: int = Field(default=20, ge=0)
+    budget_usd_per_day: float = Field(default=1.00, ge=0.0)
+
+
 class RuntimeInstallSettings(BaseModel):
     """One CLI runtime's resolution policy (plan 0025 D6)."""
 
@@ -267,6 +277,7 @@ class Settings(BaseSettings):
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     decisions: DecisionsSettings = Field(default_factory=DecisionsSettings)
+    evals: EvalsSettings = Field(default_factory=EvalsSettings)
     budgets: BudgetsSettings = Field(default_factory=BudgetsSettings)
     runtimes: RuntimesSettings = Field(default_factory=RuntimesSettings)
 

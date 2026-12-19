@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from sqlalchemy import delete
@@ -32,9 +33,13 @@ from sevn.store.models import AgentLock, Message
 from sevn.store.models import Bot as BotRow
 from sevn.store.models import Turn as TurnRow
 
+if TYPE_CHECKING:
+    from sevn.domain.bots import BotRecord
+
 _LOCK_TTL = timedelta(minutes=10)
 _GIT_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _IGNORED = "worktree ignored: workspace is not a git repo"
+_pinned_roots: dict[str, Path] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,7 +559,41 @@ async def _load(agent_id: str) -> tuple[str, str, Path]:
         bot = await session.get(BotRow, agent.bot_id)
         if bot is None:
             raise DomainError("not_found", "bot not found")
+        pinned = _pinned_roots.get(agent_id)
+        if pinned is not None:
+            return bot.id, "shared", pinned
         return bot.id, agent.isolation, Path(bot.workspace_path)
+
+
+def pin_workspace(agent_id: str, root: Path) -> None:
+    """Give one agent its own workspace root in this process (offline eval cases, plan 0095).
+
+    File tools and the shell then work in ``root`` instead of the bot workspace,
+    without a worktree. ``unpin_workspace`` restores the bot workspace.
+    """
+    _check_id(agent_id)
+    _pinned_roots[agent_id] = root.resolve()
+
+
+def unpin_workspace(agent_id: str) -> None:
+    _pinned_roots.pop(agent_id, None)
+
+
+def pinned_root(agent_id: str) -> Path | None:
+    """The workspace root ``pin_workspace`` gave this agent, or ``None``."""
+    return _pinned_roots.get(agent_id)
+
+
+def placed(bot: BotRecord, agent_id: str) -> BotRecord:
+    """``bot`` as this agent sees it: a pinned agent's workspace is its pinned root.
+
+    Runtimes start their CLI, install skills and write their prompt from the result, so an
+    offline eval case works only in its case folder, never in the bot's real workspace.
+    """
+    root = _pinned_roots.get(agent_id)
+    if root is None:
+        return bot
+    return bot.model_copy(update={"workspace_path": str(root)})
 
 
 def _alive(expires: datetime, now: datetime) -> bool:
