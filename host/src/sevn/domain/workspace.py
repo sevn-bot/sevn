@@ -295,6 +295,9 @@ async def open_place(agent_id: str) -> WorkspacePlace:
     root = workspace
     if isolation == "worktree" and note == "":
         root = _worktree_path(agent_id)
+    if pinned_root(agent_id) is not None:
+        # An eval case has no repository of its own: the bot's git data stays out of reach.
+        return WorkspacePlace(bot_id=bot_id, agent_id=agent_id, root=root)
     metadata = _metadata_path(bot_id)
     if metadata.exists():
         await asyncio.to_thread(_check_worktree_path, metadata)

@@ -1,4 +1,5 @@
 ;; Workspace shell. Parameters: HOME, WORKSPACE, SHARED, NETWORK=on|off,
+;; HIDDEN (a folder the command cannot read, or empty), GIT_METADATA,
 ;; SEVN_DB, SEVN_DB_WAL, SEVN_DB_SHM, SEVN_DB_JOURNAL, SEVN_SECRETS,
 ;; SEVN_KEYS, SEVN_RUN, SEVN_LOGS, SEVN_HOME, SEVN_WORKSPACES.
 (version 1)
@@ -46,6 +47,8 @@
 (deny file-read* (subpath (param "HOME")))
 (deny file-read* (subpath (param "SEVN_HOME")))
 (deny file-read* (subpath (param "SEVN_WORKSPACES")))
+(if (not (string=? (param "HIDDEN") ""))
+    (deny file-read* (subpath (param "HIDDEN"))))
 (allow file-read*
     (subpath (param "WORKSPACE"))
     (subpath (param "SHARED"))

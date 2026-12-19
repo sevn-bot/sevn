@@ -54,22 +54,31 @@ def workspace_argv(
     git_metadata: Path | None = None,
     include_shared: bool = True,
 ) -> list[str]:
-    """Seatbelt on macOS, bubblewrap on Linux. Other platforms do not run the command."""
+    """Seatbelt on macOS, bubblewrap on Linux. Other platforms do not run the command.
+
+    Without ``include_shared`` the command can neither write nor read Shared.
+    """
     workspace = root.absolute()
     with directory(workspace):
         pass
     shared = shared_dir() if include_shared else None
+    hidden = None if include_shared else shared_dir()
     if shared is not None:
         shared.mkdir(parents=True, exist_ok=True)
     if sys.platform == "darwin":
-        return seatbelt_argv(
-            command, workspace=workspace, shared=shared, network=network, git_metadata=git_metadata
-        )
-    if sys.platform == "linux":
-        return bwrap_argv(
-            command, workspace=workspace, shared=shared, network=network, git_metadata=git_metadata
-        )
-    raise DomainError("invalid_params", "sandbox is unavailable")
+        confine = seatbelt_argv
+    elif sys.platform == "linux":
+        confine = bwrap_argv
+    else:
+        raise DomainError("invalid_params", "sandbox is unavailable")
+    return confine(
+        command,
+        workspace=workspace,
+        shared=shared,
+        network=network,
+        git_metadata=git_metadata,
+        hidden=hidden,
+    )
 
 
 def isolated_command(

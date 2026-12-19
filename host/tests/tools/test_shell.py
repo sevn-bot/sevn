@@ -446,6 +446,34 @@ def test_bwrap_argv_masks_workspaces_outside_sevn_home(
     assert args.index(str(workspace)) > mask
 
 
+def test_bwrap_argv_masks_shared_when_it_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-660e5d: ``/`` is bound read-only, so an unmounted Shared must be hidden."""
+    import shutil
+
+    from sevn.sandbox import policy
+
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.setenv("SEVN_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SEVN_WORKSPACES", str(tmp_path / "bots" / "workspaces"))
+    shared = (tmp_path / "bots" / "Shared").resolve()
+    case = tmp_path / "case"
+    for folder in (shared, case, tmp_path / "user", tmp_path / "home"):
+        folder.mkdir(parents=True)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/bwrap")
+
+    def mounts(*, include_shared: bool) -> list[str]:
+        args = policy.workspace_argv(
+            "true", root=case, network=False, include_shared=include_shared
+        )
+        return [args[index - 1] for index, item in enumerate(args) if item == str(shared)]
+
+    assert mounts(include_shared=False) == ["--tmpfs", "--remount-ro"]
+    assert mounts(include_shared=True) == ["--bind", str(shared)]
+
+
 def test_seatbelt_denies_sevn_home_and_workspaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

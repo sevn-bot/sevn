@@ -39,12 +39,14 @@ def argv(
     shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
+    hidden: Path | None = None,
 ) -> list[str]:
     """Run ``command`` with a read-only system and a writable workspace.
 
     Every namespace is new, so the command cannot see or signal host processes
     or read their ``/proc`` entries. ``--new-session`` stops it from pushing
-    input into the host's terminal.
+    input into the host's terminal. The command sees ``hidden`` as an empty,
+    read-only folder.
     """
     binary = shutil.which("bwrap")
     if binary is None or not Path(binary).is_absolute():
@@ -84,6 +86,10 @@ def argv(
             readable = home / name
             if readable.exists():
                 args.extend(["--ro-bind", str(readable), str(readable)])
+    covered = [*masked, home] if masked_home else masked
+    if hidden is not None and hidden.is_dir() and not _inside_any(hidden, covered):
+        # Read-only, so a write there fails instead of landing in a throwaway folder.
+        args.extend(["--tmpfs", str(hidden), "--remount-ro", str(hidden)])
     args.extend(
         [
             "--bind",
@@ -102,15 +108,14 @@ def argv(
     # The host home holds the database, the secret store, the age key and the
     # run token. Under the user's home the tmpfs already hides them; SEVN_HOME
     # can move them anywhere, so mask them again.
-    hidden = [*masked, home] if masked_home else masked
     sidecars = tuple(
         paths.db.with_name(paths.db.name + suffix) for suffix in ("-wal", "-shm", "-journal")
     )
     for secret_file in (paths.db, *sidecars, paths.secrets_file):
-        if secret_file.is_file() and not _inside_any(secret_file, hidden):
+        if secret_file.is_file() and not _inside_any(secret_file, covered):
             args.extend(["--ro-bind", "/dev/null", str(secret_file)])
     for secret_dir in (paths.keys, paths.run, paths.logs):
-        if secret_dir.is_dir() and not _inside_any(secret_dir, hidden):
+        if secret_dir.is_dir() and not _inside_any(secret_dir, covered):
             args.extend(["--tmpfs", str(secret_dir)])
     # /etc/resolv.conf commonly points into /run. Restore just that regular
     # file, read-only, while leaving service sockets hidden.
