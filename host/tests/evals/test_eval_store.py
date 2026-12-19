@@ -196,6 +196,22 @@ async def test_write_report_writes_json_and_markdown(home: Path) -> None:
         assert text in markdown
 
 
+async def test_the_report_shows_an_evaluator_error_as_an_error(home: Path) -> None:
+    """MC-f1128f: skipped checks are not stored, so a row without a result is an error."""
+    from sevn.evals.report import write_report
+
+    run_id = insert_run(home)
+    insert_score(
+        home, run_id, evaluator="JevJudge", passed=None, reason="judge-jev error: no verdict"
+    )
+    _json_path, markdown = await write_report(run_id)
+    (line,) = [
+        item for item in markdown.read_text(encoding="utf-8").splitlines() if "JevJudge" in item
+    ]
+    assert "| error |" in line
+    assert "skipped" not in line
+
+
 async def test_write_report_for_an_unknown_run_is_refused(home: Path) -> None:
     from sevn.evals.errors import EvalsError
     from sevn.evals.report import write_report

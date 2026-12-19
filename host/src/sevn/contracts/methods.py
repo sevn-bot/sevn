@@ -665,6 +665,8 @@ class EvalsRunsParams(BaseModel):
     bot_id: str | None = None
     kind: EvalKind | None = None
     limit: int = Field(default=50, ge=1, le=500)
+    before: str | None = None
+    """A run id: only the runs listed after it, which is the next page."""
 
 
 class EvalsRunsResult(BaseModel):

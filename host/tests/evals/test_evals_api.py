@@ -89,6 +89,32 @@ async def test_runs_filter_by_bot_and_kind_newest_first(
         assert len(ok(frame)["runs"]) == 5
 
 
+async def test_runs_before_a_run_give_the_next_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-2300cf: pages cover every run once, also runs that started at the same moment."""
+    load_modules("sevn.api.evals")
+    async with evals_host(tmp_path, monkeypatch, evals_toml(), worker=False) as (_, client):
+        now = datetime.now(UTC)
+        stored = {
+            insert_run(tmp_path, bot_id="bot_a", started_at=now - timedelta(hours=index // 3))
+            for index in range(7)
+        }
+        insert_run(tmp_path, bot_id="bot_b", started_at=now - timedelta(hours=1))
+        seen: list[str] = []
+        params: dict[str, object] = {"bot_id": "bot_a", "limit": 2}
+        for _ in range(4):
+            frame, _seq = await request(client, "evals.runs", params)
+            seen.extend(item["id"] for item in ok(frame)["runs"])
+            params["before"] = seen[-1]
+        assert len(seen) == 7
+        assert set(seen) == stored
+        frame, _ = await request(client, "evals.runs", params)
+        assert ok(frame)["runs"] == []
+        frame, _ = await request(client, "evals.runs", {"before": "evr_missing"})
+        assert error_body(frame)["code"] == "not_found"
+
+
 @pytest.mark.parametrize(
     "params", [{"kind": "training"}, {"limit": 0}, {"limit": 100000}, {"extra": True}]
 )

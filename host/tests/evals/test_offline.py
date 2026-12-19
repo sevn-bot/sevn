@@ -984,6 +984,84 @@ async def test_a_raising_llm_judge_is_an_error_row_offline(
     assert (row["summary"]["errors"], row["summary"]["failed"]) == (1, 0)
 
 
+_SKIPPED_CASE = (
+    "  - name: unjudged\n    inputs:\n      text: Reply please\n"
+    "    evaluators:\n      - JevJudge:\n          rubric: Is it right?\n"
+)
+_PASSING_CASE = (
+    "  - name: says_done\n    inputs:\n      text: Say done\n"
+    "    evaluators:\n      - Contains: done\n"
+    "      - JevJudge:\n          rubric: Is it right?\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("cases", "code", "counts"),
+    [
+        (_SKIPPED_CASE, 2, {"passed": 0, "failed": 0, "errors": 0, "skipped": 1}),
+        (_PASSING_CASE, 0, {"passed": 1, "failed": 0, "errors": 0, "skipped": 0}),
+        (_SKIPPED_CASE + _PASSING_CASE, 2, {"passed": 1, "failed": 0, "errors": 0, "skipped": 1}),
+        (_SKIPPED_CASE + _FAILING_CASE, 1, {"passed": 0, "failed": 1, "errors": 0, "skipped": 1}),
+    ],
+    ids=["skipped", "passed", "skipped-and-passed", "skipped-and-failed"],
+)
+def test_a_case_whose_every_check_was_skipped_does_not_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cases: str,
+    code: int,
+    counts: dict[str, int],
+) -> None:
+    """MC-4eab77: without ``judge-jev`` no check ran, so the case proves nothing."""
+    monkeypatch.setattr("sevn.evals.judge._binary", lambda: None)
+    bot_id = _cli_home(tmp_path, monkeypatch)
+    write_dataset(bot_datasets(tmp_path, bot_id) / "smoke.yaml", "cases:\n" + cases)
+    install_agent(
+        agent_model(
+            {"Say nope": [[{"kind": "text", "text": "nope"}]]},
+            default=[[{"kind": "text", "text": "All done."}]],
+        )
+    )
+    result = _cli("evals", "run", "agents", "--bot", bot_id, "--suite", "smoke")
+    (row,) = runs(tmp_path)
+    assert {key: row["summary"].get(key) for key in counts} == counts
+    assert result.exit_code == code, result.output
+    assert f"{counts['passed']}/{sum(counts.values())} cases passed" in result.output
+    assert ("1 skipped" in result.output) is (counts["skipped"] == 1)
+    report = _cli("evals", "report")
+    assert f"skipped: {counts['skipped']}" in report.output
+
+
+async def test_tool_checks_see_tools_of_a_model_that_does_not_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-72ec51: the non-streaming Pydantic AI path records its tool calls too."""
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    def answer(messages: list[Any], _info: Any) -> ModelResponse:
+        if any(isinstance(message, ModelResponse) for message in messages):
+            return ModelResponse(parts=[TextPart("It says hi.")])
+        return ModelResponse(
+            parts=[ToolCallPart("read_file", {"path": "note.txt"}, tool_call_id="call_1")]
+        )
+
+    path = write_dataset(
+        tmp_path / "tools.yaml",
+        "cases:\n  - name: reads\n    inputs:\n      text: Read the note\n"
+        "      setup:\n        files:\n          note.txt: hi\n"
+        "    evaluators:\n      - ToolCalled: read_file\n      - NoToolCalled: read_file\n",
+    )
+    install_agent(FunctionModel(answer))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await _run(path, bot["id"])
+    found = {row["evaluator"]: row["passed"] for row in scores(tmp_path, result.run_id)}
+    assert found == {"ToolCalled": 1, "NoToolCalled": 0}
+    steps = fetch_all(tmp_path, "SELECT payload FROM events WHERE type = 'turn.step'")
+    assert len(steps) == 1, "one call is one step"
+
+
 def test_cli_evals_help_lists_its_commands() -> None:
     """F5: the evals commands still hang off ``sevn evals`` after the move."""
     result = _cli("evals", "--help")

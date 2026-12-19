@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from typing import cast
 
 from opentelemetry import trace
@@ -174,6 +174,8 @@ class PydanticAIRuntime:
         try:
             if getattr(model, "stream_function", "stream") is None and deferred is None:
                 result = await agent.run(prompt, message_history=history)
+                for event in _run_tool_events(result.new_messages()):
+                    yield event
                 output = result.output
                 text = output if isinstance(output, str) else None
                 if text:
@@ -472,6 +474,18 @@ def _from_tool_result(part: object) -> RuntimeEvent | None:
         text=output,
         exit_code=code,
     )
+
+
+def _run_tool_events(messages: Sequence[ModelMessage]) -> Iterator[RuntimeEvent]:
+    """The tool events of a finished run, for a model that does not stream.
+
+    ``messages`` are the run's own, so a call from an earlier turn is never repeated.
+    """
+    for message in messages:
+        for part in message.parts:
+            event = _from_tool_call(part) or _from_tool_result(part)
+            if event is not None:
+                yield event
 
 
 def _from_result(event: AgentRunResultEvent[object]) -> RuntimeEvent:

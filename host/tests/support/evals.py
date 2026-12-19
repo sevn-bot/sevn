@@ -457,11 +457,12 @@ def insert_score(
     return chosen
 
 
-def runs(home: Path, where: str = "1 = 1", args: tuple[object, ...] = ()) -> list[dict[str, Any]]:
+def runs(home: Path, *, kind: str | None = None) -> list[dict[str, Any]]:
+    """Stored eval runs, oldest first; only those of ``kind`` when it is given."""
     from support.chat import fetch_all
 
-    rows = fetch_all(home, f"SELECT * FROM eval_runs WHERE {where} ORDER BY started_at", args)  # noqa: S608
-    found = [dict(row) for row in rows]
+    rows = fetch_all(home, "SELECT * FROM eval_runs ORDER BY started_at")
+    found = [dict(row) for row in rows if kind is None or row["kind"] == kind]
     for row in found:
         if isinstance(row.get("summary"), str):
             row["summary"] = json.loads(row["summary"])

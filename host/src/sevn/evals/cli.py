@@ -41,7 +41,8 @@ def evals_run(
     """Run ``agents`` datasets on a bot, or replay the ``decisions`` suite or one of its files.
 
     Nothing runs unless ``decisions.evals_on`` is set. ``agents`` exits 1 when a case
-    fails, and 2 when no case failed but an evaluator could not judge.
+    fails, and 2 when no case failed but an evaluator could not judge or a case had every
+    check skipped.
     """
     if suite == "agents":
         _evals_run_agents(
@@ -125,8 +126,9 @@ def _evals_run_agents(
         _print_agent_run(result)
     if any(result.failed for result in results):
         raise typer.Exit(code=1)
-    if any(result.errors for result in results):
-        # No check failed, but an evaluator could not judge: the run proves nothing.
+    if any(result.errors or result.skipped for result in results):
+        # No check failed, but a case has no verdict: an evaluator could not judge it, or
+        # every check was skipped. The run proves nothing about that case.
         raise typer.Exit(code=2)
 
 
@@ -156,8 +158,9 @@ def _print_agent_run(result: RunResult) -> None:
     summary = result.summary
     score = summary.get("score")
     shown = f"{score:.2f}" if isinstance(score, float) else "-"
+    skipped = f", {result.skipped} skipped" if result.skipped else ""
     typer.echo(
-        f"{result.suite}: {summary.get('passed')}/{summary.get('cases')} cases passed, "
+        f"{result.suite}: {summary.get('passed')}/{summary.get('cases')} cases passed{skipped}, "
         f"score {shown} (run {result.run_id})"
     )
     for row in result.scores:

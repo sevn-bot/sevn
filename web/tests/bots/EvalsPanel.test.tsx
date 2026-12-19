@@ -100,6 +100,43 @@ test("the trend covers the last 30 days only", async () => {
   }
 });
 
+test("the trend covers 30 days when there are more runs than one page", async () => {
+  // MC-2300cf: 20 online runs an hour fill a page of 500 in about a day.
+  const total = 1200;
+  const stored = Array.from({ length: total }, (_, index) =>
+    run(`evr_${index}`, "online", (index * 40) / total, 0.9, "online"),
+  );
+  const harness = await startHarness({
+    "evals.runs": (params: Record<string, unknown>) => {
+      if (params.kind !== "online") {
+        return { runs: [] };
+      }
+      const after = stored.findIndex((item) => item.id === params.before) + 1;
+      return { runs: stored.slice(after, after + Number(params.limit)) };
+    },
+  });
+  const testing = await import("@testing-library/react");
+  try {
+    const Panel = await loadEvalsPanel();
+    testing.render(<Panel botId={botId} />);
+    const trend = await testing.screen.findByLabelText(
+      "30-day trend for online",
+    );
+    const points = trend.querySelectorAll("[data-run-id]").length;
+    expect(points).toBeGreaterThanOrEqual(900);
+    expect(points).toBeLessThanOrEqual(901);
+    const pages = requestParams(harness.requests, "evals.runs").filter(
+      (params) => params.kind === "online",
+    );
+    expect(pages.map((params) => params.before)).toEqual([
+      undefined,
+      "evr_499",
+    ]);
+  } finally {
+    harness.stop();
+  }
+});
+
 test("says so when the bot has no runs", async () => {
   const harness = await startHarness({ "evals.runs": { runs: [] } });
   const testing = await import("@testing-library/react");

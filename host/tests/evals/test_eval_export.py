@@ -443,7 +443,7 @@ async def test_secret_in_a_judge_reason_never_leaves_scrubbed(
         with canary() as probe:
             _install(intake, passed=False, score=0.0, reason=f"the reply leaked {probe.value}")
             await _scored_turn(tmp_path, client, "check the deploy")
-            (row,) = runs(tmp_path, "kind = 'online'")
+            (row,) = runs(tmp_path, kind="online")
             json_path, md_path = await write_report(row["id"])
             assert intake.requests, "the score was sent"
             assert probe.value not in intake.text()
@@ -650,7 +650,7 @@ async def test_a_missing_datadog_key_is_noted_once_per_process(
         finally:
             logger.complete()
             logger.remove(sink)
-    assert len(runs(tmp_path, "kind = 'online'")) == 2
+    assert len(runs(tmp_path, kind="online")) == 2
     assert intake.requests == []
     noted = [record for record in records if "Datadog" in str(record["message"])]
     assert [(record["level"].name, record["message"]) for record in noted] == [("INFO", _NO_KEY)]

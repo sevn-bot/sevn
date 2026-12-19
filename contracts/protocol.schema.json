@@ -2163,6 +2163,18 @@
     "EvalsRunsParams": {
       "additionalProperties": false,
       "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
+        },
         "bot_id": {
           "anyOf": [
             {

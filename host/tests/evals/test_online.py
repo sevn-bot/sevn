@@ -10,6 +10,7 @@ Contract under test: ``Settings.evals`` (``EvalsSettings``), the master switch
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import random
 from collections.abc import Iterator
@@ -55,9 +56,22 @@ def _fakes() -> Iterator[None]:
         clear_fakes()
 
 
+class _SeededDraws(random.SystemRandom):
+    """Sampling draws that repeat for a seed, spread evenly over [0, 1)."""
+
+    def __init__(self, seed: int) -> None:
+        super().__init__()
+        self._seed = seed
+        self._drawn = 0
+
+    def random(self) -> float:
+        self._drawn += 1
+        digest = hashlib.sha256(f"{self._seed}:{self._drawn}".encode()).digest()
+        return int.from_bytes(digest[:6], "big") / 2**48
+
+
 def _rng(seed: int) -> random.Random:
-    """A seeded sampling RNG (not used for anything secret)."""
-    return random.Random(seed)  # noqa: S311
+    return _SeededDraws(seed)
 
 
 def _use_judge(model: Any) -> None:
@@ -67,7 +81,7 @@ def _use_judge(model: Any) -> None:
 
 
 def _online_runs(home: Path) -> list[dict[str, Any]]:
-    return runs(home, "kind = 'online'")
+    return runs(home, kind="online")
 
 
 # --- config ----------------------------------------------------------------------------
@@ -810,6 +824,45 @@ async def test_online_tool_checks_ignore_earlier_turns_in_the_history(
         steps=[],
     )
     assert dict(verdicts) == {"NoToolCalled": 1, "ToolCalled": 0}, verdicts
+
+
+async def test_a_turn_without_streaming_counts_only_its_own_tool_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-72ec51 and MC-223659: the second turn's history holds the first turn's call."""
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+    from sevn.evals import online
+
+    seen: list[int] = []
+
+    def answer(messages: list[Any], _info: Any) -> ModelResponse:
+        seen.append(len(messages))
+        if len(seen) == 1:
+            return ModelResponse(
+                parts=[ToolCallPart("read_file", {"path": "a.txt"}, tool_call_id="call_1")]
+            )
+        return ModelResponse(parts=[TextPart("Done.")])
+
+    install_agent(FunctionModel(answer))
+    quiet = "sample_ratio = 0.0\nmax_online_per_hour = 1000\nbudget_usd_per_day = 100.0"
+    async with evals_host(tmp_path, monkeypatch, evals_toml(evals=quiet)) as (_, client):
+        bot = await create_bot(client)
+        (Path(bot["workspace_path"]) / "a.txt").write_text("hi", encoding="utf-8")
+        write_dataset(
+            bot_datasets(tmp_path, bot["id"]) / "live.yaml",
+            "online: true\ncases:\n  - name: unused\n    inputs:\n      text: hi\n"
+            "evaluators:\n  - ToolCalled: read_file\n",
+        )
+        turns = [
+            await finished_turn(tmp_path, client, bot["id"], text)
+            for text in ("read the file", "carry on")
+        ]
+        for turn in turns:
+            await online.score_turn(turn["id"])
+    assert seen[-1] > 3, "the second turn was sent the first turn's messages"
+    passed = [scores(tmp_path, row["id"])[0]["passed"] for row in _online_runs(tmp_path)]
+    assert passed == [1, 0]
 
 
 async def test_online_tool_checks_use_the_runtime_tool_names_and_skip_reports(

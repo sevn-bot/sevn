@@ -93,7 +93,7 @@ Tool checks count only the scored turn's own calls, by the name the runtime call
 
 `LLMJudge: {rubric, model}` picks a judge model. Without one, it uses `evals.judge_model`, then the cheapest model you have a key for. `LLMJudge` also stores a score from 0 to 1 beside its verdict.
 
-Judges see the request, the reply and the rubric, with secrets masked. A skipped check is not stored, so it counts as neither a pass nor a fail.
+Judges see the request, the reply and the rubric, with secrets masked. A skipped check is not stored, so it counts as neither a pass nor a fail. A case where every check was skipped counts under `skipped` in the run's summary, not under `passed`.
 
 A check that could not run is an **error**, not a failure: `judge-jev` exits without a verdict (for example with no key), a judge model cannot be reached, or an evaluator raises. Its row has no verdict and no score, and its reason starts with `judge-jev error:` or `evaluator error:`. A case with an error and no failed check counts under `errors` in the run's summary, not under `failed`.
 
@@ -117,7 +117,7 @@ sevn evals report <run_id>
 | `--concurrency <1-4>` | Cases run at the same time. The default is 2. |
 | `--keep` | Keep the case workspaces under `$SEVN_HOME/evals/work/`. |
 
-Each case gets its own empty workspace, not the bot's. The command prints one line per check and the report path. It exits with 0 when every case passed, 1 when a case failed, and 2 when nothing could run or, with no failed case, a check could not run. It can gate a CI job.
+Each case gets its own empty workspace, not the bot's. The command prints one line per check and the report path. It exits with 0 when every case passed, 1 when a case failed, and 2 when nothing could run or, with no failed case, a check could not run or a case had every check skipped. It can gate a CI job.
 
 Reports are written to `$SEVN_HOME/evals/reports/<run_id>.json` and `.md`. `sevn evals report` prints one again, or the latest run's. Runs and reports are deleted after 90 days.
 

@@ -178,17 +178,20 @@ def error_row(
 
 
 def summarise(per_case: Sequence[Sequence[ScoreRow]]) -> dict[str, object]:
-    """D5 summary: cases, passed, failed, errors, and the mean of the scored values.
+    """D5 summary: cases, passed, failed, errors, skipped, and the mean of the scored values.
 
     A case with a failed check is ``failed``. A case with no failed check but an evaluator
-    that could not judge is an ``error``. Every other case ``passed``.
+    that could not judge is an ``error``. A case where no check gave a result, because each
+    was skipped or there is none, is ``skipped``. Every other case ``passed``.
     """
-    failed = sum(1 for rows in per_case if any(row.passed is False for row in rows))
-    errors = sum(
-        1
-        for rows in per_case
-        if not any(row.passed is False for row in rows) and any(row.error for row in rows)
-    )
+    failed = errors = skipped = 0
+    for rows in per_case:
+        if any(row.passed is False for row in rows):
+            failed += 1
+        elif any(row.error for row in rows):
+            errors += 1
+        elif all(row.passed is None and row.score is None for row in rows):
+            skipped += 1
     values: list[float] = []
     for rows in per_case:
         for row in rows:
@@ -198,9 +201,10 @@ def summarise(per_case: Sequence[Sequence[ScoreRow]]) -> dict[str, object]:
                 values.append(row.score)
     return {
         "cases": len(per_case),
-        "passed": len(per_case) - failed - errors,
+        "passed": len(per_case) - failed - errors - skipped,
         "failed": failed,
         "errors": errors,
+        "skipped": skipped,
         "score": sum(values) / len(values) if values else None,
     }
 

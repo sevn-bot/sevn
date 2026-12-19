@@ -120,6 +120,7 @@ def _markdown(run: EvalRun, rows: Sequence[EvalScore]) -> str:
         f"- Status: {run.status}",
         f"- Cases: {summary.get('cases', 0)} · passed: {summary.get('passed', '—')}"
         f" · failed: {summary.get('failed', '—')} · errors: {summary.get('errors', 0)}"
+        f" · skipped: {summary.get('skipped', 0)}"
         f" · score: {_score(summary.get('score'))}",
         "",
         "| Case | Evaluator | Result | Reason |",
@@ -136,11 +137,13 @@ def _markdown(run: EvalRun, rows: Sequence[EvalScore]) -> str:
 
 
 def _result(row: EvalScore) -> str:
+    """The row's result. A skipped check is never stored, so a row with neither a verdict
+    nor a score is an evaluator that could not judge."""
     if row.passed is not None:
         return "pass" if row.passed else "fail"
     if row.score is not None:
         return f"{row.score:.2f}"
-    return "skipped"
+    return "error"
 
 
 def _score(value: object) -> str:

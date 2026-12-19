@@ -1,11 +1,11 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { EvalRun } from "../../client/connection.ts";
-import { createQueryClient, useCall } from "../../client/hooks.ts";
+import type { EvalKind, EvalRun, HostClient } from "../../client/connection.ts";
+import { createQueryClient, useHostClient } from "../../client/hooks.ts";
 
 const dayMs = 24 * 60 * 60 * 1000;
 const trendDays = 30;
-const maxRuns = 500;
+const pageSize = 500;
 
 export function EvalsPanel({ botId }: { botId: string }) {
   const [client] = useState(() => createQueryClient());
@@ -17,18 +17,10 @@ export function EvalsPanel({ botId }: { botId: string }) {
 }
 
 function EvalsView({ botId }: { botId: string }) {
-  // Asked for separately, so frequent online runs never push offline suites out.
-  const offline = useCall("evals.runs", {
-    bot_id: botId,
-    kind: "offline",
-    limit: maxRuns,
-  });
-  const online = useCall("evals.runs", {
-    bot_id: botId,
-    kind: "online",
-    limit: maxRuns,
-  });
   const [now] = useState(() => Date.now());
+  // Asked for separately, so frequent online runs never push offline suites out.
+  const offline = useRuns(botId, "offline", now);
+  const online = useRuns(botId, "online", now);
 
   return (
     <section className="space-y-2">
@@ -36,15 +28,49 @@ function EvalsView({ botId }: { botId: string }) {
       {offline.isError || online.isError ? (
         <p role="alert">Could not load evals.</p>
       ) : offline.data && online.data ? (
-        <Suites
-          suites={bySuite([...offline.data.runs, ...online.data.runs])}
-          now={now}
-        />
+        <Suites suites={bySuite([...offline.data, ...online.data])} now={now} />
       ) : (
         <p className="text-sm text-zinc-400">Loading evals…</p>
       )}
     </section>
   );
+}
+
+function useRuns(botId: string, kind: EvalKind, now: number) {
+  const host = useHostClient();
+  return useQuery({
+    queryKey: ["evals.runs", botId, kind],
+    queryFn: () => trendRuns(host, botId, kind, now - trendDays * dayMs),
+  });
+}
+
+/** The newest page of runs, then older pages until one reaches back past `since`. */
+async function trendRuns(
+  host: HostClient,
+  botId: string,
+  kind: EvalKind,
+  since: number,
+): Promise<EvalRun[]> {
+  const found: EvalRun[] = [];
+  let before: string | undefined;
+  while (true) {
+    const { runs } = await host.call("evals.runs", {
+      bot_id: botId,
+      kind,
+      limit: pageSize,
+      ...(before === undefined ? {} : { before }),
+    });
+    found.push(...runs);
+    const oldest = runs.at(-1);
+    if (
+      oldest === undefined ||
+      runs.length < pageSize ||
+      Date.parse(oldest.started_at) < since
+    ) {
+      return found;
+    }
+    before = oldest.id;
+  }
 }
 
 function Suites({

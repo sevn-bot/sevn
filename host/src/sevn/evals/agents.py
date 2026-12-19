@@ -85,12 +85,14 @@ _RUNTIMES: TypeAdapter[RuntimeName] = TypeAdapter(RuntimeName)
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
-    """A finished offline run: its id, how many cases failed or errored, and its rows."""
+    """A finished offline run: its id, its failed, errored and skipped case counts, its rows."""
 
     run_id: str
     suite: str
     failed: int
     errors: int
+    skipped: int
+    """Cases where no check gave a result: neither passed nor failed."""
     summary: dict[str, object]
     scores: tuple[ScoreRow, ...]
     report: tuple[Path, Path]
@@ -191,14 +193,19 @@ async def run(
     await export_run(run_id)
     failed = _int(summary["failed"])
     errors = _int(summary["errors"])
+    skipped = _int(summary["skipped"])
     logger.info(
-        "offline eval run finished: {failed} failed, {errors} errors", failed=failed, errors=errors
+        "offline eval run finished: {failed} failed, {errors} errors, {skipped} skipped",
+        failed=failed,
+        errors=errors,
+        skipped=skipped,
     )
     return RunResult(
         run_id=run_id,
         suite=dataset.name,
         failed=failed,
         errors=errors,
+        skipped=skipped,
         summary=summary,
         scores=tuple(row for rows in per_case for row in rows),
         report=report,

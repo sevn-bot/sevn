@@ -707,7 +707,12 @@ export type MethodParams = PanelParams & {
   "routines.cancel": { routine_id: string; op_id?: string };
   "routines.test": { routine_id: string; op_id?: string };
   "routines.runs": { routine_id: string; limit?: number };
-  "evals.runs": { bot_id?: string; kind?: EvalKind; limit?: number };
+  "evals.runs": {
+    bot_id?: string;
+    kind?: EvalKind;
+    limit?: number;
+    before?: string;
+  };
   "evals.scores": { run_id: string };
   "pairing.start": {
     name?: string | null;

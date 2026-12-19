@@ -59,7 +59,7 @@ _NO_TEXT = "(no text)"
 
 type OnlineEvaluator = Evaluator[AgentInputs, object, AgentMetadata]
 
-_rng = random.Random()  # noqa: S311 — sampling, not security
+_rng = random.SystemRandom()
 _tasks: set[asyncio.Task[None]] = set()
 _scoring: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
@@ -253,7 +253,14 @@ async def _admit(turn: _Turn, run_id: str) -> bool:
                 started_at=now,
                 finished_at=None,
                 status="running",
-                summary={"cases": 1, "passed": 0, "failed": 0, "errors": 0, "score": None},
+                summary={
+                    "cases": 1,
+                    "passed": 0,
+                    "failed": 0,
+                    "errors": 0,
+                    "skipped": 0,
+                    "score": None,
+                },
             )
         )
         await session.commit()
@@ -314,7 +321,7 @@ async def _evaluate(
 async def _close(run_id: str, status: str, rows: list[tuple[ScoreRow, float | None]]) -> None:
     summary = summarise([[row for row, _cost in rows]])
     if status != "done":
-        summary.update(passed=0, failed=1, errors=0)
+        summary.update(passed=0, failed=1, errors=0, skipped=0)
     async with open_session() as session:
         run = await session.get(EvalRun, run_id)
         if run is None:
