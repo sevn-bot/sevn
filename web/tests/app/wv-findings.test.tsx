@@ -227,6 +227,37 @@ test("F3: a locked keyring gives keyring_locked, redials with backoff and connec
   }
 });
 
+const UNAVAILABLE = {
+  code: "keyring_unavailable",
+  message: "no Secret Service on the session bus",
+};
+
+test("F3: an unavailable keyring retries with backoff and shows its own message", async () => {
+  const mock = await stubSockets();
+  const { platform, backend } = onTauri();
+  const { host, profile } = await pairedHost(mock, platform);
+  const seen: string[] = [];
+  backend.failEvery("keys_sign", UNAVAILABLE);
+  const hosts = await createHosts([profile]);
+  hosts.onStatus((_id, status) => seen.push(status));
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_b") === "keyring_unavailable");
+    const { problemText } = await import("../../src/app/hosts/useHosts.ts");
+    expect(problemText("keyring_unavailable", hosts.error("host_b"))).toMatch(
+      /Secret Service is unavailable/i,
+    );
+    await until(() => host.connections.length >= 2, 3000);
+    expect(authCount(host)).toBe(0);
+    backend.failEvery("keys_sign", null);
+    await until(() => hosts.status("host_b") === "connected", 6000);
+    expect(authCount(host)).toBe(1);
+    expect(seen).not.toContain("unauthorized");
+  } finally {
+    hosts.stop();
+  }
+});
+
 test("F3: the app shows the keyring message for a locked keyring, not 'no longer paired'", async () => {
   const mock = await stubSockets();
   const { platform, backend } = onTauri();
@@ -408,6 +439,70 @@ test("F10: leaving the card while a cast start is pending stops the late session
       { cmd: "portal_screencast_stop", args: { session_id: "cast_late" } },
     ]),
   );
+});
+
+test("F10: unmounting while Stop is in flight reuses the stop without a second command", async () => {
+  const { backend } = onTauri();
+  backend.results.set("portal_screencast_start", {
+    node_id: 42,
+    session_id: "cast_stop",
+  });
+  let releaseStop!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  let stopRequested = false;
+  const delayed = tauriPlatform(
+    async <T,>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+      if (cmd === "portal_screencast_stop") {
+        stopRequested = true;
+        await gate;
+      }
+      return backend.invoke<T>(cmd, args);
+    },
+    backend.listen,
+  );
+  setPlatformForTest(delayed);
+  const { testing, view, row } = await renderPortals(backend);
+  testing.fireEvent.click(
+    testing.within(row).getByRole("button", { name: "Try" }),
+  );
+  await testing.within(row).findByText(/PipeWire node 42/);
+  testing.fireEvent.click(
+    testing.within(row).getByRole("button", { name: "Stop" }),
+  );
+  await testing.waitFor(() => expect(stopRequested).toBe(true));
+  view.unmount();
+  releaseStop();
+  await testing.waitFor(() => expect(stops(backend)).toHaveLength(1));
+  expect(stops(backend)[0]).toEqual({
+    cmd: "portal_screencast_stop",
+    args: { session_id: "cast_stop" },
+  });
+});
+
+test("F10: a failed cleanup stop is retried with the same session id", async () => {
+  const { backend } = onTauri();
+  backend.results.set("portal_screencast_start", {
+    node_id: 44,
+    session_id: "cast_retry",
+  });
+  backend.failNext("portal_screencast_stop", {
+    code: "internal",
+    message: "the portal closed",
+  });
+  const { testing, view, row } = await renderPortals(backend);
+  testing.fireEvent.click(
+    testing.within(row).getByRole("button", { name: "Try" }),
+  );
+  await testing.within(row).findByText(/PipeWire node 44/);
+  view.unmount();
+  await testing.waitFor(() => expect(stops(backend)).toHaveLength(2), {
+    timeout: 2000,
+  });
+  expect(
+    stops(backend).every((call) => call.args?.session_id === "cast_retry"),
+  ).toBe(true);
 });
 
 test("F10: leaving the card with no cast running stops nothing", async () => {

@@ -324,6 +324,44 @@ test("tauri keyring_locked surfaces as a typed KeyringLocked error", async () =>
   await expect(p.keys.create()).rejects.toBeInstanceOf(KeyringLocked);
 });
 
+test("tauri keyring_unavailable surfaces as a typed KeyringUnavailable error", async () => {
+  const errors = (await import(errorsPath)) as {
+    KeyringUnavailable?: ErrorClass;
+  };
+  expect(typeof errors.KeyringUnavailable).toBe("function");
+  const KeyringUnavailable = errors.KeyringUnavailable as ErrorClass;
+  const { p, backend } = tauri();
+  const { key } = await p.keys.create();
+  backend.failNext("keys_sign", {
+    code: "keyring_unavailable",
+    message: "no Secret Service on the session bus",
+  });
+  const error = await p.keys.sign(key, message).catch((caught) => caught);
+  expect(error).toBeInstanceOf(KeyringUnavailable);
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).name).toBe("KeyringUnavailable");
+});
+
+test("tauri profiles.put survives a malformed stored profile URL during cleanup", async () => {
+  const { p, backend } = tauri();
+  const { key } = await p.keys.create();
+  const next = await profileWith("host_mac", key);
+  backend.profiles.set("host_broken", {
+    host_id: "host_broken",
+    name: "Broken",
+    host_pubkey: "x",
+    host_pubkey_fp: "x",
+    transport: "direct",
+    direct_url: "not a url",
+    allow_plain_ws: false,
+    device_id: "dev_x",
+    device_key_id: "dk_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    scope: "owner",
+  });
+  await expect(p.profiles.put(next)).resolves.toBeUndefined();
+  expect(await p.profiles.get("host_mac")).toEqual(next);
+});
+
 test("tauri keeps the code and message of other invoke errors", async () => {
   const errors = (await import(errorsPath)) as { KeyringLocked?: ErrorClass };
   const { p, backend } = tauri();
