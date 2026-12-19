@@ -33,6 +33,7 @@ from sevn.evals.export import export_run
 from sevn.evals.runlock import hold
 from sevn.evals.scoring import (
     ScoreRow,
+    bounded_evaluate,
     error_row,
     message_text,
     score_rows,
@@ -296,7 +297,7 @@ async def _evaluate(
         label = evaluator.get_default_evaluation_name()
         with capture_run_messages() as messages:
             try:
-                output = await evaluator.evaluate_async(ctx)
+                output = await bounded_evaluate(evaluator, ctx)
             except Exception as exc:  # noqa: BLE001 — a broken evaluator is an error row
                 logger.warning(
                     "online evaluator {label} failed ({kind})",
@@ -321,7 +322,8 @@ async def _evaluate(
 async def _close(run_id: str, status: str, rows: list[tuple[ScoreRow, float | None]]) -> None:
     summary = summarise([[row for row, _cost in rows]])
     if status != "done":
-        summary.update(passed=0, failed=1, errors=0, skipped=0)
+        # The scores kept below are of an unfinished run: they add up to no verdict.
+        summary.update(passed=0, failed=1, errors=0, skipped=0, score=None)
     async with open_session() as session:
         run = await session.get(EvalRun, run_id)
         if run is None:

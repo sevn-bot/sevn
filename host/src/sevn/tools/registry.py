@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from sevn.domain.bots import BotRecord
+from sevn.tools.case_guard import case_tools, in_case
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,16 +62,26 @@ def register_toolset(
     ``factory`` may offer fewer tools by the time an approval resumes its turn. ``resumed``
     builds every tool of the set, so an answered call still runs; the runtime takes only the
     answered tools from it and never shows them to the model.
+
+    Every toolset is guarded: for an eval case only the tools ``case_guard`` lists run.
     """
     _toolsets[name] = RegisteredToolset(
         name=name,
-        factory=factory,
+        factory=_guarded(factory),
         eager=set(eager),
         condition=condition,
         deferred=set() if deferred is None else set(deferred),
         contextual=set() if contextual is None else set(contextual),
-        resumed=resumed,
+        resumed=None if resumed is None else _guarded(resumed),
     )
+
+
+def _guarded(factory: ToolsetFactory) -> ToolsetFactory:
+    def build(deps: TurnDeps) -> object:
+        offered = factory(deps)
+        return case_tools(offered) if in_case(deps.agent_id) else offered
+
+    return build
 
 
 def unregister_toolset(name: str) -> None:

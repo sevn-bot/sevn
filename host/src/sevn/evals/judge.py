@@ -28,6 +28,7 @@ _PROMPT = (
     "match the labeled route."
 )
 _KEY_ENV = "TYPESAFE_API_KEY"
+JUDGE_TIMEOUT_S = 120.0
 _VERDICTS = frozenset({"pass", "fail", "review", "escalate", "skip"})
 _CODE_VERDICT = {0: "pass", 1: "fail", 2: "review", 3: "escalate", 4: "skip"}
 
@@ -62,10 +63,14 @@ async def run_judge_jev(prompt: str, reply: str, context: Mapping[str, str]) -> 
         path = Path(folder) / "judge.json"
         await asyncio.to_thread(path.write_text, json.dumps(payload), encoding="utf-8")
         try:
-            code, stdout = await _invoke(binary, path)
+            answer = await _invoke(binary, path)
         except OSError:
             logger.warning("judge-jev failed")
             return JevResult("error", reason="could not be started")
+    if answer is None:
+        logger.warning("judge-jev timed out")
+        return JevResult("error", reason=f"no verdict within {JUDGE_TIMEOUT_S:g}s")
+    code, stdout = answer
     verdict = _verdict(code, stdout)
     if verdict is None:
         logger.warning("judge-jev failed")
@@ -125,23 +130,17 @@ async def _child_env() -> dict[str, str]:
     return env
 
 
-async def _invoke(binary: Path, payload: Path) -> tuple[int, str]:
-    process = await asyncio.create_subprocess_exec(
-        str(binary),
-        "run",
-        "--rubric",
-        "assistant-reply",
-        "--input",
-        str(payload),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=await _child_env(),
-    )
-    stdout, _stderr = await process.communicate()
-    code = process.returncode if process.returncode is not None else 10
-    text = stdout.decode("utf-8", errors="replace") if stdout else ""
-    return code, text
+async def _invoke(binary: Path, payload: Path) -> tuple[int, str] | None:
+    """The exit code and output, or ``None`` when judge-jev ran past ``JUDGE_TIMEOUT_S``.
+
+    On a timeout or a cancel, judge-jev and its children are stopped.
+    """
+    # Imported here: the shell tool imports the domain, which this light module must not need.
+    from sevn.tools.shell import run_process
+
+    argv = [str(binary), "run", "--rubric", "assistant-reply", "--input", str(payload)]
+    ran = await run_process(argv, Path.cwd(), await _child_env(), limit_s=JUDGE_TIMEOUT_S)
+    return None if ran.timed_out else (ran.returncode, ran.stdout)
 
 
 def _verdict(code: int, stdout: str) -> str | None:

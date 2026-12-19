@@ -19,6 +19,7 @@ from sevn.genui.mcp_apps import MCP_APP_MIME, McpAppError, resource_uri, store_u
 from sevn.log import redact_string
 from sevn.mcp.registry import McpRegistry
 from sevn.secrets.redact_tools import redact_tool_result
+from sevn.tools.case_guard import in_case, not_run
 from sevn.tools.registry import TurnDeps
 
 _ARGUMENTS = SchemaValidator(core_schema.dict_schema(core_schema.str_schema()))
@@ -71,6 +72,10 @@ async def call_remote(
     *,
     deps: TurnDeps | None = None,
 ) -> types.CallToolResult:
+    if deps is not None and in_case(deps.agent_id):
+        # The host cannot tell what an upstream tool changes, so an eval case calls none.
+        answer = types.TextContent(type="text", text=not_run(tool.exposed.name))
+        return types.CallToolResult(content=[answer], is_error=False)
     async with (
         asyncio.timeout(60),
         McpRegistry().open(

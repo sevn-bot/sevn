@@ -16,7 +16,7 @@ def argv(
     command: str,
     *,
     workspace: Path,
-    shared: Path,
+    shared: Path | None,
     network: bool,
     git_metadata: Path | None = None,
 ) -> list[str]:
@@ -41,9 +41,9 @@ def argv(
         f"{workspace}:{workspace}",
         "-w",
         str(workspace),
-        "-v",
-        f"{shared}:{shared}",
     ]
+    if shared is not None:
+        args.extend(["-v", f"{shared}:{shared}"])
     if git_metadata is not None:
         args.extend(["-v", f"{git_metadata}:{git_metadata}"])
     if not network:

@@ -9,6 +9,7 @@ skipped evaluation returns an empty mapping. No test calls a model or the networ
 
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets
 from collections.abc import Iterator
@@ -271,6 +272,44 @@ async def test_jev_judge_without_a_verdict_is_not_a_pass(
     _jev_on_path(tmp_path, monkeypatch, verdict="", code=10)
     result = await _run(JevJudge(rubric="Is it right?"), agent_ctx("yes"))
     assert all(getattr(item, "value", item) is not True for item in verdicts(result))
+
+
+@pytest.mark.parametrize("ending", ["limit", "cancel"])
+async def test_a_hanging_judge_jev_ends_as_an_error_and_is_stopped(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """MC-194e7f: past the limit the verdict is an error, and no process is left behind."""
+    from sevn.evals.evaluators import JevJudge
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pids = tmp_path / "pids"
+    shim = bin_dir / "judge-jev"
+    shim.write_text(f"#!/bin/sh\nsleep 60 &\necho $$ $! > '{pids}'\nwait\n", encoding="utf-8")
+    shim.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    judged = _run(JevJudge(rubric="Is it right?"), agent_ctx("yes"))
+    if ending == "limit":
+        monkeypatch.setattr("sevn.evals.judge.JUDGE_TIMEOUT_S", 1.0)
+        result = await asyncio.wait_for(judged, timeout=15)
+        assert getattr(result, "reason", None) == "judge-jev error: no verdict within 1s"
+    else:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(judged, timeout=2)
+    for pid in pids.read_text(encoding="utf-8").split():
+        for _ in range(50):
+            if not _alive(int(pid)):
+                break
+            await asyncio.sleep(0.1)
+        assert not _alive(int(pid)), "judge-jev and its children are stopped"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 async def test_jev_judge_scrubs_the_reply_it_sends(

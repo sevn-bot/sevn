@@ -14,9 +14,11 @@ from sevn.log import redact_string
 from sevn.paths import Paths
 from sevn.sandbox.paths import directory, regular_file
 from sevn.sandbox.paths import write_text as safe_write_text
+from sevn.tools.case_guard import in_case
 from sevn.tools.registry import TurnDeps, register_toolset
 
 _OUTSIDE = "path is outside the workspace"
+_CASE_READ_ONLY = "an eval case cannot write to Shared"
 _SKIP = frozenset({".git", ".sevn", ".sevn-git-backup"})
 _MATCH_LIMIT = 50
 _FILE_LIMIT = 200
@@ -136,6 +138,8 @@ async def _owned(bot_id: str, agent_id: str) -> WorkspacePlace:
 
 def _target(root: Path, agent_id: str, raw: str) -> tuple[Path, bool]:
     resolved = _resolve(root, raw)
+    if in_case(agent_id) and not _inside(resolved, root.absolute()):
+        raise DomainError("path_outside_workspace", _CASE_READ_ONLY)
     scratch = scratch_dir(root, agent_id).resolve()
     return resolved, not _inside(resolved, scratch)
 

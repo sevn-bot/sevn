@@ -7,6 +7,9 @@ with the case's ``setup.files`` written first. Tool approvals are answered by th
 runner: approved only for tools the case lists in ``allow_tools``, denied otherwise.
 A case past its ``timeout_s`` is cancelled and scored as a ``timeout`` failure.
 
+A case must not change the bot's real state: ``sevn.tools.case_guard`` decides which tools
+run, and a runtime that brings its own tools is refused.
+
 The run is stored as an ``eval_runs`` row (``kind = offline``) with one ``eval_scores``
 row per case and evaluator result, and reported through ``sevn.evals.report``.
 """
@@ -45,6 +48,7 @@ from sevn.evals.report import write_report
 from sevn.evals.runlock import hold, note_job, work_root
 from sevn.evals.scoring import (
     ScoreRow,
+    bounded_evaluate,
     error_row,
     message_text,
     score_row,
@@ -67,6 +71,7 @@ from sevn.store.models import Job as JobRow
 from sevn.store.models import Turn as TurnRow
 from sevn.store.oplog import OpLog
 from sevn.store.outbox import Outbox
+from sevn.tools.case_guard import CASE_RUNTIMES
 
 MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 4
@@ -149,6 +154,7 @@ async def run(
     if worker is None:
         raise EvalsError("no worker is running")
     bot = await _bot(bot_id)
+    _require_isolated(pinned_runtime or bot.runtime)
     lanes = min(concurrency, max(1, Settings.load().bots.max_parallel_agents))
     run_id = new_id("evr_")
     root = work_root() / run_id
@@ -219,6 +225,14 @@ def _runtime(name: str | None) -> RuntimeName | None:
         return _RUNTIMES.validate_python(name)
     except ValidationError as exc:
         raise EvalsError(f"unknown runtime: {name}") from exc
+
+
+def _require_isolated(runtime: RuntimeName) -> None:
+    if runtime not in CASE_RUNTIMES:
+        raise EvalsError(
+            f"agent evals cannot run on {runtime}: it has its own tools, which could change "
+            f"things outside the case. Choose --runtime {' or '.join(CASE_RUNTIMES)}"
+        )
 
 
 async def _bot(bot_id: str) -> BotRecord:
@@ -499,7 +513,7 @@ async def _evaluate(
     for evaluator in (*case.evaluators, *shared):
         label = evaluator.get_default_evaluation_name()
         try:
-            output = await evaluator.evaluate_async(ctx)
+            output = await bounded_evaluate(evaluator, ctx)
         except Exception as exc:  # noqa: BLE001 — a broken evaluator is an error row, not the run
             logger.warning(
                 "evaluator {label} failed ({kind})", label=label, kind=type(exc).__name__

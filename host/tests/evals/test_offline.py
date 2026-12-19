@@ -1062,6 +1062,30 @@ async def test_tool_checks_see_tools_of_a_model_that_does_not_stream(
     assert len(steps) == 1, "one call is one step"
 
 
+async def test_a_hanging_llm_judge_is_an_error_row_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MC-194e7f: the run ends, with an error for that check only."""
+    from sevn.evals.evaluators import use_judge_model
+    from support.evals import judge_model
+
+    monkeypatch.setattr("sevn.evals.scoring.CHECK_TIMEOUT_S", 0.5)
+    path = write_dataset(
+        tmp_path / "judged.yaml",
+        "cases:\n  - name: judged\n    inputs:\n      text: Reply please\n"
+        "    evaluators:\n      - LLMJudge: Is it right?\n      - Contains: done\n",
+    )
+    use_judge_model(judge_model(gate=asyncio.Event()))
+    install_agent(agent_model({}, default=[[{"kind": "text", "text": "All done."}]]))
+    async with evals_host(tmp_path, monkeypatch, evals_toml()) as (_host, client):
+        bot = await create_bot(client)
+        result = await asyncio.wait_for(_run(path, bot["id"]), 20)
+    found = {row["evaluator"]: row for row in scores(tmp_path, result.run_id)}
+    assert found["LLMJudge"]["reason"] == "evaluator error: no result within 0.5s"
+    assert found["Contains"]["passed"] == 1
+    assert (result.failed, result.errors) == (0, 1)
+
+
 def test_cli_evals_help_lists_its_commands() -> None:
     """F5: the evals commands still hang off ``sevn evals`` after the move."""
     result = _cli("evals", "--help")
