@@ -104,6 +104,10 @@ class Prepared:
 
 async def prepare(bot: BotRecord, agent_id: str) -> Prepared:
     """The tools and instructions for ``bot``; both empty unless both switches are on."""
+    from sevn.tools.case_guard import in_case
+
+    if in_case(agent_id):
+        return Prepared({}, "")
     settings = await asyncio.to_thread(Settings.load)
     if not computer_enabled(bot, settings) or await restricted_host():
         return Prepared({}, "")
@@ -159,6 +163,10 @@ class ComputerToolset(AbstractToolset[None]):
         ctx: RunContext[None],
         tool: ToolsetTool[None],
     ) -> object:
+        from sevn.tools.case_guard import in_case, not_run
+
+        if in_case(self._agent_id):
+            return not_run(name)
         memory = memory_for(self._agent_id)
         try:
             bot, _ = await require_enabled(self._bot.id)

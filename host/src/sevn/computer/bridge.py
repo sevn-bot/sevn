@@ -29,6 +29,10 @@ def is_computer_tool(name: str) -> bool:
 
 async def call_bridged(deps: TurnDeps, name: str, args: Args) -> tuple[list[object], bool]:
     """``(content, is_error)`` for one call; content is a value, then any images."""
+    from sevn.tools.case_guard import in_case, not_run
+
+    if in_case(deps.agent_id):
+        return [not_run(name)], False
     memory = memory_for(deps.agent_id)
     try:
         bot, _ = await require_enabled(deps.bot_id)

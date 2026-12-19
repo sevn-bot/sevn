@@ -327,6 +327,10 @@ def present(
 
 async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> ActionResult:
     """Run one driver tool for a bot. The caller has settled :func:`policy.risk`."""
+    from sevn.tools.case_guard import in_case, not_run
+
+    if in_case(agent_id):
+        raise ComputerError("disabled", not_run(tool))
     _, settings = await require_enabled(bot_id)
     offered = (await catalog(settings, agent_id)).get(tool)
     if offered is None:
