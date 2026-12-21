@@ -23,6 +23,22 @@ export function BrowserTab({ botId }: { botId: string }) {
   const [assist, setAssist] = useState<BrowserAssist | undefined>();
   const [generation, setGeneration] = useState(0);
   const viewId = useRef<string | null>(null);
+  const priorStatus = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (host.onStatus === undefined) {
+      return;
+    }
+    return host.onStatus((next) => {
+      const prior = priorStatus.current;
+      priorStatus.current = next;
+      if (next === "connected" && prior !== null) {
+        // A reconnect gives the host a new session: the old view id is stale.
+        viewId.current = null;
+        setGeneration((value) => value + 1);
+      }
+    });
+  }, [host]);
 
   useEffect(
     () =>

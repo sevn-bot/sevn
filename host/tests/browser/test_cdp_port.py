@@ -532,3 +532,65 @@ def test_redact_tool_payload_scrubs_profile_dir(tmp_path: Path) -> None:
     out = redact_browser_tool_payload(json.dumps(envelope), profile_dir=profile)
     assert str(profile) not in json.dumps(out)
     assert out["ok"] is True
+
+
+async def test_page_url_reads_frame_tree_and_fails_closed(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.browser.page import Page, PageError
+
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    page = Page(CDPSession(conn, "S1", target_id="t1"))
+    try:
+        fake_cdp.set_result(
+            "Page.getFrameTree",
+            {"frameTree": {"frame": {"url": "http://127.0.0.1/a"}}},
+        )
+        assert await page.url() == "http://127.0.0.1/a"
+        fake_cdp.set_result("Page.getFrameTree", {"frameTree": {"frame": {}}})
+        with pytest.raises(PageError, match="URL is unavailable"):
+            await page.url()
+        fake_cdp.set_result(
+            "Page.getFrameTree",
+            {"__error__": {"code": -32000, "message": "frame tree unavailable"}},
+        )
+        with pytest.raises(PageError, match="URL is unavailable"):
+            await page.url()
+    finally:
+        await conn.close()
+
+
+async def test_auto_attach_resumes_paused_workers(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.lifecycle import CDPBrowserSession
+
+    session = await CDPBrowserSession.attach_ws(fake_cdp.ws_url)
+    try:
+        await fake_cdp.push_event(
+            "Target.attachedToTarget",
+            {
+                "sessionId": "W1",
+                "targetInfo": {"targetId": "w1", "type": "worker"},
+                "waitingForDebugger": True,
+            },
+        )
+        await asyncio.sleep(0.05)
+        sent = fake_cdp.sent("Runtime.runIfWaitingForDebugger")
+        assert any(item.get("sessionId") == "W1" for item in sent), sent
+        assert "w1" not in session._sessions
+    finally:
+        await session.disconnect()
+
+
+async def test_goto_and_reload_timeout_raise_page_error(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.browser.page import Page, PageError
+
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    page = Page(CDPSession(conn, "S1", target_id="t1"))
+    try:
+        fake_cdp.set_result("Page.navigate", {"frameId": "f1"})
+        with pytest.raises(PageError, match="did not load"):
+            await page.goto("http://127.0.0.1/a", timeout=0.05)
+        with pytest.raises(PageError, match="did not load"):
+            await page.reload(timeout=0.05)
+    finally:
+        await conn.close()

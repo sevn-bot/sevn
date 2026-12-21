@@ -264,15 +264,17 @@ def _cua_pins() -> dict[str, object]:
     return loaded
 
 
-def test_image_installs_chromium_xvfb_and_x11vnc() -> None:
-    _from, final = _final(_dockerfile("Dockerfile"))
+@pytest.mark.parametrize("name", _IMAGES)
+def test_image_installs_chromium_xvfb_and_x11vnc(name: str) -> None:
+    _from, final = _final(_dockerfile(name))
     packages = _installed_packages(final)
     assert {"chromium", "xvfb", "x11vnc"} <= packages, packages
 
 
-def test_image_installs_pinned_cua_driver_with_checksum() -> None:
+@pytest.mark.parametrize("name", _IMAGES)
+def test_image_installs_pinned_cua_driver_with_checksum(name: str) -> None:
     """D12 + D8: the Linux cua-driver build at the pinned version, SHA-256 checked."""
-    text = _dockerfile("Dockerfile")
+    text = _dockerfile(name)
     body = "\n".join(line for _head, lines in _stages(text) for line in lines)
     pins = _cua_pins()
     assets = pins["assets"]
@@ -289,8 +291,9 @@ def test_image_installs_pinned_cua_driver_with_checksum() -> None:
     assert "install.sh" not in body
 
 
-def test_image_entrypoint_keeps_cmd() -> None:
-    _from, final = _final(_dockerfile("Dockerfile"))
+@pytest.mark.parametrize("name", _IMAGES)
+def test_image_entrypoint_keeps_cmd(name: str) -> None:
+    _from, final = _final(_dockerfile(name))
     copies = [line for line in final if re.match(r"(?i)^COPY\s", line) and "entrypoint.sh" in line]
     assert copies, final
     entry = [line for line in final if re.match(r"(?i)^ENTRYPOINT\s", line)]

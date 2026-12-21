@@ -123,9 +123,15 @@ class CDPBrowserSession:
         info = as_object(params.get("targetInfo"))
         target_id = as_str(info.get("targetId"))
         kind = info.get("type")
-        if not session_id or not target_id or (kind is not None and kind not in _TARGET_TYPES):
+        if not session_id or not target_id:
             return None
         session = CDPSession(self._conn, session_id, target_id=target_id)
+        if kind is not None and kind not in _TARGET_TYPES:
+            # Workers and other targets are not stored for page tools, but a paused
+            # one must still resume or the page that owns it stalls.
+            if params.get("waitingForDebugger") is True:
+                return _resume(session)
+            return None
         self._remember(session)
         if params.get("waitingForDebugger") is True:
             # New targets start paused (``waitForDebuggerOnStart``) so none of their
@@ -313,18 +319,22 @@ async def launch(
         conn, port = await asyncio.wait_for(
             _connect(spawned, profile, transport), timeout=start_timeout
         )
-    except (TimeoutError, RuntimeError, CDPError) as exc:
+    except BaseException as exc:
         await stop_group(spawned.process, grace=0)
         await asyncio.to_thread(clear_profile_locks, profile)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise BrowserError(
             "chrome_start_failed", await _start_failure(exc, spawned, log_path)
         ) from exc
     try:
         session = await CDPBrowserSession.track(conn)
-    except (RuntimeError, TimeoutError) as exc:
+    except BaseException as exc:
         await conn.close()
         await stop_group(spawned.process, grace=0)
         await asyncio.to_thread(clear_profile_locks, profile)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise BrowserError(
             "chrome_start_failed", await _start_failure(exc, spawned, log_path)
         ) from exc

@@ -75,8 +75,10 @@ class Page:
             if error_text:
                 raise PageError(f"navigation error: {error_text}")
             if loaded is not None:
-                with contextlib.suppress(TimeoutError):
+                try:
                     await loaded
+                except TimeoutError as exc:
+                    raise PageError(f"navigation did not load within {timeout:g}s") from exc
         finally:
             if loaded is not None and not loaded.done():
                 loaded.cancel()
@@ -91,8 +93,10 @@ class Page:
         )
         try:
             await self._session.send("Page.reload", {})
-            with contextlib.suppress(TimeoutError):
+            try:
                 await loaded
+            except TimeoutError as exc:
+                raise PageError(f"reload did not load within {timeout:g}s") from exc
         finally:
             if not loaded.done():
                 loaded.cancel()
@@ -116,9 +120,15 @@ class Page:
         return remote.get("value") if return_by_value else remote
 
     async def url(self) -> str:
-        with contextlib.suppress(PageError, CDPError):
-            return str(await self.evaluate("document.location.href") or "")
-        return ""
+        try:
+            tree = await self._session.send("Page.getFrameTree")
+        except CDPError as exc:
+            raise PageError("the page URL is unavailable") from exc
+        frame = as_object(as_object(tree.get("frameTree")).get("frame"))
+        value = as_str(frame.get("url"))
+        if not value:
+            raise PageError("the page URL is unavailable")
+        return value
 
     async def title(self) -> str:
         with contextlib.suppress(PageError, CDPError):

@@ -66,9 +66,20 @@ FROM ubuntu:24.04
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 
+# Ubuntu's chromium package is a snap stub; use Debian's package with the Debian
+# archive keyring at low apt priority so only Chromium and its missing dependencies
+# come from bookworm, while everything else stays on noble.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates curl git \
+       debian-archive-keyring xvfb x11vnc xauth fonts-liberation \
+    && echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm main" > /etc/apt/sources.list.d/debian.list \
+    && printf 'Package: *\nPin: release o=Debian\nPin-Priority: 100\n' > /etc/apt/preferences.d/debian \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends chromium \
+    && rm -f /etc/apt/sources.list.d/debian.list /etc/apt/preferences.d/debian \
     && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /tmp/.X11-unix \
+    && chmod 1777 /tmp/.X11-unix \
     && groupadd --gid 10001 sevn \
     && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/sevn sevn \
     && mkdir -p /data \
@@ -85,6 +96,8 @@ ENV SEVN_RUNTIMES_DIR=/opt/sevn/runtimes
 RUN for name in claude opencode codex cursor-agent; do \
         ln -s "/opt/sevn/runtimes/$name/current/$name" "/usr/local/bin/$name"; \
     done
+COPY --chmod=0755 deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chmod=0644 deploy/chromium-sandbox.sh /etc/chromium.d/sevn-sandbox
 
 WORKDIR /app
 
@@ -113,4 +126,5 @@ USER sevn
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8787/health || exit 1
 
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["sevn", "serve", "--host", "0.0.0.0", "--port", "8787", "--allow-remote-bind"]

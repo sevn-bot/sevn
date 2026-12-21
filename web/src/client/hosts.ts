@@ -5,6 +5,7 @@
  * down, refused by the D7 check, or failing its handshake does not affect the others.
  */
 import {
+  type ClientStatus,
   type Connection,
   type HostClient,
   type MethodName,
@@ -12,14 +13,14 @@ import {
   type MethodResult,
   openConnection,
   type ProtocolEvent,
-  type Status,
+  type ScreencastHandler,
 } from "./connection.ts";
 import { DirectUrlRefused } from "./errors.ts";
 import { platform } from "./platform.ts";
 import { checkDirectUrl, type HostProfile } from "./profiles.ts";
 
 /** A connection status, `idle` before `start`/after `stop`, `refused` by the D7 check. */
-export type HostStatus = Status | "idle" | "refused";
+export type HostStatus = ClientStatus;
 
 export type HostEventHandler = (hostId: string, event: ProtocolEvent) => void;
 
@@ -55,6 +56,8 @@ type Entry = {
   lastSeq: number;
   /** Tick subscriptions; re-attached to every new connection of this host. */
   ticks: { kind: string; handler: TickHandler }[];
+  /** Screencast subscriptions; re-attached when the host reconnects. */
+  screencasts: { handler: ScreencastHandler; off: (() => void) | null }[];
 };
 
 /** Statuses the client never leaves on its own: the user has to act (re-pair, fix the URL). */
@@ -78,6 +81,7 @@ export function createHosts(options: {
       error: null,
       lastSeq: 0,
       ticks: [],
+      screencasts: [],
     });
   }
   const handlers: HostEventHandler[] = [];
@@ -125,6 +129,9 @@ export function createHosts(options: {
     for (const tick of entry.ticks) {
       connection.onTick(tick.kind, tick.handler);
     }
+    for (const viewer of entry.screencasts) {
+      viewer.off = connection.onScreencast(viewer.handler);
+    }
     connection.onStatus((next) => {
       if (entry.connection === connection) {
         setStatus(entry, next);
@@ -153,6 +160,10 @@ export function createHosts(options: {
       return;
     }
     entry.connection = null;
+    for (const viewer of entry.screencasts) {
+      viewer.off?.();
+      viewer.off = null;
+    }
     setStatus(entry, "idle");
     connection.close();
   }
@@ -188,9 +199,39 @@ export function createHosts(options: {
       speak: (messageId) =>
         entries.get(hostId)?.connection?.speak(messageId) ??
         Promise.reject(new Error("not connected")),
-      onScreencast: (handler) =>
-        entries.get(hostId)?.connection?.onScreencast(handler) ??
-        (() => undefined),
+      onScreencast: (handler) => {
+        const entry = entries.get(hostId);
+        if (entry === undefined) {
+          return () => undefined;
+        }
+        const viewer = {
+          handler,
+          off: entry.connection?.onScreencast(handler) ?? null,
+        };
+        entry.screencasts.push(viewer);
+        return () => {
+          const index = entry.screencasts.indexOf(viewer);
+          if (index >= 0) {
+            entry.screencasts.splice(index, 1);
+          }
+          viewer.off?.();
+          viewer.off = null;
+        };
+      },
+      onStatus: (handler) => {
+        const entry = entries.get(hostId);
+        if (entry === undefined) {
+          handler("idle");
+          return () => undefined;
+        }
+        const off = api.onStatus((id, status) => {
+          if (id === hostId) {
+            handler(status);
+          }
+        });
+        handler(entry.status);
+        return off;
+      },
 
       onEvent: (handler) =>
         api.onEvent((from, event) => {
@@ -243,6 +284,10 @@ export function createHosts(options: {
         const connection = entry.connection;
         entry.connection = null;
         entry.error = null;
+        for (const viewer of entry.screencasts) {
+          viewer.off?.();
+          viewer.off = null;
+        }
         setStatus(entry, "idle");
         connection?.close();
       }

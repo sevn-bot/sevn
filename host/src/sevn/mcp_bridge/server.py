@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import socket
@@ -17,6 +18,7 @@ from mcp import types
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from pydantic_ai import Tool
+from pydantic_ai.messages import BinaryContent
 
 from sevn.computer.bridge import bridged_tools, call_bridged, is_computer_tool
 from sevn.contracts.errors import ProtocolError
@@ -43,6 +45,17 @@ class _BridgeListener(uvicorn.Server):
 
 
 def _result(value: object, *, error: bool = False) -> types.CallToolResult:
+    if isinstance(value, BinaryContent):
+        return types.CallToolResult(
+            content=[
+                types.ImageContent(
+                    type="image",
+                    data=base64.b64encode(value.data).decode("ascii"),
+                    mime_type=value.media_type,
+                )
+            ],
+            is_error=error,
+        )
     redacted = redact_tool_result(value)
     text = (
         redacted

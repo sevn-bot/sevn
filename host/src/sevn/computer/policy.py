@@ -1,6 +1,7 @@
 """What a computer action may do without asking, and what is kept of it (plan 0060 D11).
 
-``approval.risk`` covers typing into a password field, quitting or deleting, and anything
+``approval.risk`` covers typing into a password field, pasting from the host clipboard
+(especially into a password or unidentified field), quitting or deleting, and anything
 that takes the foreground. The driver does not say which field a call lands in, so each
 agent's :class:`ScreenMemory` keeps the windows and elements earlier results showed. A
 field sevn cannot identify counts as a password field: the call asks first and its text is
@@ -280,9 +281,22 @@ def _sensitive(tool: str, args: Args, memory: ScreenMemory) -> bool:
     return element is None or element.secure
 
 
+def _paste(tool: str, args: Args) -> bool:
+    if tool not in ("hotkey", "press_key"):
+        return False
+    modifiers, key = _keys(tool, args)
+    return key == "v" and bool(modifiers & _MODIFIERS)
+
+
 def risk(tool: str, args: Args, memory: ScreenMemory) -> str | None:
     """Why this call needs approval, or ``None``."""
     element = memory.element(args)
+    if _paste(tool, args):
+        if element is not None and element.secure:
+            return "pastes into a password field"
+        if element is None:
+            return "pastes into a field sevn cannot identify, which may be a password field"
+        return "pastes from the host clipboard"
     if _sensitive(tool, args, memory):
         if element is not None:
             return "types into a password field"
@@ -305,8 +319,7 @@ def risk(tool: str, args: Args, memory: ScreenMemory) -> str | None:
             or (key in _ERASE_KEYS and modifiers)
         ):
             return "quits an app or deletes something"
-        if element is not None and element.secure and key == "v" and modifiers & _MODIFIERS:
-            return "pastes into a password field"
+
     labels: list[object] = [element.label] if element is not None else []
     path = args.get("path")
     if tool == "invoke_menu" and isinstance(path, list):

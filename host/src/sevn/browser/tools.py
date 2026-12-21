@@ -6,9 +6,10 @@ take; a navigation voids them (``stale_ref``). ``browser.evaluate`` runs page
 JavaScript only after approval unless the bot's policy is ``allow_all`` (D4), and
 its result is size-capped and redacted. ``browser.assist`` hands the browser to the
 user (D6). ``browser.fill_secret`` types a ``secret://`` handle's value host-side, so
-the value never passes through the model, and refuses an origin where
-``browser.evaluate`` ran (D7). Failures return ``{"error": <code>, "message": …}``
-so the model can recover.
+the value never passes through the model; it waits for owner approval naming the
+origin, field ref and handle unless the bot's policy is ``allow_all``, and refuses
+an origin where ``browser.evaluate`` ran (D7). Failures return
+``{"error": <code>, "message": …}`` so the model can recover.
 """
 
 from __future__ import annotations
@@ -541,8 +542,10 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         """Type a stored secret into the field ``ref`` without seeing it.
 
         Pass the handle, e.g. ``secret://bot/login-password``, never the value: the
-        host resolves it and types it. It is refused (``origin_scripted``) on a site
-        where browser.evaluate ran; use browser.assist there instead.
+        host resolves it and types it. It always needs the user's approval naming the
+        page origin, ``ref`` and handle unless the bot's approval policy is
+        ``allow_all``; it is refused (``origin_scripted``) on a site where
+        browser.evaluate ran; use browser.assist there instead.
         """
 
         async def body() -> ToolResult:
@@ -556,6 +559,24 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                     "browser.evaluate ran on this site, so its scripts could read the secret; "
                     "ask the user with browser.assist instead",
                 )
+            if origin == "://" or not origin.startswith(("http://", "https://")):
+                raise BrowserError("invalid_params", "the page origin is unavailable")
+            if (
+                not deps.approved
+                and deps.turn_id
+                and await _approval_policy(bot_id) != "allow_all"
+                and not allow_all_enabled()
+            ):
+                try:
+                    await require_approval(
+                        deps.turn_id,
+                        deps.agent_id,
+                        "browser.fill_secret",
+                        {"origin": origin, "ref": ref, "secret": handle},
+                        f"types a stored secret into {origin}",
+                    )
+                except ComputerError as exc:
+                    return {"error": "approval_required", "message": exc.message}
             value = await _secret_value(handle, deps)
             try:
                 await element.type(value)
@@ -604,7 +625,7 @@ register_toolset(
     set(),
     browser_allowed,
     deferred=set(TOOL_NAMES),
-    requires_approval={"browser.evaluate"},
+    requires_approval={"browser.evaluate", "browser.fill_secret"},
 )
 
 

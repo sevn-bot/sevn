@@ -609,6 +609,7 @@ export type MethodParams = PanelParams & {
     approval_policy?: ApprovalPolicy;
     network?: NetworkFlag;
     computer_use?: boolean;
+    browser_enabled?: boolean;
     folder_id?: string;
     paused?: boolean;
     can_create_bots?: boolean;
@@ -917,6 +918,8 @@ type VoiceMethods = {
   speak: (messageId: string) => Promise<Blob>;
 };
 
+export type ClientStatus = Status | "idle" | "refused";
+
 export type Connection = VoiceMethods & {
   /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
   onScreencast: (handler: ScreencastHandler) => () => void;
@@ -945,6 +948,8 @@ export type Connection = VoiceMethods & {
 export type HostClient = VoiceMethods & {
   /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
   onScreencast?: (handler: ScreencastHandler) => () => void;
+  /** Connection status changes for this host; called once with the current status. */
+  onStatus?: (handler: (status: ClientStatus) => void) => () => void;
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -992,9 +997,35 @@ type EventHandler = (event: ProtocolEvent) => void;
 const tickListeners: Array<{ kind: string; handler: TickHandler }> = [];
 const eventListeners: EventHandler[] = [];
 const screencastListeners: ScreencastHandler[] = [];
+const statusListeners: Array<(status: Status | "idle") => void> = [];
 
 let active: Connection | null = null;
+let activeStatus: Status | "idle" = "idle";
 let stopInflight: (() => void) | null = null;
+
+function setActiveStatus(next: Status | "idle"): void {
+  if (activeStatus === next) {
+    return;
+  }
+  activeStatus = next;
+  for (const handler of [...statusListeners]) {
+    handler(next);
+  }
+}
+
+/** Connection status from the serving host's module-level connection. */
+export function onStatus(
+  handler: (status: Status | "idle") => void,
+): () => void {
+  statusListeners.push(handler);
+  handler(activeStatus);
+  return () => {
+    const index = statusListeners.indexOf(handler);
+    if (index >= 0) {
+      statusListeners.splice(index, 1);
+    }
+  };
+}
 
 export function cancelConnect(): void {
   stopInflight?.();
@@ -1219,6 +1250,7 @@ function start(
       }
       if (active === connection) {
         active = null;
+        setActiveStatus("idle");
       }
       if (stopInflight === stop) {
         stopInflight = null;
@@ -1234,6 +1266,11 @@ function start(
     stopInflight = stop;
     active = connection;
     attachListeners(connection);
+    connection.onStatus((next) => {
+      if (active === connection) {
+        setActiveStatus(next);
+      }
+    });
   }
   // A rejection nobody awaits (a host-side refusal after `close`) is not an error.
   ready.catch(() => undefined);

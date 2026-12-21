@@ -206,6 +206,7 @@ class BotsUpdateParams(BaseModel):
     # The bot's half of computer use (plan 0060 D10); the host switch is
     # `[computer_use] enabled` in config.toml.
     computer_use: bool | None = None
+    browser_enabled: bool | None = None
     folder_id: str | None = None
     paused: bool | None = None
     can_create_bots: bool | None = None

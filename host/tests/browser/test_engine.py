@@ -254,6 +254,7 @@ async def test_browser_toolset_registered_deferred_and_gated_by_bot_switch(
     [browser] = [item for item in toolsets_for(bot) if item.name == "browser"]
     assert browser.eager == set()
     assert browser.deferred >= TOOL_NAMES
+    assert {"browser.evaluate", "browser.fill_secret"} <= browser.requires_approval
     off = bot.model_copy(update={"browser_enabled": False})
     assert "browser" not in [item.name for item in toolsets_for(off)]
 
@@ -821,3 +822,87 @@ def test_doctor_reports_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     report = json.loads(result.stdout)["browser"]
     assert report["chrome"] == str(chrome)
     assert isinstance(report["headless"], bool)
+
+
+async def test_delete_purge_closes_browser_and_removes_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    from sevn.browser.chrome import profile_dir
+    from sevn.browser.lifecycle import running
+    from sevn.domain.bots import BotService
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    profile = profile_dir(bot.id)
+    log = profile.parent / f"{bot.id}.chrome.log"
+    assert profile.is_dir()
+    assert log.is_file()
+    assert running(bot.id) is not None
+    await BotService().delete(bot.id, purge=True)
+    assert running(bot.id) is None
+    assert not profile.exists()
+    assert not log.exists()
+
+
+async def test_launch_cancellation_stops_chrome_and_clears_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chromium: Path
+) -> None:
+    import sevn.browser.lifecycle as lifecycle
+    from support.cua import alive
+
+    _home(tmp_path, monkeypatch)
+    stopped: list[int] = []
+    real_stop = lifecycle.stop_group
+
+    async def record(process: asyncio.subprocess.Process, *, grace: float) -> None:
+        stopped.append(process.pid)
+        await real_stop(process, grace=grace)
+
+    async def cancelled(*_args: object, **_kwargs: object) -> object:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(lifecycle, "stop_group", record)
+    monkeypatch.setattr(lifecycle, "_connect", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await lifecycle.launch("bot_cancel", chrome_path=chromium, headless=True)
+    assert stopped, "the spawned Chrome was not stopped on cancellation"
+    assert not alive(stopped[0])
+    assert lifecycle.running("bot_cancel") is None
+    assert not (lifecycle.profile_dir("bot_cancel") / "SingletonLock").exists()
+
+
+async def test_bots_update_can_turn_browser_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.browser.tools import browser_allowed
+    from sevn.domain.bots import BotService
+
+    _home(tmp_path, monkeypatch)
+    await upgrade_home(tmp_path / "home")
+    bot = await BotService().create("Browser off")
+    assert browser_allowed(bot) is True
+    updated, applied = await BotService().update(
+        bot.id, browser_enabled=False, fields={"browser_enabled"}
+    )
+    assert updated.browser_enabled is False
+    assert applied == {"browser_enabled": False}
+    assert browser_allowed(updated) is False
+
+
+def test_mcp_bridge_maps_browser_screenshot_to_image_content() -> None:
+    import base64
+
+    from mcp import types
+    from pydantic_ai.messages import BinaryContent
+    from sevn.mcp_bridge.server import _result
+
+    result = _result(BinaryContent(data=b"\x89PNG", media_type="image/png"))
+    [block] = result.content
+    assert isinstance(block, types.ImageContent)
+    assert block.mime_type == "image/png"
+    assert base64.b64decode(block.data) == b"\x89PNG"

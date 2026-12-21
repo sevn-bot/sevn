@@ -50,3 +50,24 @@ test("computer settings explains partial Wayland support", async () => {
   expect(screen.getByText(/XWayland/)).toBeTruthy();
   expect(screen.getByText(/browser/i)).toBeTruthy();
 });
+
+test("browser settings switches the bot's browser tools and keeps the failed state", async () => {
+  const { BrowserSettings } = await import(path);
+  const save = vi.fn().mockResolvedValue(undefined);
+  const view = render(<BrowserSettings enabled={true} save={save} />);
+  const browserOn = screen.getByRole("checkbox", { name: /browser use/i });
+  expect((browserOn as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(browserOn);
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith(false));
+  await vi.waitFor(() =>
+    expect((browserOn as HTMLInputElement).checked).toBe(false),
+  );
+  view.unmount();
+
+  save.mockRejectedValueOnce(new Error("offline"));
+  render(<BrowserSettings enabled={false} save={save} />);
+  const browserOff = screen.getByRole("checkbox", { name: /browser use/i });
+  fireEvent.click(browserOff);
+  await screen.findByText(/could not save/i);
+  expect((browserOff as HTMLInputElement).checked).toBe(false);
+});

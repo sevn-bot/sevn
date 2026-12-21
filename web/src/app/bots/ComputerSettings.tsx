@@ -64,6 +64,50 @@ export function ComputerSettings({
   );
 }
 
+/** The bot's browser tools switch (plan 0060 D2). */
+export function BrowserSettings({
+  enabled,
+  save,
+}: {
+  enabled: boolean;
+  save: (enabled: boolean) => Promise<void>;
+}) {
+  const [value, setValue] = useState(enabled);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setValue(enabled);
+  }, [enabled]);
+
+  function onChange(next: boolean): void {
+    if (saving) {
+      return;
+    }
+    setSaving(true);
+    setError("");
+    void save(next)
+      .then(() => setValue(next))
+      .catch(() => setError("Could not save. The confirmed setting is shown."))
+      .finally(() => setSaving(false));
+  }
+
+  return (
+    <div className="space-y-1 text-sm">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={value}
+          disabled={saving}
+          onChange={(event) => onChange(event.target.checked)}
+        />
+        Browser use
+      </label>
+      {error ? <p className="text-xs text-red-600">{error}</p> : null}
+    </div>
+  );
+}
+
 /** `ComputerSettings` for one bot, shown to the owner only. */
 export function BotComputerSettings({ botId }: { botId: string }) {
   const host = useHostClient();
@@ -78,15 +122,28 @@ export function BotComputerSettings({ botId }: { botId: string }) {
     return null;
   }
   return (
-    <ComputerSettings
-      key={botId}
-      enabled={bot.data.computer_use === true}
-      hostEnabled={caps.computer_use === true}
-      wayland={caps.computer_use_wayland === true}
-      save={async (next) => {
-        await host.call("bots.update", { bot_id: botId, computer_use: next });
-        void bot.refetch();
-      }}
-    />
+    <>
+      <BrowserSettings
+        key={`${botId}:browser`}
+        enabled={bot.data.browser_enabled !== false}
+        save={async (next) => {
+          await host.call("bots.update", {
+            bot_id: botId,
+            browser_enabled: next,
+          });
+          void bot.refetch();
+        }}
+      />
+      <ComputerSettings
+        key={`${botId}:computer`}
+        enabled={bot.data.computer_use === true}
+        hostEnabled={caps.computer_use === true}
+        wayland={caps.computer_use_wayland === true}
+        save={async (next) => {
+          await host.call("bots.update", { bot_id: botId, computer_use: next });
+          void bot.refetch();
+        }}
+      />
+    </>
   );
 }

@@ -200,7 +200,7 @@ export async function makeProfile(
 
 type MockSocket = {
   on: (event: "message", handler: (data: unknown) => void) => void;
-  send: (data: string) => void;
+  send: (data: string | ArrayBuffer) => void;
   close: (options?: { code?: number; reason?: string }) => void;
 };
 
@@ -229,6 +229,10 @@ export type DirectHost = {
   drop: (code?: number, reason?: string) => void;
   /** Send an `evt` on the newest authenticated connection. */
   event: (seq: number, kind: string, data?: Record<string, unknown>) => void;
+  /** Send one JSON frame (for example `stream.open`) on the newest connection. */
+  send: (frame: Frame) => void;
+  /** Send one binary frame on the newest connection. */
+  binary: (data: ArrayBuffer) => void;
   stop: () => void;
 };
 
@@ -342,6 +346,12 @@ export async function directHost(
     },
     event(seq, kind, data = {}) {
       ready?.send(JSON.stringify({ t: "evt", s: seq, k: kind, d: data }));
+    },
+    send(frame) {
+      ready?.send(JSON.stringify(frame));
+    },
+    binary(data) {
+      ready?.send(data);
     },
     stop() {
       server.stop();

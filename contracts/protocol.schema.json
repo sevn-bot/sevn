@@ -884,6 +884,18 @@
           "title": "Bot Id",
           "type": "string"
         },
+        "browser_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Browser Enabled"
+        },
         "can_create_bots": {
           "anyOf": [
             {

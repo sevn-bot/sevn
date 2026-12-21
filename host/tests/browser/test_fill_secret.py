@@ -342,6 +342,103 @@ async def test_parallel_fill_secret_and_evaluate_do_not_both_run(
     assert sum(item.get("error") == "origin_scripted" for item in (filled, evaluated)) == 1
 
 
+async def test_fill_secret_requires_approval_naming_origin_and_handle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """Critical: fill_secret asks the owner, naming the origin, ref and handle."""
+    from sevn.browser.tools import browser_toolset
+    from sevn.runtime.live_approvals import release_live_approval
+    from sevn.tools.registry import TurnDeps
+    from support.chat import fetch_all, insert_turn
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    turn_id = await insert_turn(
+        tmp_path,
+        agent_id=agent.id,
+        thread_id=agent.thread_id,
+        job_id="job_fixture",
+        status="running",
+    )
+    tools = browser_toolset(TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id=turn_id))
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+
+    async def card() -> dict[str, object]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        while loop.time() < deadline:
+            rows = fetch_all(
+                tmp_path,
+                "SELECT id, payload FROM pending_requests WHERE turn_id=? AND status='waiting'",
+                (turn_id,),
+            )
+            if rows:
+                return dict(rows[-1])
+            await asyncio.sleep(0.05)
+        raise AssertionError("no approval card for fill_secret")
+
+    denied = asyncio.create_task(tools["browser.fill_secret"](ref=password_ref, secret=secret))
+    first = await card()
+    payload = json.loads(str(first["payload"]))
+    assert payload["name"] == "browser.fill_secret"
+    assert payload["args"]["origin"] == f"http://127.0.0.1:{pages.port}"
+    assert payload["args"]["ref"] == password_ref
+    assert payload["args"]["secret"] == secret
+    release_live_approval(str(first["id"]), "deny")
+    assert (await denied)["error"] == "approval_required"
+    assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
+
+    approved = asyncio.create_task(tools["browser.fill_secret"](ref=password_ref, secret=secret))
+    second = await card()
+    release_live_approval(str(second["id"]), "approve")
+    assert await approved == {"filled": True}
+
+
+async def test_fill_secret_is_deferred_for_approval_in_a_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """A live Pydantic AI turn waits for approval before fill_secret runs."""
+    from support.computer import run_turn
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="ask")
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+
+    def fill_step(record: Any) -> tuple[str, dict[str, Any]]:
+        snapshot = next(
+            part.content["snapshot"]
+            for part in reversed(record.returns)
+            if part.tool_name == "browser.snapshot"
+        )
+        return (
+            "browser.fill_secret",
+            {"ref": ref_for(snapshot, "textbox", "Password"), "secret": secret},
+        )
+
+    record = await run_turn(
+        bot,
+        agent,
+        [
+            ("search_tools", {"queries": ["browser"]}),
+            ("browser.open", {"url": pages.url("login.html")}),
+            ("browser.snapshot", {}),
+            fill_step,
+        ],
+    )
+    assert "browser.fill_secret" in record.approvals()
+    tools = browser_tools(bot.id, agent.id)
+    user_ref, _password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+    assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
+
+
 async def test_short_respaced_form_does_not_redact_ordinary_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -395,7 +492,13 @@ async def test_canary_fill_secret_never_leaves_the_host(
             created = ok(
                 (
                     await request(
-                        client, "bots.create", {"name": "Canary browser", "op_id": mint_id("op_")}
+                        client,
+                        "bots.create",
+                        {
+                            "name": "Canary browser",
+                            "approval_policy": "allow_all",
+                            "op_id": mint_id("op_"),
+                        },
                     )
                 )[0]
             )

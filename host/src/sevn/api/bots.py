@@ -86,6 +86,7 @@ async def bots_update(ctx: Ctx, params: BotsUpdateParams) -> BotRecord:
             notifications=params.notifications,
             reply_aloud=params.reply_aloud,
             network=params.network,
+            browser_enabled=params.browser_enabled,
             computer_use=params.computer_use,
             fields=params.model_fields_set,
             backup_runtime=backup,
