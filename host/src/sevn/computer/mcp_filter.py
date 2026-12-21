@@ -10,17 +10,20 @@ process's own stdin, so it ends when Claude closes the connection, also after a 
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import signal
-import subprocess
 import sys
-from types import FrameType
 from typing import Final, cast
 
 NOTICE: Final = (
     "The computer action failed. sevn withheld the driver's message because it can quote the "
     "screen. Take a new snapshot before you try again."
 )
+
+#: One message is one line, and a screenshot makes it megabytes long.
+_LINE_LIMIT: Final = 256 * 1024 * 1024
 
 
 def _fields(value: object) -> dict[str, object]:
@@ -45,28 +48,32 @@ def clean(line: bytes) -> bytes | None:
     return json.dumps(message).encode() + b"\n"
 
 
-def main() -> int:
-    # The driver's own diagnostics can quote the screen too, and Claude keeps MCP logs.
-    with (
-        subprocess.Popen(  # noqa: S603 — the driver path the host resolved
-            sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        ) as driver
-    ):
+async def relay(command: list[str]) -> int:
+    """Run the driver until it ends, passing on what :func:`clean` allows."""
+    driver = await asyncio.create_subprocess_exec(
+        *command,
+        stdout=asyncio.subprocess.PIPE,
+        # The driver's own diagnostics can quote the screen too, and Claude keeps MCP logs.
+        stderr=asyncio.subprocess.DEVNULL,
+        limit=_LINE_LIMIT,
+    )
 
-        def stop(_signal: int, _frame: FrameType | None) -> None:
+    def stop() -> None:
+        with contextlib.suppress(ProcessLookupError):
             driver.terminate()
 
-        signal.signal(signal.SIGTERM, stop)
-        signal.signal(signal.SIGINT, stop)
-        try:
-            for line in driver.stdout or ():
-                if (shown := clean(line)) is not None:
-                    sys.stdout.buffer.write(shown)
-                    sys.stdout.buffer.flush()
-        except BrokenPipeError:
-            driver.terminate()
-        return driver.wait()
+    loop = asyncio.get_running_loop()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(name, stop)
+    try:
+        while driver.stdout is not None and (line := await driver.stdout.readline()):
+            if (shown := clean(line)) is not None:
+                sys.stdout.buffer.write(shown)
+                sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        stop()
+    return await driver.wait()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(asyncio.run(relay(sys.argv[1:])))
