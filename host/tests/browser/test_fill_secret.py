@@ -533,9 +533,221 @@ async def test_fill_secret_is_deferred_for_approval_in_a_turn(
         ],
     )
     assert "browser.fill_secret" in record.approvals()
+    origin = f"http://127.0.0.1:{pages.port}"
+    [approval] = [
+        call
+        for event in record.events
+        if event.kind == "turn_finished" and event.approvals
+        for call in event.approvals
+        if call.name == "browser.fill_secret"
+    ]
+    assert approval.args["origin"] == origin
+    assert approval.metadata is not None and approval.metadata["origin"] == origin
     tools = browser_tools(bot.id, agent.id, approved=True)
     user_ref, _password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
     assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
+
+
+async def test_pydantic_fill_secret_approval_card_names_origin_and_rejects_navigation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """A live Pydantic turn shows origin on the card and rejects a moved page."""
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models.function import FunctionModel
+    from sevn.browser.tools import _active_page, _states
+    from sevn.runtime.models import use_model
+    from sevn.runtime.worker import bind
+    from support.chat import connected, fetch_all, load_modules, mint_id, ok, poll_rows, request
+
+    home = tmp_path
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(browser_toml(chromium), encoding="utf-8")
+    login = pages.url("login.html")
+    origin = f"http://127.0.0.1:{pages.port}"
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    async with connected(home, monkeypatch) as (host, client):
+        bind(host.hub)
+        created = ok(
+            (
+                await request(
+                    client,
+                    "bots.create",
+                    {"name": "Pydantic fill", "op_id": mint_id("op_")},
+                )
+            )[0]
+        )
+        bot_id = str(created["id"])
+        handle = await seed_secret(bot_id, "login-password", secrets.token_urlsafe(18))
+        returns: list[Any] = []
+
+        def respond(messages: list[Any], info: Any) -> ModelResponse:
+            del info
+            returns[:] = [
+                part.content
+                for message in messages
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+            step = len(returns)
+            if step == 0:
+                call = ("search_tools", {"queries": ["browser"]})
+            elif step == 1:
+                call = ("browser.open", {"url": login})
+            elif step == 2:
+                call = ("browser.snapshot", {})
+            elif step == 3:
+                snapshot = next(
+                    item["snapshot"]
+                    for item in reversed(returns)
+                    if isinstance(item, dict) and "snapshot" in item
+                )
+                call = (
+                    "browser.fill_secret",
+                    {"ref": ref_for(snapshot, "textbox", "Password"), "secret": handle},
+                )
+            else:
+                return ModelResponse(parts=[TextPart("done")])
+            return ModelResponse(
+                parts=[ToolCallPart(call[0], call[1], tool_call_id=mint_id("call_"))]
+            )
+
+        use_model(FunctionModel(respond))
+        try:
+            sent = ok(
+                (
+                    await request(
+                        client,
+                        "messages.send",
+                        {"bot_id": bot_id, "text": "Log in", "op_id": mint_id("op_")},
+                    )
+                )[0]
+            )
+            await poll_rows(
+                home,
+                "SELECT id FROM pending_requests WHERE kind='approval' AND status='waiting'",
+                (),
+                lambda rows: bool(rows),
+                timeout_s=60,
+            )
+            [pending] = fetch_all(
+                home,
+                "SELECT id, payload FROM pending_requests "
+                "WHERE kind='approval' AND status='waiting'",
+            )
+            payload = json.loads(str(pending["payload"]))
+            assert payload["name"] == "browser.fill_secret"
+            assert payload["args"]["origin"] == origin
+            assert payload["origin"] == origin
+
+            state = _states[bot_id]
+            page = await _active_page(state)
+            before = await page.loader_id()
+            await page.session.send(
+                "Page.navigate",
+                {"url": pages.url("nav-2.html").replace("127.0.0.1", "localhost")},
+            )
+            for _ in range(100):
+                if await page.loader_id() != before:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("the page did not navigate while approval was pending")
+            ok(
+                (
+                    await request(
+                        client,
+                        "pending.answer",
+                        {
+                            "pending_id": str(pending["id"]),
+                            "answer": "approve",
+                            "op_id": mint_id("op_"),
+                        },
+                    )
+                )[0]
+            )
+            await poll_rows(
+                home,
+                "SELECT status FROM jobs WHERE id=?",
+                (str(sent["job_id"]),),
+                lambda rows: bool(rows) and rows[0]["status"] in {"done", "failed"},
+                timeout_s=60,
+            )
+            rows = fetch_all(home, "SELECT id FROM agents WHERE bot_id=?", (bot_id,))
+            agent_id = str(rows[0]["id"])
+            tools = browser_tools(bot_id, agent_id, approved=True)
+            await tools["browser.navigate"](url=login)
+            user_ref, _password_ref, button_ref = await _login_refs(tools, login)
+            assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
+        finally:
+            use_model(None)
+
+
+async def test_approved_fill_secret_origin_binding_rejects_changed_origin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """The origin recorded on the approval row is enforced on resume."""
+    from sevn.browser.tools import approved_fill_secret_origin, expected_fill_origin
+    from sevn.domain.ids import new_id
+    from sevn.domain.session import open_session
+    from sevn.store.db import utcnow
+    from sevn.store.models import PendingRequest
+    from support.chat import insert_turn
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    tools = browser_tools(bot.id, agent.id, approved=True)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+    origin = f"http://127.0.0.1:{pages.port}"
+    call_id = new_id("call_")
+    turn_id = await insert_turn(
+        tmp_path,
+        agent_id=agent.id,
+        thread_id=agent.thread_id,
+        job_id="job_fixture",
+        status="running",
+    )
+    async with open_session() as session:
+        session.add(
+            PendingRequest(
+                id=new_id("pend_"),
+                turn_id=turn_id,
+                agent_id=agent.id,
+                kind="approval",
+                tool_call_id=call_id,
+                payload={
+                    "name": "browser.fill_secret",
+                    "args": {"origin": origin, "ref": password_ref, "secret": secret},
+                    "origin": origin,
+                    "risk": "high",
+                },
+                answer={"decision": "approve"},
+                status="resolved",
+                created_at=utcnow(),
+            )
+        )
+        await session.commit()
+    assert await approved_fill_secret_origin(call_id) == origin
+    with expected_fill_origin("http://127.0.0.1:1"):
+        refused = await tools["browser.fill_secret"](ref=password_ref, secret=secret)
+    assert refused["error"] == "stale_ref"
+    _user_ref, _password_ref, _button_ref = await _login_refs(tools, pages.url("login.html"))
+    user_ref, password_ref, button_ref = _user_ref, _password_ref, _button_ref
+    assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
+
+    user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+    with expected_fill_origin(origin):
+        assert await tools["browser.fill_secret"](ref=password_ref, secret=secret) == {
+            "filled": True
+        }
 
 
 async def test_short_respaced_form_does_not_redact_ordinary_text(

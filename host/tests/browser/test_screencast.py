@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
+import pytest
 from fakes.fake_cdp import FakeCDPServer
 
 START_PARAMS = {
@@ -192,6 +193,123 @@ async def test_frames_after_stop_are_not_forwarded(fake_cdp: FakeCDPServer) -> N
         assert len(wire.frames()) == 1
     finally:
         await close()
+
+
+async def test_closing_session_stops_its_views_for_reconnect(
+    fake_cdp: FakeCDPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A closed session tears down its screencast so a reconnect can view cleanly."""
+    import sevn.api.browser as browser_api
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.contracts.methods import (
+        BrowserViewCloseParams,
+        BrowserViewOpenParams,
+    )
+    from sevn.protocol.session import Session
+
+    class Pipe:
+        def __init__(self) -> None:
+            self.closed: list[tuple[int, str]] = []
+
+        async def send_text(self, text: str) -> None:
+            _ = text
+
+        async def recv_text(self) -> str:
+            await asyncio.Future()
+            return ""
+
+        async def send_bytes(self, data: bytes) -> None:
+            _ = data
+
+        async def recv_frame(self) -> str | bytes:
+            await asyncio.Future()
+            return b""
+
+        async def close(self, code: int, reason: str) -> None:
+            self.closed.append((code, reason))
+
+    def session() -> Session:
+        ctx = Session.for_test(scope="owner")
+        ctx._connection = Pipe()
+        ctx._queue_limit = 100
+        return ctx
+
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    cdp = CDPSession(conn, "S1", target_id="t1")
+
+    async def known(_bot_id: str) -> None:
+        return None
+
+    async def view_session(_bot_id: str) -> CDPSession:
+        return cdp
+
+    monkeypatch.setattr(browser_api, "_known_bot", known)
+    monkeypatch.setattr(browser_api, "view_session", view_session)
+    first = session()
+    second = session()
+    try:
+        opened = await browser_api.browser_view_open(
+            first, BrowserViewOpenParams(bot_id="bot_view")
+        )
+        assert opened.view_id is not None
+        assert opened.view_id in browser_api._views
+        assert (
+            await browser_api.browser_view_close(
+                second, BrowserViewCloseParams(view_id=opened.view_id)
+            )
+        ).closed is False
+
+        await fake_cdp.push_event(
+            "Page.screencastFrame",
+            {
+                "data": base64.b64encode(_jpeg(1)).decode(),
+                "metadata": {"deviceWidth": 1280, "deviceHeight": 800},
+                "sessionId": 1,
+            },
+            session_id="S1",
+        )
+        await _settle(lambda: len(first._pending) > 0)
+        await first.close(1000, "closed")
+        assert opened.view_id not in browser_api._views
+        assert fake_cdp.sent("Page.stopScreencast")
+
+        # The old session no longer receives frames; a new session can open and view.
+        before = len(first._pending)
+        await fake_cdp.push_event(
+            "Page.screencastFrame",
+            {
+                "data": base64.b64encode(_jpeg(2)).decode(),
+                "metadata": {"deviceWidth": 1280, "deviceHeight": 800},
+                "sessionId": 2,
+            },
+            session_id="S1",
+        )
+        await asyncio.sleep(0.1)
+        assert len(first._pending) == before
+
+        reopened = await browser_api.browser_view_open(
+            second, BrowserViewOpenParams(bot_id="bot_view")
+        )
+        assert reopened.view_id is not None and reopened.view_id != opened.view_id
+        await fake_cdp.push_event(
+            "Page.screencastFrame",
+            {
+                "data": base64.b64encode(_jpeg(3)).decode(),
+                "metadata": {"deviceWidth": 1280, "deviceHeight": 800},
+                "sessionId": 3,
+            },
+            session_id="S1",
+        )
+        await _settle(lambda: len(second._pending) > 0)
+        assert reopened.view_id in browser_api._views
+    finally:
+        if not first.closed:
+            await first.close(1000, "closed")
+        if not second.closed:
+            await second.close(1000, "closed")
+        for view_id in list(browser_api._views):
+            await browser_api._stop(view_id)
+        await conn.close()
 
 
 def test_view_methods_are_owner_only() -> None:

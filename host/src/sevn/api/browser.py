@@ -37,12 +37,13 @@ from sevn.store.models import Bot
 
 @dataclass(slots=True)
 class _View:
-    owner: int
+    owner: Session
     cast: Screencast
 
 
-# Open views by id. ``owner`` is the id() of the session the frames go to.
+# Open views by id, tied to the owning session and stopped when it closes.
 _views: dict[str, _View] = {}
+_hooked_owners: set[int] = set()
 
 
 def _protocol(exc: BrowserError) -> ProtocolError:
@@ -78,6 +79,20 @@ async def _stop(view_id: str) -> bool:
     return True
 
 
+async def _close_owner(owner: int) -> None:
+    _hooked_owners.discard(owner)
+    for view_id in [vid for vid, view in _views.items() if id(view.owner) == owner]:
+        await _stop(view_id)
+
+
+def _hook_owner(session: Session) -> None:
+    owner = id(session)
+    if owner in _hooked_owners:
+        return
+    _hooked_owners.add(owner)
+    session.on_close(lambda owner=owner: _close_owner(owner))
+
+
 @method(
     "browser.view.open",
     params=BrowserViewOpenParams,
@@ -89,9 +104,11 @@ async def browser_view_open(ctx: Ctx, params: BrowserViewOpenParams) -> BrowserV
     if not isinstance(ctx, Session) or not ctx.supports_streams:
         raise ProtocolError("invalid_params", "this connection cannot carry the browser view")
     await _known_bot(params.bot_id)
-    # One view per bot per connection: a reopen replaces the old one.
+    _hook_owner(ctx)
+    # One view per bot per connection: a reopen replaces the old one. A view whose
+    # owner session has closed is stale and must not keep casting into a new viewer.
     for view_id, view in list(_views.items()):
-        if view.owner == id(ctx) and view.cast.bot_id == params.bot_id:
+        if view.cast.bot_id == params.bot_id and (view.owner is ctx or view.owner.closed):
             await _stop(view_id)
     try:
         page = await view_session(params.bot_id)
@@ -99,6 +116,8 @@ async def browser_view_open(ctx: Ctx, params: BrowserViewOpenParams) -> BrowserV
         raise _protocol(exc) from None
     if page is None:
         return BrowserViewOpenResult(view_id=None, assist=_assist(params.bot_id))
+    if ctx.closed:
+        raise ProtocolError("not_found", "the connection closed")
     view_id = new_id("view_")
 
     def ended() -> None:
@@ -107,13 +126,16 @@ async def browser_view_open(ctx: Ctx, params: BrowserViewOpenParams) -> BrowserV
     cast = Screencast(
         page, ctx.send_stream_frame, bot_id=params.bot_id, view_id=view_id, on_end=ended
     )
-    _views[view_id] = _View(owner=id(ctx), cast=cast)
+    _views[view_id] = _View(owner=ctx, cast=cast)
     try:
         await cast.start()
     except (CDPError, RuntimeError, ConnectionError, TimeoutError):
         with contextlib.suppress(CDPError, RuntimeError, ConnectionError, TimeoutError):
             await _stop(view_id)
         raise ProtocolError("not_found", "the bot's browser is not responding") from None
+    if ctx.closed:
+        await _stop(view_id)
+        raise ProtocolError("not_found", "the connection closed")
     return BrowserViewOpenResult(view_id=view_id, assist=_assist(params.bot_id))
 
 
@@ -126,7 +148,9 @@ async def browser_view_open(ctx: Ctx, params: BrowserViewOpenParams) -> BrowserV
 )
 async def browser_view_close(ctx: Ctx, params: BrowserViewCloseParams) -> BrowserViewCloseResult:
     view = _views.get(params.view_id)
-    if view is None or view.owner != id(ctx):
+    if view is None:
+        return BrowserViewCloseResult(closed=False)
+    if not (isinstance(ctx, Session) and view.owner is ctx) and not view.owner.closed:
         return BrowserViewCloseResult(closed=False)
     return BrowserViewCloseResult(closed=await _stop(params.view_id))
 

@@ -19,7 +19,9 @@ import json
 import os
 import re
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Final, Literal, cast
 from urllib.parse import urlsplit
@@ -277,6 +279,66 @@ def _web_origin(origin: str) -> str:
     if origin == "://" or not origin.startswith(("http://", "https://")):
         raise BrowserError("invalid_params", "the page origin is unavailable")
     return origin
+
+
+async def _fill_secret_origin(state: _State, ref: str) -> str:
+    """Validate ``ref`` and return the active page origin for a secret fill."""
+    page, _element_handle = await _element(state, ref)
+    origin = _web_origin(_origin(await page.url()))
+    if origin in state.scripted:
+        raise BrowserError(
+            "origin_scripted",
+            "browser.evaluate ran on this site, so its scripts could read the secret; "
+            "ask the user with browser.assist instead",
+        )
+    return origin
+
+
+async def fill_secret_origin(bot_id: str, ref: str, secret: str) -> str:
+    """Capture the page origin before a Pydantic AI approval card is built."""
+    async with _operations.setdefault(bot_id, asyncio.Lock()):
+        _secret_handle(secret)
+        state = await _state(bot_id)
+        return await _fill_secret_origin(state, ref)
+
+
+_expected_fill_origin: ContextVar[str | None] = ContextVar(
+    "sevn_expected_fill_origin", default=None
+)
+
+
+@contextmanager
+def expected_fill_origin(origin: str) -> Generator[None]:
+    """Require the resumed fill to stay on the origin shown on its approval card."""
+    token = _expected_fill_origin.set(origin)
+    try:
+        yield
+    finally:
+        _expected_fill_origin.reset(token)
+
+
+async def approved_fill_secret_origin(tool_call_id: str) -> str | None:
+    """The origin recorded on a resolved ``browser.fill_secret`` approval."""
+    if not tool_call_id:
+        return None
+    from sqlalchemy import select
+
+    from sevn.store.models import PendingRequest
+
+    async with open_session() as session:
+        rows = list(
+            await session.scalars(
+                select(PendingRequest)
+                .where(PendingRequest.tool_call_id == tool_call_id)
+                .where(PendingRequest.kind == "approval")
+                .order_by(PendingRequest.created_at.desc())
+                .limit(1)
+            )
+        )
+    if not rows:
+        return None
+    origin = rows[0].payload.get("origin")
+    return origin if isinstance(origin, str) and origin else None
 
 
 async def _revalidated_element(state: _State, ref: str, origin: str) -> tuple[Page, ElementHandle]:
@@ -576,13 +638,13 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         async def body() -> ToolResult:
             handle = _secret_handle(secret)
             state = await _state(bot_id)
-            page, _element_handle = await _element(state, ref)
-            origin = _web_origin(_origin(await page.url()))
-            if origin in state.scripted:
+            origin = await _fill_secret_origin(state, ref)
+            expected = _expected_fill_origin.get()
+            if expected is not None and origin != expected:
+                state.refs = None
                 raise BrowserError(
-                    "origin_scripted",
-                    "browser.evaluate ran on this site, so its scripts could read the secret; "
-                    "ask the user with browser.assist instead",
+                    "stale_ref",
+                    "the page origin changed since approval; take a fresh browser.snapshot",
                 )
             approval_args: dict[str, object] = {
                 "origin": origin,
@@ -668,4 +730,13 @@ register_toolset(
 )
 
 
-__all__ = ["EVALUATE_LIMIT", "TOOL_NAMES", "browser_allowed", "browser_toolset", "view_session"]
+__all__ = [
+    "EVALUATE_LIMIT",
+    "TOOL_NAMES",
+    "approved_fill_secret_origin",
+    "browser_allowed",
+    "browser_toolset",
+    "expected_fill_origin",
+    "fill_secret_origin",
+    "view_session",
+]

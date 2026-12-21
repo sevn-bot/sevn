@@ -12,6 +12,7 @@ from opentelemetry import trace
 from pydantic_ai import (
     Agent,
     AgentRunResultEvent,
+    ApprovalRequired,
     DeferredToolRequests,
     DeferredToolResults,
     RunContext,
@@ -294,6 +295,17 @@ def _tools(
             needs_approval = not approvals_off and (
                 (visible_shell and bot.access == "full") or name in registered.requires_approval
             )
+            if name == "browser.fill_secret":
+                tools.append(
+                    Tool(
+                        _fill_secret_tool(bot, cast("Callable[..., Awaitable[object]]", fn)),
+                        name=name,
+                        takes_ctx=True,
+                        requires_approval=False,
+                        defer_loading=name in registered.deferred,
+                    )
+                )
+                continue
             tools.append(
                 Tool(
                     fn,
@@ -304,6 +316,38 @@ def _tools(
                 )
             )
     return tools
+
+
+def _fill_secret_tool(
+    bot: BotRecord, fn: Callable[..., Awaitable[object]]
+) -> Callable[..., Awaitable[object]]:
+    """Ask for fill_secret approval with the page origin captured before the card."""
+
+    async def fill_secret(ctx: RunContext[None], ref: str, secret: str) -> object:
+        from sevn.browser.errors import BrowserError
+        from sevn.browser.tools import (
+            approved_fill_secret_origin,
+            expected_fill_origin,
+            fill_secret_origin,
+        )
+
+        try:
+            if ctx.tool_call_approved:
+                approved = await approved_fill_secret_origin(ctx.tool_call_id or "")
+                if approved is not None:
+                    with expected_fill_origin(approved):
+                        return await fn(ref=ref, secret=secret)
+                origin = await fill_secret_origin(bot.id, ref, secret)
+            else:
+                origin = await fill_secret_origin(bot.id, ref, secret)
+                if bot.approval_policy == "allow_all" or allow_all_enabled():
+                    with expected_fill_origin(origin):
+                        return await fn(ref=ref, secret=secret)
+        except BrowserError as exc:
+            return {"error": exc.code, "message": exc.message}
+        raise ApprovalRequired(metadata={"origin": origin, "risk": "high"})
+
+    return fill_secret
 
 
 async def _resumed_calls_only(
@@ -522,12 +566,17 @@ def _approval_calls(output: object) -> tuple[ApprovalCall, ...] | None:
     for part in output.approvals:
         if part.tool_call_id == "":
             continue
+        args = _json_args(part.args)
+        metadata = _tool_args(output.metadata.get(part.tool_call_id))
+        origin = metadata.get("origin")
+        if isinstance(origin, str) and origin and "origin" not in args:
+            args = {**args, "origin": origin}
         calls.append(
             ApprovalCall(
                 tool_call_id=part.tool_call_id,
                 name=part.tool_name,
-                args=_json_args(part.args),
-                metadata=_tool_args(output.metadata.get(part.tool_call_id)),
+                args=args,
+                metadata=metadata,
             )
         )
     if len(calls) == 0:
