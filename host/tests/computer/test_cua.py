@@ -622,13 +622,11 @@ def test_doctor_does_not_run_the_driver_when_off(
 
 @pytest.mark.parametrize(("mode", "status"), [("ok", "ok"), ("broken", "unavailable")])
 def test_parse_doctor(driver: FakeDriver, mode: str, status: str) -> None:
-    from sevn.computer.cua_daemon import parse_doctor
+    from sevn.computer.cua_daemon import parse_doctor, run_driver
 
     driver.configure(doctor=mode)
-    completed = subprocess.run(  # noqa: S603 — the fake driver this test wrote
-        [str(driver.path), "doctor", "--json"], capture_output=True, text=True, timeout=10
-    )
-    report = parse_doctor(json.loads(completed.stdout))
+    _, output = asyncio.run(run_driver(driver.path, "doctor", "--json"))
+    report = parse_doctor(json.loads(output))
     assert report.status == status
     assert ("X11 display: cannot connect" in report.message) is (mode == "broken")
 
@@ -779,12 +777,11 @@ async def test_live_cua_xvfb_snapshot(tmp_path: Path, monkeypatch: pytest.Monkey
     """Gate ``linux-xvfb-cua``: on Xvfb, a bot lists and photographs an xterm."""
     if not os.environ.get("DISPLAY"):
         pytest.skip("no DISPLAY: start Xvfb :99 and export DISPLAY=:99")
-    if shutil.which("xterm") is None:
+    xterm_path = shutil.which("xterm")
+    if xterm_path is None:
         pytest.skip("xterm must be installed")
     title = f"sevn-xvfb-{secrets.token_hex(4)}"
-    xterm = subprocess.Popen(  # noqa: ASYNC220, S603
-        ["xterm", "-title", title, "-e", "sleep", "60"]  # noqa: S607
-    )
+    xterm = await asyncio.create_subprocess_exec(xterm_path, "-title", title, "-e", "sleep", "60")
     try:
         async with live_computer(tmp_path / "home", monkeypatch) as call:
 
@@ -803,4 +800,4 @@ async def test_live_cua_xvfb_snapshot(tmp_path: Path, monkeypatch: pytest.Monkey
             assert height > 100, (width, height)
     finally:
         xterm.terminate()
-        xterm.wait(timeout=10)
+        await asyncio.wait_for(xterm.wait(), timeout=10)

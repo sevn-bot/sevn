@@ -818,6 +818,33 @@ def _runtimes_report() -> dict[str, dict[str, str | None]]:
     return report
 
 
+async def _chrome_version(chrome: Path) -> str | None:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(chrome),
+            "--version",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    try:
+        async with asyncio.timeout(1.5):
+            out, _ = await process.communicate()
+    except TimeoutError:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        await process.wait()
+        return None
+    if process.returncode != 0:
+        return None
+    version = out.decode("utf-8", errors="replace").strip()
+    return version[:120] if version else None
+
+
 def _browser_report(settings: Settings) -> dict[str, object]:
     """The Chrome the browser engine would launch, its version, and headless or not (D2, D12)."""
     from sevn.browser.chrome import resolve_chrome_executable, resolve_headless
@@ -830,19 +857,9 @@ def _browser_report(settings: Settings) -> dict[str, object]:
     if chrome is None:
         return report
     report["chrome"] = str(chrome)
-    try:
-        completed = subprocess.run(  # noqa: S603 — the configured or found browser, no shell
-            [str(chrome), "--version"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return report
-    version = completed.stdout.strip()
-    if completed.returncode == 0 and version:
-        report["version"] = version[:120]
+    version = _run(_chrome_version(chrome))
+    if version is not None:
+        report["version"] = version
     return report
 
 

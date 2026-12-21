@@ -14,13 +14,13 @@ import contextlib
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
+
+import httpx
 
 from sevn.browser.cdp import CDPConnection, CDPError, CDPMessage, CDPSession
 from sevn.browser.cdp.protocol import as_list, as_object, as_str
@@ -54,9 +54,10 @@ def fetch_browser_ws_url(cdp_url: str, *, timeout: float = 5.0) -> str:
     version_url = f"{cdp_url.rstrip('/')}/json/version"
     try:
         # Scheme and host are checked above: http on loopback only.
-        with urllib.request.urlopen(version_url, timeout=timeout) as response:  # noqa: S310
-            raw = response.read().decode("utf-8", errors="replace")
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+        response = httpx.get(version_url, timeout=timeout)
+        response.raise_for_status()
+        raw = response.text
+    except (httpx.HTTPError, OSError, ValueError) as exc:
         raise RuntimeError(f"CDP endpoint not reachable: {version_url} ({exc})") from exc
     try:
         data: object = json.loads(raw)

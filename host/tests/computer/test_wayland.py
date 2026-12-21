@@ -231,16 +231,15 @@ async def test_live_omarchy_wayland_partial(
     hyprctl = shutil.which("hyprctl")
     if hyprctl is None:
         pytest.skip("hyprctl not found: the gate runs on an Omarchy/Hyprland host")
-    if not os.environ.get("DISPLAY") or shutil.which("xterm") is None:
+    xterm_path = shutil.which("xterm")
+    if not os.environ.get("DISPLAY") or xterm_path is None:
         pytest.skip("the gate needs XWayland (DISPLAY) and xterm")
     from sevn.computer.caps import host_caps
 
     # Even where the user runs the driver with its Wayland backend on.
     monkeypatch.setenv("CUA_DRIVER_RS_ENABLE_WAYLAND", "1")
     title = f"sevn-wayland-{secrets.token_hex(4)}"
-    xterm = subprocess.Popen(  # noqa: ASYNC220, S603
-        ["xterm", "-title", title, "-e", "sleep", "60"]  # noqa: S607
-    )
+    xterm = await asyncio.create_subprocess_exec(xterm_path, "-title", title, "-e", "sleep", "60")
     try:
         async with live_computer(tmp_path / "home", monkeypatch) as call:
             assert host_caps() == ["computer_use", "computer_use:wayland=partial"]
@@ -268,4 +267,4 @@ async def test_live_omarchy_wayland_partial(
             assert state["window_id"] == xterm_row["window_id"]
     finally:
         xterm.terminate()
-        xterm.wait(timeout=10)
+        await asyncio.wait_for(xterm.wait(), timeout=10)

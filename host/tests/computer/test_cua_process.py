@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
-import signal
-import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from support.claude_turn import claude_turn, computer_call
-from support.computer import SEARCH, computer_bot, computer_host, run_turn
+from support.computer import SEARCH, computer_bot, computer_host, eventually, run_turn
 from support.cua import FakeDriver, alive, fake_driver
 
 _HOST = """
@@ -37,27 +35,34 @@ def driver(tmp_path: Path) -> Any:
     fake.cleanup()
 
 
-def test_driver_stops_when_the_host_is_killed(driver: FakeDriver) -> None:
+async def test_driver_stops_when_the_host_is_killed(driver: FakeDriver) -> None:
     """SIGKILL leaves the host no chance to stop the daemon itself."""
-    host = subprocess.Popen(  # noqa: S603 — this interpreter running the daemon supervisor
-        [sys.executable, "-c", _HOST, str(driver.path)], stdout=subprocess.PIPE, text=True
+    host = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _HOST,
+        str(driver.path),
+        stdout=asyncio.subprocess.PIPE,
     )
     try:
         assert host.stdout is not None
-        assert host.stdout.readline().strip() == "started"
+        line = await asyncio.wait_for(host.stdout.readline(), timeout=10)
+        assert line.strip() == b"started"
         pid = driver.serve_pid()
         assert pid is not None
         # The guard starts next to the daemon; an orphan is only possible once both run.
-        time.sleep(1)
+        await asyncio.sleep(1)
         assert alive(pid)
     finally:
-        host.send_signal(signal.SIGKILL)
-        host.wait(timeout=10)
+        host.kill()
+        await asyncio.wait_for(host.wait(), timeout=10)
         if host.stdout is not None:
-            host.stdout.close()
-    deadline = time.monotonic() + 10
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
+            host.stdout.feed_eof()
+
+    async def gone() -> bool:
+        return not alive(pid)
+
+    await eventually(gone)
     assert not alive(pid)
 
 

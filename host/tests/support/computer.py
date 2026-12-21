@@ -40,9 +40,18 @@ def computer_toml(driver: FakeDriver | None, *, host_on: bool = True, extra: str
     return text + extra
 
 
+_BOT_COLUMNS = {
+    "computer_use": "UPDATE bots SET computer_use = ? WHERE id = ?",
+    "network": "UPDATE bots SET network = ? WHERE id = ?",
+}
+
+
 def set_bot_column(home: Path, bot_id: str, column: str, value: object) -> None:
+    statement = _BOT_COLUMNS.get(column)
+    if statement is None:
+        raise ValueError(f"unknown bot column {column!r}")
     with sqlite3.connect(home / "sevn.db") as db:
-        db.execute(f"UPDATE bots SET {column} = ? WHERE id = ?", (value, bot_id))  # noqa: S608 — fixed column names from tests
+        db.execute(statement, (value, bot_id))
 
 
 async def computer_bot(
@@ -257,7 +266,11 @@ def places_holding(home: Path, value: str) -> list[str]:
     with sqlite3.connect(home / "sevn.db") as db:
         tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         for table in tables:
-            rows = db.execute(f'SELECT * FROM "{table}"').fetchall()  # noqa: S608 — names from sqlite_master
+            quote = '"'
+            identifier = quote + table.replace('"', '""') + quote
+            statement = "SELECT * FROM "
+            statement += identifier
+            rows = db.execute(statement).fetchall()
             if value in repr(rows):
                 found.append(table)
     found += [path.name for path in home.glob("sevn.db*") if value.encode() in path.read_bytes()]

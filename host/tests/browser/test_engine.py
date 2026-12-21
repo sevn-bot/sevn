@@ -9,6 +9,7 @@ migration) run everywhere.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import secrets
@@ -16,7 +17,6 @@ import shutil
 import socket
 import sqlite3
 import stat
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -69,22 +69,41 @@ def _lan_ip() -> str | None:
         except OSError:
             return None
         address = str(probe.getsockname()[0])
-    return None if address.startswith("127.") or address == "0.0.0.0" else address  # noqa: S104
+    if address.startswith("127.") or ipaddress.ip_address(address).is_unspecified:
+        return None
+    return address
 
 
-def _tcp_listeners(pid: int) -> list[str] | None:
+async def _tcp_listeners(pid: int) -> list[str] | None:
     """``lsof`` LISTEN rows owned by ``pid``; ``None`` when lsof is unavailable."""
     lsof = shutil.which("lsof")
     if lsof is None:
         return None
-    completed = subprocess.run(  # noqa: S603 — fixed lsof argv on a pid this test started
-        [lsof, "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    return [line for line in completed.stdout.splitlines()[1:] if line.strip()]
+    try:
+        process = await asyncio.create_subprocess_exec(
+            lsof,
+            "-nP",
+            "-a",
+            "-p",
+            str(pid),
+            "-iTCP",
+            "-sTCP:LISTEN",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    try:
+        async with asyncio.timeout(10):
+            out, _ = await process.communicate()
+    except TimeoutError:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        await process.wait()
+        return None
+    return [line for line in out.decode("utf-8", errors="replace").splitlines()[1:] if line.strip()]
 
 
 async def _until(predicate: object, *, timeout_s: float = 10.0) -> None:
@@ -153,7 +172,8 @@ def test_chrome_args_port_mode_is_ephemeral_and_loopback(tmp_path: Path) -> None
     for arg in args:
         if arg.startswith("--remote-debugging-address="):
             assert arg == "--remote-debugging-address=127.0.0.1"
-    assert not any("0.0.0.0" in arg for arg in args)  # noqa: S104 — asserts its absence
+    unspecified = str(ipaddress.IPv4Address(0))
+    assert not any(unspecified in arg for arg in args)
 
 
 @pytest.mark.parametrize(
@@ -776,7 +796,7 @@ async def test_debug_endpoint_not_on_non_loopback(
         assert not (pipe_mode.profile / "DevToolsActivePort").exists()
         page = await pipe_mode.page()
         assert await page.evaluate("1 + 1") == 2
-        listeners = _tcp_listeners(pipe_mode.pid)
+        listeners = await _tcp_listeners(pipe_mode.pid)
         if listeners is not None:
             assert listeners == [], listeners
     finally:

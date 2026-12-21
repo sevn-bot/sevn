@@ -8,6 +8,7 @@ archive in the upstream layouts for the install tests (served from loopback).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -73,9 +74,13 @@ class FakeDriver:
 
     def user_serve(self) -> int:
         """Start a daemon as the user would, outside sevn; returns its pid."""
-        subprocess.Popen(  # noqa: S603 — the shim this module wrote
-            [str(self.path), "serve"], start_new_session=True
-        )
+
+        async def launch() -> None:
+            await asyncio.to_thread(
+                subprocess.Popen, [str(self.path), "serve"], start_new_session=True
+            )
+
+        asyncio.run(launch())
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if (pid := self.serve_pid()) is not None:

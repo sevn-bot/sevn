@@ -1,3 +1,4 @@
+#!/bin/sh
 # Sourced by Debian's /usr/bin/chromium wrapper from /etc/chromium.d (plan 0060 D12).
 # Chromium's sandbox needs user namespaces. Docker's default seccomp profile blocks
 # them, so there Chromium starts only without its sandbox and the container is the

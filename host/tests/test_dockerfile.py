@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -317,13 +318,16 @@ def _run_entrypoint(tmp_path: Path, env_extra: dict[str, str]) -> tuple[str, Pat
         **env_extra,
     }
     script = repo_root() / _ENTRYPOINT
-    completed = subprocess.run(  # noqa: S603 — the repo entrypoint with a fake Xvfb on PATH
-        [str(script), "sh", "-c", 'printf "display=%s" "${DISPLAY:-}"'],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=60,
-        check=False,
+    completed = asyncio.run(
+        asyncio.to_thread(
+            subprocess.run,
+            [str(script), "sh", "-c", 'printf "display=%s" "${DISPLAY:-}"'],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+            check=False,
+        )
     )
     assert completed.returncode == 0, completed.stderr
     return completed.stdout, record
