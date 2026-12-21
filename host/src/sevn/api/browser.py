@@ -15,7 +15,7 @@ from sevn.browser.assist import dispatch_input, finish_assist, is_interactive, p
 from sevn.browser.cdp import CDPError
 from sevn.browser.errors import BrowserError
 from sevn.browser.screencast import Screencast
-from sevn.browser.tools import view_session
+from sevn.browser.tools import require_browser_enabled, view_session
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.methods import (
     BrowserAssist,
@@ -54,6 +54,8 @@ def _protocol(exc: BrowserError) -> ProtocolError:
             return ProtocolError("not_interactive", exc.message)
         case "invalid_params" | "stale_ref":
             return ProtocolError("invalid_params", exc.message)
+        case "disabled":
+            return ProtocolError("forbidden", exc.message)
         case _:
             return ProtocolError("internal", exc.message)
 
@@ -162,16 +164,26 @@ async def browser_view_close(ctx: Ctx, params: BrowserViewCloseParams) -> Browse
     mutating=False,
     scope="owner",
 )
-async def browser_input(_ctx: Ctx, params: BrowserInputParams) -> BrowserInputResult:
+async def browser_input(ctx: Ctx, params: BrowserInputParams) -> BrowserInputResult:
     if not is_interactive(params.bot_id):
         raise ProtocolError(
             "not_interactive", "the bot's browser takes input only while it asks for assist"
         )
     try:
-        page = await view_session(params.bot_id)
-        if page is None:
+        await require_browser_enabled(params.bot_id)
+        # Input belongs to the page this session is watching, not whatever tab the
+        # bot has made active since the view opened.
+        session = None
+        if isinstance(ctx, Session):
+            for view in _views.values():
+                if view.owner is ctx and view.cast.bot_id == params.bot_id:
+                    session = view.cast.session
+                    break
+        if session is None:
+            session = await view_session(params.bot_id)
+        if session is None:
             raise BrowserError("not_found", "the bot's browser is not running")
-        await dispatch_input(page, params.model_dump(exclude_none=True, exclude={"bot_id"}))
+        await dispatch_input(session, params.model_dump(exclude_none=True, exclude={"bot_id"}))
     except BrowserError as exc:
         raise _protocol(exc) from None
     except (CDPError, RuntimeError, ConnectionError, TimeoutError):

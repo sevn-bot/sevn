@@ -114,6 +114,25 @@ async def test_bridge_lists_bot_tools(tmp_path: Path, monkeypatch: pytest.Monkey
             assert {"agent.list", "read_file", "shell"} <= {tool.name for tool in listed.tools}
 
 
+async def test_bridge_refreshes_bot_switches_when_browser_turns_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client, "Bridge browser")
+        agent = await AgentService().spawn(bot["id"])
+        async with _bridge(agent, mint_id("turn_")) as bridge, _mcp_session(bridge) as session:
+            before = {tool.name for tool in (await session.list_tools()).tools}
+            assert "browser.open" in before
+            await BotService().update(bot["id"], browser_enabled=False, fields={"browser_enabled"})
+            after = {tool.name for tool in (await session.list_tools()).tools}
+            assert "browser.open" not in after
+            result = await session.call_tool("browser.open", {"url": "http://127.0.0.1/"})
+            assert result.is_error
+
+
 async def test_tool_call_runs_as_calling_agent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

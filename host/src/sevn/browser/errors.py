@@ -18,6 +18,7 @@ type BrowserCode = Literal[
     "assist_unavailable",
     "assist_timeout",
     "origin_scripted",
+    "disabled",
 ]
 
 

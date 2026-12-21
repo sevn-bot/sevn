@@ -375,6 +375,76 @@ async def test_closing_session_stops_its_views_for_reconnect(
         await conn.close()
 
 
+async def test_input_uses_view_page_not_new_active_tab(
+    fake_cdp: FakeCDPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sevn.api.browser as browser_api
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.contracts.methods import (
+        BrowserInputParams,
+        BrowserViewCloseParams,
+        BrowserViewOpenParams,
+    )
+    from sevn.protocol.session import Session
+
+    class Pipe:
+        async def send_text(self, text: str) -> None:
+            _ = text
+
+        async def recv_text(self) -> str:
+            await asyncio.Future()
+            return ""
+
+        async def send_bytes(self, data: bytes) -> None:
+            _ = data
+
+        async def recv_frame(self) -> str | bytes:
+            await asyncio.Future()
+            return b""
+
+        async def close(self, code: int, reason: str) -> None:
+            _ = (code, reason)
+
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    viewed = CDPSession(conn, "S-old", target_id="t-old")
+    active = CDPSession(conn, "S-new", target_id="t-new")
+    current = viewed
+
+    async def known(_bot_id: str) -> None:
+        return None
+
+    async def view_session(_bot_id: str) -> CDPSession:
+        return current
+
+    async def enabled(_bot_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(browser_api, "_known_bot", known)
+    monkeypatch.setattr(browser_api, "view_session", view_session)
+    monkeypatch.setattr(browser_api, "require_browser_enabled", enabled)
+    monkeypatch.setattr(browser_api, "is_interactive", lambda _bot_id: True)
+    ctx = Session.for_test(scope="owner")
+    ctx._connection = Pipe()
+    ctx._queue_limit = 100
+    opened = await browser_api.browser_view_open(ctx, BrowserViewOpenParams(bot_id="bot_view"))
+    try:
+        assert opened.view_id is not None
+        current = active
+        await browser_api.browser_input(
+            ctx, BrowserInputParams(bot_id="bot_view", type="click", x=10, y=20)
+        )
+        sent = fake_cdp.sent("Input.dispatchMouseEvent")
+        assert sent and all(item["sessionId"] == "S-old" for item in sent), sent
+        assert all(item["sessionId"] != "S-new" for item in sent)
+    finally:
+        if opened.view_id is not None:
+            await browser_api.browser_view_close(
+                ctx, BrowserViewCloseParams(view_id=opened.view_id)
+            )
+        await ctx.close(1000, "closed")
+        await conn.close()
+
+
 def test_view_methods_are_owner_only() -> None:
     """Viewing and driving a bot's browser is owner scope (D5, D6)."""
     import importlib

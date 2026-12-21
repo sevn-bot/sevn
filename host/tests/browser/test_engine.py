@@ -894,6 +894,35 @@ async def test_bots_update_can_turn_browser_off(
     assert browser_allowed(updated) is False
 
 
+async def test_browser_switch_off_stops_built_tools_without_launching_chrome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """A running turn's already-built tools re-read the switch on every call."""
+    from sevn.browser.lifecycle import running
+    from sevn.domain.bots import BotService
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    tools = browser_tools(bot.id, agent.id)
+    await BotService().update(bot.id, browser_enabled=False, fields={"browser_enabled"})
+    result = await tools["browser.open"](url=pages.url("login.html"))
+    assert isinstance(result, dict) and result["error"] == "disabled"
+    assert running(bot.id) is None
+
+    await BotService().update(bot.id, browser_enabled=True, fields={"browser_enabled"})
+    reopened = browser_tools(bot.id, agent.id)
+    assert (await reopened["browser.open"](url=pages.url("login.html")))["title"] == "Login fixture"
+    await BotService().update(bot.id, browser_enabled=False, fields={"browser_enabled"})
+    refused = await reopened["browser.navigate"](url=pages.url("nav.html"))
+    assert isinstance(refused, dict) and refused["error"] == "disabled"
+    listed = await reopened["browser.tabs"](action="list")
+    assert isinstance(listed, dict) and listed["error"] == "disabled"
+    assert running(bot.id) is not None
+
+
 def test_mcp_bridge_maps_browser_screenshot_to_image_content() -> None:
     import base64
 

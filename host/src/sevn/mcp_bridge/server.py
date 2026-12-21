@@ -24,6 +24,7 @@ from sevn.computer.bridge import bridged_tools, call_bridged, is_computer_tool
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import AgentService
 from sevn.domain.bots import BotRecord, BotService
+from sevn.domain.errors import DomainError
 from sevn.log import redact_string
 from sevn.mcp.registry import McpRegistry
 from sevn.mcp.toolsets import RemoteTool, call_remote, discover_tools
@@ -80,11 +81,18 @@ def server_for(
     register_feature_tools()
     remote: dict[str, RemoteTool] = {}
 
-    def tools() -> dict[str, Tool[None]]:
+    async def live_bot() -> BotRecord:
+        try:
+            return await BotService().get(bot.id)
+        except DomainError:
+            return bot
+
+    async def tools() -> dict[str, Tool[None]]:
         deps = current()
+        current_bot = await live_bot()
         return {
             name: Tool(fn, name=name, takes_ctx=False)
-            for item in toolsets_for(bot)
+            for item in toolsets_for(current_bot)
             if item.name != "core"
             for name, fn in tool_functions(item.factory(deps))
             if name not in item.contextual
@@ -93,13 +101,14 @@ def server_for(
     async def list_tools(
         _ctx: ServerRequestContext[object], _params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
+        offered_tools = await tools()
         local = [
             types.Tool(
                 name=name,
                 description=tool.description,
                 input_schema=tool.function_schema.json_schema,
             )
-            for name, tool in tools().items()
+            for name, tool in offered_tools.items()
         ]
         if computer:
             local += await bridged_tools(current())
@@ -116,7 +125,7 @@ def server_for(
     async def call_tool(
         _ctx: ServerRequestContext[object], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
-        selected = tools().get(params.name)
+        selected = (await tools()).get(params.name)
         if selected is None:
             remote_tool = remote.get(params.name)
             if remote_tool is not None:

@@ -47,8 +47,8 @@ export function BrowserTab({ botId }: { botId: string }) {
         const next = assistOf(data);
         if (data.open === true && next !== null) {
           setAssist(next);
-          // The browser runs by now: reopen the view if it had nothing to show.
-          if (viewId.current === null) setGeneration((value) => value + 1);
+          // An assist may target another active tab: reopen so the canvas and input agree.
+          setGeneration((value) => value + 1);
         } else {
           setAssist((current) =>
             current?.assist_id === data.assist_id ? undefined : current,

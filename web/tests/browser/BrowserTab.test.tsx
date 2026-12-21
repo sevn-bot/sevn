@@ -112,3 +112,50 @@ test("browser tab retries a null view until the browser starts", async () => {
     view.unmount();
   }
 });
+
+test("browser tab reopens the view when an assist opens on another tab", async () => {
+  let ticks: ((data: Record<string, unknown>) => void) | undefined;
+  let opens = 0;
+  const host = {
+    call: vi.fn(async (method: string) => {
+      if (method === "browser.view.open") {
+        opens += 1;
+        return { view_id: `view_${opens}`, assist: null };
+      }
+      return {};
+    }),
+    onTick: vi.fn(
+      (_kind: string, handler: (data: Record<string, unknown>) => void) => {
+        ticks = handler;
+        return () => undefined;
+      },
+    ),
+    onScreencast: vi.fn(() => () => undefined),
+    onStatus: vi.fn((handler: (status: string) => void) => {
+      handler("connected");
+      return () => undefined;
+    }),
+    onEvent: vi.fn(() => () => undefined),
+    transcribe: vi.fn(),
+    speak: vi.fn(),
+  } as unknown as HostClient;
+  const view = render(
+    <HostClientContext.Provider value={host}>
+      <BrowserTab botId="bot_a" />
+    </HostClientContext.Provider>,
+  );
+  try {
+    await vi.waitFor(() => expect(opens).toBe(1));
+    await act(async () => {
+      ticks?.({
+        bot_id: "bot_a",
+        assist_id: "asst_1",
+        reason: "Log in",
+        open: true,
+      });
+    });
+    await vi.waitFor(() => expect(opens).toBe(2));
+  } finally {
+    view.unmount();
+  }
+});

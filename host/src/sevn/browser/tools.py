@@ -130,7 +130,12 @@ _operations: dict[str, asyncio.Lock] = {}
 
 async def _run(bot_id: str, body: Callable[[], Awaitable[ToolResult]]) -> ToolResult:
     async with _operations.setdefault(bot_id, asyncio.Lock()):
-        return await _guard(body)
+
+        async def checked() -> ToolResult:
+            await require_browser_enabled(bot_id)
+            return await body()
+
+        return await _guard(checked)
 
 
 async def _state(bot_id: str) -> _State:
@@ -190,11 +195,25 @@ def _origin(url: str) -> str:
     return f"{scheme}://{authority}"
 
 
+async def require_browser_enabled(bot_id: str) -> None:
+    """Read the bot switch and host profile now: a running tool must fail closed."""
+    from sevn.domain.bots import BotService
+    from sevn.domain.errors import DomainError
+
+    try:
+        bot = await BotService().get(bot_id)
+    except DomainError as exc:
+        raise BrowserError("not_found", "bot not found") from exc
+    if not browser_allowed(bot):
+        raise BrowserError("disabled", "browser tools are off for this bot or this host profile")
+
+
 async def view_session(bot_id: str) -> CDPSession | None:
     """The page session of the bot's active tab, or ``None`` when its browser is not running.
 
     The live view (D5) and user input during an assist (D6) use it; it never launches Chrome.
     """
+    await require_browser_enabled(bot_id)
     if running(bot_id) is None:
         return None
     state = await _state(bot_id)
@@ -297,6 +316,7 @@ async def _fill_secret_origin(state: _State, ref: str) -> str:
 async def fill_secret_origin(bot_id: str, ref: str, secret: str) -> str:
     """Capture the page origin before a Pydantic AI approval card is built."""
     async with _operations.setdefault(bot_id, asyncio.Lock()):
+        await require_browser_enabled(bot_id)
         _secret_handle(secret)
         state = await _state(bot_id)
         return await _fill_secret_origin(state, ref)
@@ -738,5 +758,6 @@ __all__ = [
     "browser_toolset",
     "expected_fill_origin",
     "fill_secret_origin",
+    "require_browser_enabled",
     "view_session",
 ]
