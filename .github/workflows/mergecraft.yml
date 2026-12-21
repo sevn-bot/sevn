@@ -95,29 +95,27 @@ jobs:
           LLM_PROVIDER_9: opencode-go
           OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
 
-      # Fall back only when the first run posted no verdict. A success or
-      # failure verdict is a real review, and a second model must not override it.
+      # Fall back only when the first review died before its own verdict. A second
+      # model must not override a finished review. decision.verdict cannot tell: it
+      # is derived from whatever was found before the run died. The packet itself
+      # stays out of env, where a large pull request's exceeds the size limit.
       - name: Decide whether the OpenAI backup reviews
         id: decide
         if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
         env:
           OUTCOME: ${{ steps.review_opencode_go.outcome }}
-          PACKET: ${{ steps.review_opencode_go.outputs.evidence_packet }}
+          VERDICT: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').agent_terminal_verdict }}
         run: |
           set -euo pipefail
-          verdict="$(printf '%s' "${PACKET}" | jq -r '.decision.verdict // empty' 2>/dev/null || true)"
           need=false
           if [ "${OUTCOME}" = "skipped" ]; then
             need=true
             echo "::notice title=mergeCraft backup::No OpenCode Go credential for this run; reviewing with OpenAI."
+          elif [ "${OUTCOME}" = "failure" ] && [ -z "${VERDICT}" ]; then
+            need=true
+            echo "::notice title=mergeCraft backup::OpenCode Go review failed before its verdict; reviewing with OpenAI."
           elif [ "${OUTCOME}" = "failure" ]; then
-            case "${verdict}" in
-              success|failure)
-                echo "OpenCode Go posted a ${verdict} verdict before failing; not falling back." ;;
-              *)
-                need=true
-                echo "::notice title=mergeCraft backup::OpenCode Go review failed with no verdict (${verdict:-none}); reviewing with OpenAI." ;;
-            esac
+            echo "OpenCode Go posted a ${VERDICT} verdict before failing; not falling back."
           fi
           echo "need=${need}" >> "${GITHUB_OUTPUT}"
 

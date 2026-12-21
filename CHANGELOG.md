@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run the CI workflow only on pushes to `main`.
 
 - mergeCraft reviews run v0.1.0a7, which skips draft pull requests and does not review the same commit twice.
+- The backup review now also runs when the first one stops midway with findings, such as on an exhausted token budget, and no longer crashes on large pull requests.
 - When the OpenCode Go review fails without a verdict, the pull request is reviewed again through mergeCraft's OpenAI Agents SDK integration with GPT Terra, if the repository has an `OPENAI_API_KEY` secret.
 
 - Runtime install and remove commands report filesystem failures, including disk exhaustion and denied renames, as typed errors instead of uncaught exceptions.
