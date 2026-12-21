@@ -219,6 +219,9 @@ In Docker, the image ships Chromium, Xvfb, x11vnc and the pinned Linux driver fo
 
 Known limits:
 
+- The browser tools have their own per-bot switch (`browser_enabled`, on by default); the bot's `network` flag governs confined shell commands and the sandbox, not the browser. Turn browser tools off for a bot that must not reach the web.
+- After `browser.fill_secret`, `browser.screenshot` is refused on that origin and snapshots and tab titles redact the secret's literal and whitespace forms; a page that transforms the secret into another encoding before rendering it can still echo that form to the model. Use `browser.assist` for untrusted pages.
+- The live view and assist input stay on the tab that was active when the view opened; a login that continues in a popup cannot be completed through assist.
 - A click at window pixels, a drag, or a control labelled in a language other than English is logged but not recognised as quit or delete, so it is not held for approval. Only clicks on an accessibility element are scored by label.
 - A `cua-driver` you configure outside sevn, such as an MCP entry in your own Codex, OpenCode or Cursor configuration, or a shell command that runs `cua-driver`, bypasses sevn's switches, approvals and action log.
 - On Claude, the text of a failed driver call reaches the model without redaction.

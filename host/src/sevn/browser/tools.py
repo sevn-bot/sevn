@@ -51,9 +51,9 @@ from sevn.secrets.registry import register
 from sevn.store.models import Bot as BotRow
 from sevn.tools.registry import TurnDeps, register_toolset
 
-# Search order: Pydantic AI's deferred-tool search returns at most 10 matches and breaks
-# ties by toolset order, so a plain "browser" query surfaces the login workflow
-# (fill_secret, assist) before tabs and the approval-gated evaluate.
+# Search order: Pydantic AI's deferred-tool search breaks ties by toolset order, so a
+# plain "browser" query surfaces the login workflow (fill_secret, assist) before tabs
+# and the approval-gated evaluate even within the shared 20-hit search budget.
 TOOL_NAMES: Final[tuple[str, ...]] = (
     "browser.open",
     "browser.navigate",
@@ -118,6 +118,16 @@ async def _guard(body: Callable[[], Awaitable[ToolResult]]) -> ToolResult:
         return _failure(
             BrowserError("chrome_start_failed", "the browser stopped responding; try again")
         )
+
+
+# One page operation per bot at a time: parallel tool calls must not race the D7
+# scripted/secret origin bookkeeping or navigate between an approval and its script.
+_operations: dict[str, asyncio.Lock] = {}
+
+
+async def _run(bot_id: str, body: Callable[[], Awaitable[ToolResult]]) -> ToolResult:
+    async with _operations.setdefault(bot_id, asyncio.Lock()):
+        return await _guard(body)
 
 
 async def _state(bot_id: str) -> _State:
@@ -325,7 +335,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             await page.goto(destination)
             return await _where(page, target_id)
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def navigate(url: str) -> ToolResult:
         """Load ``url`` in the active tab and wait for the page to finish loading."""
@@ -338,7 +348,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             await page.goto(destination)
             return await _where(page, state.active or "")
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def snapshot() -> ToolResult:
         """An accessibility outline of the active tab with element refs like ``e12``.
@@ -360,7 +370,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             where = await _where(page, target_id)
             return {**where, "snapshot": taken.text, "truncated": taken.truncated}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def click(ref: str) -> ToolResult:
         """Click the element ``ref`` from the latest snapshot."""
@@ -371,7 +381,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             await element.click()
             return {"ok": True}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def type_text(ref: str, text: str) -> ToolResult:
         """Type ``text`` into the element ``ref`` (it is focused first)."""
@@ -382,7 +392,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             await element.type(text)
             return {"ok": True}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def press(key: str, ref: str | None = None) -> ToolResult:
         """Press one key (Enter, Tab, Escape, arrows, PageDown, …) on the focused element.
@@ -402,7 +412,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             await dispatch_key(page.session, key)
             return {"ok": True}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def scroll(direction: ScrollDirection = "down", amount: int = _SCROLL_STEP) -> ToolResult:
         """Scroll the active tab by ``amount`` CSS pixels."""
@@ -420,7 +430,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             )
             return {"ok": True}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def screenshot(full_page: bool = False) -> BinaryContent | ToolResult:
         """A PNG of the active tab (the viewport, or the whole page)."""
@@ -429,10 +439,16 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         async def body() -> ToolResult:
             state = await _state(bot_id)
             page = await _active_page(state)
+            if _origin(await page.url()) in state.secret_filled:
+                raise BrowserError(
+                    "origin_scripted",
+                    "browser.fill_secret ran on this site, so a screenshot could reveal "
+                    "the secret; ask the user with browser.assist instead",
+                )
             image.extend(await page.screenshot_bytes(full_page=full_page))
             return {"ok": True}
 
-        outcome = await _guard(body)
+        outcome = await _run(bot_id, body)
         if "error" in outcome:
             return outcome
         return BinaryContent(data=bytes(image), media_type="image/png")
@@ -482,7 +498,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             value, truncated = _capped(_redacted(await page.evaluate(expression)))
             return {"value": value, "truncated": truncated}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def tabs(action: TabAction = "list", target_id: str | None = None) -> ToolResult:
         """List this bot's tabs, or ``activate`` / ``close`` one by ``target_id``."""
@@ -503,7 +519,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             await _active_page(state)
             return {"tabs": await session.list_tabs(active_id=state.active)}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     async def assist(reason: str) -> ToolResult:
         """Ask the user to take over this bot's browser for a step you cannot do.
@@ -514,10 +530,11 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         30 minutes). Take a fresh browser.snapshot afterwards. In a routine run no one
         is watching: it returns ``assist_unavailable`` at once, so report that instead.
         """
-        return await _guard(
+        return await _run(
+            bot_id,
             lambda: request_assist(
                 bot_id=bot_id, agent_id=deps.agent_id, turn_id=deps.turn_id, reason=reason
-            )
+            ),
         )
 
     async def fill_secret(ref: str, secret: str) -> ToolResult:
@@ -549,7 +566,7 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
             state.secret_filled.add(origin)
             return {"filled": True}
 
-        return await _guard(body)
+        return await _run(bot_id, body)
 
     made: dict[str, object] = {
         "browser.open": open_tab,
@@ -578,7 +595,7 @@ def browser_allowed(bot: BotRecord) -> bool:
     try:
         return profile.effective().profile.level != "restricted"
     except DomainError:
-        return True
+        return False
 
 
 register_toolset(
