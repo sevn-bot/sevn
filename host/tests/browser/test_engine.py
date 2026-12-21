@@ -563,6 +563,51 @@ async def test_evaluate_is_deferred_for_approval_in_a_turn(
     ]
 
 
+def test_browser_toolset_fails_closed_when_profile_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.browser.tools import browser_allowed
+    from sevn.domain.bots import BotRecord
+    from sevn.domain.errors import DomainError
+
+    def broken() -> object:
+        raise DomainError("invalid_params", "cannot read control.toml")
+
+    monkeypatch.setattr("sevn.control.profile.effective", broken)
+    bot = BotRecord.model_validate(
+        {
+            "id": "bot_fail_closed",
+            "name": "Fail closed",
+            "title": "",
+            "scope": "",
+            "instructions": "",
+            "avatar": "",
+            "runtime": "pydantic_ai",
+            "model": "",
+            "effort": None,
+            "access": "workspace",
+            "approval_policy": "ask",
+            "network": "off",
+            "folder_id": None,
+            "workspace_path": "bots/fail",
+            "paused": False,
+            "can_create_bots": False,
+            "created_by": "owner",
+            "created_by_agent_id": None,
+            "created_from_message_id": None,
+            "backup_runtime": None,
+            "backup_model": None,
+            "notifications": False,
+            "reply_aloud": False,
+            "browser_enabled": True,
+            "computer_use": False,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    assert browser_allowed(bot) is False
+
+
 async def test_evaluate_runs_under_allow_all_capped_and_redacted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

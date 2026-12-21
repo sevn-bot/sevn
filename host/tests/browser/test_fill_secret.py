@@ -298,6 +298,50 @@ async def test_evaluate_refused_after_fill_secret(
     assert (await tools["browser.tabs"](action="list"))["tabs"][0]["title"] == "Login fixture"
 
 
+async def test_screenshot_refused_after_fill_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """A PNG of the page would show a filled secret to a vision model."""
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
+    secret = await seed_secret(bot.id, "visible", secrets.token_urlsafe(18))
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
+    assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
+    refused = await tools["browser.screenshot"]()
+    assert isinstance(refused, dict)
+    assert refused["error"] == "origin_scripted"
+    assert "assist" in refused["message"]
+    await tools["browser.navigate"](url=pages.url("nav.html").replace("127.0.0.1", "localhost"))
+    shot = await tools["browser.screenshot"]()
+    assert not isinstance(shot, dict)
+
+
+async def test_parallel_fill_secret_and_evaluate_do_not_both_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """D7 under parallel tool calls: one page operation at a time per bot."""
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
+    filled, evaluated = await asyncio.gather(
+        tools["browser.fill_secret"](ref=user_ref, secret=secret),
+        tools["browser.evaluate"](expression="document.querySelector('#username').value"),
+    )
+    assert isinstance(filled, dict) and isinstance(evaluated, dict)
+    assert sum(item.get("error") == "origin_scripted" for item in (filled, evaluated)) == 1
+
+
 async def test_short_respaced_form_does_not_redact_ordinary_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
