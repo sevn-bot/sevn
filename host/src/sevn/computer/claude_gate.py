@@ -62,6 +62,7 @@ class ClaudeGate:
         self._tools = tools
         self._daemon: CuaDaemon | None = None
         self._open: dict[str, tuple[str, Args]] = {}
+        self._wanted: dict[str, Args] = {}
 
     @property
     def hooks(self) -> dict[str, list[HookMatcher]]:
@@ -115,6 +116,7 @@ class ClaudeGate:
 
     async def end_turn(self) -> None:
         """Close the rows of calls the turn never reported a result for."""
+        self._wanted.clear()
         for call_id in list(self._open):
             await self._close(call_id, "interrupted")
 
@@ -124,7 +126,7 @@ class ClaudeGate:
             await finish(found[0], status, found[1], memory_for(self._agent_id))
 
     async def _before(
-        self, event: HookInput, _call_id: str | None, _context: HookContext
+        self, event: HookInput, call_id: str | None, _context: HookContext
     ) -> HookJSONOutput:
         fields = cast("Args", event)
         tool = str(fields.get("tool_name", "")).removeprefix(CLAUDE_PREFIX)
@@ -137,6 +139,8 @@ class ClaudeGate:
             }
         else:
             args = body(fields.get("tool_input"))
+            if call_id:
+                self._wanted[call_id] = args
             output |= {
                 "permissionDecision": "ask",
                 "updatedInput": shape_args(tool, args, accepted_args(offered)),
@@ -153,8 +157,10 @@ class ClaudeGate:
         try:
             result = _result(fields.get("tool_response"))
             offered = self._tools[tool]
-            # ``_before`` set ``tree_format``; without it, ``present`` drops the added rows.
-            wanted = {key: value for key, value in args.items() if key != "tree_format"}
+            wanted = self._wanted.pop(call_id or str(fields.get("tool_use_id", "")), args)
+            if wanted is args:
+                # Hooks called without the PreToolUse id: drop only injected tree_format.
+                wanted = {key: value for key, value in args.items() if key != "tree_format"}
             memory = memory_for(self._agent_id)
             action = present(tool, wanted, accepted_args(offered), result, memory)
             shown = [_text_block(action.value), *(i.model_dump(mode="json") for i in action.images)]
@@ -178,10 +184,9 @@ class ClaudeGate:
     ) -> HookJSONOutput:
         fields = cast("Args", event)
         interrupted = fields.get("is_interrupt") is True
-        await self._close(
-            call_id or str(fields.get("tool_use_id", "")),
-            "interrupted" if interrupted else "error",
-        )
+        identity = call_id or str(fields.get("tool_use_id", ""))
+        self._wanted.pop(identity, None)
+        await self._close(identity, "interrupted" if interrupted else "error")
         return {}
 
 
