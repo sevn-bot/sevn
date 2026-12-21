@@ -86,9 +86,8 @@ def _answer(tool: str, args: dict[str, Any], text: str, data: dict[str, Any]) ->
     with (_state() / "tools.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"tool": tool, "args": args}) + "\n")
     if tool in _config().get("fail", []):
-        return CallToolResult(
-            content=[TextContent(type="text", text=f"{tool} failed: no such target")], is_error=True
-        )
+        failure = str(_config().get("fail_text") or f"{tool} failed: no such target")
+        return CallToolResult(content=[TextContent(type="text", text=failure)], is_error=True)
     return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=data)
 
 

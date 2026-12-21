@@ -80,7 +80,13 @@ def test_arguments_that_write_files_or_run_commands_never_reach_the_driver() -> 
     from sevn.computer.policy import shape_args
 
     accepted = frozenset({"pid", "window_id", "include_screenshot", "tree_format"})
-    snapshot = {"pid": 1, "window_id": 2, "screenshot_out_file": "~/x.png", "since": "latest"}
+    snapshot = {
+        "pid": 1,
+        "window_id": 2,
+        "screenshot_out_file": "~/x.png",
+        "since": "latest",
+        "not_in_schema": True,
+    }
     assert shape_args("get_window_state", snapshot, accepted) == {
         "pid": 1,
         "window_id": 2,
@@ -88,7 +94,8 @@ def test_arguments_that_write_files_or_run_commands_never_reach_the_driver() -> 
         "include_screenshot": False,
     }
     launch = {"name": "a", "launch_path": "sh", "path": "x", "additional_arguments": ["-c"]}
-    assert shape_args("launch_app", launch, frozenset()) == {"name": "a"}
+    assert shape_args("launch_app", launch, frozenset({"name"})) == {"name": "a"}
+    assert shape_args("launch_app", launch, frozenset()) == {}
 
 
 def test_window_list_of_the_pinned_driver_is_kept_whole() -> None:

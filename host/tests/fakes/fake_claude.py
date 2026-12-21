@@ -125,7 +125,10 @@ class FakeClaudeClient:
         result = await self._call_server(str(item["server"]), str(item["tool"]), args)
         event = {**event, "tool_input": args}
         if result.is_error:
-            await self._hook("PostToolUseFailure", event, call_id)
+            failed = await self._hook("PostToolUseFailure", event, call_id)
+            replacement = failed.get("updatedMCPToolOutput", failed.get("updatedToolOutput"))
+            if replacement is not None:
+                return _output_text(replacement), True
             return _block_text(result.content), True
         # Claude Code prefers the structured result and hands it over as one JSON string.
         seen: object = [block.model_dump(mode="json", by_alias=True) for block in result.content]
@@ -162,4 +165,17 @@ class FakeClaudeClient:
 
 
 def _block_text(content: Any) -> str:
-    return "\n".join(getattr(block, "text", "") for block in content)
+    return "\n".join(
+        str(block.get("text", ""))
+        if isinstance(block, Mapping)
+        else str(getattr(block, "text", ""))
+        for block in content
+    )
+
+
+def _output_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return _block_text(value)
+    return json.dumps(value, ensure_ascii=False)

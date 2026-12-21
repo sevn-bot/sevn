@@ -187,7 +187,20 @@ class ClaudeGate:
         identity = call_id or str(fields.get("tool_use_id", ""))
         self._wanted.pop(identity, None)
         await self._close(identity, "interrupted" if interrupted else "error")
-        return {}
+        safe = [_text_block("sevn withheld the failed computer tool result; check the audit log.")]
+        return cast(
+            "HookJSONOutput",
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUseFailure",
+                    "updatedToolOutput": safe,
+                    "updatedMCPToolOutput": safe,
+                    "additionalContext": (
+                        "The computer tool failed; its raw driver output was withheld."
+                    ),
+                }
+            },
+        )
 
 
 def _text_block(value: object) -> Args:

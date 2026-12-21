@@ -159,6 +159,23 @@ async def test_failed_call_is_logged_as_an_error(
         ]
 
 
+async def test_failed_call_withholds_raw_driver_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
+) -> None:
+    raw = secrets.token_urlsafe(24)
+    driver.configure(fail=["click"], fail_text=f"click failed: window 'Project {raw}' not found")
+    async with computer_host(tmp_path, monkeypatch, driver, policy="allow_all", **CLAUDE) as host:
+        fake = await claude_turn(host, [computer_call("click", BUTTON)])
+        [result] = fake.tool_results
+        assert result["is_error"]
+        assert "withheld" in result["text"]
+        assert raw not in result["text"]
+        assert "no such target" not in result["text"]
+        assert [(row["tool"], row["result_status"]) for row in host.actions()] == [
+            ("click", "error")
+        ]
+
+
 # --- the bundled CLI ------------------------------------------------------------
 
 

@@ -347,12 +347,15 @@ def hidden_arg(tool: str, name: str) -> bool:
 
 
 def shape_args(tool: str, args: Args, accepted: frozenset[str]) -> Args:
-    """The arguments that reach the driver: hidden ones dropped, element rows requested.
+    """The arguments that reach the driver: only declared, non-hidden ones are kept.
 
     Current drivers leave ``elements`` (which hold the roles) out of a snapshot unless asked.
-    ``accepted`` is the tool's own argument list: older drivers refuse unknown arguments.
+    ``accepted`` is the tool's own argument list; undeclared arguments are dropped rather
+    than forwarded to the driver.
     """
-    shaped = {key: value for key, value in args.items() if not hidden_arg(tool, key)}
+    shaped = {
+        key: value for key, value in args.items() if key in accepted and not hidden_arg(tool, key)
+    }
     if tool == "get_window_state":
         if adds_elements(tool, args, accepted):
             shaped["tree_format"] = "both"
