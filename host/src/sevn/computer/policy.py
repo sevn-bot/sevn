@@ -89,6 +89,7 @@ _MODIFIERS: Final = frozenset(
 )
 _ERASE_KEYS: Final = frozenset({"delete", "backspace", "forwarddelete", "forward_delete"})
 _PASSWORD_LABEL: Final = re.compile(r"pass\s*(word|code|phrase)", re.IGNORECASE)
+_PASTE_LABEL: Final = re.compile(r"\bpaste\b", re.IGNORECASE)
 _QUIT_OR_DELETE: Final = re.compile(
     r"^\W*(force\s+)?(shut\s*down|quit|exit\W*$|delete|erase|uninstall|restart|log\s*out|"
     r"(move|send)\s+.*\b(trash|bin)\b|empty\s+.*\b(trash|bin)\b)",
@@ -288,6 +289,20 @@ def _paste(tool: str, args: Args) -> bool:
     return key == "v" and bool(modifiers & _MODIFIERS)
 
 
+def _paste_label(tool: str, args: Args, element: Element | None) -> bool:
+    if tool in ("click", "right_click", "double_click"):
+        if element is not None and _PASTE_LABEL.search(element.label):
+            return True
+    if tool == "invoke_menu":
+        path = args.get("path")
+        if isinstance(path, list):
+            return any(
+                isinstance(label, str) and _PASTE_LABEL.search(label)
+                for label in cast("list[object]", path)
+            )
+    return False
+
+
 def risk(tool: str, args: Args, memory: ScreenMemory) -> str | None:
     """Why this call needs approval, or ``None``."""
     element = memory.element(args)
@@ -296,6 +311,8 @@ def risk(tool: str, args: Args, memory: ScreenMemory) -> str | None:
             return "pastes into a password field"
         if element is None:
             return "pastes into a field sevn cannot identify, which may be a password field"
+        return "pastes from the host clipboard"
+    if _paste_label(tool, args, element):
         return "pastes from the host clipboard"
     if _sensitive(tool, args, memory):
         if element is not None:

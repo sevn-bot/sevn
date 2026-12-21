@@ -68,7 +68,7 @@ from sevn.runtime.usage import (
 from sevn.sandbox.policy import allow_all_enabled
 from sevn.secrets.redact_tools import RedactToolResults
 from sevn.skills.capabilities import skill_capabilities
-from sevn.tools.case_guard import in_case
+from sevn.tools.case_guard import CASE_TOOLS, in_case
 from sevn.tools.peer_completion import FinishAfterPeerMessage
 from sevn.tools.registry import TurnDeps, register_feature_tools, tool_functions, toolsets_for
 
@@ -293,8 +293,13 @@ def _tools(
             # the tool executes only after ``pending.answer`` resumes it.
             visible_shell = name == "shell"
             approvals_off = bot.approval_policy == "allow_all" or allow_all_enabled()
-            needs_approval = not approvals_off and (
-                (visible_shell and bot.access == "full") or name in registered.requires_approval
+            case_stub = in_case(agent_id) and name not in CASE_TOOLS
+            needs_approval = (
+                not approvals_off
+                and not case_stub
+                and (
+                    (visible_shell and bot.access == "full") or name in registered.requires_approval
+                )
             )
             if name == "browser.fill_secret" and not in_case(agent_id):
                 tools.append(
@@ -308,10 +313,6 @@ def _tools(
                     )
                 )
                 continue
-            if name == "browser.fill_secret":
-                # An offline eval case gets the recorded-only stub from case_tools:
-                # run it straight without launching a browser or taking a lock.
-                needs_approval = False
             tools.append(
                 Tool(
                     fn,

@@ -12,6 +12,7 @@ ELEMENTS = [
     {"element_token": "s1:3", "role": "entry", "label": "Passphrase"},
     {"element_token": "s1:4", "role": "AXButton", "label": "Delete"},
     {"element_token": "s1:5", "role": "AXButton", "label": "Forgot password?"},
+    {"element_token": "s1:6", "role": "AXButton", "label": "Paste"},
 ]
 
 
@@ -39,6 +40,10 @@ def _memory() -> Any:
         ("hotkey", {"keys": ["cmd", "v"], "element_token": "s1:1"}, "host clipboard"),
         ("hotkey", {"keys": ["cmd", "v"], "element_token": "s9:9"}, "cannot identify"),
         ("press_key", {"key": "cmd+v", "element_token": "s9:9"}, "cannot identify"),
+        ("invoke_menu", {"path": ["Edit", "Paste"]}, "host clipboard"),
+        ("invoke_menu", {"path": ["Edit", "Paste and Match Style"]}, "host clipboard"),
+        ("click", {"element_token": "s1:6"}, "host clipboard"),
+        ("right_click", {"element_token": "s1:6"}, "host clipboard"),
         ("hotkey", {"keys": ["cmd", "c"]}, None),
         ("hotkey", {"keys": ["cmd", "q"]}, "quits"),
         ("press_key", {"key": "cmd+q"}, "quits"),

@@ -721,10 +721,14 @@ async def test_pydantic_fill_secret_in_eval_case_is_recorded_not_run(
                     "browser.fill_secret",
                     {"ref": "e1", "secret": "secret://bot/login-password"},
                 ),
+                ("browser.evaluate", {"expression": "document.title = 'x'; 1"}),
             ],
         )
-        [result] = record.returned("browser.fill_secret")
-        assert "not carried out" in str(result)
+        [filled] = record.returned("browser.fill_secret")
+        [evaluated] = record.returned("browser.evaluate")
+        assert "not carried out" in str(filled)
+        assert "not carried out" in str(evaluated)
+        assert record.approvals() == []
         assert running(bot.id) is None
         assert fetch_all(tmp_path, "SELECT bot_id FROM browser_profiles") == []
     finally:
