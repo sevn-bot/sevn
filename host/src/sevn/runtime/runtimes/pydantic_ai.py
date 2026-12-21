@@ -288,13 +288,11 @@ def _tools(
         for name, fn in offered:
             # Shell stays visible: approval is the gate, and a hidden tool cannot be approved.
             # Full access defers every shell call so the runtime owns the approval and
-            # the tool executes only after ``pending.answer`` resumes it. browser.evaluate
-            # always needs approval too (D4), even under auto.
+            # the tool executes only after ``pending.answer`` resumes it.
             visible_shell = name == "shell"
-            needs_approval = (
-                bot.approval_policy != "allow_all"
-                and not allow_all_enabled()
-                and ((visible_shell and bot.access == "full") or name == "browser.evaluate")
+            approvals_off = bot.approval_policy == "allow_all" or allow_all_enabled()
+            needs_approval = not approvals_off and (
+                (visible_shell and bot.access == "full") or name in registered.requires_approval
             )
             tools.append(
                 Tool(

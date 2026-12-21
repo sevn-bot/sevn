@@ -581,7 +581,14 @@ def browser_allowed(bot: BotRecord) -> bool:
         return True
 
 
-register_toolset("browser", browser_toolset, set(), browser_allowed, deferred=set(TOOL_NAMES))
+register_toolset(
+    "browser",
+    browser_toolset,
+    set(),
+    browser_allowed,
+    deferred=set(TOOL_NAMES),
+    requires_approval={"browser.evaluate"},
+)
 
 
 __all__ = ["EVALUATE_LIMIT", "TOOL_NAMES", "browser_allowed", "browser_toolset", "view_session"]
