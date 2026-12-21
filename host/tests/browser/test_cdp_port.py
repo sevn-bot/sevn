@@ -478,6 +478,20 @@ async def test_type_inserts_text(fake_cdp: FakeCDPServer) -> None:
         await conn.close()
 
 
+async def test_type_does_not_insert_when_focus_fails(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.browser.element import ElementError, ElementHandle
+
+    fake_cdp.set_result("DOM.focus", {"__error__": {"code": -32000, "message": "no node"}})
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    try:
+        with pytest.raises(ElementError, match="focus"):
+            await ElementHandle(CDPSession(conn), node_id=7).type("hello")
+        assert fake_cdp.sent("Input.insertText") == []
+    finally:
+        await conn.close()
+
+
 async def test_press_key_enter_and_unknown_key(fake_cdp: FakeCDPServer) -> None:
     from sevn.browser.cdp import CDPConnection, CDPSession
     from sevn.browser.element import ElementError, ElementHandle

@@ -48,7 +48,7 @@ async def test_fill_secret_value_not_in_args_or_result(
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
     value = secrets.token_urlsafe(18)
     secret = await seed_secret(bot.id, "login-password", value)
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
     args = {"ref": password_ref, "secret": secret}
@@ -71,7 +71,7 @@ async def test_fill_secret_refused_on_scripted_origin(
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
     value = secrets.token_urlsafe(18)
     secret = await seed_secret(bot.id, "login-password", value)
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     scripted = pages.url("login.html")
     await tools["browser.open"](url=scripted)
     assert (await tools["browser.evaluate"](expression="1 + 1"))["value"] == 2
@@ -107,7 +107,7 @@ async def test_fill_secret_bad_handle_types_nothing(
     code: str,
 ) -> None:
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
     result = await tools["browser.fill_secret"](ref=password_ref, secret=secret)
@@ -126,7 +126,7 @@ async def test_fill_secret_needs_a_fresh_ref(
 ) -> None:
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
     secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     _user, password_ref, _button = await _login_refs(tools, pages.url("login.html"))
     await tools["browser.navigate"](url=pages.url("nav-2.html"))
@@ -162,7 +162,7 @@ async def test_secret_in_a_visible_field_is_absent_from_the_snapshot(
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
     value = separator.join(secrets.token_hex(8) for _ in range(length // 16))
     secret = await seed_secret(bot.id, "visible-token", value)
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
     assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
@@ -239,7 +239,7 @@ async def test_secret_respaced_by_the_page_never_reaches_the_model(
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
     value = template.format(*(secrets.token_hex(chunk // 2) for _ in range(3)))
     secret = await seed_secret(bot.id, "respaced", value)
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, _password, button_ref = await _login_refs(tools, pages.url("login.html"))
     assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
@@ -288,7 +288,7 @@ async def test_evaluate_refused_after_fill_secret(
     """D7: a secret typed on an origin cannot then be read back by page JavaScript."""
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
     secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
     assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
@@ -308,7 +308,7 @@ async def test_screenshot_refused_after_fill_secret(
     """A PNG of the page would show a filled secret to a vision model."""
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
     secret = await seed_secret(bot.id, "visible", secrets.token_urlsafe(18))
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
     assert await tools["browser.fill_secret"](ref=user_ref, secret=secret) == {"filled": True}
@@ -331,7 +331,7 @@ async def test_parallel_fill_secret_and_evaluate_do_not_both_run(
     """D7 under parallel tool calls: one page operation at a time per bot."""
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
     secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
     filled, evaluated = await asyncio.gather(
@@ -340,6 +340,105 @@ async def test_parallel_fill_secret_and_evaluate_do_not_both_run(
     )
     assert isinstance(filled, dict) and isinstance(evaluated, dict)
     assert sum(item.get("error") == "origin_scripted" for item in (filled, evaluated)) == 1
+
+
+async def test_fill_secret_without_turn_id_asks_without_typing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """Fail closed without a turn id: record a standalone card and type nothing."""
+    from support.chat import fetch_all
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    tools = browser_tools(bot.id, agent.id)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+
+    asked = await tools["browser.fill_secret"](ref=password_ref, secret=secret)
+    assert asked["error"] == "approval_required"
+    pending_id = str(asked["pending_id"])
+    assert pending_id.startswith("pend_")
+    [row] = fetch_all(
+        tmp_path,
+        "SELECT kind, status, payload FROM pending_requests WHERE id=?",
+        (pending_id,),
+    )
+    assert (row["kind"], row["status"]) == ("approval", "waiting")
+    payload = json.loads(str(row["payload"]))
+    assert payload["name"] == "browser.fill_secret"
+    assert payload["args"] == {
+        "origin": f"http://127.0.0.1:{pages.port}",
+        "ref": password_ref,
+        "secret": secret,
+    }
+    assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
+
+
+async def test_fill_secret_revalidates_ref_after_approval_navigation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """A navigation during the approval wait invalidates the approved element/origin."""
+    from sevn.browser.tools import _active_page, _states, browser_toolset
+    from sevn.runtime.live_approvals import release_live_approval
+    from sevn.tools.registry import TurnDeps
+    from support.chat import fetch_all, insert_turn
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    turn_id = await insert_turn(
+        tmp_path,
+        agent_id=agent.id,
+        thread_id=agent.thread_id,
+        job_id="job_fixture",
+        status="running",
+    )
+    tools = browser_toolset(TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id=turn_id))
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+
+    async def card() -> dict[str, object]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        while loop.time() < deadline:
+            rows = fetch_all(
+                tmp_path,
+                "SELECT id, payload FROM pending_requests WHERE turn_id=? AND status='waiting'",
+                (turn_id,),
+            )
+            if rows:
+                return dict(rows[-1])
+            await asyncio.sleep(0.05)
+        raise AssertionError("no approval card for fill_secret")
+
+    pending = asyncio.create_task(tools["browser.fill_secret"](ref=password_ref, secret=secret))
+    first = await card()
+    state = _states[bot.id]
+    page = await _active_page(state)
+    before = await page.loader_id()
+    other = pages.url("nav-2.html").replace("127.0.0.1", "localhost")
+    await page.session.send("Page.navigate", {"url": other})
+    for _ in range(100):
+        if await page.loader_id() != before:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError("the page did not navigate while approval was pending")
+    release_live_approval(str(first["id"]), "approve")
+    result = await pending
+    assert result["error"] == "stale_ref"
+    assert f"http://127.0.0.1:{pages.port}" not in state.secret_filled
+
+    await tools["browser.navigate"](url=pages.url("login.html"))
+    user_ref, _password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
+    assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
 
 
 async def test_fill_secret_requires_approval_naming_origin_and_handle(
@@ -434,7 +533,7 @@ async def test_fill_secret_is_deferred_for_approval_in_a_turn(
         ],
     )
     assert "browser.fill_secret" in record.approvals()
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     user_ref, _password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
     assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
 
@@ -451,7 +550,7 @@ async def test_short_respaced_form_does_not_redact_ordinary_text(
 
     bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
     secret = await seed_secret(bot.id, "short", "Sign\nin")
-    tools = browser_tools(bot.id, agent.id)
+    tools = browser_tools(bot.id, agent.id, approved=True)
     await tools["browser.open"](url=pages.url("login.html"))
     _user, password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
     assert await tools["browser.fill_secret"](ref=password_ref, secret=secret) == {"filled": True}

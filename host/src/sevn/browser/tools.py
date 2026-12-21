@@ -273,6 +273,32 @@ async def _element(state: _State, ref: str) -> tuple[Page, ElementHandle]:
     return page, ElementHandle(page.session, backend_node_id=backend_id)
 
 
+def _web_origin(origin: str) -> str:
+    if origin == "://" or not origin.startswith(("http://", "https://")):
+        raise BrowserError("invalid_params", "the page origin is unavailable")
+    return origin
+
+
+async def _revalidated_element(state: _State, ref: str, origin: str) -> tuple[Page, ElementHandle]:
+    """Re-resolve ``ref`` after an approval wait and require the approved origin."""
+    page, element = await _element(state, ref)
+    current = _web_origin(_origin(await page.url()))
+    if current != origin:
+        state.refs = None
+        raise BrowserError(
+            "stale_ref",
+            f"ref {ref!r} moved to another origin while approval was pending; "
+            "take a fresh browser.snapshot",
+        )
+    if current in state.scripted:
+        raise BrowserError(
+            "origin_scripted",
+            "browser.evaluate ran on this site, so its scripts could read the secret; "
+            "ask the user with browser.assist instead",
+        )
+    return page, element
+
+
 def _redacted(value: object) -> object:
     if isinstance(value, str):
         return redact_browser_credential_paths(redact_string(value))
@@ -300,14 +326,9 @@ async def _approval_policy(bot_id: str) -> str:
         return row.approval_policy
 
 
-async def _ask_approval(agent_id: str, expression: str) -> str:
-    """Record a waiting approval for one ``browser.evaluate`` call."""
-    return await record_pending_approval(
-        agent_id,
-        "browser.evaluate",
-        {"expression": redact_string(expression)},
-        risk="high",
-    )
+async def _ask_approval(agent_id: str, name: str, args: dict[str, object]) -> str:
+    """Record a standalone waiting approval card for one browser tool call."""
+    return await record_pending_approval(agent_id, name, args, risk="high")
 
 
 def browser_toolset(deps: TurnDeps) -> dict[str, object]:
@@ -479,7 +500,11 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                     except ComputerError as exc:
                         return {"error": "approval_required", "message": exc.message}
                 else:
-                    pending_id = await _ask_approval(deps.agent_id, expression)
+                    pending_id = await _ask_approval(
+                        deps.agent_id,
+                        "browser.evaluate",
+                        {"expression": redact_string(expression)},
+                    )
                     return {
                         "error": "approval_required",
                         "message": "browser.evaluate runs after the user approves it",
@@ -551,32 +576,46 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         async def body() -> ToolResult:
             handle = _secret_handle(secret)
             state = await _state(bot_id)
-            page, element = await _element(state, ref)
-            origin = _origin(await page.url())
+            page, _element_handle = await _element(state, ref)
+            origin = _web_origin(_origin(await page.url()))
             if origin in state.scripted:
                 raise BrowserError(
                     "origin_scripted",
                     "browser.evaluate ran on this site, so its scripts could read the secret; "
                     "ask the user with browser.assist instead",
                 )
-            if origin == "://" or not origin.startswith(("http://", "https://")):
-                raise BrowserError("invalid_params", "the page origin is unavailable")
+            approval_args: dict[str, object] = {
+                "origin": origin,
+                "ref": ref,
+                "secret": handle,
+            }
             if (
                 not deps.approved
-                and deps.turn_id
                 and await _approval_policy(bot_id) != "allow_all"
                 and not allow_all_enabled()
             ):
+                if not deps.turn_id:
+                    pending_id = await _ask_approval(
+                        deps.agent_id, "browser.fill_secret", approval_args
+                    )
+                    return {
+                        "error": "approval_required",
+                        "message": "browser.fill_secret runs after the user approves it",
+                        "pending_id": pending_id,
+                    }
                 try:
                     await require_approval(
                         deps.turn_id,
                         deps.agent_id,
                         "browser.fill_secret",
-                        {"origin": origin, "ref": ref, "secret": handle},
+                        approval_args,
                         f"types a stored secret into {origin}",
                     )
                 except ComputerError as exc:
                     return {"error": "approval_required", "message": exc.message}
+            # The page can navigate while the approval wait runs; never rely on the
+            # old ref or origin after it settles.
+            _page, element = await _revalidated_element(state, ref, origin)
             value = await _secret_value(handle, deps)
             try:
                 await element.type(value)

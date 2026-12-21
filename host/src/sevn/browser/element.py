@@ -132,8 +132,10 @@ class ElementHandle:
 
     async def focus(self) -> None:
         node = await self._node()
-        with contextlib.suppress(CDPError):
+        try:
             await self._session.send("DOM.focus", node)
+        except CDPError as exc:
+            raise ElementError(f"could not focus the element: {exc}") from exc
 
     async def click(self) -> None:
         """Left-click the node's centre with trusted mouse events."""
