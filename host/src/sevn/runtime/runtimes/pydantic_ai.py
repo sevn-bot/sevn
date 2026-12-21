@@ -68,6 +68,7 @@ from sevn.runtime.usage import (
 from sevn.sandbox.policy import allow_all_enabled
 from sevn.secrets.redact_tools import RedactToolResults
 from sevn.skills.capabilities import skill_capabilities
+from sevn.tools.case_guard import in_case
 from sevn.tools.peer_completion import FinishAfterPeerMessage
 from sevn.tools.registry import TurnDeps, register_feature_tools, tool_functions, toolsets_for
 
@@ -295,17 +296,22 @@ def _tools(
             needs_approval = not approvals_off and (
                 (visible_shell and bot.access == "full") or name in registered.requires_approval
             )
-            if name == "browser.fill_secret":
+            if name == "browser.fill_secret" and not in_case(agent_id):
                 tools.append(
                     Tool(
                         _fill_secret_tool(bot, cast("Callable[..., Awaitable[object]]", fn)),
                         name=name,
+                        description=fn.__doc__ if isinstance(fn.__doc__, str) else None,
                         takes_ctx=True,
                         requires_approval=False,
                         defer_loading=name in registered.deferred,
                     )
                 )
                 continue
+            if name == "browser.fill_secret":
+                # An offline eval case gets the recorded-only stub from case_tools:
+                # run it straight without launching a browser or taking a lock.
+                needs_approval = False
             tools.append(
                 Tool(
                     fn,

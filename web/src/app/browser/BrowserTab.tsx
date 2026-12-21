@@ -61,32 +61,49 @@ export function BrowserTab({ botId }: { botId: string }) {
   const subscribe = useCallback(
     (onFrame: (frame: BrowserFrame) => void) => {
       let closed = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let retryMs = 500;
       const off =
         host.onScreencast?.((frame) => {
           if (frame.botId === botId) onFrame(frame);
         }) ?? (() => undefined);
-      host
-        .call("browser.view.open", { bot_id: botId })
-        .then((opened) => {
-          if (closed) {
-            if (opened.view_id !== null)
-              void host
-                .call("browser.view.close", { view_id: opened.view_id })
-                .catch(() => undefined);
-            return;
-          }
-          viewId.current = opened.view_id;
-          setAssist(opened.assist ?? undefined);
-        })
-        .catch(() => undefined);
+      const open = (): void => {
+        if (closed) return;
+        host
+          .call("browser.view.open", { bot_id: botId })
+          .then((opened) => {
+            if (closed) {
+              if (opened.view_id !== null)
+                void host
+                  .call("browser.view.close", { view_id: opened.view_id })
+                  .catch(() => undefined);
+              return;
+            }
+            viewId.current = opened.view_id;
+            setAssist(opened.assist ?? undefined);
+            if (opened.view_id === null) {
+              // The bot's browser is not running yet; check again shortly.
+              timer = setTimeout(open, retryMs);
+              retryMs = Math.min(retryMs * 2, 5000);
+            }
+          })
+          .catch(() => {
+            if (!closed) {
+              timer = setTimeout(open, retryMs);
+              retryMs = Math.min(retryMs * 2, 5000);
+            }
+          });
+      };
+      open();
       return () => {
         closed = true;
+        if (timer !== undefined) clearTimeout(timer);
         off();
-        const open = viewId.current;
+        const openView = viewId.current;
         viewId.current = null;
-        if (open !== null)
+        if (openView !== null)
           void host
-            .call("browser.view.close", { view_id: open })
+            .call("browser.view.close", { view_id: openView })
             .catch(() => undefined);
       };
     },

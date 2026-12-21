@@ -543,6 +543,15 @@ async def test_fill_secret_is_deferred_for_approval_in_a_turn(
     ]
     assert approval.args["origin"] == origin
     assert approval.metadata is not None and approval.metadata["origin"] == origin
+    descriptions = [
+        tool.description
+        for info in record.infos
+        for tool in info.function_tools
+        if tool.name == "browser.fill_secret"
+    ]
+    assert descriptions and all(
+        description is not None and "Pass the handle" in description for description in descriptions
+    )
     tools = browser_tools(bot.id, agent.id, approved=True)
     user_ref, _password_ref, button_ref = await _login_refs(tools, pages.url("login.html"))
     assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
@@ -684,6 +693,42 @@ async def test_pydantic_fill_secret_approval_card_names_origin_and_rejects_navig
             assert "(password length 0)" in await _submitted_status(tools, user_ref, button_ref)
         finally:
             use_model(None)
+
+
+async def test_pydantic_fill_secret_in_eval_case_is_recorded_not_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    close_browsers: None,
+) -> None:
+    """The Pydantic wrapper delegates to the eval case recorded stub without launching Chrome."""
+    from sevn.browser.lifecycle import running
+    from sevn.domain.workspace import pin_workspace, unpin_workspace
+    from support.chat import fetch_all
+    from support.computer import run_turn
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    root = tmp_path / "case"
+    root.mkdir()
+    pin_workspace(agent.id, root)
+    try:
+        record = await run_turn(
+            bot,
+            agent,
+            [
+                ("search_tools", {"queries": ["browser"]}),
+                (
+                    "browser.fill_secret",
+                    {"ref": "e1", "secret": "secret://bot/login-password"},
+                ),
+            ],
+        )
+        [result] = record.returned("browser.fill_secret")
+        assert "not carried out" in str(result)
+        assert running(bot.id) is None
+        assert fetch_all(tmp_path, "SELECT bot_id FROM browser_profiles") == []
+    finally:
+        unpin_workspace(agent.id)
 
 
 async def test_approved_fill_secret_origin_binding_rejects_changed_origin(

@@ -69,3 +69,46 @@ test("browser tab reopens the view after reconnect with a fresh view id", async 
     { method: "browser.view.open", params: { bot_id: "bot_a" } },
   ]);
 });
+
+test("browser tab retries a null view until the browser starts", async () => {
+  const calls: string[] = [];
+  let opens = 0;
+  const host = {
+    call: vi.fn(async (method: string) => {
+      calls.push(method);
+      if (method === "browser.view.open") {
+        opens += 1;
+        return opens === 1
+          ? { view_id: null, assist: null }
+          : { view_id: "view_1", assist: null };
+      }
+      return {};
+    }),
+    onTick: vi.fn(() => () => undefined),
+    onScreencast: vi.fn(() => () => undefined),
+    onStatus: vi.fn((handler: (status: string) => void) => {
+      handler("connected");
+      return () => undefined;
+    }),
+    onEvent: vi.fn(() => () => undefined),
+    transcribe: vi.fn(),
+    speak: vi.fn(),
+  } as unknown as HostClient;
+
+  const view = render(
+    <HostClientContext.Provider value={host}>
+      <BrowserTab botId="bot_a" />
+    </HostClientContext.Provider>,
+  );
+  try {
+    await vi.waitFor(
+      () =>
+        expect(
+          calls.filter((method) => method === "browser.view.open"),
+        ).toHaveLength(2),
+      { timeout: 3000 },
+    );
+  } finally {
+    view.unmount();
+  }
+});

@@ -195,6 +195,69 @@ async def test_frames_after_stop_are_not_forwarded(fake_cdp: FakeCDPServer) -> N
         await close()
 
 
+async def test_multiple_views_share_one_cdp_screencast(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.browser.screencast import Screencast
+
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    page_session = CDPSession(conn, "S1", target_id="t1")
+    first_wire = Wire()
+    second_wire = Wire()
+    first = Screencast(page_session, first_wire.send, bot_id="bot_view", view_id="view_1")
+    second = Screencast(page_session, second_wire.send, bot_id="bot_view", view_id="view_2")
+    try:
+        await first.start()
+        await _push(fake_cdp, 1)
+        await _settle(lambda: len(first_wire.frames()) == 1)
+        await second.start()
+        await _settle(lambda: len(second_wire.frames()) == 1)
+        assert len(fake_cdp.sent("Page.startScreencast")) == 1
+
+        await _push(fake_cdp, 2)
+        await _settle(lambda: len(first_wire.frames()) == 2 and len(second_wire.frames()) == 2)
+        await first.stop()
+        assert fake_cdp.sent("Page.stopScreencast") == []
+        await _push(fake_cdp, 3)
+        await _settle(lambda: len(second_wire.frames()) == 3)
+        assert len(first_wire.frames()) == 2
+
+        await second.stop()
+        assert len(fake_cdp.sent("Page.stopScreencast")) == 1
+    finally:
+        await first.stop()
+        await second.stop()
+        await conn.close()
+
+
+async def test_stale_view_stop_racing_reopen_leaves_new_view_live(
+    fake_cdp: FakeCDPServer,
+) -> None:
+    from sevn.browser.cdp import CDPConnection, CDPSession
+    from sevn.browser.screencast import Screencast
+
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    page_session = CDPSession(conn, "S1", target_id="t1")
+    old_wire = Wire()
+    new_wire = Wire()
+    old = Screencast(page_session, old_wire.send, bot_id="bot_view", view_id="view_1")
+    new = Screencast(page_session, new_wire.send, bot_id="bot_view", view_id="view_2")
+    try:
+        await old.start()
+        await asyncio.gather(old.stop(), new.start())
+        await _push(fake_cdp, 1)
+        await _settle(lambda: len(new_wire.frames()) == 1)
+        commands = [
+            str(item.get("method"))
+            for item in fake_cdp.received
+            if item.get("method") in {"Page.startScreencast", "Page.stopScreencast"}
+        ]
+        assert commands[-1] == "Page.startScreencast", commands
+    finally:
+        await old.stop()
+        await new.stop()
+        await conn.close()
+
+
 async def test_closing_session_stops_its_views_for_reconnect(
     fake_cdp: FakeCDPServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

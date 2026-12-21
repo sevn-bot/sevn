@@ -65,7 +65,6 @@ class Screencast:
         self._latest: _Frame | None = None
         self._ready = asyncio.Event()
         self._seq = 0
-        self._dispose: Callable[[], None] | None = None
         self._pump: asyncio.Task[None] | None = None
         self._stopped = False
 
@@ -83,47 +82,42 @@ class Screencast:
 
     async def start(self) -> None:
         """Listen for frames, then ask Chrome to start casting."""
-        if self._dispose is not None or self._stopped:
+        if self._pump is not None or self._stopped:
             return
-        self._dispose = self._session.on("Page.screencastFrame", self._on_frame)
         self._pump = asyncio.create_task(self._run(), name=f"screencast:{self._view_id}")
-        await self._session.send("Page.startScreencast", dict(START_PARAMS))
+        try:
+            await _subscribe(self)
+        except BaseException:
+            self._halt()
+            await self._cancel_pump()
+            raise
 
     async def stop(self) -> None:
-        """Stop forwarding at once and tell Chrome to stop casting."""
+        """Stop forwarding at once; Chrome stops only when the last viewer leaves."""
         if self._stopped:
             return
         self._halt()
+        await self._cancel_pump()
+        await _unsubscribe(self)
+
+    async def _cancel_pump(self) -> None:
         pump = self._pump
+        self._pump = None
         if pump is not None and pump is not asyncio.current_task():
             pump.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await pump
-        # The page or the browser may already be gone; there is nothing left to stop then.
-        with contextlib.suppress(CDPError, RuntimeError, ConnectionError, TimeoutError):
-            await self._session.send("Page.stopScreencast", timeout=5.0)
 
     def _halt(self) -> None:
         self._stopped = True
         self._latest = None
-        if self._dispose is not None:
-            self._dispose()
-            self._dispose = None
         self._ready.set()
 
-    async def _on_frame(self, message: CDPMessage) -> None:
-        params = as_object(message.get("params"))
-        ack_id = params.get("sessionId")
+    def offer(self, frame: _Frame) -> None:
         if self._stopped:
             return
-        frame = _decode(params)
-        if frame is not None:
-            self._latest = frame
-            self._ready.set()
-        # Chrome sends the next frame only after an ack; ack even a frame that is dropped.
-        if isinstance(ack_id, int):
-            with contextlib.suppress(CDPError, RuntimeError, ConnectionError, TimeoutError):
-                await self._session.send("Page.screencastFrameAck", {"sessionId": ack_id})
+        self._latest = frame
+        self._ready.set()
 
     async def _run(self) -> None:
         try:
@@ -145,8 +139,7 @@ class Screencast:
                 error=type(exc).__name__,
             )
             self._halt()
-            with contextlib.suppress(CDPError, RuntimeError, ConnectionError, TimeoutError):
-                await self._session.send("Page.stopScreencast", timeout=5.0)
+            await _unsubscribe(self)
             if self._on_end is not None:
                 self._on_end()
 
@@ -174,6 +167,88 @@ class Screencast:
             await self._send(encode_chunk(stream_id, frame.data[offset : offset + CHUNK_BYTES]))
         closed = StreamClose(t="stream.close", stream_id=stream_id, reason="complete")
         await self._send(dump(closed))
+
+
+class _Shared:
+    """One page's CDP screencast, shared by every viewer on that page."""
+
+    def __init__(self, session: CDPSession) -> None:
+        self.session = session
+        self.viewers: set[Screencast] = set()
+        self.lock = asyncio.Lock()
+        self.dispose: Callable[[], None] | None = None
+        self.started = False
+        self.last: _Frame | None = None
+
+    async def on_frame(self, message: CDPMessage) -> None:
+        params = as_object(message.get("params"))
+        ack_id = params.get("sessionId")
+        frame = _decode(params)
+        if frame is not None:
+            self.last = frame
+            for viewer in list(self.viewers):
+                viewer.offer(frame)
+        # Chrome sends the next frame only after an ack; ack even a frame that is dropped.
+        if isinstance(ack_id, int):
+            with contextlib.suppress(CDPError, RuntimeError, ConnectionError, TimeoutError):
+                await self.session.send("Page.screencastFrameAck", {"sessionId": ack_id})
+
+
+_SHARED: dict[CDPSession, _Shared] = {}
+
+
+async def _subscribe(cast: Screencast) -> None:
+    session = cast.session
+    while True:
+        shared = _SHARED.get(session)
+        if shared is None:
+            shared = _Shared(session=session)
+            _SHARED[session] = shared
+        async with shared.lock:
+            if _SHARED.get(session) is not shared:
+                continue
+            if shared.dispose is None:
+                dispose = session.on("Page.screencastFrame", shared.on_frame)
+                try:
+                    await session.send("Page.startScreencast", dict(START_PARAMS))
+                except BaseException:
+                    dispose()
+                    if not shared.viewers and _SHARED.get(session) is shared:
+                        _SHARED.pop(session, None)
+                    raise
+                shared.dispose = dispose
+                shared.started = True
+            shared.viewers.add(cast)
+            if shared.last is not None:
+                cast.offer(shared.last)
+            return
+
+
+async def _unsubscribe(cast: Screencast) -> None:
+    session = cast.session
+    while True:
+        shared = _SHARED.get(session)
+        if shared is None:
+            return
+        async with shared.lock:
+            if _SHARED.get(session) is not shared:
+                continue
+            if cast not in shared.viewers:
+                return
+            shared.viewers.discard(cast)
+            if shared.viewers:
+                return
+            dispose = shared.dispose
+            shared.dispose = None
+            shared.last = None
+            _SHARED.pop(session, None)
+            if dispose is not None:
+                dispose()
+            if shared.started:
+                shared.started = False
+                with contextlib.suppress(CDPError, RuntimeError, ConnectionError, TimeoutError):
+                    await session.send("Page.stopScreencast", timeout=5.0)
+            return
 
 
 def _decode(params: CDPMessage) -> _Frame | None:
