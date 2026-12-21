@@ -60,7 +60,9 @@ export class ScreencastFrames {
       return true;
     }
     if (frame.t !== "stream.close") return false;
-    const done = this.buffer.close(id.toLowerCase(), frame.reason);
+    const key = id.toLowerCase();
+    if (!this.buffer.has(key)) return false;
+    const done = this.buffer.close(key, frame.reason);
     if (done !== undefined && done.size > 0) {
       const data = new Uint8Array(done.size);
       let offset = 0;

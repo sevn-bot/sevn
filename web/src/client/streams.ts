@@ -78,6 +78,10 @@ export class StreamBuffer<Meta> {
     }
   }
 
+  has(id: string): boolean {
+    return this.incoming.has(id);
+  }
+
   /** Close a stream; returns the completed data when it has some (unless kept). */
   close(
     id: string,
