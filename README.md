@@ -224,7 +224,7 @@ Known limits:
 - The live view and assist input stay on the tab that was active when the view opened; a login that continues in a popup cannot be completed through assist.
 - A click at window pixels, a drag, or a control labelled in a language other than English is logged but not recognised as quit or delete, so it is not held for approval. Only clicks on an accessibility element are scored by label.
 - A `cua-driver` you configure outside sevn, such as an MCP entry in your own Codex, OpenCode or Cursor configuration, or a shell command that runs `cua-driver`, bypasses sevn's switches, approvals and action log.
-- On Claude, the text of a failed driver call reaches the model without redaction.
+- On Claude, a failed driver call reaches the model as a fixed notice without the driver's own error text.
 
 ## Observability
 

@@ -398,7 +398,7 @@ async def test_cli_runtimes_get_cua_mcp_config(
 async def test_claude_session_mcp_servers_include_cua(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver, bot_on: bool
 ) -> None:
-    """The CLI runtime session gets the same driver entry, next to the sevn bridge."""
+    """The CLI runtime session gets the driver behind sevn's filter, next to the sevn bridge."""
     from fakes.fake_claude import FakeClaudeClient
     from sevn.runtime.runtimes.claude import ClaudeRuntime
 
@@ -417,8 +417,10 @@ async def test_claude_session_mcp_servers_include_cua(
             assert "sevn" in servers
             if bot_on:
                 entry = dict(servers["cua-driver"])
-                assert entry["command"] == str(driver.path)
-                assert entry["args"] == ["mcp"]
+                assert entry["command"] == sys.executable
+                isolated, script, *command = entry["args"]
+                assert (isolated, Path(script).name) == ("-I", "mcp_filter.py")
+                assert command == [str(driver.path), "mcp"]
             else:
                 assert "cua-driver" not in servers
         finally:

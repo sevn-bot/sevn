@@ -205,7 +205,10 @@ async def test_live_claude_cli_obeys_the_gate(
         ("mcp__cua-driver__run_script", {"script": "x"}),
         ("mcp__cua-driver__type_text", {**PASSWORD, "text": text}),
         ("mcp__cua-driver__click", BUTTON),
+        ("mcp__cua-driver__press_key", {"pid": TEXTEDIT["pid"], "key": "tab"}),
     ]
+    raw = secrets.token_urlsafe(24)
+    driver.configure(fail=["press_key"], fail_text=f"press_key failed in 'Project {raw}'")
     with ScriptedMessages(script) as api:
         env = {
             "ANTHROPIC_BASE_URL": api.url,
@@ -221,11 +224,14 @@ async def test_live_claude_cli_obeys_the_gate(
         ) as host:
             async with host.answering("deny"):
                 await claude_turn(host, [], client=False)
-            assert _reached(driver) == ["get_window_state", "click"]
-            assert [row["tool"] for row in host.actions()] == ["get_window_state", "click"]
+            reached = ["get_window_state", "click", "press_key"]
+            assert _reached(driver) == reached
+            assert [row["tool"] for row in host.actions()] == reached
             assert [card["payload"]["name"] for card in host.cards()] == [script[2][0]]
-    snapshot, denied, typed, clicked = api.results
+    snapshot, denied, typed, clicked, failed = api.results
     assert '"elements"' not in json.dumps(snapshot), "the model sees sevn's filtered result"
     assert denied["is_error"]
     assert typed["is_error"]
     assert not clicked.get("is_error")
+    assert failed["is_error"]
+    assert raw not in json.dumps(failed), "the model never sees the driver's own error text"

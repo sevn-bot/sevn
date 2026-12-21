@@ -8,13 +8,18 @@ put the same steps around each one:
 - ``can_use_tool`` re-reads both switches, applies the risk check, and writes the log row;
 - ``PostToolUse`` completes the row and replaces the result with the filtered, redacted one.
   If that fails the model gets a notice, never the raw result.
+
+A hook cannot replace the text of a failed call, so Claude starts the driver through
+:mod:`sevn.computer.mcp_filter`, which withholds it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from contextlib import AbstractContextManager, nullcontext
+from pathlib import Path
 from typing import Final, cast
 
 from claude_agent_sdk import HookMatcher
@@ -183,24 +188,10 @@ class ClaudeGate:
         self, event: HookInput, call_id: str | None, _context: HookContext
     ) -> HookJSONOutput:
         fields = cast("Args", event)
-        interrupted = fields.get("is_interrupt") is True
         identity = call_id or str(fields.get("tool_use_id", ""))
         self._wanted.pop(identity, None)
-        await self._close(identity, "interrupted" if interrupted else "error")
-        safe = [_text_block("sevn withheld the failed computer tool result; check the audit log.")]
-        return cast(
-            "HookJSONOutput",
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PostToolUseFailure",
-                    "updatedToolOutput": safe,
-                    "updatedMCPToolOutput": safe,
-                    "additionalContext": (
-                        "The computer tool failed; its raw driver output was withheld."
-                    ),
-                }
-            },
-        )
+        await self._close(identity, "interrupted" if fields.get("is_interrupt") else "error")
+        return {}
 
 
 def _text_block(value: object) -> Args:
@@ -226,6 +217,13 @@ def _result(response: object) -> types.CallToolResult:
     return types.CallToolResult(content=[], structured_content=fields)
 
 
+def _filtered(entry: Args) -> Args:
+    """``entry`` started through the filter that withholds the driver's error texts."""
+    script = Path(__file__).with_name("mcp_filter.py")
+    args = [str(item) for item in cast("list[object]", entry["args"])]
+    return {"command": sys.executable, "args": ["-I", str(script), str(entry["command"]), *args]}
+
+
 async def open_gate(bot: BotRecord, agent_id: str) -> ClaudeGate:
     """The gate for a new session: no server and no tools unless both switches are on."""
     prepared = await prepare(bot, agent_id)
@@ -240,6 +238,7 @@ async def open_gate(bot: BotRecord, agent_id: str) -> ClaudeGate:
         return ClaudeGate(bot, agent_id, {}, {}, unavailable_text(exc))
     # The host blanks most of Claude's environment; the driver needs the desktop session.
     gate.servers = {
-        name: {"type": "stdio", **entry, "env": driver_env()} for name, entry in servers.items()
+        name: {"type": "stdio", **_filtered(entry), "env": driver_env()}
+        for name, entry in servers.items()
     }
     return gate
