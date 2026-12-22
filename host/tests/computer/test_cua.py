@@ -165,6 +165,8 @@ async def test_install_checks_sha256_and_refuses_mismatch(
 
         right = _pins(server.base, {key: (name, sha256(archive))})
         path = await install(pins=right, platform=key)
+    # The release server is gone: a second install must find the copy, also in the app bundle.
+    assert await install(pins=right, platform=key) == path
     assert path.is_file()
     assert path.name == "cua-driver"
     assert (managed / VERSION) in path.parents
