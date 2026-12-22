@@ -1,8 +1,27 @@
 # S4 Apple packaging spike
 
-**Verdict: blocked.** The offline macOS workflow builds, signs, archives, and launches the
-spike. Developer ID, notarization, a clean-account Gatekeeper assessment, and TCC attribution
-on both launch paths still need operator verification. Plan 0070 remains gated on a pass.
+**Verdict: blocked.** Developer ID signing and notarization now pass: Apple accepted the
+spike app and Gatekeeper on this Mac assesses it as `Notarized Developer ID`. A
+clean-account Gatekeeper install and TCC attribution on both launch paths still need an
+operator session. Plan 0070 remains gated on a pass.
+
+## Live signing and notarization (2026-12-22)
+
+On Apple silicon with Xcode 16.4, `assemble.sh` built the app from `test` at `fe645ad`.
+`sign.sh` signed it with a Developer ID Application identity (team `DXG5WVYKBW`): every
+Mach-O in the embedded Python and site packages first, then the helper, the launcher and the
+app, all with the hardened runtime and a secure timestamp. No entitlements were needed.
+
+`notarize.sh --submit` sent the archive with a `notarytool` keychain profile. Apple accepted
+it with no issues ("Ready for distribution") about 21 minutes after upload; a new team's
+first submission can be slow. The script stapled the ticket, `stapler validate` passed, and
+`spctl --assess --type execute` reported `accepted, source=Notarized Developer ID`. The
+stapled distribution ZIP is 26.98 MB.
+
+With the identity and profile set, the spike suite passed with its W3 markers lifted
+(`--runxfail`): 17 passed, and only the live TCC test was skipped. That includes
+`test_codesign_deep_verify`, `test_every_macho_signed_with_team` and
+`test_notarized_and_stapled`.
 
 ## Offline result
 

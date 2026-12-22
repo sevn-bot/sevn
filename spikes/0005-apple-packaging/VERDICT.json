@@ -2,7 +2,7 @@
   "verdict": "blocked",
   "choice": "Use the inside-out signing and stapled ZIP workflow as the candidate for live validation.",
   "report": "REPORT.md",
-  "sha": "9e09c32afa41b9c9aedec9957d4574454649ec58",
+  "sha": "fe645ad",
   "entitlements": [],
   "size_mb": 26.91,
   "start_to_health_s": 0.771,
@@ -19,13 +19,13 @@
   },
   "gates": {
     "developer-id": {
-      "outcome": "skipped",
-      "reason": "Operator Developer ID signing was not exercised; local validation used hardened ad-hoc signing.",
+      "outcome": "passed",
+      "reason": "2026-12-22: sign.sh signed every Mach-O inside-out with Developer ID Application (team DXG5WVYKBW), hardened runtime and a secure timestamp. codesign --verify --deep --strict passed; every Mach-O carries the same TeamIdentifier (test_codesign_deep_verify, test_every_macho_signed_with_team).",
       "evidence": []
     },
     "notary-profile": {
-      "outcome": "skipped",
-      "reason": "No live submission or stapling was performed.",
+      "outcome": "passed",
+      "reason": "2026-12-22: notarize.sh --submit used keychain profile sevn-notary. Submission 0e2b9ea9 was Accepted ('Ready for distribution', no issues) after about 21 minutes. The app was stapled, stapler validate passed, and spctl reported 'accepted, source=Notarized Developer ID' (test_notarized_and_stapled).",
       "evidence": []
     },
     "clean-account": {
@@ -38,5 +38,6 @@
       "reason": "App-child and launch-agent prompt attribution were not observed.",
       "evidence": []
     }
-  }
+  },
+  "notarized_zip_mb": 26.98
 }
