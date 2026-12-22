@@ -1,9 +1,12 @@
 # Spike S1 — sevn-link WebRTC library
 
-Verdict: **blocked**. No library is chosen. Desktop WebKit passed data and video for both
-libraries. S-TURN was measured through Cloudflare. Physical iPhone Safari opened the Wi-Fi pages, but channel timing on Wi-Fi and cellular is still missing. Decision D7 requires those measurements before choosing a library.
+Verdict: **pass**, choice **str0m**. str0m clears every D7 bar; webrtc-rs misses the S-TURN
+connect bar. Two conditions travel with the choice: str0m's relay numbers use this spike's
+TURN adapter (str0m 0.24.1 has no TURN client), and the iPhone run used Chrome for iOS, which
+the operator accepted in place of Safari.
 
-The verdict is bound to the code tested at `f5e9e67359435c20df93bf32c88171bbc1194d08`. The iPhone Safari Wi-Fi and cellular channel timing remains pending.
+The peers tested on the iPhone are at `bcaf5d0` (the `f5e9e67` peers plus a configurable host
+candidate and page-log mirroring).
 
 ## Setup
 
@@ -92,16 +95,22 @@ webrtc-rs 0.21.1 does not gather a relay candidate for TLS:443 (it skips secure 
 That row is one failed attempt, not 20 timeouts. Source:
 `results/s-turn-webrtcrs.json`, `results/s-turn-str0m.json`.
 
-### S-iOS (skipped)
+### S-iOS (measured, physical iPhone, 2026-12-21)
 
-Safari on the physical iPhone, on the same private Wi-Fi, opened both fresh pages. The
-operator said the visit worked. The harness log for that visit does not contain
-`channels open` with a time. The peer lines are `webrtcrs spike-peer: browser connected`
-and `str0m spike-peer: browser connected`. That line means the browser joined the signal
-room. The page writes `channels open <ms>` only in its own log panel, and that panel was
-not captured. D6 requires Wi-Fi and then 5G. The cellular half was not run: with Wi-Fi
-off the phone cannot reach this Mac on a private address, and no tunnel was started.
-The simulator does not count. `results/s-ios-*.json` stays `skipped: true`.
+`harness/iphone.sh wifi|cellular` served both peers; the page mirrored its log to the Mac.
+The device was an iPhone on iOS 27.2. The pages opened in Chrome for iOS (WebKit 605.1.15),
+not in the Safari app. Every iOS browser uses WebKit, and the operator accepted this run for
+the Safari gate on 2026-12-22. Times are the page clock from page load.
+
+| Run | Path | webrtc-rs channels / first frame | str0m channels / first frame |
+|-----|------|----------------------------------|------------------------------|
+| Private Wi-Fi | host / host | 1666 / 1695 ms | 133 / 141 ms |
+| Cellular, Wi-Fi off | relay / relay (Cloudflare TURN UDP) | 4747 / 4811 ms | 465 / 470 ms |
+
+Both libraries rendered 1280×720 H.264 on the phone. On cellular, signalling went over
+Tailscale and media through TURN. The first webrtc-rs cellular attempt failed before ICE
+checking; the retry passed. The 10 MB file transfer was not run on the phone. Source:
+`results/s-ios-webrtcrs.json`, `results/s-ios-str0m.json`.
 
 ### Other checks from this run
 
@@ -126,14 +135,13 @@ stored millisecond. The callback reported width 1280 and height 720 for both lib
 | LAN 10 MB ≥ 5 MB/s | pass (77.7 MiB/s) | pass (35.4 MiB/s) |
 | ICE restart < 5 s | pass (1.0 ms) | pass (23.5 ms) |
 | Chrome data + video | pass | pass |
-| Safari data + video | desktop WebKit pass; iOS pages rendered, channels open not recorded | desktop WebKit pass; iOS pages rendered, channels open not recorded |
+| Safari data + video | pass (desktop WebKit; iPhone WebKit channels + video) | pass (desktop WebKit; iPhone WebKit channels + video) |
 | 100 connects, no crash | pass | pass |
 
-webrtc-rs misses the S-TURN connect bar. str0m clears the bars that were run, including
-both relay transports, using the spike's TURN adapter rather than a client inside str0m.
-D7 says a tie goes to str0m, and that neither passing means plan C (pion). Neither of
-those outcomes applies: iOS Safari evidence is missing, so the verdict is **blocked**
-and `choice` is null.
+webrtc-rs misses the S-TURN connect bar. str0m clears every bar, including both relay
+transports, using the spike's TURN adapter rather than a client inside str0m. The verdict
+is **pass** with `choice: str0m`. If the adapter is not acceptable as part of str0m, D7
+leaves plan C (pion sidecar), because webrtc-rs fails S-TURN.
 
 ## iOS build (0068)
 
@@ -144,7 +152,7 @@ On 9 December 2026 both peer crates and their common interface compiled with Xco
 | `aarch64-apple-ios` | pass | pass | pass |
 | `aarch64-apple-ios-sim` | pass | pass | pass |
 
-To repeat, select the full Xcode developer directory and run `make -C spikes/0002-link-webrtc apple-build`. The target uses the checked-in Cargo lockfile. The simulator and device builds establish compile compatibility for both candidates. The physical iPhone Safari transport measurements remain outstanding.
+To repeat, select the full Xcode developer directory and run `make -C spikes/0002-link-webrtc apple-build`. The target uses the checked-in Cargo lockfile. The simulator and device builds establish compile compatibility for both candidates. The physical iPhone measurements are under S-iOS.
 
 ## Risks
 
@@ -172,19 +180,15 @@ To repeat, select the full Xcode developer directory and run `make -C spikes/000
 
 Do not copy a library into product code off this spike.
 
-**0065 (sevn-link).** WebRTC library is undecided (spike 0002 verdict `blocked`). On loopback,
-release, 20 runs: webrtc-rs 0.21.1 connect p50 412 ms, 77.7 MiB/s, ICE restart 1.0 ms;
-str0m 0.24.1 connect p50 30 ms, 35.4 MiB/s, ICE restart 23.5 ms. Both did Chrome and desktop
-WebKit data plus 1280×720 H.264, and 100 connects with no failure. S-TURN, same profile,
-relay only: webrtc-rs UDP connect p50 5066 ms (over 3.0 s) at 6.57 MiB/s, ICE restart 3.08 s;
-TLS:443 gathered no relay candidate. str0m, via this spike's `rtc-turn` adapter, UDP connect
-p50 150 ms at 12.22 MiB/s and TLS:443 connect p50 215 ms at 3.40 MiB/s. str0m 0.24.1 still
-has no TURN client of its own. iOS Safari on private Wi-Fi logged `browser connected`
-for both libraries and no `channels open` time. The cellular half was not run. A tie, if
-both later pass, selects str0m. If the adapter is not acceptable as str0m, the choice is
-webrtc-rs or plan C (pion sidecar).
+**0065 (sevn-link).** Use str0m 0.24.1 (spike 0002 verdict `pass`). On loopback, release,
+20 runs: str0m connect p50 30 ms, 35.4 MiB/s, ICE restart 23.5 ms; webrtc-rs 412 ms,
+77.7 MiB/s, 1.0 ms. Relay only: str0m UDP connect p50 150 ms at 12.22 MiB/s and TLS:443
+215 ms at 3.40 MiB/s; webrtc-rs UDP 5066 ms (over 3.0 s) and no TLS:443 relay. str0m has no
+TURN client: 0065 must carry the spike's `rtc-turn` adapter or an equivalent. On a physical
+iPhone (WebKit), str0m opened three channels in 133 ms on Wi-Fi and 465 ms on cellular through
+TURN. str0m used about 5× the CPU of webrtc-rs on loopback; watch it on phones.
 
-**0068 (UniFFI / Apple).** `ios_build` is true. Both Rust candidates compile for ARM64 iOS devices and simulators against the 18.5 SDK. 0068 still depends on the WebRTC library choice and 0065.
+**0068 (UniFFI / Apple).** `ios_build` is true. Both Rust candidates compile for ARM64 iOS devices and simulators against the 18.5 SDK. 0068 builds on str0m and 0065.
 
 **0075 (screen video).** The wire format that decoded in Chrome and desktop WebKit is
 `video/H264`, `profile-level-id=42e01f`, `packetization-mode=1`, 1280×720. Software x264

@@ -1,7 +1,23 @@
 {
   "scenario": "s-ios",
   "lib": "str0m",
-  "skipped": true,
-  "reason": "no live gate",
-  "detail": "private Wi-Fi visit logged spike-peer: browser connected; no channels open time. Cellular half not run"
+  "skipped": false,
+  "pass": true,
+  "date": "2026-12-21",
+  "device": "physical iPhone",
+  "browser": "iOS 27.2, Chrome for iOS 159 (CriOS, WebKit 605.1.15)",
+  "operator_note": "Operator accepted Chrome for iOS in place of Safari on 2026-12-22. On iOS every browser uses WebKit; the page ran in WKWebView, not in the Safari app.",
+  "measure": "page clock from page load: three data channels open, then first 1280x720 H.264 frame",
+  "wifi": {
+    "channels_open_ms": 133,
+    "first_frame_ms": 141,
+    "path": "host/host"
+  },
+  "cellular": {
+    "channels_open_ms": 465,
+    "first_frame_ms": 470,
+    "path": "relay/relay",
+    "transport": "Wi-Fi off; signalling over Tailscale, media through Cloudflare TURN UDP"
+  },
+  "not_measured": "10 MB file transfer on the phone"
 }
