@@ -661,14 +661,19 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
 
         async def body() -> ToolResult:
             before = await _assist_origin(bot_id)
+            opened = True
             try:
                 return await request_assist(
                     bot_id=bot_id, agent_id=deps.agent_id, turn_id=deps.turn_id, reason=reason
                 )
+            except BrowserError as exc:
+                # These fail before the card is shown, so the user never had the browser.
+                opened = exc.code not in ("invalid_params", "assist_unavailable")
+                raise
             finally:
                 # Also after a timeout: the user may have typed a password before leaving.
                 after = await _assist_origin(bot_id)
-                if (state := _states.get(bot_id)) is not None:
+                if opened and (state := _states.get(bot_id)) is not None:
                     state.assisted.update(item for item in (before, after) if item)
 
         return await _run(bot_id, body)

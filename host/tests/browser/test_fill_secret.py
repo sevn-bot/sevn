@@ -327,6 +327,31 @@ async def test_evaluate_refused_after_assist(
     assert browser_tools_module._states[bot.id].assisted == {f"http://127.0.0.1:{pages.port}"}
 
 
+@pytest.mark.parametrize("code", ["assist_unavailable", "invalid_params"])
+async def test_assist_that_never_opened_leaves_evaluate_alone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+    code: str,
+) -> None:
+    """No card was shown, so the user typed nothing there."""
+    import sevn.browser.tools as browser_tools_module
+    from sevn.browser.errors import BrowserError
+
+    async def not_shown(**_fields: object) -> dict[str, object]:
+        raise BrowserError(code, "not shown")  # pyright: ignore[reportArgumentType] — a code from the parameter list
+
+    monkeypatch.setattr(browser_tools_module, "request_assist", not_shown)
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
+    tools = browser_tools(bot.id, agent.id, approved=True)
+    await tools["browser.open"](url=pages.url("login.html"))
+    assert (await tools["browser.assist"](reason="Log in"))["error"] == code
+    assert (await tools["browser.evaluate"](expression="1 + 1"))["value"] == 2
+    assert browser_tools_module._states[bot.id].assisted == set()
+
+
 async def test_origin_counts_as_filled_when_typing_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
