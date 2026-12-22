@@ -134,8 +134,8 @@ def _ci() -> dict[str, Any]:
     return _yaml(_ROOT / ".github" / "workflows" / "ci.yml")
 
 
-def test_ci_runs_only_on_pushes_to_main() -> None:
-    assert _on(_ci()) == {"push": {"branches": ["main"]}}
+def test_ci_runs_only_on_pushes_to_main_and_test() -> None:
+    assert _on(_ci()) == {"push": {"branches": ["main", "test"]}}
 
 
 def test_existing_ci_job_keeps_its_name() -> None:
