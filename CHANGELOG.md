@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Run hosted CI on every push to `test` as well as `main`, so merged work gets the Linux, container image, installer, desktop app and end-to-end checks.
+- Run hosted CI on pushes to `test`: the full `make ci` gate, the host tests on Arch Linux and both container images. Pushes to `main` also run the clean-system installer and Linux desktop app jobs.
 - Withhold the driver's error text from Pydantic AI, Codex and ACP turns too: a failed computer action returns a fixed notice, so typed password text or window titles quoted in an error are not stored with the turn.
 - Ask before Shift+Insert pastes into a password or unidentified field, stop `browser.evaluate` and `browser.fill_secret` when the browser is turned off while their approval waits, and keep an origin protected when filling a secret fails after the text reached the page.
 - Refuse `browser.evaluate` on a site where the user typed during `browser.assist`, so page scripts cannot read a password the user entered, even for `allow_all` bots; an assist that could not be shown leaves the site alone.

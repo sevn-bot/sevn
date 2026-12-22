@@ -1,5 +1,6 @@
 name: ci
 
+# Pushes to test run ci, host-arch and images. Pushes to main run every job.
 on:
   push:
     branches: [main, test]
@@ -97,6 +98,7 @@ jobs:
   # Plan 0025 D12: shellcheck, then deploy/install.sh from a built wheel in
   # clean Ubuntu 24.04 and Arch Linux containers, then `sevn doctor --json`.
   install-sh:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -208,6 +210,7 @@ jobs:
   # on a private session bus with an unlocked test keyring (make test-linux-app), and the
   # x86_64 AppImage. arm64 builds only in release-linux.yml.
   linux-app:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -263,6 +266,7 @@ jobs:
   # Plan 0072 D8: the WebdriverIO smoke through tauri-driver under xvfb-run: load the app, pair
   # it with a local `sevn serve` by short code, see a bot, approve from a notification.
   linux-app-smoke:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout

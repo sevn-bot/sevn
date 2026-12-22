@@ -138,6 +138,19 @@ def test_ci_runs_only_on_pushes_to_main_and_test() -> None:
     assert _on(_ci()) == {"push": {"branches": ["main", "test"]}}
 
 
+def test_ci_runs_core_jobs_on_test_and_every_job_on_main() -> None:
+    conditions = {name: job.get("if") for name, job in _ci()["jobs"].items()}
+    main_only = "github.ref == 'refs/heads/main'"
+    assert conditions == {
+        "ci": None,
+        "host-arch": None,
+        "images": None,
+        "install-sh": main_only,
+        "linux-app": main_only,
+        "linux-app-smoke": main_only,
+    }
+
+
 def test_existing_ci_job_keeps_its_name() -> None:
     jobs = _ci()["jobs"]
     assert "ci" in jobs
