@@ -57,8 +57,7 @@ cp -R "${SITE}/." "${APP}/Contents/Resources/site/"
 cp -R "${SPIKE}/server/src/sevn_spike_server" "${APP}/Contents/Resources/server/sevn_spike_server"
 cp "${HELPER}" "${APP}/Contents/MacOS/sevn-helper"
 cp "${HOST}" "${APP}/Contents/MacOS/sevn-host"
-cp "${SPIKE}/app/LaunchAgents/com.sevn.spike.host.plist" \
-    "${APP}/Contents/Library/LaunchAgents/com.sevn.spike.host.plist"
+cp "${SPIKE}/app/LaunchAgents/"*.plist "${APP}/Contents/Library/LaunchAgents/"
 chmod +x \
     "${APP}/Contents/MacOS/sevn-host" \
     "${APP}/Contents/MacOS/sevn-helper" \

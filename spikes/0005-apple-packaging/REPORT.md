@@ -23,6 +23,27 @@ With the identity and profile set, the spike suite passed with its W3 markers li
 `test_codesign_deep_verify`, `test_every_macho_signed_with_team` and
 `test_notarized_and_stapled`.
 
+## TCC prompt run (W3.2)
+
+The helper's `--request-tcc` calls `CGRequestScreenCaptureAccess` and
+`AXIsProcessTrustedWithOptions` with the prompt option, then holds for 45 s so the request is
+not dropped with its process. The app asks from both launch paths:
+
+- **App child:** the window's "Ask permissions (app)" button, or `--ask-app`, runs the
+  helper as a child of the app.
+- **Launch agent:** "Ask permissions (agent)", or `--ask-agent`, registers the bundled
+  `com.sevn.spike.probe` agent with SMAppService, which starts the helper under launchd, and
+  unregisters it afterwards.
+
+`scripts/tcc_run.sh APP` resets only `bot.sevn.spike` for both services before each path,
+opens the app through Launch Services (so Terminal is not the responsible process), asks the
+operator which app each prompt named, and keeps the matching `com.apple.TCC` log lines. It
+writes `results/tcc.json`.
+
+A launch agent that was registered by a Developer ID build would not start from a later
+ad-hoc build of the same bundle: launchd refused it with `OS_REASON_CODESIGNING` until the
+bundle was signed with the same identity again. Keep one signing identity per bundle id.
+
 ## Offline result
 
 On Apple silicon with Xcode 16.4, the assembled SevnSpike app contained CPython 3.13.16,

@@ -10,6 +10,7 @@
 		A10000000000000000000011 /* SevnSpikeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* SevnSpikeApp.swift */; };
 		A10000000000000000000012 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000022 /* ContentView.swift */; };
 		A10000000000000000000013 /* HostService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000023 /* HostService.swift */; };
+		A10000000000000000000014 /* PermissionProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000024 /* PermissionProbe.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -17,6 +18,7 @@
 		A10000000000000000000021 /* SevnSpikeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SevnSpikeApp.swift; sourceTree = "<group>"; };
 		A10000000000000000000022 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		A10000000000000000000023 /* HostService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostService.swift; sourceTree = "<group>"; };
+		A10000000000000000000024 /* PermissionProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionProbe.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -53,6 +55,7 @@
 				A10000000000000000000021 /* SevnSpikeApp.swift */,
 				A10000000000000000000022 /* ContentView.swift */,
 				A10000000000000000000023 /* HostService.swift */,
+				A10000000000000000000024 /* PermissionProbe.swift */,
 			);
 			path = SevnSpike;
 			sourceTree = "<group>";
@@ -118,6 +121,7 @@
 				A10000000000000000000011 /* SevnSpikeApp.swift in Sources */,
 				A10000000000000000000012 /* ContentView.swift in Sources */,
 				A10000000000000000000013 /* HostService.swift in Sources */,
+				A10000000000000000000014 /* PermissionProbe.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
