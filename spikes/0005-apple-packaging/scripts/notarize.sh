@@ -1,5 +1,7 @@
 #!/bin/bash
 # Build the upload ZIP offline, or explicitly submit and publish a stapled distribution.
+# ZIPs carry no extended attributes: Archive Utility turns attributes stored for
+# symlinks into ._ files inside the bundle, which breaks the signature seal.
 set -euo pipefail
 
 usage() {
@@ -38,7 +40,7 @@ fi
 scratch="$(mktemp -d "$parent/.sevn-notary.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 upload="$scratch/upload.zip"
-ditto -c -k --keepParent "$app" "$upload"
+ditto -c -k --norsrc --noextattr --keepParent "$app" "$upload"
 artifact="$upload"
 if [[ "$mode" == --submit ]]; then
     response="$scratch/notary.json"
@@ -56,7 +58,7 @@ if [[ "$mode" == --submit ]]; then
     xcrun stapler validate "$app"
     spctl --assess --type execute --verbose=4 "$app"
     artifact="$scratch/stapled.zip"
-    ditto -c -k --keepParent "$app" "$artifact"
+    ditto -c -k --norsrc --noextattr --keepParent "$app" "$artifact"
 fi
 ln "$artifact" "$output"
 printf '%s\n' "$output"

@@ -23,6 +23,18 @@ With the identity and profile set, the spike suite passed with its W3 markers li
 `test_codesign_deep_verify`, `test_every_macho_signed_with_team` and
 `test_notarized_and_stapled`.
 
+### Distribution ZIP and Archive Utility
+
+The first stapled ZIP failed on a second Mac: Finder reported "SevnSpike is damaged and can't
+be opened". `ditto -c -k` had stored extended attributes (`com.apple.provenance`) as AppleDouble
+entries, including for the nine symlinks inside the embedded Python. Archive Utility restores
+attributes on regular files but writes the symlink ones as `._` files into the bundle, so
+`codesign` reported "a sealed resource is missing or invalid". macOS keeps re-adding the
+provenance attribute to those symlinks, so stripping it before signing is not reliable.
+`notarize.sh` now builds both ZIPs with `--norsrc --noextattr`. Re-zipped that way, the same
+stapled app unpacked by Archive Utility on the second Mac kept its seal, and `spctl` reported
+`accepted, source=Notarized Developer ID`. 0070 should ship a DMG or a ZIP built this way.
+
 ## TCC prompt run (W3.2)
 
 The helper's `--request-tcc` calls `CGRequestScreenCaptureAccess` and
