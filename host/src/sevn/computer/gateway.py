@@ -24,6 +24,7 @@ from sevn.computer.action_log import begin, finish
 from sevn.computer.cua_daemon import CuaDaemon, driver_env, examine, run_driver
 from sevn.computer.cua_install import Driver, missing_message, resolve_driver
 from sevn.computer.errors import ComputerError
+from sevn.computer.mcp_filter import NOTICE as FAILED_NOTICE
 from sevn.computer.policy import (
     TOOLS,
     Args,
@@ -346,7 +347,9 @@ async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> Actio
             async with asyncio.timeout(_CALL_S):
                 result = await client.call_tool(tool, shape_args(tool, args, accepted))
             status = "error" if result.is_error else "ok"
-            shown = present(tool, args, accepted, result, memory)
+            # A driver error can quote window titles and typed password text; the model
+            # gets a fixed notice instead, as Claude does through mcp_filter.
+            shown = None if result.is_error else present(tool, args, accepted, result, memory)
         except Exception as exc:
             status = "error"
             logger.warning("computer action failed: {kind}", kind=type(exc).__name__)
@@ -355,6 +358,6 @@ async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> Actio
             raise _unavailable() from exc
         finally:
             await asyncio.shield(finish(action_id, status, args, memory))
-    if result.is_error:
-        raise ComputerError("action_failed", str(shown.value)[:2000] or "the action failed")
+    if shown is None:
+        raise ComputerError("action_failed", FAILED_NOTICE)
     return shown

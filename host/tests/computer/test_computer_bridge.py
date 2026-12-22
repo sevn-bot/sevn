@@ -6,6 +6,8 @@ while its card stays open, and the repeated call picks up the decision.
 
 from __future__ import annotations
 
+import json
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -145,6 +147,25 @@ async def test_cards_left_open_expire_with_the_turn(
         await end_turn(host.turn_id)
         assert host.cards("waiting") == []
         assert driver.tool_calls("kill_app") == []
+
+
+async def test_failed_call_withholds_the_driver_error_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: FakeDriver
+) -> None:
+    """Pydantic AI and the bridge share run_action: neither passes the driver's text on."""
+    from sevn.computer.mcp_filter import NOTICE
+
+    typed = secrets.token_urlsafe(18)
+    driver.configure(fail=["type_text"], fail_text=f"could not insert {typed!r} into 'Login'")
+    async with (
+        computer_host(tmp_path, monkeypatch, driver, policy="allow_all") as host,
+        bridge_client(host) as bridge,
+    ):
+        failed, answer = await bridge.call("type_text", {**BUTTON, "text": typed})
+        assert failed
+        assert answer == {"error": "action_failed", "message": NOTICE}
+        assert typed not in json.dumps(answer)
+        assert [row["result_status"] for row in host.actions()] == ["error"]
 
 
 async def test_every_call_is_logged(

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Withhold the driver's error text from Pydantic AI, Codex and ACP turns too: a failed computer action returns a fixed notice, so typed password text or window titles quoted in an error are not stored with the turn.
 - Ask before Shift+Insert pastes into a password or unidentified field, stop `browser.evaluate` and `browser.fill_secret` when the browser is turned off while their approval waits, and keep an origin protected when filling a secret fails after the text reached the page.
 - Refuse `browser.evaluate` on a site where the user typed during `browser.assist`, so page scripts cannot read a password the user entered, even for `allow_all` bots.
 - Withhold the driver's own error text from Claude when a computer action fails. Claude Code ignored the earlier replacement, so window titles or typed text in an error could reach the model.
