@@ -18,7 +18,10 @@ import {
   verifyChallenge,
 } from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
+import { ScreencastFrames, type ScreencastHandler } from "./screencast.ts";
 import { uploadVoice, VoiceFrames } from "./voice.ts";
+
+export type { ScreencastFrame, ScreencastHandler } from "./screencast.ts";
 
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
@@ -59,6 +62,8 @@ type Bot = {
   can_create_bots: boolean;
   notifications?: boolean;
   reply_aloud?: boolean;
+  browser_enabled?: boolean;
+  computer_use?: boolean;
   created_by: string;
   created_by_agent_id?: string | null;
   created_from_message_id?: string | null;
@@ -522,6 +527,16 @@ export type McpServer = McpConfig & {
 
 type McpServerOperation = { server_id: string; op_id?: string };
 
+/** One user input event for a bot's browser (plan 0060 D6), in page CSS pixels. */
+export type BrowserInputEvent =
+  | { type: "move"; x: number; y: number }
+  | { type: "click"; x: number; y: number }
+  | { type: "scroll"; x: number; y: number; dx: number; dy: number }
+  | { type: "key"; key: string }
+  | { type: "text"; text: string };
+
+export type BrowserAssistInfo = { assist_id: string; reason: string };
+
 export type MethodParams = PanelParams & {
   "bots.fs_list": { bot_id: string };
   "bots.fs_grant": {
@@ -593,6 +608,8 @@ export type MethodParams = PanelParams & {
     access?: AccessName;
     approval_policy?: ApprovalPolicy;
     network?: NetworkFlag;
+    computer_use?: boolean;
+    browser_enabled?: boolean;
     folder_id?: string;
     paused?: boolean;
     can_create_bots?: boolean;
@@ -685,6 +702,10 @@ export type MethodParams = PanelParams & {
     op_id?: string;
   };
   "voice.speak": { message_id: string };
+  "browser.view.open": { bot_id: string };
+  "browser.view.close": { view_id: string };
+  "browser.input": { bot_id: string } & BrowserInputEvent;
+  "browser.assist.done": { assist_id: string; op_id?: string };
   "routines.list": { bot_id?: string; include_cancelled?: boolean };
   "routines.create": {
     bot_id: string;
@@ -762,7 +783,12 @@ export type MethodResult = PanelMethods & {
     host_id: string;
     version: string;
     proto: number;
-    caps: { allow_all: boolean; panel_methods?: string[] };
+    caps: {
+      allow_all: boolean;
+      panel_methods?: string[];
+      computer_use?: boolean;
+      computer_use_wayland?: boolean;
+    };
     session_scope?: DeviceScope;
     host_pubkey_fp: string;
   };
@@ -827,6 +853,13 @@ export type MethodResult = PanelMethods & {
   };
   "voice.transcribe": { job_id: string; agent_id: string; text: string };
   "voice.speak": { stream_id: string };
+  "browser.view.open": {
+    view_id: string | null;
+    assist?: BrowserAssistInfo | null;
+  };
+  "browser.view.close": { closed: boolean };
+  "browser.input": { ok: boolean };
+  "browser.assist.done": { done: boolean };
   "routines.list": { routines: Routine[] };
   "routines.create": Routine & { secret?: string | null };
   "routines.update": Routine;
@@ -885,7 +918,11 @@ type VoiceMethods = {
   speak: (messageId: string) => Promise<Blob>;
 };
 
+export type ClientStatus = Status | "idle" | "refused";
+
 export type Connection = VoiceMethods & {
+  /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
+  onScreencast: (handler: ScreencastHandler) => () => void;
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -909,6 +946,10 @@ export type Connection = VoiceMethods & {
  * host's module-level connection, or one paired host's direct connection.
  */
 export type HostClient = VoiceMethods & {
+  /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
+  onScreencast?: (handler: ScreencastHandler) => () => void;
+  /** Connection status changes for this host; called once with the current status. */
+  onStatus?: (handler: (status: ClientStatus) => void) => () => void;
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -955,9 +996,36 @@ type EventHandler = (event: ProtocolEvent) => void;
 
 const tickListeners: Array<{ kind: string; handler: TickHandler }> = [];
 const eventListeners: EventHandler[] = [];
+const screencastListeners: ScreencastHandler[] = [];
+const statusListeners: Array<(status: Status | "idle") => void> = [];
 
 let active: Connection | null = null;
+let activeStatus: Status | "idle" = "idle";
 let stopInflight: (() => void) | null = null;
+
+function setActiveStatus(next: Status | "idle"): void {
+  if (activeStatus === next) {
+    return;
+  }
+  activeStatus = next;
+  for (const handler of [...statusListeners]) {
+    handler(next);
+  }
+}
+
+/** Connection status from the serving host's module-level connection. */
+export function onStatus(
+  handler: (status: Status | "idle") => void,
+): () => void {
+  statusListeners.push(handler);
+  handler(activeStatus);
+  return () => {
+    const index = statusListeners.indexOf(handler);
+    if (index >= 0) {
+      statusListeners.splice(index, 1);
+    }
+  };
+}
 
 export function cancelConnect(): void {
   stopInflight?.();
@@ -976,6 +1044,17 @@ export function onTick(kind: string, handler: TickHandler): () => void {
   };
 }
 
+/** Screencast frames from the serving host's connection, across reconnects. */
+export function onScreencast(handler: ScreencastHandler): () => void {
+  screencastListeners.push(handler);
+  return () => {
+    const index = screencastListeners.indexOf(handler);
+    if (index >= 0) {
+      screencastListeners.splice(index, 1);
+    }
+  };
+}
+
 export function onEvent(handler: EventHandler): () => void {
   eventListeners.push(handler);
   active?.onEvent(handler);
@@ -989,6 +1068,9 @@ export function onEvent(handler: EventHandler): () => void {
 }
 
 function attachListeners(connection: Connection): void {
+  connection.onScreencast((frame) => {
+    for (const handler of [...screencastListeners]) handler(frame);
+  });
   for (const entry of tickListeners) {
     connection.onTick(entry.kind, entry.handler);
   }
@@ -1068,6 +1150,7 @@ function start(
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
   const voice = new VoiceFrames();
+  const screencast = new ScreencastFrames();
   const eventHandlers: Array<(event: ProtocolEvent) => void> = [];
   const statusHandlers: Array<(next: Status) => void> =
     options.onStatus === undefined ? [] : [options.onStatus];
@@ -1090,6 +1173,9 @@ function start(
   const connection: Connection = {
     call(method, params) {
       return request(method, params);
+    },
+    onScreencast(handler) {
+      return screencast.subscribe(handler);
     },
     async transcribe(botId, audio, agentId) {
       const current = socket;
@@ -1164,6 +1250,7 @@ function start(
       }
       if (active === connection) {
         active = null;
+        setActiveStatus("idle");
       }
       if (stopInflight === stop) {
         stopInflight = null;
@@ -1179,6 +1266,11 @@ function start(
     stopInflight = stop;
     active = connection;
     attachListeners(connection);
+    connection.onStatus((next) => {
+      if (active === connection) {
+        setActiveStatus(next);
+      }
+    });
   }
   // A rejection nobody awaits (a host-side refusal after `close`) is not an error.
   ready.catch(() => undefined);
@@ -1354,7 +1446,8 @@ function start(
         return;
       }
       if (event.data instanceof ArrayBuffer) {
-        if (status === "connected") voice.append(event.data);
+        if (status === "connected" && !screencast.append(event.data))
+          voice.append(event.data);
         return;
       }
       onMessage(next, messageText(event));
@@ -1476,7 +1569,7 @@ function start(
       (frame.t === "stream.open" || frame.t === "stream.close") &&
       status === "connected"
     ) {
-      voice.control(frame);
+      if (!screencast.control(frame)) voice.control(frame);
       return;
     }
     if (frame.t === "device.call") {
@@ -1699,6 +1792,7 @@ function start(
 
   function rejectPending(error: Error): void {
     voice.clear();
+    screencast.clear();
     const waiting = pending;
     pending = new Map();
     for (const waiter of waiting.values()) {

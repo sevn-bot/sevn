@@ -13,6 +13,8 @@ from typing import Protocol
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.computer.approvals import end_turn as end_computer_turn
+from sevn.computer.policy import scrub_call, scrub_history
 from sevn.contracts.events import (
     AGUI_TEXT_END,
     AGUI_TEXT_START,
@@ -349,6 +351,8 @@ class TurnRunner:
                         )
                     raise
                 noted = inbound_hits()
+                # Before the check for waiting cards below: these cannot resume a turn.
+                await end_computer_turn(turn_id)
                 if self._watch is not None and self._watch.cancelled(turn_id):
                     await MemoryStore().rollback(turn_id)
                     await self._persist_cancelled(
@@ -393,6 +397,7 @@ class TurnRunner:
                 await MemoryStore().rollback(turn_id)
                 raise
             finally:
+                await end_computer_turn(turn_id)
                 await self._runtime.close(agent.id)
                 if self._watch is not None:
                     self._watch.forget(turn_id)
@@ -472,7 +477,7 @@ class TurnRunner:
         error_code: str | None = None
         error_usage: dict[str, object] | None = None
         calls: dict[str, RuntimeEvent] = {}
-        async for event in _traced_tools(agent.runtime, self._runtime.run_turn(context)):
+        async for event in _traced_tools(agent.runtime, agent.id, self._runtime.run_turn(context)):
             if event.kind == "text_delta" and event.text:
                 if not parts and not job.routine_silence:
                     await self._hub.tick_now(
@@ -489,6 +494,8 @@ class TurnRunner:
                     )
             elif event.kind == "tool_call_started":
                 name = event.name or event.tool or "tool"
+                # Password text typed on screen stays out of ticks and stored steps.
+                event.args = scrub_call(agent.id, name, event.args)
                 tool_call_id = event.request_id or new_id("call_")
                 tool_calls[name].append(tool_call_id)
                 if event.name:
@@ -561,6 +568,7 @@ class TurnRunner:
             # Keep the full archive, including attachments, for later full turns and resumes.
             new = messages[-finished.new_message_count :] if finished.new_message_count else []
             messages = [*history, *new]
+        scrub_history(agent.id, messages, finished=not approvals)
         return _Outcome(
             text=text,
             usage=usage,
@@ -754,7 +762,9 @@ class TurnRunner:
                 await self._hub.relay(event)
 
 
-def _traced_tools(runtime: str, events: AsyncIterator[RuntimeEvent]) -> AsyncIterator[RuntimeEvent]:
+def _traced_tools(
+    runtime: str, agent_id: str, events: AsyncIterator[RuntimeEvent]
+) -> AsyncIterator[RuntimeEvent]:
     """``events``, with ``tool.<name>`` spans opened from a CLI runtime's tool events.
 
     Pydantic AI turns and untraced turns get the runtime's stream itself.
@@ -762,16 +772,16 @@ def _traced_tools(runtime: str, events: AsyncIterator[RuntimeEvent]) -> AsyncIte
     tools = cli_tool_spans(runtime)
     if tools is None:
         return events
-    return _with_tool_spans(tools, events)
+    return _with_tool_spans(tools, agent_id, events)
 
 
 async def _with_tool_spans(
-    tools: ToolSpans, events: AsyncIterator[RuntimeEvent]
+    tools: ToolSpans, agent_id: str, events: AsyncIterator[RuntimeEvent]
 ) -> AsyncIterator[RuntimeEvent]:
     try:
         async for event in events:
             if event.name and event.kind == "tool_call_started":
-                tools.start(event.name, event.args)
+                tools.start(event.name, scrub_call(agent_id, event.name, event.args))
             elif event.name and event.kind == "tool_call_finished":
                 tools.finish(event.name, ok=event.ok)
             yield event

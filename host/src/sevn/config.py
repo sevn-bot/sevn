@@ -63,6 +63,14 @@ class HttpSettings(BaseModel):
         return merged
 
 
+def _short_duration(value: object) -> object:
+    """``10m`` and the like as a ``timedelta``; anything else goes to Pydantic unchanged."""
+    if isinstance(value, str) and (matched := re.fullmatch(r"([0-9]+)([smhd])", value)):
+        scale = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+        return timedelta(seconds=int(matched[1]) * scale[matched[2]])
+    return value
+
+
 class RuntimeSettings(BaseModel):
     """Host-wide runtime caps (D7). Absent config keeps the defaults."""
 
@@ -72,10 +80,33 @@ class RuntimeSettings(BaseModel):
     @field_validator("failover_cooldown", mode="before")
     @classmethod
     def _parse_cooldown(cls, value: object) -> object:
-        if isinstance(value, str) and (matched := re.fullmatch(r"([0-9]+)([smhd])", value)):
-            scale = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-            return timedelta(seconds=int(matched[1]) * scale[matched[2]])
-        return value
+        return _short_duration(value)
+
+
+class BrowserSettings(BaseModel):
+    """The bots' Chrome (plan 0060 D2). ``headless = None`` picks per display."""
+
+    chrome_path: Path | None = None
+    headless: bool | None = None
+    transport: Literal["pipe", "port"] = "pipe"
+
+
+class ComputerUseSettings(BaseModel):
+    """The host switch for computer use (plan 0060 D10). A bot also needs its own."""
+
+    enabled: bool = False
+
+
+class ComputerSettings(BaseModel):
+    """Cua Driver (plan 0060 D8, D9). ``cua_path`` runs the owner's copy, not the managed one."""
+
+    cua_path: Path | None = None
+    idle_stop: timedelta = Field(default=timedelta(minutes=10), gt=timedelta(0))
+
+    @field_validator("idle_stop", mode="before")
+    @classmethod
+    def _parse_idle_stop(cls, value: object) -> object:
+        return _short_duration(value)
 
 
 class VoiceSettings(BaseModel):
@@ -275,6 +306,9 @@ class Settings(BaseSettings):
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     bots: BotsSettings = Field(default_factory=BotsSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
+    browser: BrowserSettings = Field(default_factory=BrowserSettings)
+    computer_use: ComputerUseSettings = Field(default_factory=ComputerUseSettings)
+    computer: ComputerSettings = Field(default_factory=ComputerSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     decisions: DecisionsSettings = Field(default_factory=DecisionsSettings)
     evals: EvalsSettings = Field(default_factory=EvalsSettings)

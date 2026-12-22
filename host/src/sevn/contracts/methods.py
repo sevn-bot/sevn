@@ -81,6 +81,10 @@ class SystemCaps(BaseModel):
 
     allow_all: bool
     panel_methods: list[str] = Field(default_factory=list)
+    # Plan 0060 D10/D13: the host `[computer_use] enabled` switch, and whether a
+    # Wayland session limits the driver to X11/XWayland windows.
+    computer_use: bool = False
+    computer_use_wayland: bool = False
 
 
 class SystemInfoResult(BaseModel):
@@ -199,6 +203,10 @@ class BotsUpdateParams(BaseModel):
     access: AccessName | None = None
     approval_policy: ApprovalPolicy | None = None
     network: NetworkFlag | None = None
+    # The bot's half of computer use (plan 0060 D10); the host switch is
+    # `[computer_use] enabled` in config.toml.
+    computer_use: bool | None = None
+    browser_enabled: bool | None = None
     folder_id: str | None = None
     paused: bool | None = None
     can_create_bots: bool | None = None
@@ -416,6 +424,71 @@ class VoiceStatusResult(BaseModel):
     enabled: bool
     can_transcribe: bool
     can_speak: bool
+
+
+class BrowserViewOpenParams(BaseModel):
+    """Start the live view of a bot's browser (plan 0060 D5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+
+
+class BrowserAssist(BaseModel):
+    """An assist waiting for the user (plan 0060 D6)."""
+
+    assist_id: str
+    reason: str
+
+
+class BrowserViewOpenResult(BaseModel):
+    """``view_id`` is null while the bot's browser is not running."""
+
+    view_id: str | None
+    assist: BrowserAssist | None = None
+
+
+class BrowserViewCloseParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    view_id: str = Field(min_length=1, max_length=64)
+
+
+class BrowserViewCloseResult(BaseModel):
+    closed: bool
+
+
+type BrowserInputType = Literal["move", "click", "scroll", "key", "text"]
+
+
+class BrowserInputParams(BaseModel):
+    """One user input event in frame coordinates (CSS pixels of the page)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    type: BrowserInputType
+    x: float | None = None
+    y: float | None = None
+    dx: float | None = None
+    dy: float | None = None
+    key: str | None = Field(default=None, min_length=1, max_length=32)
+    text: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class BrowserInputResult(BaseModel):
+    ok: bool
+
+
+class BrowserAssistDoneParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assist_id: str = Field(min_length=1, max_length=64)
+    op_id: str | None = None
+
+
+class BrowserAssistDoneResult(BaseModel):
+    done: bool
 
 
 class TurnsCancelParams(BaseModel):
@@ -933,5 +1006,14 @@ METHODS: dict[str, MethodSpec] = {
         _spec("voice.transcribe", VoiceTranscribeParams, VoiceTranscribeResult, mutating=True),
         _spec("voice.speak", VoiceSpeakParams, VoiceSpeakResult, mutating=False),
         _spec("voice.status", EmptyParams, VoiceStatusResult, mutating=False),
+        _spec("browser.view.open", BrowserViewOpenParams, BrowserViewOpenResult, mutating=False),
+        _spec("browser.view.close", BrowserViewCloseParams, BrowserViewCloseResult, mutating=False),
+        _spec("browser.input", BrowserInputParams, BrowserInputResult, mutating=False),
+        _spec(
+            "browser.assist.done",
+            BrowserAssistDoneParams,
+            BrowserAssistDoneResult,
+            mutating=True,
+        ),
     )
 }

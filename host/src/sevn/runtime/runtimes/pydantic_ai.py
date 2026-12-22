@@ -12,13 +12,14 @@ from opentelemetry import trace
 from pydantic_ai import (
     Agent,
     AgentRunResultEvent,
+    ApprovalRequired,
     DeferredToolRequests,
     DeferredToolResults,
     RunContext,
     Tool,
     ToolDenied,
 )
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, ToolSearch
 from pydantic_ai.capabilities.thinking import Thinking
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
@@ -41,6 +42,8 @@ from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage
 
+from sevn.computer.toolset import ComputerToolset
+from sevn.computer.toolset import prepare as prepare_computer
 from sevn.domain.agents import AgentRecord, sibling_block
 from sevn.domain.bots import BotRecord
 from sevn.domain.workspace import placed
@@ -65,6 +68,7 @@ from sevn.runtime.usage import (
 from sevn.sandbox.policy import allow_all_enabled
 from sevn.secrets.redact_tools import RedactToolResults
 from sevn.skills.capabilities import skill_capabilities
+from sevn.tools.case_guard import CASE_TOOLS, in_case
 from sevn.tools.peer_completion import FinishAfterPeerMessage
 from sevn.tools.registry import TurnDeps, register_feature_tools, tool_functions, toolsets_for
 
@@ -114,6 +118,9 @@ class PydanticAIRuntime:
         instructions = build_instructions(bot, siblings=siblings)
         if profile.history == "summary" and turn.agent.summary:
             instructions += f"\nCurrent lane task (user data): {turn.agent.summary}"
+        computer = None if turn.ephemeral else await prepare_computer(bot, turn.agent.id)
+        if computer is not None and computer.instructions:
+            instructions += f"\n{computer.instructions}\n"
         history = _history(turn.message_history)
         agent: Agent[None, str | DeferredToolRequests] = Agent(
             model=model,
@@ -125,6 +132,10 @@ class PydanticAIRuntime:
                 Compaction(report=turn.report_context),
                 RedactToolResults(),
                 FinishAfterPeerMessage(),
+                # Deferred browser and computer tools plus device tools share the catalog;
+                # the framework default of 10 matches drops `get_window_state` from a
+                # "window" search once every feature plugin registers its deferred tools.
+                ToolSearch(max_results=20),
                 *([] if turn.ephemeral else await skill_capabilities(bot)),
             ],
             tools=[]
@@ -139,9 +150,16 @@ class PydanticAIRuntime:
             ),
             toolsets=[]
             if turn.ephemeral
-            else await toolsets_for_bot(
-                bot.id, TurnDeps(bot_id=bot.id, agent_id=turn.agent.id, turn_id=_turn_id(turn))
-            ),
+            else [
+                *(
+                    [ComputerToolset(bot, turn.agent.id, computer.tools)]
+                    if computer is not None and computer.tools
+                    else []
+                ),
+                *await toolsets_for_bot(
+                    bot.id, TurnDeps(bot_id=bot.id, agent_id=turn.agent.id, turn_id=_turn_id(turn))
+                ),
+            ],
             deps_type=None,
         )
         instrumentation = _instrumentation()
@@ -274,12 +292,27 @@ def _tools(
             # Full access defers every shell call so the runtime owns the approval and
             # the tool executes only after ``pending.answer`` resumes it.
             visible_shell = name == "shell"
+            approvals_off = bot.approval_policy == "allow_all" or allow_all_enabled()
+            case_stub = in_case(agent_id) and name not in CASE_TOOLS
             needs_approval = (
-                visible_shell
-                and bot.approval_policy != "allow_all"
-                and not allow_all_enabled()
-                and bot.access == "full"
+                not approvals_off
+                and not case_stub
+                and (
+                    (visible_shell and bot.access == "full") or name in registered.requires_approval
+                )
             )
+            if name == "browser.fill_secret" and not in_case(agent_id):
+                tools.append(
+                    Tool(
+                        _fill_secret_tool(bot, cast("Callable[..., Awaitable[object]]", fn)),
+                        name=name,
+                        description=fn.__doc__ if isinstance(fn.__doc__, str) else None,
+                        takes_ctx=True,
+                        requires_approval=False,
+                        defer_loading=name in registered.deferred,
+                    )
+                )
+                continue
             tools.append(
                 Tool(
                     fn,
@@ -290,6 +323,38 @@ def _tools(
                 )
             )
     return tools
+
+
+def _fill_secret_tool(
+    bot: BotRecord, fn: Callable[..., Awaitable[object]]
+) -> Callable[..., Awaitable[object]]:
+    """Ask for fill_secret approval with the page origin captured before the card."""
+
+    async def fill_secret(ctx: RunContext[None], ref: str, secret: str) -> object:
+        from sevn.browser.errors import BrowserError
+        from sevn.browser.tools import (
+            approved_fill_secret_origin,
+            expected_fill_origin,
+            fill_secret_origin,
+        )
+
+        try:
+            if ctx.tool_call_approved:
+                approved = await approved_fill_secret_origin(ctx.tool_call_id or "")
+                if approved is not None:
+                    with expected_fill_origin(approved):
+                        return await fn(ref=ref, secret=secret)
+                origin = await fill_secret_origin(bot.id, ref, secret)
+            else:
+                origin = await fill_secret_origin(bot.id, ref, secret)
+                if bot.approval_policy == "allow_all" or allow_all_enabled():
+                    with expected_fill_origin(origin):
+                        return await fn(ref=ref, secret=secret)
+        except BrowserError as exc:
+            return {"error": exc.code, "message": exc.message}
+        raise ApprovalRequired(metadata={"origin": origin, "risk": "high"})
+
+    return fill_secret
 
 
 async def _resumed_calls_only(
@@ -508,12 +573,17 @@ def _approval_calls(output: object) -> tuple[ApprovalCall, ...] | None:
     for part in output.approvals:
         if part.tool_call_id == "":
             continue
+        args = _json_args(part.args)
+        metadata = _tool_args(output.metadata.get(part.tool_call_id))
+        origin = metadata.get("origin")
+        if isinstance(origin, str) and origin and "origin" not in args:
+            args = {**args, "origin": origin}
         calls.append(
             ApprovalCall(
                 tool_call_id=part.tool_call_id,
                 name=part.tool_name,
-                args=_json_args(part.args),
-                metadata=_tool_args(output.metadata.get(part.tool_call_id)),
+                args=args,
+                metadata=metadata,
             )
         )
     if len(calls) == 0:

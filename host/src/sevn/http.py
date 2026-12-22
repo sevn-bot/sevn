@@ -30,6 +30,7 @@ from starlette.websockets import WebSocket
 import sevn.api.activity as activity_api
 import sevn.api.agents as agent_api
 import sevn.api.bots as bot_api
+import sevn.api.browser as browser_api
 import sevn.api.control as control_api
 import sevn.api.device_grants as device_grant_api
 import sevn.api.device_uploads as device_upload_api
@@ -52,6 +53,8 @@ import sevn.sandbox.policy as sandbox_policy
 import sevn.system as system
 from sevn import __version__, control
 from sevn.api.hooks import hooks_router
+from sevn.browser.lifecycle import close_all as close_browsers
+from sevn.computer.gateway import close_computer
 from sevn.config import HttpSettings, Settings
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
@@ -138,6 +141,10 @@ _REGISTERED = (
     voice_api.voice_transcribe,
     voice_api.voice_speak,
     voice_api.voice_status,
+    browser_api.browser_view_open,
+    browser_api.browser_view_close,
+    browser_api.browser_input,
+    browser_api.browser_assist_done,
     share_api.shares_create,
     share_api.shares_list,
     share_api.shares_revoke,
@@ -445,6 +452,9 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         if worker is not None:
             await worker.aclose()
         await online_evals.drain_for(_ONLINE_EVALS_DRAIN_S)
+        # Bots' Chrome processes and the computer-use driver never outlive the host.
+        await close_browsers()
+        await close_computer()
         await outbox.aclose()
         await oplog.aclose()
 

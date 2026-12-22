@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Iframe fixture</title>
+  </head>
+  <body>
+    <main>
+      <h1>Iframe fixture</h1>
+      <iframe id="child" title="Child frame" width="400" height="200"></iframe>
+    </main>
+    <script>
+      // The child loads from the other loopback name (localhost vs 127.0.0.1), so it
+      // is a different site and Chromium puts it in its own (out-of-process) target.
+      const here = new URL(location.href);
+      const other = here.hostname === "127.0.0.1" ? "localhost" : "127.0.0.1";
+      document.getElementById("child").src =
+        here.protocol + "//" + other + ":" + here.port + "/frame.html";
+    </script>
+  </body>
+</html>

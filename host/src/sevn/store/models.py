@@ -115,6 +115,12 @@ class Bot(Base):
     notifications: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )
+    browser_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="1"
+    )
+    computer_use: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
     created_by: Mapped[str] = mapped_column(String, nullable=False)
     created_by_agent_id: Mapped[str | None] = mapped_column(String)
     created_from_message_id: Mapped[str | None] = mapped_column(String)
@@ -898,3 +904,31 @@ class EvalScore(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     cost_usd: Mapped[float | None] = mapped_column(Float)
     trace_id: Mapped[str | None] = mapped_column(String)
+
+
+class BrowserProfile(Base):
+    """A bot's dedicated Chrome profile (plan 0060 D2)."""
+
+    __tablename__ = "browser_profiles"
+
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ComputerAction(Base):
+    """One computer-use action and how it ended (plan 0060 D11). Arguments are redacted."""
+
+    __tablename__ = "computer_actions"
+    __table_args__ = (Index("ix_computer_actions_bot_id_at", "bot_id", "at"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String, nullable=False)
+    tool: Mapped[str] = mapped_column(String, nullable=False)
+    target_app: Mapped[str] = mapped_column(String, nullable=False)
+    target_window: Mapped[str] = mapped_column(String, nullable=False)
+    args_redacted: Mapped[str] = mapped_column(String, nullable=False)
+    result_status: Mapped[str] = mapped_column(String, nullable=False)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

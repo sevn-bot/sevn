@@ -56,6 +56,8 @@ class BotRecord(BaseModel):
     can_create_bots: bool
     notifications: bool = False
     reply_aloud: bool = False
+    browser_enabled: bool = True
+    computer_use: bool = False
     created_by: str
     created_by_agent_id: str | None = None
     created_from_message_id: str | None = None
@@ -185,6 +187,8 @@ class BotService:
         notifications: bool | None = None,
         reply_aloud: bool | None = None,
         network: NetworkFlag | None = None,
+        computer_use: bool | None = None,
+        browser_enabled: bool | None = None,
         backup_runtime: RuntimeName | None = None,
         backup_model: str | None = None,
         fields: set[str],
@@ -217,6 +221,8 @@ class BotService:
                 notifications=notifications,
                 reply_aloud=reply_aloud,
                 network=network,
+                computer_use=computer_use,
+                browser_enabled=browser_enabled,
                 backup_runtime=backup_runtime,
                 backup_model=backup_model,
             )
@@ -241,9 +247,23 @@ class BotService:
             await session.execute(delete(BotRow).where(BotRow.id == bot_id))
             await session.commit()
         if purge:
+            await _remove_browser(bot_id)
             await asyncio.to_thread(purge_worktrees, agent_ids, bot_id)
             await asyncio.to_thread(_remove_workspace, workspace)
         return bot_id
+
+
+async def _remove_browser(bot_id: str) -> None:
+    from sevn.browser.chrome import profile_dir
+    from sevn.browser.lifecycle import running
+
+    browser = running(bot_id)
+    if browser is not None:
+        await browser.close()
+    profile = profile_dir(bot_id)
+    await asyncio.to_thread(shutil.rmtree, profile, ignore_errors=True)
+    log = profile.parent / f"{bot_id}.chrome.log"
+    await asyncio.to_thread(log.unlink, missing_ok=True)
 
 
 def _apply(
@@ -266,6 +286,8 @@ def _apply(
     notifications: bool | None,
     reply_aloud: bool | None,
     network: NetworkFlag | None,
+    computer_use: bool | None,
+    browser_enabled: bool | None,
     backup_runtime: RuntimeName | None,
     backup_model: str | None,
 ) -> dict[str, object]:
@@ -318,6 +340,12 @@ def _apply(
     if "network" in fields and network is not None:
         row.network = network
         applied["network"] = network
+    if "computer_use" in fields and computer_use is not None:
+        row.computer_use = computer_use
+        applied["computer_use"] = computer_use
+    if "browser_enabled" in fields and browser_enabled is not None:
+        row.browser_enabled = browser_enabled
+        applied["browser_enabled"] = browser_enabled
     if "backup_runtime" in fields:
         row.backup_runtime = backup_runtime
         applied["backup_runtime"] = backup_runtime
@@ -351,6 +379,8 @@ def _record(row: BotRow) -> BotRecord:
         can_create_bots=row.can_create_bots,
         notifications=row.notifications,
         reply_aloud=row.reply_aloud,
+        browser_enabled=row.browser_enabled,
+        computer_use=row.computer_use,
         created_by=row.created_by,
         created_by_agent_id=row.created_by_agent_id,
         created_from_message_id=row.created_from_message_id,

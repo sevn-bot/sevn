@@ -12,10 +12,10 @@ from pathlib import Path
 
 from sevn.control import profile
 from sevn.domain.errors import DomainError
-from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.domain.workspace import open_place, scratch_dir
 from sevn.log import redact_string
+from sevn.runtime.approvals import record_pending_approval
 from sevn.sandbox.env import child_env
 from sevn.sandbox.paths import directory
 from sevn.sandbox.policy import (
@@ -26,11 +26,7 @@ from sevn.sandbox.policy import (
 )
 from sevn.sandbox.risk import Risk, risk_of
 from sevn.sandbox.seatbelt import install_shims
-from sevn.store.db import utcnow
-from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Bot as BotRow
-from sevn.store.models import PendingRequest
-from sevn.store.models import Turn as TurnRow
 from sevn.tools.case_guard import in_case
 from sevn.tools.registry import TurnDeps, register_toolset
 
@@ -209,51 +205,7 @@ def _argv(command: str, target: _Target) -> list[str]:
 
 
 async def _ask(agent_id: str, command: str, risk: Risk) -> str:
-    pending_id = new_id("pend_")
-    now = utcnow()
-    async with open_session() as session:
-        agent = await session.get(AgentRow, agent_id)
-        if agent is None:
-            raise DomainError("not_found", "agent not found")
-        turn_id = new_id("turn_")
-        session.add(
-            TurnRow(
-                id=turn_id,
-                agent_id=agent_id,
-                thread_id=agent.thread_id,
-                job_ids=[],
-                status="waiting",
-                model="",
-                usage={},
-                model_messages=None,
-                started_at=now,
-                finished_at=None,
-            )
-        )
-        await session.flush()
-        pending = PendingRequest(
-            id=pending_id,
-            turn_id=turn_id,
-            agent_id=agent_id,
-            kind="approval",
-            tool_call_id=None,
-            payload={"name": "shell", "args": {"command": command}, "risk": risk},
-            answer=None,
-            status="waiting",
-            created_at=now,
-            resolved_at=None,
-        )
-        from sevn.runtime.turn_store import pending_event
-
-        event = pending_event(pending)
-        session.add_all((pending, event))
-        await session.commit()
-    from sevn.runtime.worker import current
-
-    worker = current()
-    if worker is not None:
-        await worker.hub.relay(event)
-    return pending_id
+    return await record_pending_approval(agent_id, "shell", {"command": command}, risk=risk)
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+import os
 import re
+import signal
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 from support.repo import repo_root
@@ -245,3 +250,106 @@ def test_live_image_builds_and_serves_health(name: str) -> None:
             assert body[runtime]["used"] == "managed", runtime
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", container], check=False)  # noqa: S603, S607 — removes the container this test started, docker from PATH
+
+
+# --- plan 0060: Chromium, Xvfb and cua-driver in the image (D12, W5) ---------
+
+_ENTRYPOINT = "deploy/entrypoint.sh"
+
+
+def _cua_pins() -> dict[str, object]:
+    path = repo_root() / "host" / "src" / "sevn" / "computer" / "cua_pins.json"
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+@pytest.mark.parametrize("name", _IMAGES)
+def test_image_installs_chromium_xvfb_and_x11vnc(name: str) -> None:
+    _from, final = _final(_dockerfile(name))
+    packages = _installed_packages(final)
+    assert {"chromium", "xvfb", "x11vnc"} <= packages, packages
+
+
+@pytest.mark.parametrize("name", _IMAGES)
+def test_image_installs_pinned_cua_driver_with_checksum(name: str) -> None:
+    """D12 + D8: the Linux cua-driver build at the pinned version, SHA-256 checked."""
+    text = _dockerfile(name)
+    body = "\n".join(line for _head, lines in _stages(text) for line in lines)
+    pins = _cua_pins()
+    assets = pins["assets"]
+    assert isinstance(assets, dict)
+    uses_installer = re.search(r"sevn\.computer\.cua_install|sevn computer install", body)
+    if uses_installer is None:
+        assert str(pins["version"]) in body
+        assert re.search(r"sha256sum\s+(-c|--check)", body), "the download must be verified"
+        for key in ("linux-x64", "linux-arm64"):
+            entry = assets[key]
+            assert isinstance(entry, dict)
+            assert str(entry["sha256"]) in body, key
+    assert not re.search(r"\|\s*(sh|bash)\b", body), "never pipe a download into a shell"
+    assert "install.sh" not in body
+
+
+@pytest.mark.parametrize("name", _IMAGES)
+def test_image_entrypoint_keeps_cmd(name: str) -> None:
+    _from, final = _final(_dockerfile(name))
+    copies = [line for line in final if re.match(r"(?i)^COPY\s", line) and "entrypoint.sh" in line]
+    assert copies, final
+    entry = [line for line in final if re.match(r"(?i)^ENTRYPOINT\s", line)]
+    assert len(entry) == 1, entry
+    assert "entrypoint.sh" in entry[0]
+    cmds = [line for line in final if re.match(r"(?i)^CMD\s", line)]
+    assert cmds[-1] == f"CMD {_CMD}"
+    path = repo_root() / _ENTRYPOINT
+    assert os.access(path, os.X_OK), "entrypoint.sh must be executable"
+
+
+def _run_entrypoint(tmp_path: Path, env_extra: dict[str, str]) -> tuple[str, Path]:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    record = tmp_path / "xvfb-args.txt"
+    xvfb = fake_bin / "Xvfb"
+    xvfb.write_text(
+        f'#!/bin/sh\necho $$ > {record}.pid\necho "$@" > {record}\nexec sleep 30\n',
+        encoding="utf-8",
+    )
+    xvfb.chmod(0o755)
+    env = {
+        "PATH": f"{fake_bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+        "HOME": str(tmp_path),
+        **env_extra,
+    }
+    script = repo_root() / _ENTRYPOINT
+    completed = asyncio.run(
+        asyncio.to_thread(
+            subprocess.run,
+            [str(script), "sh", "-c", 'printf "display=%s" "${DISPLAY:-}"'],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+            check=False,
+        )
+    )
+    assert completed.returncode == 0, completed.stderr
+    return completed.stdout, record
+
+
+def test_entrypoint_starts_xvfb_when_sevn_display_is_set(tmp_path: Path) -> None:
+    out, record = _run_entrypoint(tmp_path, {"SEVN_DISPLAY": "1"})
+    try:
+        assert "display=:99" in out
+        assert record.is_file(), "Xvfb was not started"
+        assert record.read_text(encoding="utf-8").split()[0] == ":99"
+    finally:
+        pid_file = record.with_name(record.name + ".pid")
+        if pid_file.is_file():
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                os.kill(int(pid_file.read_text(encoding="utf-8").strip()), signal.SIGTERM)
+
+
+def test_entrypoint_without_sevn_display_starts_nothing(tmp_path: Path) -> None:
+    out, record = _run_entrypoint(tmp_path, {})
+    assert "display=:99" not in out
+    assert not record.exists()

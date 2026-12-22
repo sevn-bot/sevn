@@ -6,6 +6,8 @@ import {
   type MethodName,
   type MethodParams,
   onEvent,
+  onScreencast,
+  onStatus,
   onTick,
   type ProtocolEvent,
   speak,
@@ -16,6 +18,8 @@ import {
 export const servingHostClient: HostClient = {
   call,
   onEvent,
+  onScreencast,
+  onStatus,
   onTick,
   speak,
   transcribe,

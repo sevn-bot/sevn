@@ -7,9 +7,12 @@ from typing import cast
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.computer.policy import scrub_call
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
+from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
+from sevn.domain.session import open_session
 from sevn.runtime.events import ApprovalCall
 from sevn.runtime.turn_store import (
     text_parts,
@@ -17,8 +20,10 @@ from sevn.runtime.turn_store import (
 from sevn.sandbox.policy import allow_all_enabled
 from sevn.sandbox.risk import risk_of
 from sevn.store.db import utcnow
+from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Message
 from sevn.store.models import PendingRequest as PendingRow
+from sevn.store.models import Turn as TurnRow
 
 
 def auto_low(bot: BotRecord, call: ApprovalCall) -> bool:
@@ -31,10 +36,66 @@ def auto_low(bot: BotRecord, call: ApprovalCall) -> bool:
     return isinstance(command, str) and risk_of(command) == "low"
 
 
+async def record_pending_approval(
+    agent_id: str, name: str, args: dict[str, object], *, risk: str
+) -> str:
+    """Record a standalone waiting approval card (shell and browser.evaluate)."""
+    pending_id = new_id("pend_")
+    now = utcnow()
+    async with open_session() as session:
+        agent = await session.get(AgentRow, agent_id)
+        if agent is None:
+            raise DomainError("not_found", "agent not found")
+        turn_id = new_id("turn_")
+        session.add(
+            TurnRow(
+                id=turn_id,
+                agent_id=agent_id,
+                thread_id=agent.thread_id,
+                job_ids=[],
+                status="waiting",
+                model="",
+                usage={},
+                model_messages=None,
+                started_at=now,
+                finished_at=None,
+            )
+        )
+        await session.flush()
+        pending = PendingRow(
+            id=pending_id,
+            turn_id=turn_id,
+            agent_id=agent_id,
+            kind="approval",
+            tool_call_id=None,
+            payload={"name": name, "args": args, "risk": risk},
+            answer=None,
+            status="waiting",
+            created_at=now,
+            resolved_at=None,
+        )
+        from sevn.runtime.turn_store import pending_event
+
+        event = pending_event(pending)
+        session.add_all((pending, event))
+        await session.commit()
+    from sevn.runtime.worker import current
+
+    worker = current()
+    if worker is not None:
+        await worker.hub.relay(event)
+    return pending_id
+
+
 def pending_row(turn_id: str, agent_id: str, call: ApprovalCall) -> PendingRow:
     # Tool metadata (a device-grant card's text and options) sits next to the call;
-    # ``name`` and ``args`` always describe the call itself.
-    payload: dict[str, object] = {**(call.metadata or {}), "name": call.name, "args": call.args}
+    # ``name`` and ``args`` always describe the call itself. The resumed call runs
+    # from the stored messages; the card only shows these (scrubbed) arguments.
+    payload: dict[str, object] = {
+        **(call.metadata or {}),
+        "name": call.name,
+        "args": scrub_call(agent_id, call.name, call.args),
+    }
     return PendingRow(
         id=new_id("pend_"),
         turn_id=turn_id,

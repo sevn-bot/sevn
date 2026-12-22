@@ -16,11 +16,12 @@ import hmac
 import json
 import secrets
 from collections import deque
-from collections.abc import Coroutine, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import suppress
 from typing import Self, cast
 from urllib.parse import urlsplit
 
+from sevn.computer import caps as computer_caps
 from sevn.contracts.errors import ProtocolError
 from sevn.contracts.events import AGUI_CAP
 from sevn.contracts.frames import (
@@ -140,6 +141,7 @@ class Session:
         self._closed = False
         self._attached = False
         self._flushed = asyncio.Event()
+        self._close_hooks: list[Callable[[], Awaitable[None]]] = []
 
     @classmethod
     def for_test(
@@ -157,7 +159,25 @@ class Session:
         session.device_id = device_id
         if hub is not None:
             session.hub = hub
+        session._pending = deque()
+        session.streams = Streams()
+        session._wake = asyncio.Event()
+        session._flushed = asyncio.Event()
+        session._queue_limit = 0
+        session._closing = False
+        session._closed = False
+        session._attached = False
+        session._close_hooks = []
         return session
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def on_close(self, hook: Callable[[], Awaitable[None]]) -> None:
+        """Run ``hook`` once when this session starts closing."""
+        if not self.closed:
+            self._close_hooks.append(hook)
 
     async def run(self) -> None:
         sender = asyncio.create_task(self._send_loop())
@@ -194,6 +214,15 @@ class Session:
         if self.device_id is not None:
             self.hub.unbind_device(self.device_id, self)
             device_router.drop(self)
+        hooks = list(self._close_hooks)
+        self._close_hooks.clear()
+        if hooks:
+            results = await asyncio.gather(*(hook() for hook in hooks), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException) and not isinstance(
+                    result, asyncio.CancelledError
+                ):
+                    logger.error("session close hook failed: {error}", error=type(result).__name__)
         await self._connection.close(code, reason)
         if attached:
             await self.hub.detach(self)
@@ -487,6 +516,7 @@ class Session:
             level = (await asyncio.to_thread(profile.effective)).profile.level
         except DomainError:
             level = "restricted"
+        computer = await asyncio.to_thread(computer_caps.host_caps)
         if self._closed:
             # Revoked while authenticating: never attach a closed session.
             return
@@ -496,7 +526,12 @@ class Session:
             t="welcome",
             proto=PROTOCOL_VERSION,
             host_seq=host_seq,
-            caps=[*HOST_CAPS, *(["stream"] if self.supports_streams else []), f"control:{level}"],
+            caps=[
+                *HOST_CAPS,
+                *(["stream"] if self.supports_streams else []),
+                f"control:{level}",
+                *computer,
+            ],
         )
         self.enqueue(dump(welcome))
 

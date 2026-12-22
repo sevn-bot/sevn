@@ -19,6 +19,14 @@ import {
  * A profile that fails the D7 check never opens a socket.
  */
 type Event = { s: number; k: string; d: Record<string, unknown> };
+type Frame = {
+  botId: string;
+  viewId: string;
+  data: Uint8Array;
+  width: number;
+  height: number;
+  seq: number;
+};
 type Hosts = {
   start: () => void;
   stop: () => void;
@@ -29,6 +37,10 @@ type Hosts = {
     method: string,
     params: Record<string, unknown>,
   ) => Promise<unknown>;
+  client: (hostId: string) => {
+    onScreencast: (handler: (frame: Frame) => void) => () => void;
+    onStatus: (handler: (status: string) => void) => () => void;
+  };
 };
 
 async function loadHosts(): Promise<{
@@ -171,6 +183,70 @@ test("one host down does not stop the others; a refused URL never dials", async 
     expect(dialled).not.toContain("ws://192.168.1.20:8787/ws");
     expect(dialled).toContain("ws://100.101.102.9:8787/ws");
   } finally {
+    hosts.stop();
+  }
+});
+
+test("paired host screencast subscriptions survive start and reconnect", async () => {
+  const { chunkFrame } = await import("../../src/client/streams.ts");
+  const mock = await stubSockets();
+  const { a, hostA } = await twoHosts(mock);
+  const { createHosts } = await loadHosts();
+  const hosts = createHosts({ profiles: [a] });
+  const client = hosts.client("host_a");
+  const statuses: string[] = [];
+  const offStatus = client.onStatus((status) => statuses.push(status));
+  const frames: Frame[] = [];
+  const offFrames = client.onScreencast((frame) => frames.push(frame));
+  const streamId = "22222222-2222-2222-2222-222222222222";
+  const sendFrame = (seq: number) => {
+    hostA.send({
+      t: "stream.open",
+      stream_id: streamId,
+      kind: "browser.screencast",
+      meta: {
+        bot_id: "bot_a",
+        view_id: "view_1",
+        width: 64,
+        height: 48,
+        seq,
+      },
+    });
+    hostA.binary(chunkFrame(streamId, new Uint8Array([seq, seq + 1])).buffer);
+    hostA.send({ t: "stream.close", stream_id: streamId, reason: "complete" });
+  };
+  expect(statuses).toEqual(["idle"]);
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_a") === "connected");
+    expect(statuses).toContain("connected");
+    sendFrame(1);
+    await until(() => frames.length === 1);
+    expect(frames[0]).toMatchObject({
+      botId: "bot_a",
+      viewId: "view_1",
+      seq: 1,
+    });
+    expect(Array.from(frames[0]?.data ?? [])).toEqual([1, 2]);
+
+    hosts.stop();
+    expect(hosts.status("host_a")).toBe("idle");
+    hosts.start();
+    await until(
+      () =>
+        hosts.status("host_a") === "connected" && hostA.connections.length >= 2,
+    );
+    sendFrame(2);
+    await until(() => frames.length === 2);
+    expect(frames[1]).toMatchObject({
+      botId: "bot_a",
+      viewId: "view_1",
+      seq: 2,
+    });
+    expect(Array.from(frames[1]?.data ?? [])).toEqual([2, 3]);
+  } finally {
+    offStatus();
+    offFrames();
     hosts.stop();
   }
 });

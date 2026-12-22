@@ -36,6 +36,7 @@ class RegisteredToolset:
     condition: ToolsetCondition
     deferred: set[str]
     contextual: set[str]
+    requires_approval: set[str]
     resumed: ToolsetFactory | None = None
 
 
@@ -56,6 +57,7 @@ def register_toolset(
     deferred: set[str] | None = None,
     contextual: set[str] | None = None,
     resumed: ToolsetFactory | None = None,
+    requires_approval: set[str] | None = None,
 ) -> None:
     """Register ``factory``. A second registration of ``name`` replaces the first.
 
@@ -73,6 +75,7 @@ def register_toolset(
         deferred=set() if deferred is None else set(deferred),
         contextual=set() if contextual is None else set(contextual),
         resumed=None if resumed is None else _guarded(resumed),
+        requires_approval=set() if requires_approval is None else set(requires_approval),
     )
 
 
@@ -120,6 +123,7 @@ def register_feature_tools() -> None:
         "sevn.tools.genui",
         "sevn.tools.secrets",
         "sevn.skills.tools",
+        "sevn.browser.tools",
         "sevn.tools.bots",
         "sevn.tools.delegate",
         "sevn.tools.genui",

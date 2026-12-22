@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import json
 import socket
@@ -17,10 +18,13 @@ from mcp import types
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from pydantic_ai import Tool
+from pydantic_ai.messages import BinaryContent
 
+from sevn.computer.bridge import bridged_tools, call_bridged, is_computer_tool
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import AgentService
 from sevn.domain.bots import BotRecord, BotService
+from sevn.domain.errors import DomainError
 from sevn.log import redact_string
 from sevn.mcp.registry import McpRegistry
 from sevn.mcp.toolsets import RemoteTool, call_remote, discover_tools
@@ -42,6 +46,17 @@ class _BridgeListener(uvicorn.Server):
 
 
 def _result(value: object, *, error: bool = False) -> types.CallToolResult:
+    if isinstance(value, BinaryContent):
+        return types.CallToolResult(
+            content=[
+                types.ImageContent(
+                    type="image",
+                    data=base64.b64encode(value.data).decode("ascii"),
+                    mime_type=value.media_type,
+                )
+            ],
+            is_error=error,
+        )
     redacted = redact_tool_result(value)
     text = (
         redacted
@@ -51,15 +66,33 @@ def _result(value: object, *, error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=error)
 
 
-def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object]:
+def _computer_result(content: list[object], *, error: bool) -> types.CallToolResult:
+    """A computer action's value as text, then its images. Both are already redacted."""
+    value, *images = content
+    result = _result(value, error=error)
+    blocks = [block for block in images if isinstance(block, types.ImageContent)]
+    return types.CallToolResult(content=[*result.content, *blocks], is_error=error)
+
+
+def server_for(
+    bot: BotRecord, current: Callable[[], TurnDeps], *, computer: bool = True
+) -> Server[object]:
+    """The sevn tools for one bot. ``computer=False`` leaves the driver's tools out."""
     register_feature_tools()
     remote: dict[str, RemoteTool] = {}
 
-    def tools() -> dict[str, Tool[None]]:
+    async def live_bot() -> BotRecord:
+        try:
+            return await BotService().get(bot.id)
+        except DomainError:
+            return bot
+
+    async def tools() -> dict[str, Tool[None]]:
         deps = current()
+        current_bot = await live_bot()
         return {
             name: Tool(fn, name=name, takes_ctx=False)
-            for item in toolsets_for(bot)
+            for item in toolsets_for(current_bot)
             if item.name != "core"
             for name, fn in tool_functions(item.factory(deps))
             if name not in item.contextual
@@ -68,14 +101,17 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
     async def list_tools(
         _ctx: ServerRequestContext[object], _params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
+        offered_tools = await tools()
         local = [
             types.Tool(
                 name=name,
                 description=tool.description,
                 input_schema=tool.function_schema.json_schema,
             )
-            for name, tool in tools().items()
+            for name, tool in offered_tools.items()
         ]
+        if computer:
+            local += await bridged_tools(current())
         names = {tool.name for tool in local}
         offered: dict[str, RemoteTool] = {}
         for entry in (await McpRegistry().cli_config(bot.id)).values():
@@ -89,17 +125,20 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
     async def call_tool(
         _ctx: ServerRequestContext[object], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
-        selected = tools().get(params.name)
+        selected = (await tools()).get(params.name)
         if selected is None:
             remote_tool = remote.get(params.name)
-            if remote_tool is None:
-                return _result("Unknown sevn tool", error=True)
-            try:
-                return await call_remote(
-                    bot.id, remote_tool, params.arguments or {}, deps=current()
-                )
-            except Exception:  # noqa: BLE001 — no upstream credential data crosses the bridge
-                return _result("MCP tool is not available", error=True)
+            if remote_tool is not None:
+                try:
+                    return await call_remote(
+                        bot.id, remote_tool, params.arguments or {}, deps=current()
+                    )
+                except Exception:  # noqa: BLE001 — no upstream credential data crosses the bridge
+                    return _result("MCP tool is not available", error=True)
+            if computer and is_computer_tool(params.name):
+                content, failed = await call_bridged(current(), params.name, params.arguments or {})
+                return _computer_result(content, error=failed)
+            return _result("Unknown sevn tool", error=True)
         try:
             arguments = cast(
                 "dict[str, object]",
@@ -119,7 +158,8 @@ def server_for(bot: BotRecord, current: Callable[[], TurnDeps]) -> Server[object
 
 
 def sdk_bridge(bot: BotRecord, current: Callable[[], TurnDeps]) -> McpSdkServerConfig:
-    return {"type": "sdk", "name": "sevn", "instance": server_for(bot, current)}
+    """Claude's copy. Claude reaches the driver through its own, gated entry instead."""
+    return {"type": "sdk", "name": "sevn", "instance": server_for(bot, current, computer=False)}
 
 
 @asynccontextmanager
