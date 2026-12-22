@@ -298,6 +298,35 @@ async def test_evaluate_refused_after_fill_secret(
     assert (await tools["browser.tabs"](action="list"))["tabs"][0]["title"] == "Login fixture"
 
 
+async def test_evaluate_refused_after_assist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """D7: page JavaScript cannot read what the user typed on an origin during an assist."""
+    import sevn.browser.tools as browser_tools_module
+
+    async def user_logs_in(**_fields: object) -> dict[str, object]:
+        return {"done": True}
+
+    monkeypatch.setattr(browser_tools_module, "request_assist", user_logs_in)
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
+    tools = browser_tools(bot.id, agent.id, approved=True)
+    await tools["browser.open"](url=pages.url("login.html"))
+    _user, password_ref, _button = await _login_refs(tools, pages.url("login.html"))
+    password = secrets.token_urlsafe(18)
+    await tools["browser.type"](ref=password_ref, text=password)
+    assert await tools["browser.assist"](reason="Log in") == {"done": True}
+    refused = await tools["browser.evaluate"](
+        expression="document.querySelector('input[type=password]').value"
+    )
+    assert refused["error"] == "origin_scripted"
+    assert password not in json.dumps(refused)
+    assert browser_tools_module._states[bot.id].assisted == {f"http://127.0.0.1:{pages.port}"}
+
+
 async def test_screenshot_refused_after_fill_secret(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

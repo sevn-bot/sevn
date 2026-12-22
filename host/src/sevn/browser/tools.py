@@ -96,6 +96,8 @@ class _State:
     scripted: set[str] = field(default_factory=set[str])
     # Origins where a secret was filled: page scripts must not run there either (D7).
     secret_filled: set[str] = field(default_factory=set[str])
+    # Origins the user typed on during ``browser.assist``: no page scripts there either (D7).
+    assisted: set[str] = field(default_factory=set[str])
 
 
 _states: dict[str, _State] = {}
@@ -193,6 +195,16 @@ def _origin(url: str) -> str:
     default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
     authority = host if port is None or default else f"{host}:{port}"
     return f"{scheme}://{authority}"
+
+
+async def _assist_origin(bot_id: str) -> str | None:
+    """The origin of the tab the user drives during an assist; never starts Chrome."""
+    if running(bot_id) is None:
+        return None
+    try:
+        return _origin(await (await _active_page(await _state(bot_id))).url())
+    except (BrowserError, PageError, CDPError, RuntimeError, ConnectionError, TimeoutError):
+        return None
 
 
 async def require_browser_enabled(bot_id: str) -> None:
@@ -601,6 +613,12 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                     "browser.fill_secret ran on this site, so scripts must not read it; "
                     "ask the user with browser.assist instead",
                 )
+            if origin in state.assisted:
+                raise BrowserError(
+                    "origin_scripted",
+                    "the user typed on this site during browser.assist, so scripts must not "
+                    "read it; ask the user for what you need instead",
+                )
             # Recorded before the script runs: it can leave listeners behind even if it throws.
             state.scripted.add(origin)
             value, truncated = _capped(_redacted(await page.evaluate(expression)))
@@ -638,12 +656,20 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
         30 minutes). Take a fresh browser.snapshot afterwards. In a routine run no one
         is watching: it returns ``assist_unavailable`` at once, so report that instead.
         """
-        return await _run(
-            bot_id,
-            lambda: request_assist(
-                bot_id=bot_id, agent_id=deps.agent_id, turn_id=deps.turn_id, reason=reason
-            ),
-        )
+
+        async def body() -> ToolResult:
+            before = await _assist_origin(bot_id)
+            try:
+                return await request_assist(
+                    bot_id=bot_id, agent_id=deps.agent_id, turn_id=deps.turn_id, reason=reason
+                )
+            finally:
+                # Also after a timeout: the user may have typed a password before leaving.
+                after = await _assist_origin(bot_id)
+                if (state := _states.get(bot_id)) is not None:
+                    state.assisted.update(item for item in (before, after) if item)
+
+        return await _run(bot_id, body)
 
     async def fill_secret(ref: str, secret: str) -> ToolResult:
         """Type a stored secret into the field ``ref`` without seeing it.

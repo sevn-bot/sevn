@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Refuse `browser.evaluate` on a site where the user typed during `browser.assist`, so page scripts cannot read a password the user entered, even for `allow_all` bots.
 - Withhold the driver's own error text from Claude when a computer action fails. Claude Code ignored the earlier replacement, so window titles or typed text in an error could reach the model.
 - Reject model routes whose intent is not on the router's menu or whose target is not an open agent, so the message falls back to the default route and is stored instead of being dropped.
 - Fix turns with tools on Anthropic and OpenAI, which rejected the dotted names of `files.attach`, `system.*` and `device.*` with HTTP 400: the model now sees provider-safe aliases, and sevn keeps the dotted names in history, approvals and audit.
