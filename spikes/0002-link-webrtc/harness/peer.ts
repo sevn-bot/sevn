@@ -24,6 +24,8 @@ function log(line) {
   if (logEl) {
     logEl.textContent += `${line}\n`;
   }
+  // Mirror to the serving spike-peer so a phone run is read on the Mac.
+  fetch(`/log?line=${encodeURIComponent(safe(line))}`).catch(() => undefined);
 }
 function safe(err) {
   const text = String(err && err.message ? err.message : err);
@@ -34,12 +36,35 @@ function safe(err) {
 }
 
 log("page loaded");
+log(`agent ${navigator.userAgent}`);
 const relay = params.get("relay") === "1";
 const iceServers = relay ? await relayServers() : [];
 const pc = new RTCPeerConnection(
   relay ? { iceServers, iceTransportPolicy: "relay" } : { iceServers: [] },
 );
-pc.onconnectionstatechange = () => log(`connection ${pc.connectionState}`);
+pc.onconnectionstatechange = () => {
+  log(`connection ${pc.connectionState}`);
+  if (pc.connectionState === "connected") {
+    void logPath();
+  }
+};
+pc.oniceconnectionstatechange = () => log(`ice ${pc.iceConnectionState}`);
+pc.onicegatheringstatechange = () => log(`gathering ${pc.iceGatheringState}`);
+
+// Candidate types of the selected pair: proves relay on the cellular run.
+async function logPath() {
+  const stats = await pc.getStats();
+  for (const report of stats.values()) {
+    if (report.type !== "candidate-pair" || report.state !== "succeeded" || !report.nominated) {
+      continue;
+    }
+    const local = stats.get(report.localCandidateId);
+    const remote = stats.get(report.remoteCandidateId);
+    log(`path local ${local?.candidateType ?? "unknown"} remote ${remote?.candidateType ?? "unknown"}`);
+    return;
+  }
+  log("path unknown");
+}
 
 async function relayServers() {
   const response = await fetch("/ice.json");
@@ -195,6 +220,7 @@ pc.onicecandidate = (event) => {
   if (!event.candidate) {
     return;
   }
+  log(`local candidate ${event.candidate.type ?? "unknown"}`);
   send({
     kind: "candidate",
     candidate: event.candidate.candidate,

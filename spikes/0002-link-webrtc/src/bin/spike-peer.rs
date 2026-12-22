@@ -116,7 +116,12 @@ fn main() {
             .next()
             .unwrap_or("/");
         let ice = ice_json();
-        let (status, content_type, body) = if path == "/peer.ts" {
+        if path == "/log" {
+            eprintln!("spike-peer: page: {}", page_line(&request));
+        }
+        let (status, content_type, body) = if path == "/log" {
+            ("200 OK", "text/plain; charset=utf-8", "")
+        } else if path == "/peer.ts" {
             ("200 OK", "text/javascript; charset=utf-8", PEER_JS)
         } else if path == "/ice.json" {
             ("200 OK", "application/json", ice.as_str())
@@ -148,6 +153,46 @@ fn read_headers(stream: &mut std::net::TcpStream) -> String {
         }
     }
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// The `line` query of a `/log` request, decoded and kept printable. The page
+/// already replaces lines that name an address or a credential.
+fn page_line(request: &str) -> String {
+    let target = request.split_whitespace().nth(1).unwrap_or("");
+    let query = target.split_once('?').map_or("", |(_, query)| query);
+    let raw = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("line="))
+        .unwrap_or("");
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (byte, hex) {
+            (b'%', Some(decoded)) => {
+                out.push(decoded);
+                index += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                index += 1;
+            }
+            _ => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out)
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect()
 }
 
 fn drive(peer: &std::sync::Arc<dyn Peer>, signal_url: &str, scenario: &str) -> Result<(), String> {

@@ -432,7 +432,7 @@ async fn connect_session(
     } else {
         (
             RTCConfigurationBuilder::new().build(),
-            vec!["127.0.0.1:0".to_string()],
+            vec![format!("{}:0", ice_host())],
         )
     };
     let pc = PeerConnectionBuilder::new()
@@ -708,6 +708,15 @@ fn relay_requested() -> bool {
     std::env::var("SPIKE_TURN_URL")
         .ok()
         .is_some_and(|value| !value.is_empty())
+}
+
+/// Host for the UDP socket and its host candidate. Loopback by default; an
+/// iPhone on the LAN needs the Mac's Wi-Fi address (`SPIKE_ICE_HOST`).
+fn ice_host() -> String {
+    std::env::var("SPIKE_ICE_HOST")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_owned())
 }
 
 fn connect_limit() -> Duration {
