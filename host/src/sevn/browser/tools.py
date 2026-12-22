@@ -593,6 +593,8 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                         )
                     except ComputerError as exc:
                         return {"error": "approval_required", "message": exc.message}
+                    # The owner may have turned the browser off while the card waited.
+                    await require_browser_enabled(bot_id)
                 else:
                     pending_id = await _ask_approval(
                         deps.agent_id,
@@ -721,17 +723,19 @@ def browser_toolset(deps: TurnDeps) -> dict[str, object]:
                     )
                 except ComputerError as exc:
                     return {"error": "approval_required", "message": exc.message}
+                await require_browser_enabled(bot_id)
             # The page can navigate while the approval wait runs; never rely on the
             # old ref or origin after it settles.
             _page, element = await _revalidated_element(state, ref, origin)
             value = await _secret_value(handle, deps)
+            # Marked first: a failed or timed-out reply does not mean nothing was typed.
+            state.secret_filled.add(origin)
             try:
                 await element.type(value)
             except (ElementError, CDPError):
                 raise BrowserError(
                     "invalid_params", "the secret could not be typed there"
                 ) from None
-            state.secret_filled.add(origin)
             return {"filled": True}
 
         return await _run(bot_id, body)

@@ -286,7 +286,10 @@ def _paste(tool: str, args: Args) -> bool:
     if tool not in ("hotkey", "press_key"):
         return False
     modifiers, key = _keys(tool, args)
-    return key == "v" and bool(modifiers & _MODIFIERS)
+    # Shift+Insert pastes on Linux and Windows, as Cmd/Ctrl+V does everywhere.
+    return (key == "v" and bool(modifiers & _MODIFIERS)) or (
+        key in ("insert", "ins") and "shift" in modifiers
+    )
 
 
 def _paste_label(tool: str, args: Args, element: Element | None) -> bool:

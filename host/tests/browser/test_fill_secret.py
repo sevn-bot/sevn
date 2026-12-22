@@ -327,6 +327,70 @@ async def test_evaluate_refused_after_assist(
     assert browser_tools_module._states[bot.id].assisted == {f"http://127.0.0.1:{pages.port}"}
 
 
+async def test_origin_counts_as_filled_when_typing_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+) -> None:
+    """D7: a typing error after the text reached Chrome still protects the origin."""
+    from sevn.browser.element import ElementError, ElementHandle
+
+    async def typed_then_failed(self: ElementHandle, text: str) -> None:
+        raise ElementError("no reply")
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium, approval_policy="allow_all")
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    tools = browser_tools(bot.id, agent.id, approved=True)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
+    monkeypatch.setattr(ElementHandle, "type", typed_then_failed)
+    failed = await tools["browser.fill_secret"](ref=user_ref, secret=secret)
+    assert failed["error"] == "invalid_params"
+    refused = await tools["browser.evaluate"](expression="1 + 1")
+    assert refused["error"] == "origin_scripted"
+
+
+@pytest.mark.parametrize("tool", ["browser.evaluate", "browser.fill_secret"])
+async def test_switch_turned_off_during_approval_stops_the_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    chromium: Path,
+    pages: FileServer,
+    close_browsers: None,
+    tool: str,
+) -> None:
+    """The owner approves, but turned the browser off while the card waited."""
+    import sevn.browser.tools as browser_tools_module
+    from sevn.browser.lifecycle import running
+    from sevn.domain.bots import BotService
+    from sevn.tools.registry import TurnDeps
+
+    async def approved_after_switch_off(*_args: object) -> None:
+        await BotService().update(bot.id, browser_enabled=False, fields={"browser_enabled"})
+
+    bot, agent = await browser_bot(tmp_path, monkeypatch, chromium)
+    secret = await seed_secret(bot.id, "login-password", secrets.token_urlsafe(18))
+    tools = browser_tools_module.browser_toolset(
+        TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id="turn_fixture")
+    )
+    assert isinstance(tools, dict)
+    await tools["browser.open"](url=pages.url("login.html"))
+    user_ref, _password, _button = await _login_refs(tools, pages.url("login.html"))
+    monkeypatch.setattr(browser_tools_module, "require_approval", approved_after_switch_off)
+    if tool == "browser.evaluate":
+        stopped = await tools[tool](expression="document.title = 'ran'; 1")
+    else:
+        stopped = await tools[tool](ref=user_ref, secret=secret)
+    assert stopped["error"] == "disabled"
+    browser = running(bot.id)
+    assert browser is not None
+    page = await browser.page()
+    assert await page.evaluate("document.title") == "Login fixture"
+    assert await page.evaluate("document.querySelector('#username').value") == ""
+
+
 async def test_screenshot_refused_after_fill_secret(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
