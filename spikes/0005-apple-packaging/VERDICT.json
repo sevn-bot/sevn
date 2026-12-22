@@ -1,42 +1,51 @@
 {
-  "verdict": "blocked",
-  "choice": "Use the inside-out signing and stapled ZIP workflow as the candidate for live validation.",
+  "verdict": "pass",
+  "choice": "Ship the macOS app as an inside-out Developer ID signed bundle with the hardened runtime and no entitlements, notarized and stapled, distributed as a DMG or a ZIP without extended attributes.",
   "report": "REPORT.md",
-  "sha": "9e09c32afa41b9c9aedec9957d4574454649ec58",
+  "sha": "fe645ad",
   "entitlements": [],
-  "size_mb": 26.91,
+  "size_mb": 26.31,
   "start_to_health_s": 0.771,
   "measurement": "direct bundled launcher on an ephemeral loopback port",
   "tcc": {
     "app_child": {
-      "pass": false,
-      "outcome": "skipped"
+      "pass": true,
+      "outcome": "passed",
+      "prompt_name": "SevnSpike",
+      "responsible": "bot.sevn.spike",
+      "note": "operator saw one of the two prompts; TCC filed both requests under bot.sevn.spike"
     },
     "launch_agent": {
-      "pass": false,
-      "outcome": "skipped"
+      "pass": true,
+      "outcome": "passed",
+      "prompt_name": "SevnSpike",
+      "responsible": "sevn-helper",
+      "note": "both prompts shown and named SevnSpike; subject bot.sevn.spike, responsible process the helper"
     }
   },
   "gates": {
     "developer-id": {
-      "outcome": "skipped",
-      "reason": "Operator Developer ID signing was not exercised; local validation used hardened ad-hoc signing.",
+      "outcome": "passed",
+      "reason": "2026-12-22: sign.sh signed every Mach-O inside-out with Developer ID Application (team DXG5WVYKBW), hardened runtime and a secure timestamp. codesign --verify --deep --strict passed; every Mach-O carries the same TeamIdentifier (test_codesign_deep_verify, test_every_macho_signed_with_team).",
       "evidence": []
     },
     "notary-profile": {
-      "outcome": "skipped",
-      "reason": "No live submission or stapling was performed.",
+      "outcome": "passed",
+      "reason": "2026-12-22: notarize.sh --submit used keychain profile sevn-notary. Submission 0e2b9ea9 was Accepted ('Ready for distribution', no issues) after about 21 minutes. The app was stapled, stapler validate passed, and spctl reported 'accepted, source=Notarized Developer ID' (test_notarized_and_stapled).",
       "evidence": []
     },
     "clean-account": {
-      "outcome": "skipped",
-      "reason": "No clean-account Gatekeeper run was performed.",
+      "outcome": "passed",
+      "reason": "2026-12-22, operator: on a second Mac (macOS 15.7.3) where the app had never run, accepted by the operator in place of a fresh account on the build Mac. The quarantined distribution ZIP was unpacked by Archive Utility; Gatekeeper opened SevnSpike with at most the downloaded-from-the-Internet confirmation (spctl: accepted, source=Notarized Developer ID). Start, Status ok, Stop, Status down. The first ZIP failed as 'damaged' because it stored symlink attributes; the passing ZIP was built with ditto --norsrc --noextattr.",
       "evidence": []
     },
     "tcc-prompts": {
-      "outcome": "skipped",
-      "reason": "App-child and launch-agent prompt attribution were not observed.",
-      "evidence": []
+      "outcome": "passed",
+      "reason": "2026-12-22 operator run of scripts/tcc_run.sh on the notarized build: prompts named SevnSpike on both paths, and tccd filed the Screen Recording and Accessibility requests with subject bot.sevn.spike on both. App child: the app process was responsible; the operator saw one of the two prompts. Launch agent: both prompts appeared; the responsible process was the helper (signing identifier sevn-helper).",
+      "evidence": [
+        "spikes/0005-apple-packaging/results/tcc.json"
+      ]
     }
-  }
+  },
+  "notarized_zip_mb": 26.98
 }

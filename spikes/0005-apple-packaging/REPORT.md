@@ -1,8 +1,76 @@
 # S4 Apple packaging spike
 
-**Verdict: blocked.** The offline macOS workflow builds, signs, archives, and launches the
-spike. Developer ID, notarization, a clean-account Gatekeeper assessment, and TCC attribution
-on both launch paths still need operator verification. Plan 0070 remains gated on a pass.
+**Verdict: pass.** A SwiftUI app that embeds Python 3.13 and a Rust helper can be signed with
+Developer ID, notarized and stapled with no entitlements. Gatekeeper opened it on a second Mac
+where it had never run, the bundled launch agent started and stopped the Python server, and the
+Screen Recording and Accessibility prompts name SevnSpike from both launch paths. Plan 0070 can
+start from this recipe.
+
+## Live signing and notarization (2026-12-22)
+
+On Apple silicon with Xcode 16.4, `assemble.sh` built the app from `test` at `fe645ad`.
+`sign.sh` signed it with a Developer ID Application identity (team `DXG5WVYKBW`): every
+Mach-O in the embedded Python and site packages first, then the helper, the launcher and the
+app, all with the hardened runtime and a secure timestamp. No entitlements were needed.
+
+`notarize.sh --submit` sent the archive with a `notarytool` keychain profile. Apple accepted
+it with no issues ("Ready for distribution") about 21 minutes after upload; a new team's
+first submission can be slow. The script stapled the ticket, `stapler validate` passed, and
+`spctl --assess --type execute` reported `accepted, source=Notarized Developer ID`. The
+stapled distribution ZIP is 26.98 MB.
+
+With the identity and profile set, the spike suite passed with its W3 markers lifted
+(`--runxfail`): 17 passed, and only the live TCC test was skipped. That includes
+`test_codesign_deep_verify`, `test_every_macho_signed_with_team` and
+`test_notarized_and_stapled`.
+
+### Distribution ZIP and Archive Utility
+
+The first stapled ZIP failed on a second Mac: Finder reported "SevnSpike is damaged and can't
+be opened". `ditto -c -k` had stored extended attributes (`com.apple.provenance`) as AppleDouble
+entries, including for the nine symlinks inside the embedded Python. Archive Utility restores
+attributes on regular files but writes the symlink ones as `._` files into the bundle, so
+`codesign` reported "a sealed resource is missing or invalid". macOS keeps re-adding the
+provenance attribute to those symlinks, so stripping it before signing is not reliable.
+`notarize.sh` now builds both ZIPs with `--norsrc --noextattr`. Re-zipped that way, the same
+stapled app unpacked by Archive Utility on the second Mac kept its seal, and `spctl` reported
+`accepted, source=Notarized Developer ID`. 0070 should ship a DMG or a ZIP built this way.
+
+## TCC prompt run (W3.2)
+
+The helper's `--request-tcc` calls `CGRequestScreenCaptureAccess` and
+`AXIsProcessTrustedWithOptions` with the prompt option, then holds for 45 s so the request is
+not dropped with its process. The app asks from both launch paths:
+
+- **App child:** the window's "Ask permissions (app)" button, or `--ask-app`, runs the
+  helper as a child of the app.
+- **Launch agent:** "Ask permissions (agent)", or `--ask-agent`, registers the bundled
+  `com.sevn.spike.probe` agent with SMAppService, which starts the helper under launchd, and
+  unregisters it afterwards.
+
+`scripts/tcc_run.sh APP` resets only `bot.sevn.spike` for both services before each path,
+opens the app through Launch Services (so Terminal is not the responsible process), asks the
+operator which app each prompt named, and keeps the matching `com.apple.TCC` log lines. It
+writes `results/tcc.json`.
+
+### Result (operator run, 2026-12-22, notarized build)
+
+| Path | Prompt named | TCC subject | Responsible process | Prompts seen |
+|------|--------------|-------------|---------------------|--------------|
+| App child | SevnSpike | `bot.sevn.spike` | the app (`bot.sevn.spike`) | one of two |
+| Launch agent | SevnSpike | `bot.sevn.spike` | the helper (`sevn-helper`) | both |
+
+On both paths tccd filed the Screen Recording and Accessibility requests under
+`bot.sevn.spike`, so a grant lands on the app, not on Python or the helper. Two details for
+0070. On the app child path macOS showed only one of the two prompts, although both requests
+were logged; the app should ask for one permission at a time. On the launch agent path the
+responsible process was the helper itself, so the helper should be signed with an identifier
+under the app's (for example `bot.sevn.app.helper`) rather than its file name. The live
+`test_helper_prompt_names_app` passes against `results/tcc.json`.
+
+A launch agent that was registered by a Developer ID build would not start from a later
+ad-hoc build of the same bundle: launchd refused it with `OS_REASON_CODESIGNING` until the
+bundle was signed with the same identity again. Keep one signing identity per bundle id.
 
 ## Offline result
 

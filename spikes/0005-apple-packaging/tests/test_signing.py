@@ -44,7 +44,6 @@ def test_codesign_deep_verify() -> None:
     assert re.search(r"flags=0x[0-9a-f]+\([^)]*\bruntime\b", text), clip(text)
 
 
-@pytest.mark.xfail(reason="green after W3: Mach-O files share one TeamIdentifier", strict=False)
 @pytest.mark.skipif(not _HAS_DEVELOPER_ID, reason="skipped: no live gate")
 def test_every_macho_signed_with_team() -> None:
     app = require_app()
@@ -56,7 +55,6 @@ def test_every_macho_signed_with_team() -> None:
     assert len(teams) == 1
 
 
-@pytest.mark.xfail(reason="green after W3: notarized and stapled", strict=False)
 @pytest.mark.skipif(
     not (_HAS_DEVELOPER_ID and _HAS_NOTARY),
     reason="skipped: no live gate",
