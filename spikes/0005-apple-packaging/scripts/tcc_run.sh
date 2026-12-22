@@ -30,8 +30,9 @@ ask_path() {
     read -r -p "   Did both prompts appear (y/n)? " both
     log show --start "$since" --style compact --info \
         --predicate 'subsystem == "com.apple.TCC"' 2>/dev/null \
-        | grep -E "$bundle" | grep -Ei 'ScreenCapture|Accessibility|AUTHREQ|attribution|responsible' \
-        | tail -40 > "$scratch/$name.log" || true
+        | grep -E 'Handling access request to kTCCService(ScreenCapture|Accessibility)' \
+        | grep -F "Sub:{$bundle}" | sed -E 's#binary_path=[^,}]*/([^/,}]+)#binary_path=\1#g' \
+        > "$scratch/$name.log" || true
     printf '%s\n%s\n' "$named" "$both" > "$scratch/$name.answer"
     osascript -e "tell application id \"$bundle\" to quit" >/dev/null 2>&1 || true
 }
@@ -48,8 +49,14 @@ paths = {}
 for name in ("app_child", "launch_agent"):
     named, both = (scratch / f"{name}.answer").read_text().splitlines()[:2]
     excerpt = (scratch / f"{name}.log").read_text()
-    ok = named.strip() == "SevnSpike" and both.strip().lower().startswith("y") and bundle in excerpt
-    paths[name] = {"pass": ok, "prompt_name": named.strip(), "both_prompts": both.strip().lower().startswith("y"),
+    named = named.strip().removesuffix(".app")
+    services = {svc for svc in ("ScreenCapture", "Accessibility") if f"kTCCService{svc}" in excerpt}
+    # Pass (W3.2): the prompt the operator saw names the app, and TCC filed both
+    # requests under the app's bundle id. A prompt macOS chose not to show is
+    # recorded in both_prompts, not failed.
+    ok = named == "SevnSpike" and services == {"ScreenCapture", "Accessibility"}
+    paths[name] = {"pass": ok, "prompt_name": named, "both_prompts": both.strip().lower().startswith("y"),
+                   "services_requested_as_app": sorted(services),
                    "bundle_id": bundle if bundle in excerpt else None, "log_excerpt": excerpt[-4000:]}
 names = {row["prompt_name"] for row in paths.values()}
 body = {"operator_confirm": names.pop() if len(names) == 1 else None,

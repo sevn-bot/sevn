@@ -1,9 +1,9 @@
 # S4 Apple packaging spike
 
-**Verdict: blocked.** Developer ID signing and notarization now pass: Apple accepted the
-spike app and Gatekeeper on this Mac assesses it as `Notarized Developer ID`. A
-clean-account Gatekeeper install and TCC attribution on both launch paths still need an
-operator session. Plan 0070 remains gated on a pass.
+**Verdict: blocked.** Developer ID signing, notarization and TCC attribution pass: Apple
+accepted the spike app, Gatekeeper on this Mac assesses it as `Notarized Developer ID`, and
+the Screen Recording and Accessibility prompts name SevnSpike from both launch paths. Only the
+clean-account Gatekeeper install is left. Plan 0070 remains gated on a pass.
 
 ## Live signing and notarization (2026-12-22)
 
@@ -39,6 +39,21 @@ not dropped with its process. The app asks from both launch paths:
 opens the app through Launch Services (so Terminal is not the responsible process), asks the
 operator which app each prompt named, and keeps the matching `com.apple.TCC` log lines. It
 writes `results/tcc.json`.
+
+### Result (operator run, 2026-12-22, notarized build)
+
+| Path | Prompt named | TCC subject | Responsible process | Prompts seen |
+|------|--------------|-------------|---------------------|--------------|
+| App child | SevnSpike | `bot.sevn.spike` | the app (`bot.sevn.spike`) | one of two |
+| Launch agent | SevnSpike | `bot.sevn.spike` | the helper (`sevn-helper`) | both |
+
+On both paths tccd filed the Screen Recording and Accessibility requests under
+`bot.sevn.spike`, so a grant lands on the app, not on Python or the helper. Two details for
+0070. On the app child path macOS showed only one of the two prompts, although both requests
+were logged; the app should ask for one permission at a time. On the launch agent path the
+responsible process was the helper itself, so the helper should be signed with an identifier
+under the app's (for example `bot.sevn.app.helper`) rather than its file name. The live
+`test_helper_prompt_names_app` passes against `results/tcc.json`.
 
 A launch agent that was registered by a Developer ID build would not start from a later
 ad-hoc build of the same bundle: launchd refused it with `OS_REASON_CODESIGNING` until the
