@@ -234,6 +234,11 @@ async function skipTurn() {
 async function skipIos() {
   await mkdir(resultsDir, { recursive: true });
   for (const lib of libs) {
+    // A recorded iPhone run (harness/iphone.sh) is never replaced by a skip.
+    const existing = await readFile(path.join(resultsDir, `s-ios-${lib}.json`), "utf8").catch(() => "");
+    if (existing && JSON.parse(existing).skipped === false) {
+      continue;
+    }
     const body = {
       scenario: "s-ios",
       lib,

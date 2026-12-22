@@ -477,7 +477,7 @@ async fn setup(url: &str, local_sdp: &Arc<Mutex<String>>, video: bool) -> Result
             candidate,
         )
     } else {
-        let std_sock = std::net::UdpSocket::bind("127.0.0.1:0").map_err(failed)?;
+        let std_sock = std::net::UdpSocket::bind((ice_host().as_str(), 0)).map_err(failed)?;
         std_sock.set_nonblocking(true).map_err(failed)?;
         let sock = Arc::new(UdpSocket::from_std(std_sock).map_err(failed)?);
         let local_addr = sock.local_addr().map_err(failed)?;
@@ -1025,6 +1025,15 @@ fn relay_requested() -> bool {
     std::env::var("SPIKE_TURN_URL")
         .ok()
         .is_some_and(|value| !value.is_empty())
+}
+
+/// Host for the UDP socket and its host candidate. Loopback by default; an
+/// iPhone on the LAN needs the Mac's Wi-Fi address (`SPIKE_ICE_HOST`).
+fn ice_host() -> String {
+    std::env::var("SPIKE_ICE_HOST")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_owned())
 }
 
 fn connect_limit() -> Duration {
