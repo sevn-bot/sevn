@@ -17,7 +17,6 @@ from support import (
 
 
 @pytest.mark.live
-@pytest.mark.xfail(reason="green after W3: TCC prompt names SevnSpike", strict=False)
 def test_helper_prompt_names_app() -> None:
     app = require_app()
     probed = helper_output(app, "--probe-tcc", timeout=60)

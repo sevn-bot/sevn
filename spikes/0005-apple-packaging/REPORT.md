@@ -1,9 +1,10 @@
 # S4 Apple packaging spike
 
-**Verdict: blocked.** Developer ID signing, notarization and TCC attribution pass: Apple
-accepted the spike app, Gatekeeper on this Mac assesses it as `Notarized Developer ID`, and
-the Screen Recording and Accessibility prompts name SevnSpike from both launch paths. Only the
-clean-account Gatekeeper install is left. Plan 0070 remains gated on a pass.
+**Verdict: pass.** A SwiftUI app that embeds Python 3.13 and a Rust helper can be signed with
+Developer ID, notarized and stapled with no entitlements. Gatekeeper opened it on a second Mac
+where it had never run, the bundled launch agent started and stopped the Python server, and the
+Screen Recording and Accessibility prompts name SevnSpike from both launch paths. Plan 0070 can
+start from this recipe.
 
 ## Live signing and notarization (2026-12-22)
 

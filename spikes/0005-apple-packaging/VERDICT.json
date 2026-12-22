@@ -1,10 +1,10 @@
 {
-  "verdict": "blocked",
-  "choice": "Use the inside-out signing and stapled ZIP workflow as the candidate for live validation.",
+  "verdict": "pass",
+  "choice": "Ship the macOS app as an inside-out Developer ID signed bundle with the hardened runtime and no entitlements, notarized and stapled, distributed as a DMG or a ZIP without extended attributes.",
   "report": "REPORT.md",
   "sha": "fe645ad",
   "entitlements": [],
-  "size_mb": 26.91,
+  "size_mb": 26.31,
   "start_to_health_s": 0.771,
   "measurement": "direct bundled launcher on an ephemeral loopback port",
   "tcc": {
@@ -35,8 +35,8 @@
       "evidence": []
     },
     "clean-account": {
-      "outcome": "skipped",
-      "reason": "No clean-account Gatekeeper run was performed.",
+      "outcome": "passed",
+      "reason": "2026-12-22, operator: on a second Mac (macOS 15.7.3) where the app had never run, accepted by the operator in place of a fresh account on the build Mac. The quarantined distribution ZIP was unpacked by Archive Utility; Gatekeeper opened SevnSpike with at most the downloaded-from-the-Internet confirmation (spctl: accepted, source=Notarized Developer ID). Start, Status ok, Stop, Status down. The first ZIP failed as 'damaged' because it stored symlink attributes; the passing ZIP was built with ditto --norsrc --noextattr.",
       "evidence": []
     },
     "tcc-prompts": {
