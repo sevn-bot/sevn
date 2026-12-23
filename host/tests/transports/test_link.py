@@ -1,0 +1,354 @@
+"""sevn-link supervisor and local WebRTC signalling (plan 0065 W1.1, W1.2)."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from support.http_app import running_app
+
+_FAKE_LINK = """#!{python}
+import json, os, signal, socket, struct, sys, time
+
+def log(entry):
+    path = os.environ.get("FAKE_LINK_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\\n")
+
+log({{"event": "start", "pid": os.getpid(), "argv": sys.argv[1:]}})
+print(json.dumps({{"level": "INFO", "message": "fake link started"}}), file=sys.stderr, flush=True)
+if os.environ.get("FAKE_LINK_IGNORE_SIGTERM") == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.environ.get("FAKE_LINK_EXIT_IMMEDIATELY") == "1":
+    sys.exit(1)
+
+args = sys.argv[1:]
+sock_path = args[args.index("--sock") + 1] if "--sock" in args else ""
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+for _ in range(300):
+    try:
+        sock.connect(sock_path)
+        break
+    except OSError:
+        time.sleep(0.02)
+else:
+    sys.exit(2)
+
+def recv_exact(n):
+    data = b""
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    return data
+
+def read_frame():
+    head = recv_exact(4)
+    if head is None:
+        return None
+    size = struct.unpack("!I", head)[0]
+    body = recv_exact(size)
+    if body is None:
+        return None
+    return body[0], json.loads(body[1:].decode("utf-8"))
+
+def send_frame(kind, payload):
+    body = bytes([kind]) + json.dumps(payload).encode("utf-8")
+    sock.sendall(struct.pack("!I", len(body)) + body)
+
+send_frame(0x7F, {{"version": 1}})
+while True:
+    frame = read_frame()
+    if frame is None:
+        break
+    kind, payload = frame
+    log({{"event": "frame", "kind": kind, "payload": payload}})
+    if kind == 0x7F:
+        continue
+    if kind == 0x10:
+        signal = payload.get("json", {{}})
+        if signal.get("kind") == "offer":
+            conn_id = payload["conn_id"]
+            answer = {{"kind": "answer", "sdp": "v=0 fake answer", "candidates": []}}
+            send_frame(0x10, {{"conn_id": conn_id, "json": answer}})
+            send_frame(0x01, {{"conn_id": conn_id, "transport": "webrtc"}})
+            if os.environ.get("FAKE_LINK_MODE") == "protocol":
+                params = {{"note": "hi", "op_id": "op-link-ping"}}
+                req = {{"t": "req", "id": "r1", "m": "system.ping", "p": params}}
+                send_frame(0x02, {{"conn_id": conn_id, "text": json.dumps(req)}})
+    if kind == 0x04:
+        break
+sock.close()
+"""
+
+
+def _fake_link(tmp_path: Path) -> Path:
+    script = tmp_path / "fake-link"
+    script.write_text(_FAKE_LINK.format(python=sys.executable), encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def _write_config(tmp_path: Path, binary: Path, *, term_timeout: float = 0.3) -> None:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.toml").write_text(
+        '[secrets]\nbackend = "age-file"\n\n'
+        '[http]\nhost = "127.0.0.1"\nport = 8787\n\n'
+        "[link]\n"
+        "enabled = true\n"
+        f'binary = "{binary}"\n'
+        f"term_timeout = {term_timeout}\n",
+        encoding="utf-8",
+    )
+
+
+def _log_lines(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def _wait_until(predicate: Any, timeout: float = 8.0) -> Any:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("condition not met in time")
+
+
+_HELLO = {
+    "t": "hello",
+    "proto": [1, 1],
+    "client": "web",
+    "device": "dev_test",
+    "last_seq": 0,
+    "caps": [],
+}
+
+
+def _login_and_socket(client: Any, token: str) -> Any:
+    socket = client.websocket_connect("/ws")
+    socket.__enter__()
+    socket.send_json(_HELLO)
+    socket.send_json({"t": "auth", "token": token})
+    welcome = socket.receive_json()
+    assert welcome["t"] == "welcome"
+    return socket
+
+
+def _recv_res(socket: Any, req_id: str) -> dict[str, Any]:
+    for _ in range(20):
+        frame = socket.receive_json()
+        if frame.get("t") == "res" and frame.get("id") == req_id:
+            return frame
+    raise AssertionError("no matching res frame")
+
+
+@pytest.mark.xfail(strict=False, reason="green after W2")
+def test_supervisor_starts_and_restarts_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = _fake_link(tmp_path)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    monkeypatch.setenv("FAKE_LINK_EXIT_IMMEDIATELY", "1")
+    _write_config(tmp_path, binary)
+    with running_app(tmp_path, monkeypatch):
+        starts = _wait_until(
+            lambda: (
+                [row for row in _log_lines(log) if row.get("event") == "start"]
+                if len([row for row in _log_lines(log) if row.get("event") == "start"]) >= 2
+                else None
+            )
+        )
+        assert len(starts) >= 2
+
+
+@pytest.mark.xfail(strict=False, reason="green after W2")
+def test_socket_mode_0600(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(tmp_path)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    _write_config(tmp_path, binary)
+    with running_app(tmp_path, monkeypatch):
+        sock = tmp_path / "run" / "link.sock"
+        _wait_until(lambda: sock.exists())
+        mode = stat.S_IMODE(sock.stat().st_mode)
+        assert mode == 0o600
+        _wait_until(lambda: _log_lines(log))
+
+
+@pytest.mark.xfail(strict=False, reason="green after W2")
+def test_stderr_json_ingested_with_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.log import logger
+
+    binary = _fake_link(tmp_path)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    _write_config(tmp_path, binary)
+    captured: list[str] = []
+    sink_id = logger.add(
+        lambda message: captured.append(str(message)),
+        format="{extra[component]}|{message}",
+        filter=lambda record: record["extra"].get("component") == "link",
+    )
+    try:
+        with running_app(tmp_path, monkeypatch):
+            _wait_until(lambda: any("link|fake link started" in line for line in captured))
+    finally:
+        logger.remove(sink_id)
+    assert any("link|fake link started" in line for line in captured)
+
+
+@pytest.mark.xfail(strict=False, reason="green after W2")
+def test_shutdown_sigterm_then_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(tmp_path)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    monkeypatch.setenv("FAKE_LINK_IGNORE_SIGTERM", "1")
+    _write_config(tmp_path, binary, term_timeout=0.2)
+    started = time.monotonic()
+    with running_app(tmp_path, monkeypatch):
+        entry = _wait_until(lambda: _log_lines(log) or None)[0]
+        assert entry["event"] == "start"
+        pid = int(entry["pid"])
+    elapsed = time.monotonic() - started
+    assert elapsed < 4.0
+    deadline = time.monotonic() + 2.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive, f"fake link {pid} survived shutdown"
+
+
+@pytest.mark.xfail(strict=False, reason="green after W3")
+async def test_link_signalling_methods_require_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.protocol.registry import dispatch
+    from sevn.protocol.session import Session
+
+    _write_config(tmp_path, _fake_link(tmp_path))
+    session = Session.for_test(scope="read_only")
+    for method, params in (
+        ("link.offer", {"sdp": "v=0"}),
+        ("link.candidate", {"candidate": "candidate:1 1 udp 1 127.0.0.1 1 typ host"}),
+        ("link.close", {}),
+    ):
+        outcome = await dispatch(
+            session,
+            _parse_req({"id": "1", "t": "req", "m": method, "p": params}),
+        )
+        assert outcome.e is not None
+        assert outcome.e.code == "forbidden"
+    with running_app(tmp_path, monkeypatch) as (_app, _token, client):
+        with client.websocket_connect("/ws") as socket:  # type: ignore[attr-defined]
+            socket.send_json(_HELLO)
+            socket.send_json({"t": "req", "id": "early", "m": "link.offer", "p": {"sdp": "v=0"}})
+            frame = socket.receive_json()
+            assert frame["t"] == "res"
+            assert frame["e"]["code"] == "protocol_error"
+
+
+def _parse_req(data: dict[str, Any]) -> Any:
+    from sevn.contracts.frames import parse
+
+    return parse(json.dumps(data))
+
+
+@pytest.mark.xfail(strict=False, reason="green after W3")
+def test_webrtc_session_inherits_ws_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = _fake_link(tmp_path)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    _write_config(tmp_path, binary)
+    with running_app(tmp_path, monkeypatch) as (_app, token, client):
+        from sevn.transports import link as link_transport
+
+        socket = _login_and_socket(client, token)
+        try:
+            socket.send_json(
+                {"t": "req", "id": "offer-1", "m": "link.offer", "p": {"sdp": "v=0 offer"}}
+            )
+            frame = _recv_res(socket, "offer-1")
+            assert frame.get("r", {}).get("answer_sdp") == "v=0 fake answer"
+            supervisor = _wait_until(link_transport.active)
+            sessions = _wait_until(lambda: list(supervisor.sessions.values()) or None)
+            assert len(sessions) == 1
+            session = sessions[0]
+            assert session.scope == "owner"
+            assert session.loopback is True
+        finally:
+            socket.__exit__(None, None, None)
+
+
+@pytest.mark.xfail(strict=False, reason="green after W3")
+def test_protocol_works_over_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(tmp_path)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    monkeypatch.setenv("FAKE_LINK_MODE", "protocol")
+    _write_config(tmp_path, binary)
+    with running_app(tmp_path, monkeypatch) as (_app, token, client):
+        socket = _login_and_socket(client, token)
+        try:
+            socket.send_json(
+                {"t": "req", "id": "offer-1", "m": "link.offer", "p": {"sdp": "v=0 offer"}}
+            )
+            resource = _recv_res(socket, "offer-1")
+            assert "answer_sdp" in resource.get("r", {})
+
+            def received_text_frames() -> list[dict[str, Any]]:
+                out: list[dict[str, Any]] = []
+                for row in _log_lines(log):
+                    if row.get("event") != "frame" or row.get("kind") != 0x02:
+                        continue
+                    try:
+                        out.append(json.loads(row["payload"]["text"]))
+                    except (KeyError, json.JSONDecodeError):
+                        continue
+                return out
+
+            frames = _wait_until(
+                lambda: (
+                    received_text_frames()
+                    if any(
+                        frame.get("t") == "evt" and frame.get("k") == "system.ping"
+                        for frame in received_text_frames()
+                    )
+                    else None
+                )
+            )
+            res = next(frame for frame in frames if frame.get("t") == "res")
+            assert res["r"]["seq"] >= 1
+            evt = next(
+                frame
+                for frame in frames
+                if frame.get("t") == "evt" and frame.get("k") == "system.ping"
+            )
+            assert evt["s"] == res["r"]["seq"]
+        finally:
+            socket.__exit__(None, None, None)

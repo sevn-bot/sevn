@@ -1,0 +1,438 @@
+//! End-to-end peer tests through the sevn-link binary and Unix socket (plan 0065 W1.2).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use sevn_link_proto::{Frame, HELLO_VERSION, decode_frame, encode_frame, validate_hello};
+use str0m::Candidate;
+use str0m::change::{SdpAnswer, SdpPendingOffer};
+use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::net::{Protocol, Receive};
+use str0m::{Event, Input, Output, Rtc};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UdpSocket, UnixListener, UnixStream};
+use tokio::time::timeout;
+
+const RPC: u16 = 0;
+const EVENTS: u16 = 1;
+const FILES: u16 = 2;
+
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn temp_sock() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "sevn-link-test-{}-{nanos}.sock",
+        std::process::id()
+    ))
+}
+
+async fn send_frame(stream: &mut UnixStream, frame: &Frame) {
+    let bytes = encode_frame(frame).expect("encode frame");
+    stream.write_all(&bytes).await.expect("write frame");
+    stream.flush().await.expect("flush");
+}
+
+async fn read_raw(stream: &mut UnixStream) -> Frame {
+    let mut prefix = [0_u8; 4];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut prefix))
+        .await
+        .expect("read frame prefix timed out")
+        .expect("read prefix");
+    let len = u32::from_be_bytes(prefix) as usize;
+    let mut full = Vec::with_capacity(4 + len);
+    full.extend_from_slice(&prefix);
+    full.resize(4 + len, 0);
+    timeout(Duration::from_secs(5), stream.read_exact(&mut full[4..]))
+        .await
+        .expect("read frame body timed out")
+        .expect("read body");
+    decode_frame(&full).expect("decode frame")
+}
+
+async fn read_until<F>(stream: &mut UnixStream, mut pred: F) -> Frame
+where
+    F: FnMut(&Frame) -> bool,
+{
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "frame did not arrive in time");
+        let frame = timeout(left, read_raw(stream))
+            .await
+            .expect("frame timeout");
+        if pred(&frame) {
+            return frame;
+        }
+    }
+}
+
+async fn start_link() -> (ChildGuard, UnixStream) {
+    let path = temp_sock();
+    let listener = UnixListener::bind(&path).expect("bind unix listener");
+    let child = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
+        .args(["--sock", path.to_str().expect("path"), "--log-json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn sevn-link");
+    let guard = ChildGuard(child);
+    let (mut stream, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("accept timed out")
+        .expect("accept link");
+    let hello = read_raw(&mut stream).await;
+    assert_eq!(validate_hello(&hello), Ok(HELLO_VERSION));
+    send_frame(
+        &mut stream,
+        &Frame::Hello {
+            version: HELLO_VERSION,
+        },
+    )
+    .await;
+    let _ = std::fs::remove_file(&path);
+    (guard, stream)
+}
+
+struct TestPeer {
+    rtc: Rtc,
+    sock: UdpSocket,
+    local_addr: SocketAddr,
+    pending: Option<SdpPendingOffer>,
+    channels: Vec<(u16, String, ChannelId, bool)>,
+    received: Vec<(u16, Vec<u8>)>,
+    closed: bool,
+}
+
+impl TestPeer {
+    async fn new() -> Self {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind peer udp");
+        let local_addr = sock.local_addr().expect("local addr");
+        let mut rtc = Rtc::builder().clear_codecs().build(Instant::now());
+        let candidate = Candidate::host(local_addr, "udp").expect("host candidate");
+        let _ = rtc.add_local_candidate(candidate);
+        Self {
+            rtc,
+            sock,
+            local_addr,
+            pending: None,
+            channels: Vec::new(),
+            received: Vec::new(),
+            closed: false,
+        }
+    }
+
+    fn create_offer(&mut self) -> (String, String) {
+        let mut change = self.rtc.sdp_api();
+        let specs = [(RPC, "rpc"), (EVENTS, "events"), (FILES, "files")];
+        for (id, label) in specs {
+            let _ = change.add_channel_with_config(ChannelConfig {
+                label: label.to_owned(),
+                ordered: true,
+                reliability: Reliability::Reliable,
+                negotiated: Some(id),
+                protocol: String::new(),
+            });
+        }
+        let (offer, pending) = change.apply().expect("apply offer");
+        self.pending = Some(pending);
+        let candidate = Candidate::host(self.local_addr, "udp").expect("candidate");
+        (offer.to_sdp_string(), candidate.to_sdp_string())
+    }
+
+    fn accept_answer(&mut self, sdp: &str, candidates: &[String]) {
+        let answer = SdpAnswer::from_sdp_string(sdp).expect("answer sdp");
+        let pending = self.pending.take().expect("pending offer");
+        self.rtc
+            .sdp_api()
+            .accept_answer(pending, answer)
+            .expect("accept answer");
+        for item in candidates {
+            let line = item.trim().trim_start_matches("a=");
+            if let Ok(candidate) = Candidate::from_sdp_string(line) {
+                self.rtc.add_remote_candidate(candidate);
+            }
+        }
+    }
+
+    async fn step(&mut self) {
+        let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
+        loop {
+            match self.rtc.poll_output().expect("poll output") {
+                Output::Timeout(_) => break,
+                Output::Transmit(transmit) => {
+                    let _ = self
+                        .sock
+                        .send_to(&transmit.contents, transmit.destination)
+                        .await;
+                }
+                Output::Event(event) => match event {
+                    Event::ChannelOpen(id, label) => {
+                        if let Some(item) = self.channels.iter_mut().find(|item| item.2 == id) {
+                            item.3 = true;
+                        } else if let Ok(our_id) = label.parse::<u16>() {
+                            self.channels.push((our_id, label, id, true));
+                        } else {
+                            self.channels.push((255, label, id, true));
+                        }
+                    }
+                    Event::ChannelData(data) => {
+                        if let Some(item) = self.channels.iter().find(|item| item.2 == data.id) {
+                            self.received.push((item.0, data.data));
+                        }
+                    }
+                    Event::ChannelClose(_) | Event::Closed => self.closed = true,
+                    _ => {}
+                },
+            }
+        }
+        let mut buf = [0_u8; 16 * 1024];
+        if let Ok(Ok((size, source))) =
+            timeout(Duration::from_millis(2), self.sock.recv_from(&mut buf)).await
+            && let Ok(received) = Receive::new(Protocol::Udp, source, self.local_addr, &buf[..size])
+        {
+            let _ = self
+                .rtc
+                .handle_input(Input::Receive(Instant::now(), received));
+        }
+        self.channels.sort_by_key(|item| item.0);
+    }
+
+    async fn wait_open(&mut self, want: &[u16], limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.step().await;
+            let open: Vec<u16> = self
+                .channels
+                .iter()
+                .filter(|item| item.3)
+                .map(|item| item.0)
+                .collect();
+            if want.iter().all(|id| open.contains(id)) {
+                return;
+            }
+            if Instant::now() > deadline {
+                panic!("channels did not open: have {open:?}, want {want:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    fn channel_id(&self, our_id: u16) -> ChannelId {
+        self.channels
+            .iter()
+            .find(|item| item.0 == our_id)
+            .map(|item| item.2)
+            .expect("channel id")
+    }
+
+    async fn write_text(&mut self, our_id: u16, text: &str) {
+        let id = self.channel_id(our_id);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.step().await;
+            let accepted = match self.rtc.channel(id) {
+                Some(mut channel) => channel
+                    .write(false, text.as_bytes())
+                    .expect("channel write"),
+                None => false,
+            };
+            if accepted {
+                return;
+            }
+            assert!(Instant::now() < deadline, "channel write timed out");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn wait_received(&mut self, our_id: u16, expected: &str, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.step().await;
+            if self
+                .received
+                .iter()
+                .any(|(id, bytes)| *id == our_id && bytes == expected.as_bytes())
+            {
+                return;
+            }
+            if Instant::now() > deadline {
+                panic!(
+                    "channel {our_id} did not receive {expected:?}; got {:?}",
+                    self.received
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+async fn open_peer(stream: &mut UnixStream, conn_id: &str) -> TestPeer {
+    let mut peer = TestPeer::new().await;
+    let (offer, candidate) = peer.create_offer();
+    send_frame(
+        stream,
+        &Frame::Signal {
+            conn_id: conn_id.to_owned(),
+            json: json!({"kind": "offer", "sdp": offer}),
+        },
+    )
+    .await;
+    send_frame(
+        stream,
+        &Frame::Signal {
+            conn_id: conn_id.to_owned(),
+            json: json!({"kind": "candidate", "candidate": candidate}),
+        },
+    )
+    .await;
+    let wanted = conn_id.to_owned();
+    let frame = read_until(stream, move |frame| match frame {
+        Frame::Signal { conn_id, json } => {
+            *conn_id == wanted && json.get("kind").and_then(Value::as_str) == Some("answer")
+        }
+        _ => false,
+    })
+    .await;
+    if let Frame::Signal { json, .. } = frame {
+        let sdp = json.get("sdp").and_then(Value::as_str).expect("answer sdp");
+        let candidates = json
+            .get("candidates")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        peer.accept_answer(sdp, &candidates);
+    }
+    peer.wait_open(&[RPC, EVENTS, FILES], Duration::from_secs(8))
+        .await;
+    peer
+}
+
+#[tokio::test]
+#[ignore = "green after W3"]
+async fn offer_answer_opens_three_channels() {
+    let (_guard, mut stream) = start_link().await;
+    let peer = open_peer(&mut stream, "conn-open").await;
+    let labels: Vec<&str> = peer
+        .channels
+        .iter()
+        .filter(|item| item.3)
+        .map(|item| item.1.as_str())
+        .collect();
+    assert_eq!(labels, vec!["rpc", "events", "files"]);
+    let open = read_until(&mut stream, |frame| matches!(frame, Frame::ConnOpen { .. })).await;
+    match open {
+        Frame::ConnOpen {
+            conn_id, transport, ..
+        } => {
+            assert_eq!(conn_id, "conn-open");
+            assert_eq!(transport, "webrtc");
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+#[ignore = "green after W3"]
+async fn text_frames_forwarded_to_socket() {
+    let (_guard, mut stream) = start_link().await;
+    let mut peer = open_peer(&mut stream, "conn-text").await;
+
+    peer.write_text(RPC, "from-peer-rpc").await;
+    let frame = read_until(
+        &mut stream,
+        |frame| matches!(frame, Frame::ConnText { text, .. } if text == "from-peer-rpc"),
+    )
+    .await;
+    assert!(matches!(frame, Frame::ConnText { .. }));
+
+    peer.write_text(EVENTS, "from-peer-events").await;
+    read_until(
+        &mut stream,
+        |frame| matches!(frame, Frame::ConnText { text, .. } if text == "from-peer-events"),
+    )
+    .await;
+
+    let event_text = json!({"t": "evt", "s": 1, "k": "system.ping", "d": {}}).to_string();
+    send_frame(
+        &mut stream,
+        &Frame::ConnText {
+            conn_id: "conn-text".into(),
+            text: event_text.clone(),
+        },
+    )
+    .await;
+    peer.wait_received(EVENTS, &event_text, Duration::from_secs(5))
+        .await;
+
+    let response_text = json!({"t": "res", "id": "1", "r": {}}).to_string();
+    send_frame(
+        &mut stream,
+        &Frame::ConnText {
+            conn_id: "conn-text".into(),
+            text: response_text.clone(),
+        },
+    )
+    .await;
+    peer.wait_received(RPC, &response_text, Duration::from_secs(5))
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "green after W3"]
+async fn close_propagates_both_ways() {
+    let (_guard, mut stream) = start_link().await;
+
+    // Peer closes a channel -> sevn-link reports conn.close to the host socket.
+    let mut peer = open_peer(&mut stream, "conn-close-a").await;
+    let rpc = peer.channel_id(RPC);
+    peer.rtc.direct_api().close_data_channel(rpc);
+    let closed = read_until(
+        &mut stream,
+        |frame| matches!(frame, Frame::ConnClose { conn_id, .. } if conn_id == "conn-close-a"),
+    )
+    .await;
+    match closed {
+        Frame::ConnClose { code, .. } => assert_eq!(code, 1000),
+        _ => unreachable!(),
+    }
+
+    // Host sends conn.close -> the peer sees its data channels close or the DTLS close.
+    let mut peer_b = open_peer(&mut stream, "conn-close-b").await;
+    send_frame(
+        &mut stream,
+        &Frame::ConnClose {
+            conn_id: "conn-close-b".into(),
+            code: 1000,
+            reason: "closed".into(),
+        },
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        peer_b.step().await;
+        if peer_b.closed || peer_b.channels.iter().any(|item| !item.3) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "peer did not observe close");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
