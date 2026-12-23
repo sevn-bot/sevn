@@ -132,11 +132,16 @@ public enum TokenResolver {
     public static func token(for source: TokenSource) async throws -> String {
         switch source {
         case .tokenFile(let path):
+            let home = TokenFile.defaultHome()
             if let path, !path.isEmpty {
-                let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-                return try TokenFile.read(home: url.deletingLastPathComponent().deletingLastPathComponent())
+                let candidate = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                    .standardizedFileURL
+                let allowed = TokenFile.tokenURL(home: home).standardizedFileURL
+                guard candidate == allowed else {
+                    throw TokenFile.MissingToken(path: candidate.path)
+                }
             }
-            return try TokenFile.read(home: TokenFile.defaultHome())
+            return try TokenFile.read(home: home)
         case .keychain(let service, let account):
             guard let token = KeychainStore.read(service: service, account: account) else {
                 throw TokenFile.MissingToken(path: "keychain:\(service)/\(account)")

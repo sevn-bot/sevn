@@ -62,6 +62,11 @@ find "$contents" -type f -print0 | while IFS= read -r -d '' item; do
         fi
     fi
 done
+# Sign nested bundles (Sparkle.framework helpers and XPC services) deepest first.
+find "$contents" -type d \( -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.appex' \) -print \
+    | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2- | while IFS= read -r bundle; do
+        sign "$bundle"
+    done
 sign -i bot.sevn.app.host "$contents/MacOS/sevn-host"
 sign -i bot.sevn.app.link "$contents/MacOS/sevn-link"
 sign "$app"

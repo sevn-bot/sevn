@@ -1,4 +1,4 @@
-"""Swift codegen checks (plan 0070 W1.1, green after W2)."""
+"""Swift codegen checks (plan 0070 W1.1)."""
 
 from __future__ import annotations
 

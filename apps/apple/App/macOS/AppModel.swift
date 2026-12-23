@@ -37,7 +37,6 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     @Published var runningAgents = 0
     @Published var showCLIChoice = false
 
-    private var bootstrapTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
@@ -46,7 +45,6 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         let manager = HostManager()
         self.hostManager = manager
         self.permissions = PermissionsModel()
-        self.quickPrompt = QuickPromptModel(sender: UnconfiguredSender())
         self.quickPrompt = QuickPromptModel(sender: QuickPromptProxy())
         (quickPrompt.sender as? QuickPromptProxy)?.model = self
         hotKey.register(quickPrompt.hotKey)
@@ -188,13 +186,6 @@ private final class QuickPromptProxy: HostMessageSending {
     func send(text: String, botID: String) async throws {
         guard let model else { throw ConnectionError.notConnected }
         try await model.send(text: text, botID: botID)
-    }
-}
-
-@MainActor
-private final class UnconfiguredSender: HostMessageSending {
-    func send(text: String, botID: String) async throws {
-        throw ConnectionError.notConnected
     }
 }
 
