@@ -110,6 +110,7 @@ build-web:
 	cp -R web/dist/. host/src/sevn/_web/
 
 e2e:
+	@if [ -f link/Cargo.toml ]; then cargo build --manifest-path link/Cargo.toml --bin sevn-link; fi
 	pnpm --dir web run build
 	cd web && SEVN_RUN_MARKED="$(RUN_MARKED)" pnpm exec playwright test --config e2e/playwright.config.ts
 
