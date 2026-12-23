@@ -31,6 +31,7 @@ class FakeChannel {
   readyState = "connecting";
   binaryType = "blob";
   onopen: ((event: unknown) => void) | null = null;
+  onclose: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
   sent: string[] = [];
   closed = false;
@@ -59,6 +60,7 @@ class FakePeerConnection {
   remoteCandidates: unknown[] = [];
   onicecandidate: ((event: { candidate: unknown }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
+  ondatachannel: ((event: { channel: FakeChannel }) => void) | null = null;
   connectionState = "new";
   closed = false;
   constructor() {
@@ -288,6 +290,153 @@ test("rpc moves to datachannel after open", async () => {
       data: JSON.stringify({ t: "res", id: request.id, r: { seq: 9 } }),
     });
     await expect(pending).resolves.toEqual({ seq: 9 });
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("rejects in-flight rpc requests and falls back when the link closes", async () => {
+  const { connect } = await loadClient();
+  const { server, wsRequests } = await setupHost(["link"]);
+  try {
+    const events: Array<{ s: number; k: string; d: Record<string, unknown> }> =
+      [];
+    const connection = await connect({ url, token: "tok" });
+    connection.onEvent((event) => events.push(event));
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 1) {
+        throw new Error("waiting for RTCPeerConnection");
+      }
+    });
+    const pc = FakePeerConnection.instances[0];
+    await vi.waitFor(() => {
+      if (pc.remoteDescription === null) {
+        throw new Error("waiting for remote answer");
+      }
+    });
+    pc.openAll();
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "transport.webrtc")) {
+        throw new Error("waiting for transport.webrtc");
+      }
+    });
+    const pending = connection.call("system.ping", {
+      note: "hi",
+      op_id: "op_link_close",
+    });
+    await vi.waitFor(() => {
+      if (pc.channel("rpc").sent.length === 0) {
+        throw new Error("waiting for rpc send");
+      }
+    });
+    pc.channel("rpc").onclose?.({});
+    await expect(pending).rejects.toThrow();
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "transport.fallback")) {
+        throw new Error("waiting for transport.fallback");
+      }
+    });
+    const result = await connection.call("system.ping", {
+      note: "hi",
+      op_id: "op_ws_after",
+    });
+    expect(result).toEqual({ seq: 7 });
+    expect(
+      wsRequests.some(
+        (frame) => frame.t === "req" && frame.m === "system.ping",
+      ),
+    ).toBe(true);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("routes in-band stream data channels to the binary consumer", async () => {
+  const { WebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const chunks: ArrayBuffer[] = [];
+  const transport = new WebRtcTransport({
+    call: async () => ({}),
+    onRpcText: () => undefined,
+    onEventsText: () => undefined,
+    onFilesBinary: (data) => chunks.push(data),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  expect(pc.ondatachannel).not.toBeNull();
+  const dynamic = new FakeChannel("stream:abc", undefined);
+  pc.ondatachannel?.({ channel: dynamic });
+  expect(dynamic.binaryType).toBe("arraybuffer");
+  const bytes = new Uint8Array([1, 2, 3]);
+  dynamic.onmessage?.({ data: bytes.buffer });
+  expect(chunks).toHaveLength(1);
+  expect(new Uint8Array(chunks[0])).toEqual(bytes);
+  transport.close();
+  expect(dynamic.closed).toBe(true);
+  vi.unstubAllGlobals();
+});
+
+test("replies to device calls over the link rpc channel", async () => {
+  const { connect } = await loadClient();
+  const { server, wsRequests } = await setupHost(["link"]);
+  try {
+    const events: Array<{ s: number; k: string; d: Record<string, unknown> }> =
+      [];
+    const connection = await connect({ url, token: "tok" });
+    connection.onEvent((event) => events.push(event));
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 1) {
+        throw new Error("waiting for RTCPeerConnection");
+      }
+    });
+    const pc = FakePeerConnection.instances[0];
+    await vi.waitFor(() => {
+      if (pc.remoteDescription === null) {
+        throw new Error("waiting for remote answer");
+      }
+    });
+    pc.openAll();
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "transport.webrtc")) {
+        throw new Error("waiting for transport.webrtc");
+      }
+    });
+    const rpc = pc.channel("rpc");
+    const before = rpc.sent.length;
+    rpc.onmessage?.({
+      data: JSON.stringify({
+        t: "device.call",
+        call_id: "call_1",
+        cap: "device.unknown",
+        action: "read",
+        args: {},
+        bot_id: "bot_1",
+        turn_id: "turn_1",
+      }),
+    });
+    await vi.waitFor(() => {
+      const replies = rpc.sent
+        .slice(before)
+        .map((item) => JSON.parse(item) as Frame)
+        .filter((frame) => frame.t === "device.result");
+      if (replies.length !== 1) {
+        throw new Error("waiting for device.result on rpc");
+      }
+    });
+    expect(
+      wsRequests.some((frame) =>
+        JSON.stringify(frame).includes("device.result"),
+      ),
+    ).toBe(false);
     connection.close();
   } finally {
     server.stop();
