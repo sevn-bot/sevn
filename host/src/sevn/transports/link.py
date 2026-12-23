@@ -436,6 +436,11 @@ class LinkSupervisor:
                 logger.bind(component="link", **extra).log(str(level), str(message))
 
     async def _on_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._writer is not None and not self._writer.is_closing():
+            writer.close()
+            with suppress(Exception):
+                await writer.wait_closed()
+            return
         task = asyncio.current_task()
         if task is not None:
             self._client_tasks.add(task)
