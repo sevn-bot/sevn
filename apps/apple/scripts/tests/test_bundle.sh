@@ -27,6 +27,12 @@ if [ ! -d "$app/Contents/Resources/site/sevn" ]; then
     exit 1
 fi
 
+# The RED suite markers must all be reconciled before shipping.
+if grep -R "green after W[0-9]" "$root/apps/apple/Tests" "$root/host/tests/test_contracts_swift.py" >/dev/null 2>&1; then
+    echo "unresolved wave markers remain in the tests" >&2
+    exit 1
+fi
+
 codesign --verify --deep --strict "$app"
 
 scratch="$(mktemp -d)"
