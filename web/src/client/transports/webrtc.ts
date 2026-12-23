@@ -81,6 +81,16 @@ export class WebRtcTransport {
           this.onFilesMessage(event.data);
         }
       };
+      channel.onclose = () => {
+        if (this.closed) {
+          return;
+        }
+        if (this.opened) {
+          this.lose("channel_closed");
+        } else {
+          this.fallback("channel_closed");
+        }
+      };
       this.channels.set(label, channel);
     }
     this.pc.onicecandidate = (event: RTCPeerConnectionIceEvent) => {
@@ -103,9 +113,15 @@ export class WebRtcTransport {
     this.pc.onconnectionstatechange = () => {
       const state = this.pc.connectionState;
       if (
-        !this.opened &&
-        (state === "failed" || state === "disconnected" || state === "closed")
+        state !== "failed" &&
+        state !== "disconnected" &&
+        state !== "closed"
       ) {
+        return;
+      }
+      if (this.opened) {
+        this.lose("connection_lost");
+      } else {
         this.fallback("ice_failed");
       }
     };
@@ -206,6 +222,13 @@ export class WebRtcTransport {
 
   private fallback(reason: string): void {
     if (this.closed || this.opened) {
+      return;
+    }
+    this.lose(reason);
+  }
+
+  private lose(reason: string): void {
+    if (this.closed) {
       return;
     }
     this.closed = true;

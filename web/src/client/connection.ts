@@ -1174,6 +1174,8 @@ function start(
   let linkTransport: WebRtcTransport | null = null;
   let linkActive = false;
   let linkAttempted = false;
+  let linkAllowed = false;
+  let linkRetryTimer: ReturnType<typeof setTimeout> | undefined;
   const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
@@ -1258,6 +1260,10 @@ function start(
     close() {
       stopped = true;
       stopCaps();
+      if (linkRetryTimer !== undefined) {
+        clearTimeout(linkRetryTimer);
+        linkRetryTimer = undefined;
+      }
       linkTransport?.close();
       linkTransport = null;
       linkActive = false;
@@ -1595,7 +1601,10 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
-      maybeStartLink(frame);
+      if (Array.isArray(frame.caps) && frame.caps.includes("link")) {
+        linkAllowed = true;
+      }
+      maybeStartLink();
       return;
     }
     if (
@@ -1637,6 +1646,10 @@ function start(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
+    if (linkRetryTimer !== undefined) {
+      clearTimeout(linkRetryTimer);
+      linkRetryTimer = undefined;
+    }
     if (linkTransport !== null) {
       linkTransport.close();
       linkTransport = null;
@@ -1646,6 +1659,7 @@ function start(
       emitLocalEvent("transport.fallback", { reason: "ws_closed" });
     }
     linkAttempted = false;
+    linkAllowed = false;
     deviceCalls.dropAll();
     rejectPending(new Error("closed"));
     if (stopped) {
@@ -1763,13 +1777,33 @@ function start(
     }
   }
 
-  function maybeStartLink(welcomeFrame: Record<string, unknown>): void {
+  function scheduleLinkRetry(): void {
+    if (
+      stopped ||
+      !linkAllowed ||
+      status !== "connected" ||
+      linkActive ||
+      linkTransport !== null ||
+      linkRetryTimer !== undefined
+    ) {
+      return;
+    }
+    linkRetryTimer = setTimeout(() => {
+      linkRetryTimer = undefined;
+      if (stopped || !linkAllowed || status !== "connected") {
+        return;
+      }
+      linkAttempted = false;
+      maybeStartLink();
+    }, 1000);
+  }
+
+  function maybeStartLink(): void {
     if (
       linkAttempted ||
       stopped ||
-      (options.transport ?? "auto") !== "auto" ||
-      !Array.isArray(welcomeFrame.caps) ||
-      !welcomeFrame.caps.includes("link")
+      !linkAllowed ||
+      (options.transport ?? "auto") !== "auto"
     ) {
       return;
     }
@@ -1804,9 +1838,13 @@ function start(
         emitLocalEvent("transport.webrtc", { transport: "webrtc" });
       },
       onFallback: (reason) => {
+        const wasActive = linkActive;
         linkActive = false;
         linkTransport = null;
         emitLocalEvent("transport.fallback", { reason });
+        if (wasActive) {
+          scheduleLinkRetry();
+        }
       },
       ...(options.iceTimeoutMs === undefined
         ? {}

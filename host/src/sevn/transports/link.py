@@ -454,11 +454,17 @@ class LinkSupervisor:
             if self._writer is writer:
                 self._writer = None
                 self._ready_event.clear()
+            for offer in list(self._offers.values()):
+                if not offer.future.done():
+                    offer.future.set_exception(LinkUnavailable("sevn-link disconnected"))
+            self._offers.clear()
+            for record in list(self._connections.values()):
+                record.connection.feed_close(1006, "link gone")
+            if task is not None:
+                self._client_tasks.discard(task)
             writer.close()
             with suppress(Exception):
                 await writer.wait_closed()
-            if task is not None:
-                self._client_tasks.discard(task)
 
     async def _send_frame(self, kind: int, payload: dict[str, object]) -> None:
         writer = self._writer
