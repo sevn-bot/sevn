@@ -9,7 +9,6 @@ import pytest
 from sevn.contracts.export import export_contracts
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2: Swift contracts codegen")
 def test_export_writes_swift_contracts(tmp_path: Path) -> None:
     export_contracts(tmp_path)
     swift_dir = tmp_path / "apps/apple/Packages/SevnContracts/Sources/SevnContracts"
@@ -21,7 +20,6 @@ def test_export_writes_swift_contracts(tmp_path: Path) -> None:
     assert "mutating: true" in methods
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2: contracts-check catches Swift drift")
 def test_contracts_check_detects_swift_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

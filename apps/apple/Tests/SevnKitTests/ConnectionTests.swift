@@ -150,7 +150,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testHandshakeWithTokenFile() async throws {
-        try redGate("W2")
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-token-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -191,7 +190,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testHelloSendsAguiEventsCap() async throws {
-        try redGate("W2")
         let server = FakeServer()
         let connection = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:8787/ws")!,
@@ -214,7 +212,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testCallCorrelatesAndOpIdForMutating() async throws {
-        try redGate("W2")
         let server = FakeServer()
         let connection = try await connected(server: server)
         let transport = try XCTUnwrap(server.latest)
@@ -274,7 +271,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testEventsPersistedInGRDBAndDeduped() async throws {
-        try redGate("W2")
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-events-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: path) }
@@ -290,7 +286,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testUnauthorizedStopsRetry() async throws {
-        try redGate("W2")
         let server = FakeServer()
         let connection = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:8787/ws")!,
@@ -317,7 +312,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testReopenRendersFromLogThenSyncs() async throws {
-        try redGate("W2")
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
         let bot = sampleBot()
@@ -347,7 +341,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testResyncRequiredReloadsSnapshots() async throws {
-        try redGate("W2")
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
         let oldBot = sampleBot(name: "Old")
@@ -393,7 +386,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testFrameVectorsRoundTrip() throws {
-        try redGate("W2")
         let url = TestPaths.fixture("contracts/vectors/frames.json")
         let data = try Data(contentsOf: url)
         let vectors = try JSONDecoder().decode(JSONObject.self, from: data)
@@ -407,7 +399,6 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testConnectionConformance() async throws {
-        try redGate("W2")
         let host = try await TestHost.start()
         defer { Task { await host.stop() } }
         let connection = WebSocketConnection(
