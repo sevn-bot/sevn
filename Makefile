@@ -1,7 +1,7 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build
+.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
@@ -54,7 +54,9 @@ test-web:
 
 test-link:
 	@if [ ! -f link/Cargo.toml ]; then echo "skip: link not present"; exit 0; fi; \
-	cargo test --manifest-path link/Cargo.toml
+	flags=""; \
+	if [ "$(RUN_MARKED)" = "1" ]; then flags="-- --include-ignored --skip live"; fi; \
+	cargo test --manifest-path link/Cargo.toml $$flags
 
 test-edge:
 	@if [ ! -d edge ]; then echo "skip: edge not present"; exit 0; fi; \
@@ -93,6 +95,13 @@ dev:
 	SEVN_DEV=1 uv run sevn serve & pid=$$!; \
 	trap 'kill $$pid 2>/dev/null || true' EXIT INT TERM; \
 	pnpm --dir web dev
+
+build-link:
+	@if [ ! -f link/Cargo.toml ]; then echo "skip: link not present"; exit 0; fi
+	cargo build --manifest-path link/Cargo.toml --bin sevn-link
+	@dest=$$(uv run python -c 'from sevn.paths import Paths; print(Paths.from_env().home)' 2>/dev/null)/runtimes/sevn-link; \
+	if [ -z "$$dest" ] || [ "$$dest" = "/runtimes/sevn-link" ]; then echo "could not resolve SEVN_HOME" >&2; exit 1; fi; \
+	mkdir -p "$$dest" && cp link/target/debug/sevn-link "$$dest/sevn-link" && ls -l "$$dest/sevn-link"
 
 build-web:
 	pnpm --dir web run build

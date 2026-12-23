@@ -70,13 +70,19 @@ fn rejects_frame_over_2mib() {
         conn_id: "c1".into(),
         text: "x".repeat(MAX_FRAME_BYTES),
     };
-    assert!(matches!(encode_frame(&huge), Err(ProtoError::TooLarge { .. })));
+    assert!(matches!(
+        encode_frame(&huge),
+        Err(ProtoError::TooLarge { .. })
+    ));
 
     let mut wire = Vec::new();
     wire.extend_from_slice(&((MAX_FRAME_BYTES as u32) + 1).to_be_bytes());
     wire.push(0x02);
     wire.extend_from_slice(b"{}");
-    assert!(matches!(decode_frame(&wire), Err(ProtoError::TooLarge { .. })));
+    assert!(matches!(
+        decode_frame(&wire),
+        Err(ProtoError::TooLarge { .. })
+    ));
 
     assert!(matches!(decode_frame(&[0, 0]), Err(ProtoError::Truncated)));
     assert!(matches!(
@@ -92,7 +98,9 @@ fn hello_version_mismatch_errors() {
         version: HELLO_VERSION,
     };
     assert_eq!(validate_hello(&ok).expect("ok"), HELLO_VERSION);
-    let mismatch = Frame::Hello { version: HELLO_VERSION + 1 };
+    let mismatch = Frame::Hello {
+        version: HELLO_VERSION + 1,
+    };
     assert_eq!(
         validate_hello(&mismatch),
         Err(ProtoError::VersionMismatch {
@@ -111,17 +119,19 @@ fn hello_version_mismatch_errors() {
 #[test]
 #[ignore = "green after W2"]
 fn frames_vectors_rust() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../contracts/vectors/frames.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../contracts/vectors/frames.json");
     let text = fs::read_to_string(&path).expect("read frames.json");
     let value: serde_json::Value = serde_json::from_str(&text).expect("parse vectors");
     let object = value.as_object().expect("vectors object");
     assert!(!object.is_empty());
     for (name, entry) in object {
         let canonical = serde_json::to_string(entry).expect("serialize vector");
-        let roundtrip = normalize_protocol_frame(&canonical)
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-        assert_eq!(roundtrip, canonical, "vector {name} must round-trip byte-identically");
+        let roundtrip =
+            normalize_protocol_frame(&canonical).unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(
+            roundtrip, canonical,
+            "vector {name} must round-trip byte-identically"
+        );
         let carried = Frame::ConnText {
             conn_id: "vector".into(),
             text: canonical.clone(),

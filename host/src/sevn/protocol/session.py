@@ -170,6 +170,45 @@ class Session:
         session._close_hooks = []
         return session
 
+    @classmethod
+    def adopt(
+        cls,
+        connection: Connection,
+        hub: Hub,
+        *,
+        scope: Scope,
+        loopback: bool = False,
+        device_id: str | None = None,
+        device_caps: tuple[str, ...] = (),
+        agui: bool = False,
+        queue_limit: int = 1000,
+    ) -> Self:
+        """A ready session for a transport that already authenticated the peer (0065 D4)."""
+        session = cls(connection, hub, token="", queue_limit=queue_limit, loopback=loopback)
+        session.scope = scope
+        session.device_id = device_id
+        session._phase = _Phase.READY
+        session._agui = agui
+        session._device_caps = device_caps
+        if not loopback and device_id is not None:
+            hub.bind_device(device_id, session)
+        return session
+
+    async def run_adopted(self) -> None:
+        """Run an adopted ready session: no handshake, no welcome (0065 D4)."""
+        await self.hub.attach(self)
+        self._attached = True
+        sender = asyncio.create_task(self._send_loop())
+        try:
+            await self._receive_loop()
+        finally:
+            sender.cancel()
+            with suppress(asyncio.CancelledError, ConnectionClosed):
+                await sender
+            if not self._closed:
+                with suppress(Exception):
+                    await self.close(1000, "closed")
+
     @property
     def closed(self) -> bool:
         return self._closed
@@ -522,6 +561,12 @@ class Session:
             return
         await self.hub.attach(self)
         self._attached = True
+        link_caps: list[str] = []
+        if self.scope == "owner":
+            from sevn.transports import link as link_transport
+
+            if link_transport.link_capable():
+                link_caps = ["link"]
         welcome = Welcome(
             t="welcome",
             proto=PROTOCOL_VERSION,
@@ -531,6 +576,7 @@ class Session:
                 *(["stream"] if self.supports_streams else []),
                 f"control:{level}",
                 *computer,
+                *link_caps,
             ],
         )
         self.enqueue(dump(welcome))

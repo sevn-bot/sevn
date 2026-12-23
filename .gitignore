@@ -45,3 +45,6 @@ AGENTS.md
 .mergecraft/reviews/
 .mergecraft/analyzer-cache/
 .mergecraft/analyzers.lock
+
+# Rust build output
+link/target/
