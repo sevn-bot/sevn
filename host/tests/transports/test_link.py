@@ -538,3 +538,60 @@ def test_metrics_cleared_when_sidecar_disconnects(
             assert fetch_stats() == []
         finally:
             socket.__exit__(None, None, None)
+
+
+async def test_reused_session_id_still_closes_its_link(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.protocol.session import Session
+    from sevn.transports.link import KIND_CONN_CLOSE, LinkSupervisor, LinkUnavailable
+
+    frames: list[int] = []
+    sent = asyncio.Event()
+
+    async def record(self: LinkSupervisor, kind: int, payload: dict[str, object]) -> None:
+        frames.append(kind)
+        sent.set()
+
+    monkeypatch.setenv("SEVN_HOME", str(home))
+    monkeypatch.setattr(LinkSupervisor, "ready", property(lambda self: True))
+    monkeypatch.setattr(LinkSupervisor, "_send_frame", record)
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=Paths.from_env(), hub=hub, settings=Settings())
+    session: Any = Session.for_test(scope="owner")
+    session._device_caps = None
+    # An earlier session closed, and Python gave its id() to this one.
+    await supervisor._close_session_conns(id(session))
+
+    offer = asyncio.create_task(supervisor.offer(session, "v=0 offer"))
+    await asyncio.wait_for(sent.wait(), timeout=5)
+    for hook in list(session._close_hooks):
+        await hook()
+    offer.cancel()
+    with pytest.raises((LinkUnavailable, asyncio.CancelledError)):
+        await offer
+    assert frames[-1] == KIND_CONN_CLOSE
+
+
+async def test_link_is_not_ready_before_the_sidecar_hello(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports.link import LinkSupervisor
+
+    class OpenWriter:
+        def is_closing(self) -> bool:
+            return False
+
+    monkeypatch.setenv("SEVN_HOME", str(home))
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=Paths.from_env(), hub=hub, settings=Settings())
+    supervisor._writer = OpenWriter()
+    assert not supervisor.ready
+    supervisor._ready_event.set()
+    assert supervisor.ready

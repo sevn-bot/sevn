@@ -247,13 +247,16 @@ class LinkSupervisor:
         self._offers: dict[str, _PendingOffer] = {}
         self._connections: dict[str, _ConnectionRecord] = {}
         self._session_conn: dict[int, str] = {}
-        self._closed_sessions: set[int] = set()
         self._metrics: dict[str, dict[str, object]] = {}
         self._client_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def ready(self) -> bool:
-        return self._writer is not None and not self._writer.is_closing()
+        return (
+            self._ready_event.is_set()
+            and self._writer is not None
+            and not self._writer.is_closing()
+        )
 
     @property
     def sessions(self) -> dict[str, Session]:
@@ -522,8 +525,7 @@ class LinkSupervisor:
         self._offers[conn_id] = offer
         self._session_conn[id(session)] = conn_id
         owner_id = id(session)
-        if owner_id not in self._closed_sessions:
-            session.on_close(lambda: self._close_session_conns(owner_id))
+        session.on_close(lambda: self._close_session_conns(owner_id))
         try:
             await self._send_frame(
                 KIND_SIGNAL,
@@ -564,7 +566,6 @@ class LinkSupervisor:
         await self._close_conn(conn_id)
 
     async def _close_session_conns(self, owner_id: int) -> None:
-        self._closed_sessions.add(owner_id)
         conn_ids = {
             conn_id for conn_id, record in self._connections.items() if record.owner_id == owner_id
         }
