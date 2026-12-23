@@ -125,10 +125,10 @@ def _assert_gates(payload: dict[str, object]) -> None:
         reason = entry.get("reason")
         assert isinstance(reason, str) and reason.strip()
         assert isinstance(entry.get("evidence"), list)
-    if not sign_identity():
-        assert _gate_outcome(gates, "developer-id") == "skipped"
-    if not notary_profile():
-        assert _gate_outcome(gates, "notary-profile") == "skipped"
+        # The verdict records the operator's live run, so it does not depend on this
+        # machine's credentials. A pass must say when that run happened.
+        if outcome == "passed":
+            assert re.match(r"\d{4}-\d{2}-\d{2}\b", reason), name
     if any(item != "passed" for item in outcomes):
         assert payload["verdict"] == "blocked"
     else:
@@ -137,10 +137,6 @@ def _assert_gates(payload: dict[str, object]) -> None:
     for name in TCC_PATHS:
         recorded = as_dict(tcc.get(name), f"verdict tcc {name}")
         assert isinstance(recorded.get("pass"), bool)
-
-
-def _gate_outcome(gates: dict[str, object], name: str) -> object:
-    return as_dict(gates.get(name), name).get("outcome")
 
 
 def _assert_report() -> None:

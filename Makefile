@@ -31,7 +31,7 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 	@if [ -f web/biome.json ]; then pnpm --dir web exec biome check .; else echo "skip: web not present"; fi
-	@if [ -f link/Cargo.toml ]; then cargo fmt --check --manifest-path link/Cargo.toml && cargo clippy --manifest-path link/Cargo.toml --all-targets -- -D warnings; else echo "skip: link not present"; fi
+	@if [ -f link/Cargo.toml ]; then cargo fmt --check --all --manifest-path link/Cargo.toml && cargo clippy --manifest-path link/Cargo.toml --all-targets -- -D warnings; else echo "skip: link not present"; fi
 	@if [ -d edge ]; then pnpm --dir edge exec biome check .; else echo "skip: edge not present"; fi
 	@if [ -d apps/apple ]; then swiftlint lint --strict --quiet apps/apple; else echo "skip: apple not present"; fi
 
