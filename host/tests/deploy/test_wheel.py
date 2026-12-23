@@ -145,6 +145,7 @@ def test_ci_runs_core_jobs_on_test_and_every_job_on_main() -> None:
         "ci": None,
         "host-arch": None,
         "images": None,
+        "apple-macos": None,
         "install-sh": main_only,
         "linux-app": main_only,
         "linux-app-smoke": main_only,
