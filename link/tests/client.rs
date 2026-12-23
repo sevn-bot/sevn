@@ -4,7 +4,6 @@
 //! Unix socket; the video test drives an in-process str0m answerer.
 
 use std::io::{Read, Write};
-use std::net::SocketAddr;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -78,7 +77,9 @@ fn read_raw(stream: &mut UnixStream) -> Option<Frame> {
 fn start_link() -> (ChildGuard, UnixStream) {
     let path = temp_sock();
     let listener = UnixListener::bind(&path).expect("bind unix listener");
-    listener.set_nonblocking(true).expect("nonblocking listener");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
     let child = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
         .args(["--sock", path.to_str().expect("path"), "--log-json"])
         .stdout(Stdio::null())
@@ -212,20 +213,14 @@ impl FrameQueue {
         self.condvar.notify_all();
     }
 
-    fn wait_for(
-        &self,
-        timeout: Duration,
-        pred: impl Fn(&Frame) -> bool,
-    ) -> Option<Frame> {
+    fn wait_for(&self, timeout: Duration, pred: impl Fn(&Frame) -> bool) -> Option<Frame> {
         let deadline = Instant::now() + timeout;
         let mut guard = self.inner.lock().expect("frame queue");
         loop {
             if let Some(found) = guard.iter().find(|frame| pred(frame)) {
                 return Some(found.clone());
             }
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return None;
-            };
+            let left = deadline.checked_duration_since(Instant::now())?;
             let (next, result) = self.condvar.wait_timeout(guard, left).expect("wait");
             guard = next;
             if result.timed_out() {
@@ -376,9 +371,7 @@ impl ClientSession {
 
     fn wait_connected(&self) {
         let connected = self.listener.wait_for(Duration::from_secs(10), |events| {
-            let state = events
-                .iter()
-                .any(|event| *event == Recorded::State(LinkState::Connected));
+            let state = events.contains(&Recorded::State(LinkState::Connected));
             let opened: Vec<String> = events
                 .iter()
                 .filter_map(|event| match event {
@@ -503,40 +496,38 @@ fn client_receives_text_and_binary_in_order() {
         channel: None,
     });
 
-    let received_in_order = session.listener.wait_for(Duration::from_secs(10), |events| {
-        let rpc: Vec<&str> = events
-            .iter()
-            .filter_map(|event| match event {
-                Recorded::Text(Channel::Rpc, text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        let evt = events.iter().any(|event| {
+    let received_in_order = session
+        .listener
+        .wait_for(Duration::from_secs(10), |events| {
+            let rpc: Vec<&str> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Recorded::Text(Channel::Rpc, text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let evt = events.iter().any(|event| {
             matches!(event, Recorded::Text(Channel::Events, text) if text == &event_text)
         });
-        let binaries: Vec<&[u8]> = events
-            .iter()
-            .filter_map(|event| match event {
-                Recorded::Binary(Channel::Files, bytes) => Some(bytes.as_slice()),
-                _ => None,
-            })
-            .collect();
-        rpc == rpc_texts.iter().map(String::as_str).collect::<Vec<_>>()
-            && evt
-            && binaries == vec![blob_a.as_slice(), blob_b.as_slice()]
-    });
+            let binaries: Vec<&[u8]> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Recorded::Binary(Channel::Files, bytes) => Some(bytes.as_slice()),
+                    _ => None,
+                })
+                .collect();
+            rpc == rpc_texts.iter().map(String::as_str).collect::<Vec<_>>()
+                && evt
+                && binaries == vec![blob_a.as_slice(), blob_b.as_slice()]
+        });
     assert!(
         received_in_order,
         "client callbacks out of order or missing: {:?}",
         session.listener.events()
     );
 
-    session
-        .client
-        .send_text(Channel::Rpc, rpc_texts[0].clone());
-    session
-        .client
-        .send_text(Channel::Rpc, rpc_texts[1].clone());
+    session.client.send_text(Channel::Rpc, rpc_texts[0].clone());
+    session.client.send_text(Channel::Rpc, rpc_texts[1].clone());
     session
         .client
         .send_text(Channel::Events, event_text.clone());
@@ -545,29 +536,30 @@ fn client_receives_text_and_binary_in_order() {
 
     let rpc_one = session
         .frames
-        .wait_for(Duration::from_secs(5), |frame| {
-            matches!(frame, Frame::ConnText { text, .. } if text == &rpc_texts[0])
-        })
+        .wait_for(
+            Duration::from_secs(5),
+            |frame| matches!(frame, Frame::ConnText { text, .. } if text == &rpc_texts[0]),
+        )
         .expect("host did not receive first rpc text");
     let rpc_two = session
         .frames
-        .wait_for(Duration::from_secs(5), |frame| {
-            matches!(frame, Frame::ConnText { text, .. } if text == &rpc_texts[1])
-        })
+        .wait_for(
+            Duration::from_secs(5),
+            |frame| matches!(frame, Frame::ConnText { text, .. } if text == &rpc_texts[1]),
+        )
         .expect("host did not receive second rpc text");
     let event_arrived = session
         .frames
-        .wait_for(Duration::from_secs(5), |frame| {
-            matches!(frame, Frame::ConnText { text, .. } if text == &event_text)
-        })
+        .wait_for(
+            Duration::from_secs(5),
+            |frame| matches!(frame, Frame::ConnText { text, .. } if text == &event_text),
+        )
         .is_some();
     assert!(event_arrived, "host did not receive events text");
-    let all =
-        session.frames.inner.lock().expect("frame queue").clone();
+    let all = session.frames.inner.lock().expect("frame queue").clone();
     let first_index = |wanted: &str| {
-        all.iter().position(|frame| {
-            matches!(frame, Frame::ConnText { text, .. } if text == wanted)
-        })
+        all.iter()
+            .position(|frame| matches!(frame, Frame::ConnText { text, .. } if text == wanted))
     };
     assert!(
         first_index(&rpc_texts[0]) < first_index(&rpc_texts[1]),
@@ -589,12 +581,11 @@ fn client_receives_text_and_binary_in_order() {
         })
         .is_some();
     assert!(binary_one && binary_two, "host did not receive files blobs");
-    let all =
-        session.frames.inner.lock().expect("frame queue").clone();
+    let all = session.frames.inner.lock().expect("frame queue").clone();
     let first_binary = |wanted: &[u8]| {
-        all.iter().position(|frame| {
-            matches!(frame, Frame::ConnBinary { bytes, .. } if bytes.as_slice() == wanted)
-        })
+        all.iter().position(
+            |frame| matches!(frame, Frame::ConnBinary { bytes, .. } if bytes.as_slice() == wanted),
+        )
     };
     assert!(
         first_binary(&blob_a) < first_binary(&blob_b),
@@ -609,7 +600,12 @@ fn client_open_stream_roundtrip() {
     session.wait_connected();
 
     let handle = session.client.open_stream("s1".to_owned());
-    assert_eq!(handle, StreamHandle { id: "s1".to_owned() });
+    assert_eq!(
+        handle,
+        StreamHandle {
+            id: "s1".to_owned()
+        }
+    );
     session
         .client
         .send_binary(Channel::Stream(handle.clone()), b"client-stream".to_vec());
@@ -631,15 +627,17 @@ fn client_open_stream_roundtrip() {
         bytes: b"host-stream".to_vec(),
         channel: Some("stream:s1".to_owned()),
     });
-    let client_received = session.listener.wait_for(Duration::from_secs(10), |events| {
-        events.iter().any(|event| {
-            matches!(
-                event,
-                Recorded::Binary(Channel::Stream(handle), bytes)
-                    if handle.id == "s1" && bytes.as_slice() == b"host-stream"
-            )
-        })
-    });
+    let client_received = session
+        .listener
+        .wait_for(Duration::from_secs(10), |events| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    Recorded::Binary(Channel::Stream(handle), bytes)
+                        if handle.id == "s1" && bytes.as_slice() == b"host-stream"
+                )
+            })
+        });
     assert!(
         client_received,
         "client did not receive stream:s1 binary: {:?}",
@@ -659,9 +657,9 @@ fn client_open_stream_roundtrip() {
         text: close_text.clone(),
     });
     let saw_close = session.listener.wait_for(Duration::from_secs(5), |events| {
-        events.iter().any(|event| {
-            matches!(event, Recorded::Text(Channel::Rpc, text) if text == &close_text)
-        })
+        events
+            .iter()
+            .any(|event| matches!(event, Recorded::Text(Channel::Rpc, text) if text == &close_text))
     });
     assert!(saw_close, "client did not see stream.close text");
     std::thread::sleep(Duration::from_millis(300));
@@ -757,10 +755,7 @@ impl Signaling for CaptureSignal {
     }
 
     fn send_candidate(&self, candidate: String) {
-        self.candidates
-            .lock()
-            .expect("candidates")
-            .push(candidate);
+        self.candidates.lock().expect("candidates").push(candidate);
     }
 }
 
@@ -782,11 +777,7 @@ fn test_video_frames() -> Vec<Vec<u8>> {
     p1.extend((0..500).map(|index| ((index % 240) + 2) as u8));
     let mut p2: Vec<u8> = vec![0x41];
     p2.extend((0..2500).map(|index| ((index % 200) + 3) as u8));
-    vec![
-        annexb(&[&sps, &pps, &idr]),
-        annexb(&[&p1]),
-        annexb(&[&p2]),
-    ]
+    vec![annexb(&[&sps, &pps, &idr]), annexb(&[&p1]), annexb(&[&p2])]
 }
 
 fn host_channel_config(id: u16, label: &str) -> ChannelConfig {
@@ -841,7 +832,7 @@ fn client_receives_h264_nal_units_with_timestamps() {
         .clear_codecs();
     builder
         .codec_config()
-        .add_h264(108.into(), Some(109.into()), true, 0x42e0_1f);
+        .add_h264(108.into(), Some(109.into()), true, 0x0042_e01f);
     let mut rtc = builder.build(Instant::now());
     let host_candidate = Candidate::host(local_addr, "udp").expect("host candidate");
     let host_candidate_sdp = rtc
@@ -907,13 +898,12 @@ fn client_receives_h264_nal_units_with_timestamps() {
                 Err(_) => break,
             }
         }
-        if sent < frames.len()
-            && video_mid.is_some()
+        if let Some(mid) = video_mid
+            && sent < frames.len()
             && rtc.is_connected()
             && host_channels.iter().all(|channel| channel.3)
             && last_send.elapsed() >= Duration::from_millis(20)
         {
-            let mid = video_mid.expect("video mid");
             let pt = {
                 let writer = rtc.writer(mid).expect("video writer");
                 writer
@@ -921,7 +911,7 @@ fn client_receives_h264_nal_units_with_timestamps() {
                     .find(|params| {
                         let spec = params.spec();
                         spec.codec == Codec::H264
-                            && spec.format.profile_level_id == Some(0x42e0_1f)
+                            && spec.format.profile_level_id == Some(0x0042_e01f)
                             && spec.format.packetization_mode == Some(1)
                     })
                     .map(|params| params.pt())
@@ -972,14 +962,14 @@ fn close_propagates() {
     session.wait_connected();
     session.client.close();
     assert!(
-        session.listener.wait_for(Duration::from_secs(10), |events| {
-            events
-                .iter()
-                .any(|event| matches!(event, Recorded::Close(1000, _)))
-                && events
+        session
+            .listener
+            .wait_for(Duration::from_secs(10), |events| {
+                events
                     .iter()
-                    .any(|event| *event == Recorded::State(LinkState::Closed))
-        }),
+                    .any(|event| matches!(event, Recorded::Close(1000, _)))
+                    && events.contains(&Recorded::State(LinkState::Closed))
+            }),
         "client did not report close: {:?}",
         session.listener.events()
     );
@@ -1002,14 +992,14 @@ fn close_propagates() {
         reason: "closed".to_owned(),
     });
     assert!(
-        session.listener.wait_for(Duration::from_secs(10), |events| {
-            events
-                .iter()
-                .any(|event| matches!(event, Recorded::Close(1000, _)))
-                && events
+        session
+            .listener
+            .wait_for(Duration::from_secs(10), |events| {
+                events
                     .iter()
-                    .any(|event| *event == Recorded::State(LinkState::Closed))
-        }),
+                    .any(|event| matches!(event, Recorded::Close(1000, _)))
+                    && events.contains(&Recorded::State(LinkState::Closed))
+            }),
         "client did not observe the host closing: {:?}",
         session.listener.events()
     );
