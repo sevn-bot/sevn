@@ -39,6 +39,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     private var bootstrapTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
+    private let hotKey = GlobalHotKey()
 
     init() {
         let manager = HostManager()
@@ -47,6 +48,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         self.quickPrompt = QuickPromptModel(sender: UnconfiguredSender())
         self.quickPrompt = QuickPromptModel(sender: QuickPromptProxy())
         (quickPrompt.sender as? QuickPromptProxy)?.model = self
+        hotKey.register(quickPrompt.hotKey)
         configureSession()
     }
 
@@ -124,6 +126,11 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     func openQuickPrompt() {
         quickPromptVisible = true
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func updateHotKey(_ config: HotKeyConfig) {
+        quickPrompt.hotKey = config
+        hotKey.register(config)
     }
 
     func useAppHost() async {
@@ -226,6 +233,12 @@ struct MacRootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.permissions.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sevnQuickPrompt)) { _ in
+            model.openQuickPrompt()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            model.hostManager.handleQuitSync()
         }
     }
 

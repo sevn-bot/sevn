@@ -174,6 +174,15 @@ public final class HostManager: ObservableObject {
         }
     }
 
+    /// Synchronous quit hook for applicationWillTerminate.
+    public func handleQuitSync() {
+        pollTask?.cancel()
+        pollTask = nil
+        if !keepRunningInBackground {
+            try? launcher.unregister()
+        }
+    }
+
     private func startPolling() {
         running = true
         pollTask?.cancel()
