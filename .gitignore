@@ -48,3 +48,6 @@ AGENTS.md
 
 # Rust build output
 link/target/
+
+# Built Apple bindings (make build-xcframework)
+apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework/

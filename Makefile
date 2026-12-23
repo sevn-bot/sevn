@@ -1,7 +1,7 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
+.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link build-xcframework
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
@@ -56,14 +56,15 @@ test-link:
 	@if [ ! -f link/Cargo.toml ]; then echo "skip: link not present"; exit 0; fi; \
 	flags=""; \
 	if [ "$(RUN_MARKED)" = "1" ]; then flags="-- --include-ignored --skip live"; fi; \
-	cargo test --manifest-path link/Cargo.toml $$flags
+	cargo test --manifest-path link/Cargo.toml $$flags && \
+	if [ "$$(uname -s)" = "Darwin" ]; then SEVN_RUN_MARKED="$(RUN_MARKED)" link/scripts/tests/test_xcframework.sh; fi
 
 test-edge:
 	@if [ ! -d edge ]; then echo "skip: edge not present"; exit 0; fi; \
 	pnpm --dir edge exec vitest run --passWithNoTests
 
 test-apple:
-	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
+	@if [ ! -f apps/apple/Sevn.xcodeproj/project.pbxproj ]; then echo "skip: apple not present"; exit 0; fi; \
 	xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS'
 
 db-heads:
@@ -89,6 +90,7 @@ contracts:
 contracts-check:
 	uv run python scripts/gen_a2ui_catalog.py --check
 	uv run python scripts/check_contracts.py
+	link/scripts/tests/test_swift_bindings.sh
 
 dev:
 	@pid=; \
@@ -102,6 +104,9 @@ build-link:
 	@dest=$$(uv run python -c 'from sevn.paths import Paths; print(Paths.from_env().home)' 2>/dev/null)/runtimes/sevn-link; \
 	if [ -z "$$dest" ] || [ "$$dest" = "/runtimes/sevn-link" ]; then echo "could not resolve SEVN_HOME" >&2; exit 1; fi; \
 	mkdir -p "$$dest" && cp link/target/debug/sevn-link "$$dest/sevn-link" && ls -l "$$dest/sevn-link"
+
+build-xcframework:
+	link/scripts/build_xcframework.sh
 
 build-web:
 	pnpm --dir web run build
