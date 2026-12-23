@@ -87,7 +87,7 @@ from sevn.store.oplog import OpLog
 from sevn.store.outbox import Outbox
 from sevn.tools.bots import recover_peer_replies, set_fanout_clock
 from sevn.transports import link as link_transport
-from sevn.transports.link import LinkSupervisor
+from sevn.transports.link import LinkError, LinkSupervisor
 from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
@@ -429,7 +429,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         link_supervisor = LinkSupervisor(paths=paths, hub=state.hub, settings=state.settings)
         try:
             await link_supervisor.start()
-        except Exception as exc:  # noqa: BLE001 — the host runs without the sidecar
+        except (OSError, LinkError) as exc:
             logger.warning("link supervisor unavailable: {}", exc)
         else:
             link_transport.set_active(link_supervisor)
