@@ -1,0 +1,307 @@
+import Combine
+import Foundation
+import SevnKit
+import SevnUI
+import XCTest
+
+final class FakeLaunchAgent: LaunchAgentControlling {
+    let plistName: String
+    var statusValue: LaunchAgentStatus = .notRegistered
+    var registerCount = 0
+    var unregisterCount = 0
+    var failRegister = false
+
+    init(plistName: String = "test.sevn.host.plist") {
+        self.plistName = plistName
+    }
+
+    func status() -> LaunchAgentStatus { statusValue }
+
+    func register() throws {
+        registerCount += 1
+        if failRegister { throw NSError(domain: "test", code: 1) }
+        statusValue = .enabled
+    }
+
+    func unregister() throws {
+        unregisterCount += 1
+        statusValue = .notRegistered
+    }
+}
+
+final class FakeHealthChecker: HealthChecking {
+    private let lock = NSLock()
+    private var script: [Bool]
+    private var index = 0
+    private(set) var checks = 0
+
+    init(_ script: [Bool]) {
+        self.script = script
+    }
+
+    func setScript(_ next: [Bool]) {
+        lock.lock()
+        script = next
+        index = 0
+        lock.unlock()
+    }
+
+    var checkCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return checks
+    }
+
+    func check(port: Int) async -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        checks += 1
+        guard !script.isEmpty else { return false }
+        let value = script[min(index, script.count - 1)]
+        index += 1
+        return value
+    }
+}
+
+final class FakePermissionChecker: PermissionChecking {
+    var snapshot: PermissionSnapshot
+    var requested: [PermissionKind] = []
+    var opened: [PermissionKind] = []
+
+    init(_ snapshot: PermissionSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func state() -> PermissionSnapshot { snapshot }
+
+    func request(_ kind: PermissionKind) {
+        requested.append(kind)
+    }
+
+    func openSettings(_ kind: PermissionKind) {
+        opened.append(kind)
+    }
+}
+
+@MainActor
+final class FakeMessageSender: HostMessageSending {
+    var sent: [(text: String, botID: String)] = []
+    var failure: Error?
+
+    func send(text: String, botID: String) async throws {
+        if let failure { throw failure }
+        sent.append((text, botID))
+    }
+}
+
+@MainActor
+final class HostManagerTests: XCTestCase {
+    private func defaults() -> UserDefaults {
+        let suite = "sevn.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
+    private func manager(
+        launcher: FakeLaunchAgent,
+        checker: FakeHealthChecker,
+        defaults: UserDefaults,
+        version: @escaping () -> String = { "1.0 (1)" },
+        logReader: @escaping (Int) -> String = { _ in "" }
+    ) -> HostManager {
+        HostManager(
+            launcher: launcher,
+            healthChecker: checker,
+            versionProvider: version,
+            defaults: defaults,
+            clock: Date.init,
+            logReader: logReader,
+            port: 8799,
+            pollInterval: .milliseconds(3),
+            stopPollInterval: .milliseconds(2),
+            stopTimeout: .milliseconds(150)
+        )
+    }
+
+    func testLaunchAgentRegisterUnregister() async throws {
+        try redGate("W5")
+        let launcher = FakeLaunchAgent(plistName: "test.sevn.host.label")
+        let checker = FakeHealthChecker([true])
+        let manager = manager(launcher: launcher, checker: checker, defaults: defaults())
+        XCTAssertEqual(HostManager.defaultPlistName, "com.sevn.host.plist")
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertEqual(manager.localProfile.kind, .local)
+        XCTAssertEqual(manager.localProfile.tokenSource, .tokenFile(path: nil))
+        await manager.stop()
+        XCTAssertEqual(launcher.unregisterCount, 1)
+        XCTAssertEqual(manager.status, .stopped)
+    }
+
+    func testHealthPollingStates() async throws {
+        try redGate("W5")
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let manager = manager(launcher: launcher, checker: checker, defaults: defaults())
+        await manager.start()
+        XCTAssertEqual(manager.status, .starting)
+        XCTAssertEqual(manager.health, .starting)
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(manager.health, .running)
+
+        let badLauncher = FakeLaunchAgent()
+        let badChecker = FakeHealthChecker([false, false])
+        let failing = manager(
+            launcher: badLauncher,
+            checker: badChecker,
+            defaults: defaults()
+        )
+        await failing.start()
+        let unhealthy = await waitUntil {
+            if case .unhealthy = failing.status { return true }
+            return false
+        }
+        XCTAssertTrue(unhealthy)
+        XCTAssertEqual(failing.health, .down)
+        await failing.stop()
+    }
+
+    func testRestartWhenBundleVersionChanged() async throws {
+        try redGate("W5")
+        let store = defaults()
+        store.set("1.0 (1)", forKey: HostBundleInfo.versionKey)
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let manager = manager(
+            launcher: launcher,
+            checker: checker,
+            defaults: store,
+            version: { "2.0 (2)" }
+        )
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.unregisterCount, 1, "version change restarts the agent")
+        XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertEqual(store.string(forKey: HostBundleInfo.versionKey), "2.0 (2)")
+        await manager.stop()
+
+        let sameLauncher = FakeLaunchAgent()
+        let sameStore = defaults()
+        sameStore.set("2.0 (2)", forKey: HostBundleInfo.versionKey)
+        let same = manager(
+            launcher: sameLauncher,
+            checker: FakeHealthChecker([true]),
+            defaults: sameStore,
+            version: { "2.0 (2)" }
+        )
+        await same.start()
+        let sameRunning = await waitUntil { same.status == .running }
+        XCTAssertTrue(sameRunning)
+        XCTAssertEqual(sameLauncher.unregisterCount, 0)
+        await same.stop()
+    }
+
+    func testPermissionsGuideReflectsPreflight() async throws {
+        try redGate("W5")
+        let checker = FakePermissionChecker(
+            PermissionSnapshot(screenRecording: .notDetermined, accessibility: .denied)
+        )
+        let model = PermissionsModel(checker: checker, checkInterval: .milliseconds(5))
+        XCTAssertEqual(model.state(for: .screenRecording), .notDetermined)
+        XCTAssertEqual(model.state(for: .accessibility), .denied)
+        XCTAssertTrue(model.steps(for: .accessibility).contains("System Settings"))
+
+        model.request(.screenRecording)
+        XCTAssertEqual(checker.requested, [.screenRecording])
+        checker.snapshot.screenRecording = .granted
+        model.checkAgain()
+        XCTAssertEqual(model.state(for: .screenRecording), .granted)
+
+        model.openSystemSettings(.accessibility)
+        XCTAssertEqual(checker.opened, [.accessibility])
+
+        checker.snapshot.accessibility = .granted
+        model.startMonitoring()
+        let granted = await waitUntil { model.state(for: .accessibility) == .granted }
+        XCTAssertTrue(granted)
+        checker.snapshot.accessibility = .denied
+        let revoked = await waitUntil { model.state(for: .accessibility) == .denied }
+        XCTAssertTrue(revoked, "a revoke is detected on the next check")
+        model.stopMonitoring()
+    }
+
+    func testQuickPromptSendsToLastBot() async throws {
+        try redGate("W5")
+        let sender = FakeMessageSender()
+        let model = QuickPromptModel(sender: sender, lastBotID: "bot_7")
+        XCTAssertEqual(model.hotKey.label, "⌥⌘7")
+        model.text = "  summarize today  "
+        await model.submit()
+        XCTAssertEqual(sender.sent.count, 1)
+        XCTAssertEqual(sender.sent.first?.text, "summarize today")
+        XCTAssertEqual(sender.sent.first?.botID, "bot_7")
+        XCTAssertEqual(model.lastSentBotID, "bot_7")
+        XCTAssertEqual(model.text, "")
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testCrashLoopStopsAfterFiveAndShowsLogs() async throws {
+        try redGate("W5")
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true, false, true, false, true, false, true, false, true, false])
+        let expectedTail = (11...60).map { "log line \($0)" }.joined(separator: "\n")
+        let manager = manager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            logReader: { count in
+                XCTAssertEqual(count, 50)
+                return expectedTail
+            }
+        )
+        await manager.start()
+        let crashed = await waitUntil(timeout: 5) { manager.status == .crashLoop }
+        XCTAssertTrue(crashed, "five crashes within 5 min stop the agent")
+        XCTAssertEqual(manager.status.title, "Host keeps crashing")
+        XCTAssertEqual(manager.crashLogTail, expectedTail)
+        XCTAssertEqual(launcher.unregisterCount, 1)
+        XCTAssertEqual(manager.crashTimes.count, 5)
+
+        checker.setScript([true])
+        await manager.restart()
+        let restarted = await waitUntil { manager.status == .running }
+        XCTAssertTrue(restarted)
+        XCTAssertEqual(launcher.registerCount, 2)
+        XCTAssertTrue(manager.crashTimes.isEmpty)
+        await manager.stop()
+    }
+
+    func testStopWaitsForHealthDown() async throws {
+        try redGate("W5")
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let manager = manager(launcher: launcher, checker: checker, defaults: defaults())
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        checker.setScript([true, true, false])
+        await manager.stop()
+        XCTAssertEqual(manager.status, .stopped)
+        XCTAssertEqual(manager.health, .down)
+        XCTAssertGreaterThanOrEqual(checker.checkCount, 4)
+        XCTAssertEqual(launcher.unregisterCount, 1)
+    }
+
+    func testPermissionFlowDeniedGrantedRevoked() throws {
+        try redGate("W5")
+        try liveTest("tcc-flows: operator clicks in System Settings")
+        // Live path (operator): reset only this app's ids, follow the prompts, and
+        // check that the guide reflects denied → granted → revoked within 30 s.
+        XCTAssertTrue(true)
+    }
+}

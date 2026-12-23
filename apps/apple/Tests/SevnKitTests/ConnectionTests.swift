@@ -1,0 +1,499 @@
+import Combine
+import Foundation
+import SevnContracts
+import SevnKit
+import XCTest
+
+final class FakeServer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [FakeTransport] = []
+
+    func make(_ url: URL) -> any FrameTransport {
+        let transport = FakeTransport()
+        lock.lock()
+        stored.append(transport)
+        lock.unlock()
+        return transport
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored.count
+    }
+
+    var latest: FakeTransport? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored.last
+    }
+
+    func waitForTransport(timeout: TimeInterval = 2) async -> FakeTransport? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let latest { return latest }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return latest
+    }
+
+    func waitForSent(_ count: Int, timeout: TimeInterval = 2) async -> [String] {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let sent = latest?.sentTexts() ?? []
+            if sent.count >= count { return sent }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return latest?.sentTexts() ?? []
+    }
+}
+
+final class FakeTransport: FrameTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent: [String] = []
+    private var incoming: [String] = []
+    private var waiters: [CheckedContinuation<String, Error>] = []
+    private var failure: Error?
+    private var closed = false
+
+    func send(_ text: String) async throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if closed {
+            throw TransportClosed(code: 1000, reason: "closed")
+        }
+        sent.append(text)
+    }
+
+    func receive() async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            if let failure {
+                lock.unlock()
+                continuation.resume(throwing: failure)
+                return
+            }
+            if !incoming.isEmpty {
+                let next = incoming.removeFirst()
+                lock.unlock()
+                continuation.resume(returning: next)
+                return
+            }
+            waiters.append(continuation)
+            lock.unlock()
+        }
+    }
+
+    func push(_ text: String) {
+        lock.lock()
+        if !waiters.isEmpty {
+            let waiter = waiters.removeFirst()
+            lock.unlock()
+            waiter.resume(returning: text)
+        } else {
+            incoming.append(text)
+            lock.unlock()
+        }
+    }
+
+    func push(_ frame: ProtocolFrame) throws {
+        push(try FrameCodec.encode(frame))
+    }
+
+    func fail(_ error: Error) {
+        lock.lock()
+        failure = error
+        let pending = waiters
+        waiters = []
+        for waiter in pending {
+            waiter.resume(throwing: error)
+        }
+        lock.unlock()
+    }
+
+    func close(code: Int, reason: String) async {
+        lock.lock()
+        closed = true
+        let pending = waiters
+        waiters = []
+        for waiter in pending {
+            waiter.resume(throwing: TransportClosed(code: code, reason: reason))
+        }
+        lock.unlock()
+    }
+
+    func sentTexts() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sent
+    }
+}
+
+final class ConnectionTests: XCTestCase {
+    private func connected(
+        server: FakeServer,
+        token: String = "loopback-token"
+    ) async throws -> WebSocketConnection {
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: token,
+            transportFactory: server.make,
+            reconnectBaseMillis: 1,
+            reconnectMaxMillis: 5
+        )
+        let task = Task { try await connection.connect() }
+        let transport = try XCTUnwrap(await server.waitForTransport())
+        let sent = await server.waitForSent(2)
+        XCTAssertEqual(sent.count, 2)
+        try transport.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await task.value
+        return connection
+    }
+
+    func testHandshakeWithTokenFile() async throws {
+        try redGate("W2")
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-token-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try TokenFile.write("secret-token-value", home: home)
+        XCTAssertEqual(try TokenFile.read(home: home), "secret-token-value")
+
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            tokenProvider: { try TokenFile.read(home: home) },
+            transportFactory: server.make,
+            reconnectBaseMillis: 1,
+            reconnectMaxMillis: 5
+        )
+        let task = Task { try await connection.connect() }
+        let transport = try XCTUnwrap(await server.waitForTransport())
+        let sent = await server.waitForSent(2)
+        XCTAssertEqual(sent.count, 2)
+        let helloFrame = try FrameCodec.decode(sent[0])
+        guard case .hello(let hello) = helloFrame else {
+            return XCTFail("first frame must be hello")
+        }
+        XCTAssertEqual(hello.proto, [1, 1])
+        XCTAssertEqual(hello.caps, ["agui_events", "files"])
+        XCTAssertEqual(hello.client, "apple-macos")
+        let authFrame = try FrameCodec.decode(sent[1])
+        guard case .authToken(let auth) = authFrame else {
+            return XCTFail("second frame must be auth")
+        }
+        XCTAssertEqual(auth.token, "secret-token-value")
+        try transport.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await task.value
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        await connection.close()
+    }
+
+    func testHelloSendsAguiEventsCap() async throws {
+        try redGate("W2")
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            caps: ["agui_events", "files"],
+            transportFactory: server.make,
+            reconnectBaseMillis: 1,
+            reconnectMaxMillis: 5
+        )
+        let task = Task { try await connection.connect() }
+        let sent = await server.waitForSent(1)
+        let hello = try XCTUnwrap(try? FrameCodec.decode(sent[0]))
+        guard case .hello(let frame) = hello else {
+            return XCTFail("expected hello")
+        }
+        XCTAssertTrue(frame.caps.contains("agui_events"))
+        XCTAssertTrue(frame.caps.contains("files"))
+        await connection.close()
+        _ = try? await task.value
+    }
+
+    func testCallCorrelatesAndOpIdForMutating() async throws {
+        try redGate("W2")
+        let server = FakeServer()
+        let connection = try await connected(server: server)
+        let transport = try XCTUnwrap(server.latest)
+
+        async let first: JSONObject = connection.request(
+            method: "messages.send",
+            params: ["bot_id": .string("bot_1"), "text": .string("hi")]
+        )
+        async let second: JSONObject = connection.request(
+            method: "bots.list",
+            params: [:]
+        )
+        let sent = await server.waitForSent(4)
+        let frames = try sent.suffix(2).map { try FrameCodec.decode($0) }
+        let requests = frames.compactMap { frame -> Req? in
+            if case .req(let req) = frame { return req }
+            return nil
+        }
+        XCTAssertEqual(requests.count, 2)
+        let send = try XCTUnwrap(requests.first(where: { $0.m == "messages.send" }))
+        let list = try XCTUnwrap(requests.first(where: { $0.m == "bots.list" }))
+        XCTAssertNotNil(send.p["op_id"]?.stringValue)
+        XCTAssertFalse(send.p["op_id"]?.stringValue?.isEmpty ?? true)
+        XCTAssertNil(list.p["op_id"])
+        // Reply out of order; correlation must match each request id.
+        try transport.push(
+            ProtocolFrame.res(Res(r: ["bots": .array([])], id: list.id))
+        )
+        try transport.push(
+            ProtocolFrame.res(Res(r: ["job_id": .string("job_1")], id: send.id))
+        )
+        let firstResult = try await first
+        let secondResult = try await second
+        XCTAssertEqual(firstResult["job_id"]?.stringValue, "job_1")
+        XCTAssertNotNil(secondResult["bots"])
+
+        // Errors surface with the stable code.
+        async let failing: JSONObject = connection.request(method: "bots.get", params: ["bot_id": .string("x")])
+        let errorSent = await server.waitForSent(5)
+        let errorFrame = try XCTUnwrap(try? FrameCodec.decode(errorSent.last ?? ""))
+        guard case .req(let errorReq) = errorFrame else {
+            return XCTFail("expected req")
+        }
+        try transport.push(
+            ProtocolFrame.res(
+                Res(e: ErrorBody(code: "not_found", message: "bot not found"), id: errorReq.id)
+            )
+        )
+        do {
+            _ = try await failing
+            XCTFail("expected error")
+        } catch let rpc as ProtocolRPCError {
+            XCTAssertEqual(rpc.code, "not_found")
+            XCTAssertEqual(rpc.message, "bot not found")
+        }
+        await connection.close()
+    }
+
+    func testEventsPersistedInGRDBAndDeduped() async throws {
+        try redGate("W2")
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-events-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let log = try EventLog(path: path)
+        let inserted = try log.append(seq: 5, kind: "bot.updated", data: ["bot_id": .string("b1")])
+        XCTAssertTrue(inserted)
+        let duplicate = try log.append(seq: 5, kind: "bot.updated", data: ["bot_id": .string("b1")])
+        XCTAssertFalse(duplicate)
+        XCTAssertEqual(try log.lastSeq(), 5)
+        XCTAssertEqual(try log.events().count, 1)
+        XCTAssertEqual(try log.events().first?.kind, "bot.updated")
+        XCTAssertEqual(try log.events().first?.data["bot_id"]?.stringValue, "b1")
+    }
+
+    func testUnauthorizedStopsRetry() async throws {
+        try redGate("W2")
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "wrong",
+            transportFactory: server.make,
+            reconnectBaseMillis: 1,
+            reconnectMaxMillis: 5
+        )
+        let task = Task { try await connection.connect() }
+        let transport = try XCTUnwrap(await server.waitForTransport())
+        _ = await server.waitForSent(2)
+        transport.fail(TransportClosed(code: 4001, reason: "unauthorized"))
+        do {
+            try await task.value
+            XCTFail("expected unauthorized")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .unauthorized)
+        }
+        let status = await connection.status()
+        XCTAssertEqual(status, .unauthorized)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(server.count, 1, "unauthorized must not retry")
+    }
+
+    func testReopenRendersFromLogThenSyncs() async throws {
+        try redGate("W2")
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        try log.saveBots([bot])
+        try log.append(seq: 7, kind: "system.ping", data: ["seq": .int(7)])
+        // A new EventLog instance reopening the same database renders from the log.
+        let reopened = try EventLog(directory: directory, hostID: "test")
+        let (session, connection) = await makeTestSession(
+            log: reopened,
+            handler: snapshotHandler(bots: [bot], hostSeq: 8)
+        )
+        await MainActor.run {
+            XCTAssertEqual(session.bots.map(\.id), ["bot_1"])
+            XCTAssertEqual(session.lastSeq, 7)
+        }
+        try await session.start()
+        let syncRequests = await connection.requests.filter { $0.method == "sync.since" }
+        XCTAssertEqual(syncRequests.first?.params["seq"]?.intValue, 7)
+        await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
+        let updated = await waitUntil { session.lastSeq == 8 }
+        XCTAssertTrue(updated)
+        let events = try EventLog(directory: directory, hostID: "test").events()
+        XCTAssertEqual(events.map(\.seq), [7, 8])
+        let storedSeq = await connection.lastSeqValue
+        XCTAssertEqual(storedSeq, 8)
+        await session.stop()
+    }
+
+    func testResyncRequiredReloadsSnapshots() async throws {
+        try redGate("W2")
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let oldBot = sampleBot(name: "Old")
+        try log.saveBots([oldBot])
+        try log.append(seq: 2, kind: "system.ping", data: [:])
+        let newBot = sampleBot(name: "New")
+        let syncSeqs = SyncSequence()
+        let (session, _) = await makeTestSession(
+            log: log,
+            handler: { method, params in
+                if method == "sync.since" {
+                    let seq = params["seq"]?.intValue ?? 0
+                    return try await syncSeqs.handle(seq: seq)
+                }
+                if method == "bots.list" {
+                    return encodedObject(BotsListResult(bots: [newBot]))
+                }
+                if method == "agents.list" {
+                    return encodedObject(AgentsListResult(agents: []))
+                }
+                if method == "messages.list" {
+                    return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+                }
+                if method == "pending.list" {
+                    return encodedObject(PendingListResult(pending: []))
+                }
+                if method == "system.info" {
+                    throw ProtocolRPCError(code: "forbidden", message: "skip")
+                }
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        )
+        try await session.start()
+        let seqs = await syncSeqs.values()
+        XCTAssertEqual(seqs, [2, 4], "resync starts again from min_seq - 1")
+        await MainActor.run {
+            XCTAssertEqual(session.bots.first?.name, "New")
+            XCTAssertEqual(session.lastSeq, 4)
+        }
+        let events = try log.events()
+        XCTAssertTrue(events.isEmpty, "resync clears the stale durable log")
+        await session.stop()
+    }
+
+    func testFrameVectorsRoundTrip() throws {
+        try redGate("W2")
+        let url = TestPaths.fixture("contracts/vectors/frames.json")
+        let data = try Data(contentsOf: url)
+        let vectors = try JSONDecoder().decode(JSONObject.self, from: data)
+        XCTAssertFalse(vectors.isEmpty)
+        for key in vectors.keys.sorted() {
+            let canonical = vectors[key]?.canonicalString ?? ""
+            let frame = try FrameCodec.decode(canonical)
+            let encoded = try FrameCodec.encode(frame)
+            XCTAssertEqual(encoded, canonical, "frame vector \(key) must round-trip")
+        }
+    }
+
+    func testConnectionConformance() async throws {
+        try redGate("W2")
+        let host = try await TestHost.start()
+        defer { Task { await host.stop() } }
+        let connection = WebSocketConnection(
+            url: host.websocketURL,
+            tokenProvider: { try TokenFile.read(home: host.home) }
+        )
+        try await ConnectionConformance.run(connection: connection)
+        await host.stop()
+    }
+}
+
+actor SyncSequence {
+    private var seqs: [Int] = []
+    private var calls = 0
+
+    func handle(seq: Int) async throws -> JSONObject {
+        seqs.append(seq)
+        calls += 1
+        if calls == 1 {
+            throw ProtocolRPCError(
+                code: "resync_required",
+                message: "cursor pruned",
+                data: ["min_seq": .int(5)]
+            )
+        }
+        return encodedObject(SyncSinceResult(host_seq: 5, more: false, next_seq: 5))
+    }
+
+    func values() -> [Int] { seqs }
+}
+
+enum ConnectionConformance {
+    struct Failure: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// Shared conformance suite (0068's LinkConnection runs the same checks).
+    static func run(connection: any Connection) async throws {
+        try await connection.connect()
+        let status = await connection.status()
+        guard status == .connected else {
+            throw Failure(description: "connect should reach connected, got \(status)")
+        }
+        let info = try await connection.request(method: "system.info", params: [:])
+        guard info["host_id"]?.stringValue != nil else {
+            throw Failure(description: "system.info must return host_id")
+        }
+        let opID = "op_conformance_\(UUID().uuidString)"
+        let first = try await connection.request(
+            method: "system.ping",
+            params: ["note": .string("conformance")],
+            opId: opID
+        )
+        guard let firstSeq = first["seq"]?.intValue else {
+            throw Failure(description: "system.ping must return seq")
+        }
+        let replay = try await connection.request(
+            method: "system.ping",
+            params: ["note": .string("conformance")],
+            opId: opID
+        )
+        guard replay["seq"]?.intValue == firstSeq else {
+            throw Failure(description: "same op_id must replay the stored result")
+        }
+        let updates = await connection.updates()
+        var iterator = updates.makeAsyncIterator()
+        // A sync.since replay delivers an evt frame through the connection.
+        _ = try await connection.request(
+            method: "sync.since",
+            params: ["seq": .int(max(0, firstSeq - 1))],
+            opId: nil
+        )
+        let deadline = Date().addingTimeInterval(2)
+        var sawEvent = false
+        while Date() < deadline {
+            if let update = try? await iterator.next() {
+                if case .frame(.evt) = update {
+                    sawEvent = true
+                    break
+                }
+            } else {
+                break
+            }
+        }
+        guard sawEvent else {
+            throw Failure(description: "sync.since should replay an evt frame")
+        }
+        await connection.close()
+    }
+}

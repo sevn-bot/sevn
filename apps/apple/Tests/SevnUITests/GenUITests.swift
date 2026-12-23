@@ -1,0 +1,234 @@
+import AppKit
+import SevnContracts
+import SevnKit
+import SevnUI
+import SwiftUI
+import ViewInspector
+import XCTest
+
+@MainActor
+final class GenUITests: XCTestCase {
+    private func makeEngine(
+        messages: [JSONObject],
+        update: [JSONObject] = []
+    ) -> GenUIEngine {
+        let engine = GenUIEngine()
+        engine.load(messages: messages)
+        if !update.isEmpty {
+            engine.apply(messages: update)
+        }
+        return engine
+    }
+
+    private func windowMessages(
+        surfaceID: String = "s1",
+        component: JSONObject
+    ) -> [JSONObject] {
+        [
+            [
+                "version": .string("v0.9"),
+                "createSurface": .object([
+                    "surfaceId": .string(surfaceID),
+                    "catalogId": .string(
+                        "https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json"
+                    ),
+                ]),
+            ],
+            [
+                "version": .string("v0.9"),
+                "updateComponents": .object([
+                    "surfaceId": .string(surfaceID),
+                    "components": .array([.object(component)]),
+                ]),
+            ],
+        ]
+    }
+
+    func testCatalogRenders() throws {
+        try redGate("W4")
+        let golden = try fixtureMessages("p1-form")
+        let engine = makeEngine(messages: golden.messages)
+        let snapshot = engine.snapshot()
+        XCTAssertEqual(snapshot.surfaceIDs, ["p1-form"])
+        XCTAssertTrue(snapshot.errors.isEmpty, snapshot.errors.joined(separator: "\n"))
+        XCTAssertTrue(snapshot.hierarchy.contains("Email"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("Plan"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("Submit"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("ChoicePicker"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("DateTimeInput"), snapshot.hierarchy)
+        let host = NSHostingView(rootView: GenUIView(engine: engine).frame(width: 600, height: 500))
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.fittingSize.width, 0)
+    }
+
+    func testSecretFieldIsSecureAndSubmitsViaSecretSubmit() async throws {
+        try redGate("W4")
+        let golden = try fixtureMessages("p3-secret")
+        let engine = makeEngine(messages: golden.messages)
+        let snapshot = engine.snapshot()
+        XCTAssertTrue(snapshot.hierarchy.contains("OpenCode API key"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("Stored securely, never shown to your bot"))
+
+        let canary = "canary-\(UUID().uuidString)"
+        var submittedName = ""
+        var submittedValue = ""
+        var submittedRequest = ""
+        engine.onSecret = { request, name, value, _ in
+            submittedRequest = request
+            submittedName = name
+            submittedValue = value
+        }
+        var actionPayloads: [JSONObject] = []
+        engine.onAction = { action in actionPayloads.append(action.data) }
+        engine.submitSecret(
+            surfaceID: "p3-secret",
+            name: "opencode_api_key",
+            value: canary,
+            requestID: "p3-secret"
+        )
+        XCTAssertEqual(submittedRequest, "p3-secret")
+        XCTAssertEqual(submittedName, "opencode_api_key")
+        XCTAssertEqual(submittedValue, canary)
+        XCTAssertEqual(actionPayloads.count, 1)
+        XCTAssertEqual(
+            actionPayloads[0],
+            ["secret_submitted": .bool(true), "name": .string("opencode_api_key")]
+        )
+        let actionJSON = JSONValue.object(actionPayloads[0]).canonicalString
+        XCTAssertFalse(actionJSON.contains(canary))
+        let log = engine.logLines.joined(separator: "\n")
+        XCTAssertTrue(log.contains("«redacted»"), log)
+        XCTAssertFalse(log.contains(canary))
+        XCTAssertFalse(JSONValue.object(engine.currentDataModel()).canonicalString.contains(canary))
+        XCTAssertFalse(engine.snapshot().hierarchy.contains(canary))
+
+        // The SecureField clears its value once submitted.
+        var received: [String] = []
+        let input = SecretFieldInputModel()
+        input.value = canary
+        let field = SecretFieldCardView(
+            name: "opencode_api_key",
+            label: "OpenCode API key",
+            onSubmit: { value in received.append(value) }
+        )
+        XCTAssertNoThrow(try field.inspect().find(ViewType.SecureField.self))
+        let taken = input.takeAndClear()
+        XCTAssertEqual(taken, canary)
+        XCTAssertEqual(input.value, "")
+        received.append(taken)
+        XCTAssertEqual(received, [canary])
+    }
+
+    func testSignInCardShowsCode() throws {
+        try redGate("W4")
+        let messages = windowMessages(component: [
+            "id": .string("root"),
+            "component": .string("sevn.SignInCard"),
+            "runtime": .string("codex"),
+            "url": .string("https://auth.example.test/device"),
+            "code": .string("ABCD-1234"),
+            "status": .string("pending"),
+        ])
+        let engine = makeEngine(messages: messages)
+        let snapshot = engine.snapshot()
+        XCTAssertTrue(snapshot.errors.isEmpty, snapshot.errors.joined())
+        XCTAssertTrue(snapshot.hierarchy.contains("Sign in to codex"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("ABCD-1234"), snapshot.hierarchy)
+        let view = SignInCardView(
+            runtime: "codex",
+            url: "https://auth.example.test/device",
+            code: "ABCD-1234",
+            status: "pending"
+        )
+        XCTAssertNoThrow(try view.inspect().find(text: "ABCD-1234"))
+        XCTAssertNoThrow(try view.inspect().find(text: "Sign in to codex"))
+    }
+
+    func testUnknownComponentFallback() throws {
+        try redGate("W4")
+        let messages = windowMessages(
+            surfaceID: "unknown-surface",
+            component: [
+                "id": .string("root"),
+                "component": .string("Column"),
+                "children": .array([.string("ok"), .string("bad")]),
+            ]
+        ) + [
+            [
+                "version": .string("v0.9"),
+                "updateComponents": .object([
+                    "surfaceId": .string("unknown-surface"),
+                    "components": .array([
+                        .object([
+                            "id": .string("ok"),
+                            "component": .string("Text"),
+                            "text": .string("Still here"),
+                        ]),
+                        .object([
+                            "id": .string("bad"),
+                            "component": .string("sevn.NotRegistered"),
+                            "text": .string("nope"),
+                        ]),
+                    ]),
+                ]),
+            ]
+        ]
+        let engine = makeEngine(messages: messages)
+        let snapshot = engine.snapshot()
+        XCTAssertTrue(snapshot.hierarchy.contains("Still here"), snapshot.hierarchy)
+        XCTAssertTrue(
+            snapshot.hierarchy.contains("Unsupported: sevn.NotRegistered"),
+            snapshot.hierarchy
+        )
+        XCTAssertEqual(snapshot.unsupported, ["sevn.NotRegistered"])
+    }
+
+    func testEveryGoldenPayloadRenders() throws {
+        try redGate("W4")
+        let goldenDir = TestPaths.fixture("contracts/a2ui/golden")
+        let files = try FileManager.default.contentsOfDirectory(atPath: goldenDir.path)
+            .filter { $0.hasSuffix(".json") }
+            .sorted()
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let url = goldenDir.appendingPathComponent(file)
+            let payload = try jsonMessages(from: url)
+            let engine = makeEngine(messages: payload.messages, update: payload.update)
+            let snapshot = engine.snapshot()
+            XCTAssertFalse(snapshot.surfaceIDs.isEmpty, "\(file) must create a surface")
+            XCTAssertTrue(snapshot.errors.isEmpty, "\(file): \(snapshot.errors)")
+            XCTAssertTrue(snapshot.unsupported.isEmpty, "\(file): \(snapshot.unsupported)")
+            XCTAssertFalse(snapshot.hierarchy.isEmpty, "\(file) rendered nothing")
+        }
+        let p2 = try fixtureMessages("p2-table-update")
+        let tableEngine = makeEngine(messages: p2.messages, update: p2.update)
+        XCTAssertEqual(tableEngine.snapshot().tables.first?.rows, 3)
+        let hierarchy = tableEngine.snapshot().hierarchy
+        XCTAssertTrue(hierarchy.contains("Ada"))
+        XCTAssertTrue(hierarchy.contains("9"))
+        XCTAssertTrue(hierarchy.contains("Lin"))
+    }
+
+    func testIncrementalUpdateKeepsViewIdentity() throws {
+        try redGate("W4")
+        let p2 = try fixtureMessages("p2-table-update")
+        let engine = GenUIEngine()
+        engine.load(messages: p2.messages)
+        let beforeModel = try XCTUnwrap(engine.surfaceModels.first)
+        let before = engine.snapshot()
+        XCTAssertEqual(before.tables.first?.id, "root")
+        XCTAssertEqual(before.tables.first?.rows, 2)
+        XCTAssertFalse(before.hierarchy.contains("9"))
+
+        engine.apply(messages: p2.update)
+        let afterModel = try XCTUnwrap(engine.surfaceModels.first)
+        XCTAssertTrue(beforeModel === afterModel, "incremental update must keep the surface model")
+        let after = engine.snapshot()
+        XCTAssertEqual(after.tables.first?.id, before.tables.first?.id)
+        XCTAssertEqual(after.tables.first?.rows, 3)
+        XCTAssertTrue(after.hierarchy.contains("9"), after.hierarchy)
+        XCTAssertFalse(after.hierarchy.contains("\n1\n"), after.hierarchy)
+        XCTAssertTrue(after.hierarchy.contains("Lin"))
+    }
+}
