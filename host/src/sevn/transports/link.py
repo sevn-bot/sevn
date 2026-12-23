@@ -216,6 +216,7 @@ class _PendingOffer:
 class _ConnectionRecord:
     connection: LinkConnection
     session: Session
+    owner_id: int
     task: asyncio.Task[None] | None = None
 
 
@@ -504,8 +505,9 @@ class LinkSupervisor:
         )
         self._offers[conn_id] = offer
         self._session_conn[id(session)] = conn_id
-        if id(session) not in self._closed_sessions:
-            session.on_close(self._close_session_conns)
+        owner_id = id(session)
+        if owner_id not in self._closed_sessions:
+            session.on_close(lambda: self._close_session_conns(owner_id))
         try:
             await self._send_frame(
                 KIND_SIGNAL,
@@ -545,14 +547,19 @@ class LinkSupervisor:
             )
         await self._close_conn(conn_id)
 
-    async def _close_session_conns(self) -> None:
-        for _session_id, conn_id in list(self._session_conn.items()):
-            if conn_id in self._connections or conn_id in self._offers:
-                with suppress(LinkError):
-                    await self._send_frame(
-                        KIND_CONN_CLOSE,
-                        {"conn_id": conn_id, "code": 1000, "reason": "closed"},
-                    )
+    async def _close_session_conns(self, owner_id: int) -> None:
+        conn_ids = {
+            conn_id for conn_id, record in self._connections.items() if record.owner_id == owner_id
+        }
+        conn_ids.update(
+            conn_id for conn_id, offer in self._offers.items() if id(offer.session) == owner_id
+        )
+        for conn_id in conn_ids:
+            with suppress(LinkError):
+                await self._send_frame(
+                    KIND_CONN_CLOSE,
+                    {"conn_id": conn_id, "code": 1000, "reason": "closed"},
+                )
 
     def _conn_id_for(self, session: Session) -> str:
         conn_id = self._session_conn.get(id(session))
@@ -661,7 +668,11 @@ class LinkSupervisor:
             agui=offer.agui,
             queue_limit=self.settings.protocol.session_queue_limit,
         )
-        record = _ConnectionRecord(connection=connection, session=adopted)
+        record = _ConnectionRecord(
+            connection=connection,
+            session=adopted,
+            owner_id=id(offer.session),
+        )
         self._connections[conn_id] = record
         adopted.on_close(lambda: self._forget_connection(conn_id))
         record.task = asyncio.create_task(adopted.run_adopted())
