@@ -46,6 +46,7 @@
 		A779BC1B4FE79C63640497FD /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8061A9555916361826A17FA9 /* TestSupport.swift */; };
 		AC36B6737E03B42AF2CD4FD2 /* MenuBarModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76CF5ECC13514445CF7BA0AE /* MenuBarModel.swift */; };
 		AC81338C84D826C9A2B20A54 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
+		ACE104C32F66AA83AA06E12C /* GlobalHotKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBE880004E998D038F0E911 /* GlobalHotKey.swift */; };
 		B210A0699EE22C6F4340C20B /* LaunchAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DBB6B82B153CA786B8F151A /* LaunchAgent.swift */; };
 		B476511CFFE25E961901F6DB /* Bundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61D168055AAEC11CDFB6FF88 /* Bundle.swift */; };
 		C76E7DC754D61724736B0589 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4EAAFE84404708F1AA3751FD /* SevnKit */; };
@@ -60,6 +61,7 @@
 
 /* Begin PBXFileReference section */
 		057CE9FE5222ADDE7AF43BA8 /* SevnContracts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SevnContracts; path = Packages/SevnContracts; sourceTree = SOURCE_ROOT; };
+		0DBE880004E998D038F0E911 /* GlobalHotKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalHotKey.swift; sourceTree = "<group>"; };
 		0DD16867A468915357A6A629 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0EC4D550E6BC82444E3E2851 /* Support.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support.swift; sourceTree = "<group>"; };
 		20486699EE41E0A1121282EA /* Sevn-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "Sevn-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -193,6 +195,7 @@
 			isa = PBXGroup;
 			children = (
 				88E135CEC752AC3296E2FA72 /* AppModel.swift */,
+				0DBE880004E998D038F0E911 /* GlobalHotKey.swift */,
 				752530AB96F086D6A2671D8E /* HostManager */,
 			);
 			path = macOS;
@@ -493,6 +496,7 @@
 			files = (
 				5F9D4A1814AEE7922181FFDD /* AppModel.swift in Sources */,
 				0AD47BD81091EB17F422A292 /* Bundle.swift in Sources */,
+				ACE104C32F66AA83AA06E12C /* GlobalHotKey.swift in Sources */,
 				4BE7E4F7E937012C6E86B73E /* Health.swift in Sources */,
 				7828996F63E27AF7947D5749 /* HostManager.swift in Sources */,
 				B210A0699EE22C6F4340C20B /* LaunchAgent.swift in Sources */,
