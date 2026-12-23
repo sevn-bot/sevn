@@ -23,7 +23,8 @@ def log(entry):
             handle.write(json.dumps(entry) + "\\n")
 
 log({{"event": "start", "pid": os.getpid(), "argv": sys.argv[1:]}})
-print(json.dumps({{"level": "INFO", "message": "fake link started"}}), file=sys.stderr, flush=True)
+message = os.environ.get("FAKE_LINK_MESSAGE", "fake link started")
+print(json.dumps({{"level": "INFO", "message": message}}), file=sys.stderr, flush=True)
 if os.environ.get("FAKE_LINK_IGNORE_SIGTERM") == "1":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if os.environ.get("FAKE_LINK_EXIT_IMMEDIATELY") == "1":
@@ -348,3 +349,32 @@ def test_protocol_works_over_link(home: Path, monkeypatch: pytest.MonkeyPatch) -
             assert evt["s"] == res["r"]["seq"]
         finally:
             socket.__exit__(None, None, None)
+
+
+def test_link_stderr_log_redacts_registered_secret(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.log import logger
+    from support.canary import canary
+
+    binary = _fake_link(home)
+    log = home / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    _write_config(home, binary)
+    monkeypatch.setenv("SEVN_HOME", str(home))
+    monkeypatch.setenv("SEVN_SECRETS__BACKEND", "age-file")
+    with canary() as probe:
+        monkeypatch.setenv("FAKE_LINK_MESSAGE", f"link started with {probe.value}")
+        captured: list[str] = []
+        sink_id = logger.add(
+            lambda message: captured.append(str(message)),
+            format="{message}",
+            filter=lambda record: record["extra"].get("component") == "link",
+        )
+        try:
+            with running_app(home, monkeypatch):
+                _wait_until(lambda: any("link started with" in line for line in captured))
+        finally:
+            logger.remove(sink_id)
+        assert any("link started with" in line for line in captured)
+        assert all(probe.value not in line for line in captured)

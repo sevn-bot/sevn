@@ -266,6 +266,11 @@ async fn handle_event(
                 item.bytes_sent += bytes;
             }
         }
+        PeerEvent::Rtt { ms } => {
+            if let Some(item) = metrics.get_mut(&conn_id) {
+                item.rtt_ms = Some(ms);
+            }
+        }
     }
     Ok(())
 }

@@ -97,7 +97,9 @@ pub fn dispatch(
             })
         }
         PeerSignal::Candidate { candidate, .. } => {
-            local::add_candidate(rtc, &candidate)?;
+            if let Err(err) = local::add_candidate(rtc, &candidate) {
+                tracing::warn!(error = %err, "ignoring malformed candidate");
+            }
             Ok(Outcome::Applied)
         }
         PeerSignal::Close { code, reason } => Ok(Outcome::Close { code, reason }),

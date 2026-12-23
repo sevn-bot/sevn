@@ -184,6 +184,11 @@ class LinkConnection:
             self._queue.put_nowait(("binary", data))
 
     def feed_close(self, code: int, reason: str) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._code = code
+        self._reason = reason
         self._queue.put_nowait(("close", code, reason))
 
     def _mark(self, code: int, reason: str) -> None:
@@ -669,12 +674,14 @@ class LinkSupervisor:
 
     async def _close_conn(self, conn_id: str) -> None:
         record = self._connections.get(conn_id)
+        offer = self._offers.pop(conn_id, None)
+        if offer is not None and not offer.future.done():
+            offer.future.set_exception(LinkUnavailable("link connection closed"))
         self._session_conn = {
             key: value for key, value in self._session_conn.items() if value != conn_id
         }
         self._metrics.pop(conn_id, None)
         if record is None:
-            self._offers.pop(conn_id, None)
             return
         if record.task is not None and not record.task.done():
             with suppress(asyncio.CancelledError, Exception):

@@ -58,7 +58,7 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
     from sevn.transports import link as link_transport
 
     supervisor = link_transport.active()
-    link_ready = supervisor is not None and supervisor.enabled
+    link_ready = supervisor is not None and supervisor.enabled and ctx.scope == "owner"
     link_stats: list[LinkConnStats] | None = None
     if supervisor is not None and ctx.scope == "owner":
         collected: list[LinkConnStats] = []

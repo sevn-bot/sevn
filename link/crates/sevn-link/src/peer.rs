@@ -45,6 +45,9 @@ pub enum PeerEvent {
     Sent {
         bytes: u64,
     },
+    Rtt {
+        ms: f64,
+    },
 }
 
 struct ChannelState {
@@ -245,6 +248,17 @@ async fn run_peer(
                         });
                     }
                     Some(PeerCommand::Binary { channel, bytes }) => {
+                        if !channels.iter().any(|item| item.label == channel) {
+                            let id = rtc
+                                .direct_api()
+                                .create_data_channel(dynamic_channel_config(&channel));
+                            channels.push(ChannelState {
+                                our_id: None,
+                                label: channel.clone(),
+                                id,
+                                open: false,
+                            });
+                        }
                         outbound.push_back(Outbound::Binary { channel, bytes });
                     }
                     Some(PeerCommand::Close { .. }) => {
@@ -371,6 +385,21 @@ async fn on_event(
         }
         Event::IceConnectionStateChange(state) => {
             debug!(?state, "ice state");
+        }
+        Event::PeerStats(stats) => {
+            let rtt = stats.rtt.or_else(|| {
+                stats
+                    .selected_candidate_pair
+                    .as_ref()
+                    .and_then(|pair| pair.current_round_trip_time)
+            });
+            if let Some(duration) = rtt {
+                let _ = event_tx
+                    .send(PeerEvent::Rtt {
+                        ms: duration.as_secs_f64() * 1000.0,
+                    })
+                    .await;
+            }
         }
         _ => {}
     }
