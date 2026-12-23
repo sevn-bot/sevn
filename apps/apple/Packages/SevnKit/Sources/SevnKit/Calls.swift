@@ -155,6 +155,16 @@ public struct Calls: Sendable {
         )
     }
 
+    // MARK: - Browser
+
+    public func browserAssistDone(assistID: String) async throws -> BrowserAssistDoneResult {
+        try await call(
+            "browser.assist.done",
+            BrowserAssistDoneParams(assist_id: assistID),
+            as: BrowserAssistDoneResult.self
+        )
+    }
+
     // MARK: - Memory, skills, secrets
 
     public func memoriesList(botID: String) async throws -> [MemoryRecord] {

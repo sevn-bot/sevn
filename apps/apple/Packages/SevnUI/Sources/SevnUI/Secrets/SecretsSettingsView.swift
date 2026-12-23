@@ -3,11 +3,31 @@ import SevnContracts
 import SevnKit
 import SwiftUI
 
+public struct SecretKey: Hashable, Sendable {
+    public let scope: String
+    public let ownerID: String
+    public let name: String
+
+    public init(scope: String, ownerID: String, name: String) {
+        self.scope = scope
+        self.ownerID = ownerID
+        self.name = name
+    }
+
+    public init(_ secret: SecretMetadata) {
+        self.init(scope: secret.scope, ownerID: secret.owner_id, name: secret.name)
+    }
+}
+
+public extension SecretMetadata {
+    var secretKey: SecretKey { SecretKey(self) }
+}
+
 @MainActor
 public final class SecretsModel: ObservableObject {
     public let session: Session
     @Published public var secrets: [SecretMetadata] = []
-    @Published public var pendingRotations: [String: String] = [:]
+    @Published public var pendingRotations: [SecretKey: String] = [:]
     @Published public var errorMessage: String?
 
     public init(session: Session) {
@@ -30,7 +50,7 @@ public final class SecretsModel: ObservableObject {
                 scope: secret.scope,
                 ownerID: secret.owner_id
             )
-            pendingRotations.removeValue(forKey: secret.name)
+            pendingRotations.removeValue(forKey: secret.secretKey)
             await load()
         } catch {
             errorMessage = String(describing: error)
@@ -45,7 +65,7 @@ public final class SecretsModel: ObservableObject {
                 scope: secret.scope,
                 ownerID: secret.owner_id
             )
-            pendingRotations[secret.name] = receipt.request_id
+            pendingRotations[secret.secretKey] = receipt.request_id
             errorMessage = nil
             return receipt.request_id
         } catch {
@@ -58,10 +78,10 @@ public final class SecretsModel: ObservableObject {
         _ secret: SecretMetadata,
         value: String
     ) async -> Bool {
-        guard let requestID = pendingRotations[secret.name] else { return false }
+        guard let requestID = pendingRotations[secret.secretKey] else { return false }
         do {
             let receipt = try await session.submitSecret(requestID: requestID, value: value)
-            pendingRotations.removeValue(forKey: secret.name)
+            pendingRotations.removeValue(forKey: secret.secretKey)
             await load()
             errorMessage = nil
             return receipt.status == "saved"
@@ -72,7 +92,7 @@ public final class SecretsModel: ObservableObject {
     }
 
     public func cancelRotation(_ secret: SecretMetadata) {
-        pendingRotations.removeValue(forKey: secret.name)
+        pendingRotations.removeValue(forKey: secret.secretKey)
     }
 }
 
@@ -89,7 +109,7 @@ public struct SecretsSettingsView: View {
             Text("Settings → Secrets")
                 .font(.headline)
                 .foregroundStyle(SevnBrand.bodyText)
-            List(model.secrets, id: \.name) { secret in
+            List(model.secrets, id: \.secretKey) { secret in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(secret.name)
                         .foregroundStyle(SevnBrand.bodyText)
@@ -101,7 +121,7 @@ public struct SecretsSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(SevnBrand.mutedText)
                     }
-                    if model.pendingRotations[secret.name] != nil {
+                    if model.pendingRotations[secret.secretKey] != nil {
                         SecretFieldCardView(
                             name: secret.name,
                             label: "New value for \(secret.name)",

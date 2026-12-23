@@ -72,9 +72,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             }
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-            .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.hostManager.handleQuitSync()
+                MainActor.assumeIsolated {
+                    self?.hostManager.handleQuitSync()
+                }
             }
             .store(in: &cancellables)
         configureSession()

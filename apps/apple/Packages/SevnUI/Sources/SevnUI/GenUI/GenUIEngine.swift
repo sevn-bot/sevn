@@ -297,7 +297,7 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
         var tables: [GenUITableSnapshot] = []
         for surface in surfaceModels {
             if let root = surface.rootNode {
-                walk(root, into: &lines, tables: &tables)
+                walk(root, surfaceID: surface.surfaceID, into: &lines, tables: &tables)
             }
         }
         lines.append(contentsOf: unsupported.map { "Unsupported: \($0)" })
@@ -324,6 +324,7 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
 
     private func walk(
         _ node: Node,
+        surfaceID: String,
         into lines: inout [String],
         tables: inout [GenUITableSnapshot]
     ) {
@@ -349,7 +350,11 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
             lines.append("Deny")
         case SevnNames.assist:
             append(node.string(for: "prompt"), to: &lines)
-            lines.append("Open Computer panel")
+            if surfaceID.hasPrefix("browser-assist-") {
+                lines.append("Done")
+            } else {
+                lines.append("Open Computer panel")
+            }
         case SevnNames.signIn:
             lines.append("Sign in to \(node.string(for: "runtime") ?? "")")
             append(node.string(for: "code"), to: &lines)
@@ -388,7 +393,7 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
             children = node.allChildNodes
         }
         for child in children {
-            walk(child, into: &lines, tables: &tables)
+            walk(child, surfaceID: surfaceID, into: &lines, tables: &tables)
         }
     }
 

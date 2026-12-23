@@ -48,19 +48,46 @@ public protocol PermissionChecking: AnyObject {
 
 /// D9: real preflight via CGPreflightScreenCaptureAccess and AXIsProcessTrusted.
 public final class SystemPermissionChecker: PermissionChecking {
-    public init() {}
+    public static let screenRecordingRequestedKey =
+        "bot.sevn.app.permission.screenRecording.requested"
+
+    private let defaults: UserDefaults
+    private let preflightScreenRecording: () -> Bool
+    private let requestScreenRecording: () -> Bool
+    private let accessibilityTrusted: () -> Bool
+
+    public init(
+        defaults: UserDefaults = .standard,
+        preflightScreenRecording: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+        requestScreenRecording: @escaping () -> Bool = { CGRequestScreenCaptureAccess() },
+        accessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() }
+    ) {
+        self.defaults = defaults
+        self.preflightScreenRecording = preflightScreenRecording
+        self.requestScreenRecording = requestScreenRecording
+        self.accessibilityTrusted = accessibilityTrusted
+    }
 
     public func state() -> PermissionSnapshot {
-        PermissionSnapshot(
-            screenRecording: CGPreflightScreenCaptureAccess() ? .granted : .notDetermined,
-            accessibility: AXIsProcessTrusted() ? .granted : .denied
+        let screenRecording: PermissionState
+        if preflightScreenRecording() {
+            screenRecording = .granted
+        } else if defaults.bool(forKey: Self.screenRecordingRequestedKey) {
+            screenRecording = .denied
+        } else {
+            screenRecording = .notDetermined
+        }
+        return PermissionSnapshot(
+            screenRecording: screenRecording,
+            accessibility: accessibilityTrusted() ? .granted : .denied
         )
     }
 
     public func request(_ kind: PermissionKind) {
         switch kind {
         case .screenRecording:
-            _ = CGRequestScreenCaptureAccess()
+            defaults.set(true, forKey: Self.screenRecordingRequestedKey)
+            _ = requestScreenRecording()
         case .accessibility:
             let options: [String: Bool] = ["AXTrustedCheckOptionPrompt": true]
             AXIsProcessTrustedWithOptions(options as CFDictionary)

@@ -1,7 +1,8 @@
+import A2UICore
 import AppKit
 import SevnContracts
 import SevnKit
-import SevnUI
+@testable import SevnUI
 import SwiftUI
 import ViewInspector
 import XCTest
@@ -207,11 +208,11 @@ final class GenUITests: XCTestCase {
         let model = SecretsModel(session: session)
         let requestID = await model.rotate(secret)
         XCTAssertEqual(requestID, "sr_rotated")
-        XCTAssertEqual(model.pendingRotations[secret.name], "sr_rotated")
+        XCTAssertEqual(model.pendingRotations[secret.secretKey], "sr_rotated")
         let canary = "canary-\(UUID().uuidString)"
         let saved = await model.submitRotation(secret, value: canary)
         XCTAssertTrue(saved)
-        XCTAssertNil(model.pendingRotations[secret.name])
+        XCTAssertNil(model.pendingRotations[secret.secretKey])
         let submits = await connection.requests.filter { $0.method == "secret.submit" }
         XCTAssertEqual(submits.count, 1)
         XCTAssertEqual(submits.first?.params["request_id"]?.stringValue, "sr_rotated")
@@ -247,6 +248,117 @@ final class GenUITests: XCTestCase {
         XCTAssertEqual(submittedRequest, "sr_surface_rotated")
         XCTAssertTrue(engine.actions.isEmpty)
         XCTAssertFalse(engine.logLines.joined(separator: "\n").contains(canary))
+    }
+
+    func testSecretRotationKeysIncludeScopeAndOwner() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hostSecret = SecretMetadata(
+            kind: "api_key",
+            name: "shared_key",
+            owner_id: "host",
+            scope: "host",
+            used_by: []
+        )
+        let botSecret = SecretMetadata(
+            kind: "api_key",
+            name: "shared_key",
+            owner_id: "bot_1",
+            scope: "bot",
+            used_by: ["bot_1"]
+        )
+        let base = snapshotHandler()
+        let connection = FakeConnection { method, params in
+            if method == "secrets.list" {
+                return encodedObject(SecretsListResult(secrets: [hostSecret, botSecret]))
+            }
+            if method == "secrets.rotate" {
+                let scope = params["scope"]?.stringValue ?? ""
+                let owner = params["owner_id"]?.stringValue ?? ""
+                return encodedObject(
+                    Receipt(name: "shared_key", request_id: "sr_\(scope)_\(owner)", status: "pending")
+                )
+            }
+            if method == "secret.submit" {
+                let request = params["request_id"]?.stringValue ?? ""
+                return encodedObject(
+                    Receipt(name: "shared_key", request_id: request, status: "saved")
+                )
+            }
+            return try await base(method, params)
+        }
+        let session = Session(connection: connection, eventLog: log)
+        try await session.start()
+        let model = SecretsModel(session: session)
+        await model.load()
+        XCTAssertEqual(Set(model.secrets.map { $0.secretKey }).count, 2)
+        let hostRequest = await model.rotate(hostSecret)
+        let botRequest = await model.rotate(botSecret)
+        XCTAssertEqual(hostRequest, "sr_host_host")
+        XCTAssertEqual(botRequest, "sr_bot_bot_1")
+        XCTAssertEqual(model.pendingRotations[hostSecret.secretKey], "sr_host_host")
+        XCTAssertEqual(model.pendingRotations[botSecret.secretKey], "sr_bot_bot_1")
+        let canary = "canary-\(UUID().uuidString)"
+        let hostSaved = await model.submitRotation(hostSecret, value: canary)
+        let botSaved = await model.submitRotation(botSecret, value: canary)
+        XCTAssertTrue(hostSaved)
+        XCTAssertTrue(botSaved)
+        XCTAssertTrue(model.pendingRotations.isEmpty)
+        let submits = await connection.requests.filter { $0.method == "secret.submit" }
+        XCTAssertEqual(
+            submits.map { $0.params["request_id"]?.stringValue },
+            ["sr_host_host", "sr_bot_bot_1"]
+        )
+        await session.stop()
+    }
+
+    func testAssistCardFinishesBrowserAssist() async throws {
+        let surfaceID = "browser-assist-asst_1"
+        let messages = windowMessages(
+            surfaceID: surfaceID,
+            component: [
+                "id": .string("root"),
+                "component": .string("sevn.AssistCard"),
+                "prompt": .string("Log in to the site"),
+            ]
+        )
+        let engine = makeEngine(messages: messages)
+        let snapshot = engine.snapshot()
+        XCTAssertTrue(snapshot.hierarchy.contains("Log in to the site"), snapshot.hierarchy)
+        XCTAssertTrue(snapshot.hierarchy.contains("Done"), snapshot.hierarchy)
+        var actions: [GenUIAction] = []
+        engine.onAction = { actions.append($0) }
+        let context = GenUICatalogContext()
+        context.engine = engine
+        context.surfaceID = surfaceID
+        let node = Node(
+            id: "root",
+            type: "sevn_AssistCard",
+            properties: ["prompt": "Log in to the site"]
+        )
+        let card = SevnAssistCardView(node: node, context: context)
+        XCTAssertNoThrow(try card.inspect().find(text: "Log in to the site"))
+        XCTAssertNoThrow(try card.inspect().find(button: "Done").tap())
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(actions.first?.action, "browser.assist.done")
+        XCTAssertEqual(actions.first?.surfaceID, surfaceID)
+        XCTAssertEqual(actions.first?.data["assist_id"]?.stringValue, "asst_1")
+
+        let (eventLog, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = snapshotHandler()
+        let connection = FakeConnection { method, params in
+            if method == "browser.assist.done" {
+                XCTAssertEqual(params["assist_id"]?.stringValue, "asst_1")
+                return encodedObject(BrowserAssistDoneResult(done: true))
+            }
+            return try await base(method, params)
+        }
+        let session = Session(connection: connection, eventLog: eventLog)
+        try await session.start()
+        let result = try await session.calls.browserAssistDone(assistID: "asst_1")
+        XCTAssertTrue(result.done)
+        await session.stop()
     }
 
     func testSignInCardShowsCode() throws {

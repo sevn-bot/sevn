@@ -269,18 +269,35 @@ struct SevnAssistCardView: View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
             Text(node.string(for: "prompt") ?? "")
                 .foregroundStyle(SevnBrand.bodyText)
-            Button("Open Computer panel") {
-                context.engine?.emit(
-                    surfaceID: context.surfaceID,
-                    action: "open_computer",
-                    data: [:]
-                )
+            if let assistID {
+                Button("Done") {
+                    context.engine?.emit(
+                        surfaceID: context.surfaceID,
+                        action: "browser.assist.done",
+                        data: ["assist_id": .string(assistID)]
+                    )
+                }
+                .accessibilityIdentifier("assist-done-\(assistID)")
+            } else {
+                Button("Open Computer panel") {
+                    context.engine?.emit(
+                        surfaceID: context.surfaceID,
+                        action: "open_computer",
+                        data: [:]
+                    )
+                }
             }
-            .disabled(true)
         }
         .padding(SevnBrand.Spacing.md)
         .background(SevnBrand.surfaceRaised)
         .clipShape(RoundedRectangle(cornerRadius: SevnBrand.Radius.lg))
+    }
+
+    private var assistID: String? {
+        let prefix = "browser-assist-"
+        guard context.surfaceID.hasPrefix(prefix) else { return nil }
+        let id = String(context.surfaceID.dropFirst(prefix.count))
+        return id.isEmpty ? nil : id
     }
 }
 

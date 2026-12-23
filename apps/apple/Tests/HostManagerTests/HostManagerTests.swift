@@ -534,6 +534,29 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(fallback.arguments, ["sevn", "service", "status"])
     }
 
+    func testSystemPermissionCheckerRemembersScreenRecordingRequest() throws {
+        let defaults = defaults()
+        var preflight = false
+        let checker = SystemPermissionChecker(
+            defaults: defaults,
+            preflightScreenRecording: { preflight },
+            requestScreenRecording: { false },
+            accessibilityTrusted: { false }
+        )
+        XCTAssertEqual(checker.state().screenRecording, .notDetermined)
+        checker.request(.screenRecording)
+        XCTAssertEqual(checker.state().screenRecording, .denied)
+        let reloaded = SystemPermissionChecker(
+            defaults: defaults,
+            preflightScreenRecording: { preflight },
+            requestScreenRecording: { false },
+            accessibilityTrusted: { false }
+        )
+        XCTAssertEqual(reloaded.state().screenRecording, .denied)
+        preflight = true
+        XCTAssertEqual(reloaded.state().screenRecording, .granted)
+    }
+
     func testPermissionFlowDeniedGrantedRevoked() throws {
         try liveTest("tcc-flows: operator clicks in System Settings")
         // Live path (operator): reset only this app's ids, follow the prompts, and

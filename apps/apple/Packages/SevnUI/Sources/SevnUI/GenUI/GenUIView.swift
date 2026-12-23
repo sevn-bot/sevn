@@ -91,11 +91,17 @@ public struct SurfaceMessageView: View {
     private func wireAndLoad() {
         engine.onAction = { action in
             Task { @MainActor in
-                _ = try? await session.act(
-                    surfaceID: action.surfaceID.isEmpty ? surfaceID : action.surfaceID,
-                    action: action.action,
-                    data: action.data
-                )
+                if action.action == "browser.assist.done",
+                   let assistID = action.data["assist_id"]?.stringValue,
+                   !assistID.isEmpty {
+                    _ = try? await session.calls.browserAssistDone(assistID: assistID)
+                } else {
+                    _ = try? await session.act(
+                        surfaceID: action.surfaceID.isEmpty ? surfaceID : action.surfaceID,
+                        action: action.action,
+                        data: action.data
+                    )
+                }
             }
         }
         engine.onSecret = { request, _, value, surface in
