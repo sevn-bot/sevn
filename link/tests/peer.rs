@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -29,13 +30,16 @@ impl Drop for ChildGuard {
     }
 }
 
+static SOCK_SEQ: AtomicU64 = AtomicU64::new(1);
+
 fn temp_sock() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = SOCK_SEQ.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "sevn-link-test-{}-{nanos}.sock",
+        "sevn-link-test-{}-{nanos}-{seq}.sock",
         std::process::id()
     ))
 }
