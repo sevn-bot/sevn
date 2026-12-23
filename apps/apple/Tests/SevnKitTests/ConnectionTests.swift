@@ -476,6 +476,202 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSnapshotReloadFollowsMessagePagination() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let newest = sampleMessage(id: "msg_3", text: "three", createdAt: "2026-12-23T00:00:03+00:00")
+        let middle = sampleMessage(id: "msg_2", text: "two", createdAt: "2026-12-23T00:00:02+00:00")
+        let oldest = sampleMessage(id: "msg_1", text: "one", createdAt: "2026-12-23T00:00:01+00:00")
+        let connection = FakeConnection()
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                if params["cursor"]?.stringValue == nil {
+                    return encodedObject(MessagesListResult(messages: [newest, middle], next_cursor: "c2"))
+                }
+                if params["cursor"]?.stringValue == "c2" {
+                    return encodedObject(MessagesListResult(messages: [oldest], next_cursor: nil))
+                }
+                throw ProtocolRPCError(code: "invalid_params", message: "unknown cursor")
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                return encodedObject(SyncSinceResult(host_seq: 0, more: false, next_seq: 0))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        let ids = await MainActor.run { session.messages(forBot: "bot_1").map(\.id) }
+        XCTAssertEqual(ids, ["msg_1", "msg_2", "msg_3"])
+        XCTAssertEqual(try log.messages().map(\.id).sorted(), ["msg_1", "msg_2", "msg_3"])
+        let cursors = await connection.requests.filter { $0.method == "messages.list" }
+            .map { $0.params["cursor"]?.stringValue }
+        XCTAssertEqual(cursors, [nil, "c2"])
+        await session.stop()
+    }
+
+    func testHostSequenceResetClearsStaleLog() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        try log.saveBots([bot])
+        try log.append(seq: 5, kind: "system.ping", data: [:])
+        let newMessage = sampleMessage(id: "msg_new", role: "assistant", text: "fresh")
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                let seq = params["seq"]?.intValue ?? -1
+                if seq == 5 {
+                    return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+                }
+                if seq == 0 {
+                    await connection.emitEvent(
+                        seq: 1,
+                        kind: "message.created",
+                        data: [
+                            "message_id": .string(newMessage.id),
+                            "thread_id": .string(newMessage.thread_id),
+                            "turn_id": .string(newMessage.turn_id),
+                            "agent_id": .string(newMessage.agent_id),
+                            "role": .string(newMessage.role),
+                            "parts": .array([.object(["type": .string("text"), "text": .string("fresh")])]),
+                        ]
+                    )
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+                }
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        let fresh = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(fresh)
+        let events = try log.events()
+        XCTAssertEqual(events.map(\.seq), [1], "old seq 5 must be cleared after host reset")
+        let ids = await MainActor.run { session.messages(forBot: "bot_1").map(\.id) }
+        XCTAssertEqual(ids, ["msg_new"])
+        let resetSeq = await connection.lastSeqValue
+        XCTAssertEqual(resetSeq, 1)
+        await session.stop()
+    }
+
+    func testLiveMessageStampedAfterHistory() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let old = sampleMessage(
+            id: "msg_old",
+            text: "history",
+            createdAt: "2020-01-01T00:00:00.000000Z"
+        )
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [bot],
+            agents: [agent],
+            messages: [old]
+        ))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_live_1"),
+                "thread_id": .string("thread_1"),
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_1"),
+                "role": .string("assistant"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("first")])]),
+            ]
+        )
+        await connection.emitEvent(
+            seq: 2,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_live_2"),
+                "thread_id": .string("thread_1"),
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_1"),
+                "role": .string("assistant"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("second")])]),
+            ]
+        )
+        let updated = await waitUntil { session.lastSeq == 2 }
+        XCTAssertTrue(updated)
+        let messages = await MainActor.run { session.messages(forBot: "bot_1") }
+        XCTAssertEqual(messages.map(\.id), ["msg_old", "msg_live_1", "msg_live_2"])
+        XCTAssertFalse(messages[1].created_at.isEmpty)
+        XCTAssertLessThan(messages[1].created_at, messages[2].created_at)
+        await session.stop()
+    }
+
+    func testSnapshotReloadRebuildsSurfacesAfterResync() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let state: [JSONObject] = [
+            [
+                "version": .string("v0.9"),
+                "updateComponents": .object([
+                    "surfaceId": .string("surface_1"),
+                    "components": .array([]),
+                ]),
+            ],
+        ]
+        let raw = JSONValue.array(state.map { .object($0) }).canonicalString
+        let message = MessageRecord(
+            agent_id: "agent_1",
+            author: "bot_1",
+            created_at: "2026-12-23T00:00:02+00:00",
+            id: "msg_surface",
+            parts: [["type": "ui_surface", "surface_id": "surface_1", "messages": raw]],
+            role: "assistant",
+            thread_id: "thread_1",
+            turn_id: "turn_1"
+        )
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let resyncGate = ResyncOnce()
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [message], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                if await resyncGate.takeFirst() {
+                    throw ProtocolRPCError(
+                        code: "resync_required",
+                        message: "cursor pruned",
+                        data: ["min_seq": .int(1)]
+                    )
+                }
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        let surfaces = await MainActor.run { session.surfaces["surface_1"] }
+        XCTAssertEqual(surfaces?.count, 1)
+        XCTAssertEqual(try log.surfaces()["surface_1"]?.count, 1)
+        await session.stop()
+    }
+
     func testFrameVectorsRoundTrip() throws {
         let url = TestPaths.fixture("contracts/vectors/frames.json")
         let data = try Data(contentsOf: url)
@@ -498,6 +694,16 @@ final class ConnectionTests: XCTestCase {
         )
         try await ConnectionConformance.run(connection: connection)
         await host.stop()
+    }
+}
+
+actor ResyncOnce {
+    private var used = false
+
+    func takeFirst() -> Bool {
+        if used { return false }
+        used = true
+        return true
     }
 }
 

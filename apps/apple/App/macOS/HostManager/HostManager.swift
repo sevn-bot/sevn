@@ -238,7 +238,14 @@ public final class HostManager: ObservableObject {
             if startingChecks >= 2 {
                 health = .down
                 status = .unhealthy("Host is not answering")
+                recordCrash()
+                if status == .crashLoop { return false }
             }
+            return true
+        case .unhealthy:
+            health = .down
+            recordCrash()
+            if status == .crashLoop { return false }
             return true
         case .stopping, .stopped, .crashLoop:
             return false

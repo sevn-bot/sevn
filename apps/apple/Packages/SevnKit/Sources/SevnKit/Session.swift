@@ -38,7 +38,11 @@ public final class Session: ObservableObject {
     @Published public private(set) var hostInfo: SystemInfoResult?
     @Published public private(set) var secretReceipts: [String: String] = [:]
     @Published public private(set) var notifications: [SevnNotification] = []
+    @Published public private(set) var waitingQuestions: [FleetWaiting] = []
     public var onNotification: ((SevnNotification) -> Void)?
+
+    private let clock: () -> Date
+    private var lastLiveTime: TimeInterval = 0
 
     private var updateTask: Task<Void, Never>?
     private var started = false
@@ -50,12 +54,14 @@ public final class Session: ObservableObject {
     public init(
         connection: any Connection,
         eventLog: EventLog,
-        hostName: String = "This Mac"
+        hostName: String = "This Mac",
+        clock: @escaping () -> Date = Date.init
     ) {
         self.connection = connection
         self.eventLog = eventLog
         self.calls = Calls(connection: connection)
         self.hostName = hostName
+        self.clock = clock
         reloadFromLog()
     }
 
@@ -97,6 +103,7 @@ public final class Session: ObservableObject {
         surfaces = (try? eventLog.surfaces()) ?? [:]
         lastSeq = (try? eventLog.lastSeq()) ?? 0
         streaming = [:]
+        waitingQuestions = []
     }
 
     // MARK: - Lifecycle
@@ -190,28 +197,54 @@ public final class Session: ObservableObject {
             bots = listed
             try? eventLog.saveBots(listed)
             var nextAgents: [String: [AgentRecord]] = [:]
-            var nextMessages: [String: [MessageRecord]] = [:]
-            var allMessages: [MessageRecord] = []
+            var allMessages: [String: MessageRecord] = [:]
             for bot in listed {
                 let botAgents = try await calls.agentsList(botID: bot.id)
                 nextAgents[bot.id] = botAgents.sorted { $0.created_at < $1.created_at }
-                let page = try await calls.messagesList(botID: bot.id)
-                let ordered = page.messages.sorted { left, right in
+                var cursor: String?
+                var seenCursors = Set<String>()
+                while true {
+                    let page = try await calls.messagesList(botID: bot.id, cursor: cursor)
+                    for message in page.messages {
+                        allMessages[message.id] = message
+                    }
+                    guard let next = page.next_cursor, !next.isEmpty,
+                          seenCursors.insert(next).inserted else {
+                        break
+                    }
+                    cursor = next
+                }
+            }
+            var nextMessages: [String: [MessageRecord]] = [:]
+            for message in allMessages.values {
+                nextMessages[message.thread_id, default: []].append(message)
+            }
+            for key in nextMessages.keys {
+                nextMessages[key]?.sort { left, right in
                     if left.created_at != right.created_at { return left.created_at < right.created_at }
                     return left.id < right.id
                 }
-                for message in ordered {
-                    nextMessages[message.thread_id, default: []].append(message)
-                }
-                allMessages.append(contentsOf: ordered)
             }
             agentsByBot = nextAgents
             messagesByThread = nextMessages
             try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
-            try? eventLog.saveMessages(allMessages)
+            try? eventLog.saveMessages(Array(allMessages.values))
+            var nextSurfaces = (try? eventLog.surfaces()) ?? [:]
+            for message in allMessages.values {
+                for part in message.parts where part["type"] == "ui_surface" {
+                    guard let surfaceID = part["surface_id"],
+                          let raw = part["messages"],
+                          let state = Self.decodeSurfaceState(raw) else {
+                        continue
+                    }
+                    nextSurfaces[surfaceID] = state
+                    try? eventLog.upsertSurface(surfaceID: surfaceID, state: state)
+                }
+            }
+            surfaces = nextSurfaces
             pending = try await calls.pendingList()
             try? eventLog.savePending(pending)
-            surfaces = (try? eventLog.surfaces()) ?? [:]
+            await refreshQuestions()
             if let info = try? await calls.systemInfo() {
                 hostInfo = info
             }
@@ -222,17 +255,45 @@ public final class Session: ObservableObject {
         await endEventBufferingAndFlush()
     }
 
+    /// Re-read `user.ask` questions from `fleet.overview` (pending.list returns only approvals).
+    public func refreshQuestions() async {
+        guard let fleet = try? await calls.fleetOverview() else { return }
+        waitingQuestions = fleet.waiting.filter { $0.kind == "question" }
+    }
+
+    private static func decodeSurfaceState(_ raw: String) -> [JSONObject]? {
+        guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)),
+              let array = value.arrayValue else {
+            return nil
+        }
+        return array.compactMap { $0.objectValue }
+    }
+
     private func syncSinceLoop() async throws {
         var cursor = lastSeq
         while true {
             do {
                 let page = try await calls.syncSince(seq: cursor, limit: 200)
+                if page.host_seq < lastSeq {
+                    // The host database was reset/recreated while our cache kept the old seq.
+                    try? eventLog.clearAll()
+                    bots = []
+                    agentsByBot = [:]
+                    messagesByThread = [:]
+                    pending = []
+                    surfaces = [:]
+                    streaming = [:]
+                    waitingQuestions = []
+                    bufferedEvents.removeAll()
+                    lastSeq = 0
+                    await connection.resetLastSeq(to: 0)
+                    cursor = 0
+                    try await loadSnapshots()
+                    continue
+                }
                 if page.more && page.next_seq > cursor {
                     cursor = page.next_seq
                     continue
-                }
-                if page.host_seq > lastSeq && page.next_seq > lastSeq && !page.more {
-                    // Events were replayed as evt frames and persisted by ingest().
                 }
                 await connection.setLastSeq(lastSeq)
                 return
@@ -247,6 +308,7 @@ public final class Session: ObservableObject {
                 pending = []
                 surfaces = [:]
                 streaming = [:]
+                waitingQuestions = []
                 lastSeq = reset
                 bufferedEvents.removeAll { $0.seq <= reset }
                 await connection.resetLastSeq(to: reset)
@@ -327,7 +389,11 @@ public final class Session: ObservableObject {
                 try? eventLog.upsertAgent(fetched)
             }
         case "message.created":
-            guard let message = Self.messageRecord(from: data, bots: bots) else { return }
+            guard let message = Self.messageRecord(
+                from: data,
+                bots: bots,
+                fallbackCreatedAt: liveMessageTimestamp()
+            ) else { return }
             var list = messagesByThread[message.thread_id] ?? []
             if let index = list.firstIndex(where: { $0.id == message.id }) {
                 list[index] = message
@@ -349,9 +415,11 @@ public final class Session: ObservableObject {
             let listed = (try? await calls.pendingList()) ?? pending
             pending = listed
             try? eventLog.savePending(listed)
+            await refreshQuestions()
         case "pending.resolved":
             if let pendingID = data["pending_id"]?.stringValue ?? data["id"]?.stringValue {
                 pending.removeAll { $0.id == pendingID }
+                waitingQuestions.removeAll { $0.id == pendingID }
                 try? eventLog.removePending(pendingID)
             }
         case "ui.surface":
@@ -397,11 +465,7 @@ public final class Session: ObservableObject {
     }
 
     private func applySurface(surfaceID: String, version: Int, rawMessages: String) async {
-        guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(rawMessages.utf8)),
-              let array = value.arrayValue else {
-            return
-        }
-        let messages = array.compactMap { $0.objectValue }
+        guard let messages = Self.decodeSurfaceState(rawMessages) else { return }
         if version == 1 {
             surfaces[surfaceID] = messages
         } else {
@@ -429,7 +493,24 @@ public final class Session: ObservableObject {
         }
     }
 
-    private static func messageRecord(from data: JSONObject, bots: [BotRecord]) -> MessageRecord? {
+    private func liveMessageTimestamp() -> String {
+        var now = clock().timeIntervalSince1970
+        if now <= lastLiveTime {
+            now = lastLiveTime + 0.000001
+        }
+        lastLiveTime = now
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'"
+        return formatter.string(from: Date(timeIntervalSince1970: now))
+    }
+
+    private static func messageRecord(
+        from data: JSONObject,
+        bots: [BotRecord],
+        fallbackCreatedAt: String
+    ) -> MessageRecord? {
         let messageID = data["message_id"]?.stringValue ?? data["id"]?.stringValue
         guard let messageID, !messageID.isEmpty else { return nil }
         let role = data["role"]?.stringValue ?? "assistant"
@@ -456,7 +537,7 @@ public final class Session: ObservableObject {
         return MessageRecord(
             agent_id: agentID,
             author: author,
-            created_at: data["created_at"]?.stringValue ?? "",
+            created_at: data["created_at"]?.stringValue ?? fallbackCreatedAt,
             id: messageID,
             parts: parts,
             role: role,
@@ -582,6 +663,7 @@ public final class Session: ObservableObject {
             text: text
         )
         pending.removeAll { $0.id == pendingID }
+        waitingQuestions.removeAll { $0.id == pendingID }
         try? eventLog.removePending(pendingID)
         return result
     }

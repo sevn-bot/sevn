@@ -308,6 +308,28 @@ final class HostManagerTests: XCTestCase {
         await manager.stop()
     }
 
+    func testStartupFailuresReachCrashLoop() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([false])
+        let tail = "startup failed: config error"
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            logReader: { count in
+                XCTAssertEqual(count, 50)
+                return tail
+            }
+        )
+        await manager.start()
+        let crashed = await waitUntil(timeout: 5) { manager.status == .crashLoop }
+        XCTAssertTrue(crashed, "a host that never answers health must reach crash loop")
+        XCTAssertEqual(manager.crashTimes.count, HostManager.maxCrashes)
+        XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertEqual(launcher.unregisterCount, 1)
+        XCTAssertEqual(manager.crashLogTail, tail)
+    }
+
     func testStopWaitsForHealthDown() async throws {
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])

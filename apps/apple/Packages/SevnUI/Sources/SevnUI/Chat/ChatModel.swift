@@ -58,6 +58,29 @@ public final class ChatModel: ObservableObject {
         return session.pending(forBot: bot.id)
     }
 
+    public var questionCards: [FleetWaiting] {
+        guard let bot = selectedBot else { return [] }
+        let agentIDs = Set(lanes.map(\.id))
+        return session.waitingQuestions.filter { item in
+            item.bot_id == bot.id && (agentIDs.isEmpty || agentIDs.contains(item.agent_id))
+        }
+    }
+
+    public func questionOptions(for pending: PendingRecord) -> [(id: String, label: String)] {
+        if let waiting = session.waitingQuestions.first(where: { $0.id == pending.id }) {
+            return waiting.options.map { ($0.id, $0.label) }
+        }
+        guard let raw = pending.args["options"]?.arrayValue else { return [] }
+        return raw.compactMap { option in
+            guard let object = option.objectValue,
+                  let id = object["id"]?.stringValue,
+                  let label = object["label"]?.stringValue else {
+                return nil
+            }
+            return (id, label)
+        }
+    }
+
     @discardableResult
     public func createBot(named name: String? = nil) async -> BotRecord? {
         let chosen = (name ?? newBotName).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -123,6 +146,23 @@ public final class ChatModel: ObservableObject {
     public func deny(pendingID: String) async {
         do {
             _ = try await session.answerPending(pendingID, decision: "deny")
+            errorMessage = nil
+        } catch {
+            errorMessage = String(describing: error)
+        }
+    }
+
+    public func answerQuestion(
+        pendingID: String,
+        optionID: String? = nil,
+        text: String? = nil
+    ) async {
+        do {
+            _ = try await session.answerQuestion(
+                pendingID: pendingID,
+                optionID: optionID,
+                text: text
+            )
             errorMessage = nil
         } catch {
             errorMessage = String(describing: error)

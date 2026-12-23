@@ -44,20 +44,35 @@ public struct ApprovalCardView: View {
     }
 }
 
-/// Question card for `user.ask` prompts.
+/// Question card for `user.ask` prompts: one-click option answers and a text answer.
 public struct QuestionCardView: View {
-    public let pending: PendingRecord
+    public let questionID: String
+    public let questionText: String
     public let options: [(id: String, label: String)]
     public let onAnswer: (String?, String?) -> Void
+    @State private var draft: String = ""
+
+    public init(
+        questionID: String,
+        text: String,
+        options: [(id: String, label: String)],
+        onAnswer: @escaping (String?, String?) -> Void
+    ) {
+        self.questionID = questionID
+        self.questionText = text
+        self.options = options
+        self.onAnswer = onAnswer
+    }
 
     public init(
         pending: PendingRecord,
         options: [(id: String, label: String)],
         onAnswer: @escaping (String?, String?) -> Void
     ) {
-        self.pending = pending
-        self.options = options
-        self.onAnswer = onAnswer
+        let text = pending.args["text"]?.stringValue
+            ?? pending.args["question"]?.stringValue
+            ?? pending.name
+        self.init(questionID: pending.id, text: text, options: options, onAnswer: onAnswer)
     }
 
     public var body: some View {
@@ -70,15 +85,21 @@ public struct QuestionCardView: View {
                 }
                 .accessibilityIdentifier("question-\(option.id)")
             }
+            HStack(spacing: SevnBrand.Spacing.sm) {
+                TextField("Or type an answer", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("question-answer-\(questionID)")
+                Button("Send answer") {
+                    let answer = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !answer.isEmpty else { return }
+                    draft = ""
+                    onAnswer(nil, answer)
+                }
+                .accessibilityIdentifier("question-send-\(questionID)")
+            }
         }
         .padding(SevnBrand.Spacing.md)
         .background(SevnBrand.surfaceRaised)
         .clipShape(RoundedRectangle(cornerRadius: SevnBrand.Radius.lg))
-    }
-
-    public var questionText: String {
-        pending.args["text"]?.stringValue
-            ?? pending.args["question"]?.stringValue
-            ?? pending.name
     }
 }

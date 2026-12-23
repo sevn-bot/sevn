@@ -153,10 +153,42 @@ public struct ChatThreadView: View {
                             )
                         }
                         ForEach(model.pendingCards, id: \.id) { item in
-                            ApprovalCardView(
-                                pending: item,
-                                onApprove: { Task { await model.approve(pendingID: item.id) } },
-                                onDeny: { Task { await model.deny(pendingID: item.id) } }
+                            if item.kind == "question" {
+                                QuestionCardView(
+                                    pending: item,
+                                    options: model.questionOptions(for: item),
+                                    onAnswer: { optionID, text in
+                                        Task {
+                                            await model.answerQuestion(
+                                                pendingID: item.id,
+                                                optionID: optionID,
+                                                text: text
+                                            )
+                                        }
+                                    }
+                                )
+                            } else {
+                                ApprovalCardView(
+                                    pending: item,
+                                    onApprove: { Task { await model.approve(pendingID: item.id) } },
+                                    onDeny: { Task { await model.deny(pendingID: item.id) } }
+                                )
+                            }
+                        }
+                        ForEach(model.questionCards, id: \.id) { item in
+                            QuestionCardView(
+                                questionID: item.id,
+                                text: item.text,
+                                options: item.options.map { ($0.id, $0.label) },
+                                onAnswer: { optionID, text in
+                                    Task {
+                                        await model.answerQuestion(
+                                            pendingID: item.id,
+                                            optionID: optionID,
+                                            text: text
+                                        )
+                                    }
+                                }
                             )
                         }
                     }

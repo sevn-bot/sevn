@@ -22,7 +22,7 @@ echo "==> building the sevn host wheel"
 mkdir -p "$BUILD/wheel"
 rm -f "$BUILD"/wheel/sevn-*.whl
 (cd "$ROOT" && uv build --package sevn --wheel --out-dir "$BUILD/wheel" >/dev/null)
-WHEEL="$(ls "$BUILD"/wheel/sevn-*-py3-none-any.whl | head -n 1)"
+WHEEL="$(find "$BUILD/wheel" -maxdepth 1 -name 'sevn-*-py3-none-any.whl' -print -quit)"
 if [[ ! -f "$WHEEL" ]]; then
     echo "host wheel not found" >&2
     exit 1

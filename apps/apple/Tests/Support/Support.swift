@@ -96,12 +96,13 @@ func sampleMessage(
     threadID: String = "thread_1",
     agentID: String = "agent_1",
     role: String = "user",
-    text: String = "hello"
+    text: String = "hello",
+    createdAt: String = "2026-12-23T00:00:02+00:00"
 ) -> MessageRecord {
     MessageRecord(
         agent_id: agentID,
         author: role == "user" ? "user" : "bot_1",
-        created_at: "2026-12-23T00:00:02+00:00",
+        created_at: createdAt,
         id: id,
         parts: [["type": "text", "text": text]],
         role: role,

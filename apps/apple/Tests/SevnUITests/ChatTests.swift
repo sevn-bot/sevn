@@ -198,6 +198,86 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(requests.first?.params["answer"]?.stringValue, "approve")
     }
 
+    func testQuestionCardsAnswerFromFleetOverview() async throws {
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let waiting = FleetWaiting(
+            agent_id: "agent_1",
+            agent_title: "First lane",
+            args: [:],
+            blocking: true,
+            bot_id: "bot_1",
+            bot_name: "Alpha",
+            created_at: "2026-12-23T00:00:03+00:00",
+            id: "question_1",
+            kind: "question",
+            name: "user.ask",
+            options: [
+                FleetOption(id: "opt_1", label: "Yes"),
+                FleetOption(id: "opt_2", label: "No"),
+            ],
+            priority: .normal,
+            text: "Deploy the host?",
+            turn_id: "turn_1"
+        )
+        let fleet = FleetOverview(
+            activity: [],
+            as_of: "2026-12-23T00:00:03+00:00",
+            bots: [],
+            days: [],
+            finished: [],
+            host: FleetHost(
+                as_of: "2026-12-23T00:00:03+00:00",
+                max_running_turns: 3,
+                ollama: OllamaStatus(configured: false, loaded: [], models: []),
+                queued_jobs: 0,
+                running_turns: 0,
+                version: "0.0.0"
+            ),
+            kpis: [],
+            metrics: [],
+            projection_7d_usd: 0,
+            projection_unpriced: 0,
+            upcoming: [],
+            waiting: [waiting]
+        )
+        let (session, connection, directory) = try await session(
+            bots: [bot],
+            agents: [agent],
+            override: { method, _ in
+                if method == "fleet.overview" {
+                    return encodedObject(fleet)
+                }
+                if method == "pending.answer" {
+                    return encodedObject(PendingAnswerResult(id: "question_1", status: "resolved"))
+                }
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(session: session, selectedBotID: "bot_1")
+        XCTAssertEqual(model.questionCards.map(\.id), ["question_1"])
+        XCTAssertEqual(model.questionCards.first?.options.map(\.label), ["Yes", "No"])
+        let view = ChatThreadView(session: session, model: model)
+        XCTAssertNoThrow(try view.inspect().find(text: "Deploy the host?"))
+        var tapped: String?
+        let card = QuestionCardView(
+            questionID: "question_1",
+            text: "Deploy the host?",
+            options: [("opt_1", "Yes"), ("opt_2", "No")],
+            onAnswer: { optionID, _ in tapped = optionID }
+        )
+        XCTAssertNoThrow(try card.inspect().find(button: "Yes").tap())
+        XCTAssertEqual(tapped, "opt_1")
+        await model.answerQuestion(pendingID: "question_1", optionID: "opt_1")
+        let cleared = await waitUntil { model.questionCards.isEmpty }
+        XCTAssertTrue(cleared)
+        let requests = await connection.requests.filter { $0.method == "pending.answer" }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.params["pending_id"]?.stringValue, "question_1")
+        XCTAssertEqual(requests.first?.params["option_id"]?.stringValue, "opt_1")
+    }
+
     func testMemoriesPanelPin() async throws {
         let bot = sampleBot()
         let memory = sampleMemory()
