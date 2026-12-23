@@ -17,6 +17,10 @@ name = "proto"
 path = "../../tests/proto.rs"
 
 [[test]]
+name = "client"
+path = "../../tests/client.rs"
+
+[[test]]
 name = "peer"
 path = "../../tests/peer.rs"
 
