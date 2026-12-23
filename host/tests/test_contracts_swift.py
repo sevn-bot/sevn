@@ -31,12 +31,15 @@ def test_contracts_check_detects_swift_drift(
     web = tmp_path / "web"
     web.mkdir(parents=True, exist_ok=True)
     (web / "node_modules").symlink_to(root / "web" / "node_modules", target_is_directory=True)
-    scripts = tmp_path / "scripts"
-    scripts.mkdir(parents=True, exist_ok=True)
-    (scripts / "gen_frame_vectors.py").write_text(
-        (root / "scripts" / "gen_frame_vectors.py").read_text(encoding="utf-8"),
-        encoding="utf-8",
+    (tmp_path / "contracts" / "vectors").mkdir(parents=True, exist_ok=True)
+    source = root / "contracts" / "vectors" / "frames.json"
+    (tmp_path / "contracts" / "vectors" / "frames.json").write_text(
+        source.read_text(encoding="utf-8"), encoding="utf-8"
     )
+    generated_ts = tmp_path / "web" / "src" / "contracts" / "protocol.ts"
+    generated_ts.parent.mkdir(parents=True, exist_ok=True)
+    real_ts = root / "web" / "src" / "contracts" / "protocol.ts"
+    generated_ts.write_text(real_ts.read_text(encoding="utf-8"), encoding="utf-8")
     monkeypatch.setattr(check_contracts, "_ROOT", tmp_path)
     assert check_contracts._check() == 0
     swift = tmp_path / "apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift"
