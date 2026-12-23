@@ -1,0 +1,1016 @@
+//! Client mode tests for sevn-link (plan 0068 W1.1, D4).
+//!
+//! The first tests drive the real `sevn-link` host-mode binary over its
+//! Unix socket; the video test drives an in-process str0m answerer.
+
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use sevn_link::client::{
+    Channel, HandshakeSigner, LinkClient, LinkConfig, LinkListener, LinkState, Signaling,
+    StreamHandle, VideoListener,
+};
+use sevn_link_proto::{Frame, HELLO_VERSION, decode_frame, encode_frame, validate_hello};
+use str0m::Candidate;
+use str0m::change::SdpOffer;
+use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::format::Codec;
+use str0m::media::{MediaKind, MediaTime, Mid};
+use str0m::net::{Protocol, Receive};
+use str0m::{Event, Input, Output, Rtc};
+
+const RPC: u16 = 0;
+const EVENTS: u16 = 1;
+const FILES: u16 = 2;
+
+struct ChildGuard(Child);
+impl ChildGuard {
+    fn kill(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+static SOCK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_sock() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SOCK_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "sevn-link-client-test-{}-{nanos}-{seq}.sock",
+        std::process::id()
+    ))
+}
+
+fn write_frame(stream: &mut UnixStream, frame: &Frame) {
+    let bytes = encode_frame(frame).expect("encode frame");
+    stream.write_all(&bytes).expect("write frame");
+    stream.flush().expect("flush frame");
+}
+
+fn read_raw(stream: &mut UnixStream) -> Option<Frame> {
+    let mut prefix = [0_u8; 4];
+    stream.read_exact(&mut prefix).ok()?;
+    let len = u32::from_be_bytes(prefix) as usize;
+    let mut full = vec![0_u8; 4 + len];
+    full[..4].copy_from_slice(&prefix);
+    stream.read_exact(&mut full[4..]).ok()?;
+    Some(decode_frame(&full).expect("decode frame"))
+}
+
+fn start_link() -> (ChildGuard, UnixStream) {
+    let path = temp_sock();
+    let listener = UnixListener::bind(&path).expect("bind unix listener");
+    listener.set_nonblocking(true).expect("nonblocking listener");
+    let child = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
+        .args(["--sock", path.to_str().expect("path"), "--log-json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn sevn-link");
+    let guard = ChildGuard(child);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "accept timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("accept failed: {err}"),
+        }
+    };
+    stream
+        .set_nonblocking(false)
+        .expect("blocking client stream");
+    let mut stream = stream;
+    let hello = read_raw(&mut stream).expect("read server hello");
+    assert_eq!(validate_hello(&hello), Ok(HELLO_VERSION));
+    write_frame(
+        &mut stream,
+        &Frame::Hello {
+            version: HELLO_VERSION,
+        },
+    );
+    let _ = std::fs::remove_file(&path);
+    (guard, stream)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Recorded {
+    Open(Channel),
+    Text(Channel, String),
+    Binary(Channel, Vec<u8>),
+    Close(u16, String),
+    State(LinkState),
+}
+
+#[derive(Clone, Default)]
+struct Recorder {
+    inner: Arc<(Mutex<Vec<Recorded>>, Condvar)>,
+}
+
+impl Recorder {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn push(&self, event: Recorded) {
+        let (lock, condvar) = &*self.inner;
+        lock.lock().expect("recorder").push(event);
+        condvar.notify_all();
+    }
+
+    fn events(&self) -> Vec<Recorded> {
+        self.inner.0.lock().expect("recorder").clone()
+    }
+
+    fn wait_for(&self, timeout: Duration, pred: impl Fn(&[Recorded]) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        let (lock, condvar) = &*self.inner;
+        let mut guard = lock.lock().expect("recorder");
+        loop {
+            if pred(&guard) {
+                return true;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next, result) = condvar.wait_timeout(guard, left).expect("wait");
+            guard = next;
+            if result.timed_out() && !pred(&guard) {
+                return false;
+            }
+        }
+    }
+}
+
+impl LinkListener for Recorder {
+    fn on_open(&self, channel: Channel) {
+        self.push(Recorded::Open(channel));
+    }
+
+    fn on_text(&self, channel: Channel, text: String) {
+        self.push(Recorded::Text(channel, text));
+    }
+
+    fn on_binary(&self, channel: Channel, bytes: Vec<u8>) {
+        self.push(Recorded::Binary(channel, bytes));
+    }
+
+    fn on_close(&self, code: u16, reason: String) {
+        self.push(Recorded::Close(code, reason));
+    }
+
+    fn on_state(&self, state: LinkState) {
+        self.push(Recorded::State(state));
+    }
+}
+
+struct NoopSigner {
+    calls: Arc<AtomicUsize>,
+}
+
+impl HandshakeSigner for NoopSigner {
+    fn sign(&self, payload: Vec<u8>) -> Vec<u8> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        payload
+    }
+
+    fn verify_host(&self, _payload: Vec<u8>, _sig: Vec<u8>) -> bool {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+}
+
+#[derive(Default)]
+struct FrameQueue {
+    inner: Mutex<Vec<Frame>>,
+    condvar: Condvar,
+}
+
+impl FrameQueue {
+    fn push(&self, frame: Frame) {
+        self.inner.lock().expect("frame queue").push(frame);
+        self.condvar.notify_all();
+    }
+
+    fn wait_for(
+        &self,
+        timeout: Duration,
+        pred: impl Fn(&Frame) -> bool,
+    ) -> Option<Frame> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.inner.lock().expect("frame queue");
+        loop {
+            if let Some(found) = guard.iter().find(|frame| pred(frame)) {
+                return Some(found.clone());
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return None;
+            };
+            let (next, result) = self.condvar.wait_timeout(guard, left).expect("wait");
+            guard = next;
+            if result.timed_out() {
+                if let Some(found) = guard.iter().find(|frame| pred(frame)) {
+                    return Some(found.clone());
+                }
+                return None;
+            }
+        }
+    }
+}
+
+struct SocketSignal {
+    conn_id: String,
+    writer: Arc<Mutex<UnixStream>>,
+    offers: Arc<Mutex<Vec<String>>>,
+    candidates: Arc<Mutex<Vec<String>>>,
+}
+
+impl Signaling for SocketSignal {
+    fn send_offer(&self, sdp: String) {
+        self.offers.lock().expect("offers").push(sdp.clone());
+        write_frame(
+            &mut self.writer.lock().expect("writer"),
+            &Frame::Signal {
+                conn_id: self.conn_id.clone(),
+                json: json!({"kind": "offer", "sdp": sdp}),
+            },
+        );
+    }
+
+    fn send_candidate(&self, candidate: String) {
+        self.candidates
+            .lock()
+            .expect("candidates")
+            .push(candidate.clone());
+        write_frame(
+            &mut self.writer.lock().expect("writer"),
+            &Frame::Signal {
+                conn_id: self.conn_id.clone(),
+                json: json!({"kind": "candidate", "candidate": candidate}),
+            },
+        );
+    }
+}
+
+fn spawn_reader(
+    mut stream: UnixStream,
+    client: Weak<LinkClient>,
+    frames: Arc<FrameQueue>,
+    conn_id: String,
+) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        while let Some(frame) = read_raw(&mut stream) {
+            if let Frame::Signal {
+                conn_id: ref id,
+                ref json,
+            } = frame
+                && id == &conn_id
+                && json.get("kind").and_then(Value::as_str) == Some("answer")
+            {
+                let sdp = json
+                    .get("sdp")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let candidates = json
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if let Some(client) = client.upgrade() {
+                    client.on_answer(sdp, candidates);
+                }
+            }
+            frames.push(frame);
+        }
+    })
+}
+
+struct ClientSession {
+    guard: ChildGuard,
+    client: Arc<LinkClient>,
+    listener: Recorder,
+    frames: Arc<FrameQueue>,
+    writer: Arc<Mutex<UnixStream>>,
+    offers: Arc<Mutex<Vec<String>>>,
+    candidates: Arc<Mutex<Vec<String>>>,
+    signer_calls: Arc<AtomicUsize>,
+    conn_id: String,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl ClientSession {
+    fn connect() -> Self {
+        let (guard, stream) = start_link();
+        let conn_id = "conn-client".to_owned();
+        let listener = Recorder::new();
+        let frames = Arc::new(FrameQueue::default());
+        let writer = Arc::new(Mutex::new(stream.try_clone().expect("clone writer")));
+        let reader_stream = stream.try_clone().expect("clone reader");
+        let offers = Arc::new(Mutex::new(Vec::new()));
+        let candidates = Arc::new(Mutex::new(Vec::new()));
+        let signer_calls = Arc::new(AtomicUsize::new(0));
+        let client = Arc::new(LinkClient::new(LinkConfig {
+            client_name: "client-tests".to_owned(),
+        }));
+        client.set_listener(Arc::new(listener.clone()));
+        let reader = spawn_reader(
+            reader_stream,
+            Arc::downgrade(&client),
+            Arc::clone(&frames),
+            conn_id.clone(),
+        );
+        let signaling = Arc::new(SocketSignal {
+            conn_id: conn_id.clone(),
+            writer: Arc::clone(&writer),
+            offers: Arc::clone(&offers),
+            candidates: Arc::clone(&candidates),
+        });
+        let signer = Arc::new(NoopSigner {
+            calls: Arc::clone(&signer_calls),
+        });
+        client.connect(signaling, signer).expect("connect");
+        Self {
+            guard,
+            client,
+            listener,
+            frames,
+            writer,
+            offers,
+            candidates,
+            signer_calls,
+            conn_id,
+            reader: Some(reader),
+        }
+    }
+
+    fn send_host(&self, frame: Frame) {
+        write_frame(&mut self.writer.lock().expect("writer"), &frame);
+    }
+
+    fn wait_connected(&self) {
+        let connected = self.listener.wait_for(Duration::from_secs(10), |events| {
+            let state = events
+                .iter()
+                .any(|event| *event == Recorded::State(LinkState::Connected));
+            let opened: Vec<String> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Recorded::Open(channel) => Some(channel_label(channel)),
+                    _ => None,
+                })
+                .collect();
+            state
+                && ["rpc", "events", "files"]
+                    .iter()
+                    .all(|label| opened.iter().any(|item| item == label))
+        });
+        assert!(
+            connected,
+            "client did not connect; events: {:?}",
+            self.listener.events()
+        );
+    }
+}
+
+impl Drop for ClientSession {
+    fn drop(&mut self) {
+        self.client.close();
+        self.guard.kill();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+fn channel_label(channel: &Channel) -> String {
+    match channel {
+        Channel::Rpc => "rpc".to_owned(),
+        Channel::Events => "events".to_owned(),
+        Channel::Files => "files".to_owned(),
+        Channel::Stream(handle) => format!("stream:{}", handle.id),
+    }
+}
+
+#[test]
+#[ignore = "green after W2"]
+fn client_offer_host_answer_opens_channels() {
+    let session = ClientSession::connect();
+    session.wait_connected();
+
+    let offers = session.offers.lock().expect("offers").clone();
+    assert_eq!(offers.len(), 1, "client must send one offer");
+    assert!(offers[0].contains("v=0"), "offer is not SDP: {}", offers[0]);
+    assert!(
+        offers[0].contains("m=application"),
+        "offer has no data channel m-line"
+    );
+    assert!(
+        !session.candidates.lock().expect("candidates").is_empty(),
+        "client must trickle at least one host candidate"
+    );
+
+    let mut opened: Vec<String> = session
+        .listener
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Recorded::Open(channel) => Some(channel_label(channel)),
+            _ => None,
+        })
+        .collect();
+    opened.sort();
+    assert_eq!(opened, vec!["events", "files", "rpc"]);
+
+    let open = session
+        .frames
+        .wait_for(Duration::from_secs(5), |frame| {
+            matches!(frame, Frame::ConnOpen { .. })
+        })
+        .expect("host did not report conn.open");
+    match open {
+        Frame::ConnOpen {
+            conn_id, transport, ..
+        } => {
+            assert_eq!(conn_id, session.conn_id);
+            assert_eq!(transport, "webrtc");
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        session.signer_calls.load(Ordering::SeqCst),
+        0,
+        "local connections do not invoke the handshake signer"
+    );
+}
+
+#[test]
+#[ignore = "green after W2"]
+fn client_receives_text_and_binary_in_order() {
+    let session = ClientSession::connect();
+    session.wait_connected();
+
+    let rpc_texts: Vec<String> = (0..3)
+        .map(|index| json!({"t": "res", "id": index.to_string(), "r": {}}).to_string())
+        .collect();
+    let event_text = json!({"t": "evt", "s": 7, "k": "system.ping", "d": {}}).to_string();
+    let blob_a = vec![0_u8, 1, 2, 3, 250, 255];
+    let blob_b: Vec<u8> = (0..4096).map(|index| (index % 251) as u8).collect();
+    for text in &rpc_texts {
+        session.send_host(Frame::ConnText {
+            conn_id: session.conn_id.clone(),
+            text: text.clone(),
+        });
+    }
+    session.send_host(Frame::ConnText {
+        conn_id: session.conn_id.clone(),
+        text: event_text.clone(),
+    });
+    session.send_host(Frame::ConnBinary {
+        conn_id: session.conn_id.clone(),
+        bytes: blob_a.clone(),
+        channel: None,
+    });
+    session.send_host(Frame::ConnBinary {
+        conn_id: session.conn_id.clone(),
+        bytes: blob_b.clone(),
+        channel: None,
+    });
+
+    let received_in_order = session.listener.wait_for(Duration::from_secs(10), |events| {
+        let rpc: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                Recorded::Text(Channel::Rpc, text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let evt = events.iter().any(|event| {
+            matches!(event, Recorded::Text(Channel::Events, text) if text == &event_text)
+        });
+        let binaries: Vec<&[u8]> = events
+            .iter()
+            .filter_map(|event| match event {
+                Recorded::Binary(Channel::Files, bytes) => Some(bytes.as_slice()),
+                _ => None,
+            })
+            .collect();
+        rpc == rpc_texts.iter().map(String::as_str).collect::<Vec<_>>()
+            && evt
+            && binaries == vec![blob_a.as_slice(), blob_b.as_slice()]
+    });
+    assert!(
+        received_in_order,
+        "client callbacks out of order or missing: {:?}",
+        session.listener.events()
+    );
+
+    session
+        .client
+        .send_text(Channel::Rpc, rpc_texts[0].clone());
+    session
+        .client
+        .send_text(Channel::Rpc, rpc_texts[1].clone());
+    session
+        .client
+        .send_text(Channel::Events, event_text.clone());
+    session.client.send_binary(Channel::Files, blob_a.clone());
+    session.client.send_binary(Channel::Files, blob_b.clone());
+
+    let rpc_one = session
+        .frames
+        .wait_for(Duration::from_secs(5), |frame| {
+            matches!(frame, Frame::ConnText { text, .. } if text == &rpc_texts[0])
+        })
+        .expect("host did not receive first rpc text");
+    let rpc_two = session
+        .frames
+        .wait_for(Duration::from_secs(5), |frame| {
+            matches!(frame, Frame::ConnText { text, .. } if text == &rpc_texts[1])
+        })
+        .expect("host did not receive second rpc text");
+    let event_arrived = session
+        .frames
+        .wait_for(Duration::from_secs(5), |frame| {
+            matches!(frame, Frame::ConnText { text, .. } if text == &event_text)
+        })
+        .is_some();
+    assert!(event_arrived, "host did not receive events text");
+    let all =
+        session.frames.inner.lock().expect("frame queue").clone();
+    let first_index = |wanted: &str| {
+        all.iter().position(|frame| {
+            matches!(frame, Frame::ConnText { text, .. } if text == wanted)
+        })
+    };
+    assert!(
+        first_index(&rpc_texts[0]) < first_index(&rpc_texts[1]),
+        "rpc texts were reordered"
+    );
+    assert!(matches!(rpc_one, Frame::ConnText { .. }));
+    assert!(matches!(rpc_two, Frame::ConnText { .. }));
+
+    let binary_one = session
+        .frames
+        .wait_for(Duration::from_secs(5), |frame| {
+            matches!(frame, Frame::ConnBinary { bytes, channel: None, .. } if bytes == &blob_a)
+        })
+        .is_some();
+    let binary_two = session
+        .frames
+        .wait_for(Duration::from_secs(5), |frame| {
+            matches!(frame, Frame::ConnBinary { bytes, channel: None, .. } if bytes == &blob_b)
+        })
+        .is_some();
+    assert!(binary_one && binary_two, "host did not receive files blobs");
+    let all =
+        session.frames.inner.lock().expect("frame queue").clone();
+    let first_binary = |wanted: &[u8]| {
+        all.iter().position(|frame| {
+            matches!(frame, Frame::ConnBinary { bytes, .. } if bytes.as_slice() == wanted)
+        })
+    };
+    assert!(
+        first_binary(&blob_a) < first_binary(&blob_b),
+        "files blobs were reordered"
+    );
+}
+
+#[test]
+#[ignore = "green after W2"]
+fn client_open_stream_roundtrip() {
+    let session = ClientSession::connect();
+    session.wait_connected();
+
+    let handle = session.client.open_stream("s1".to_owned());
+    assert_eq!(handle, StreamHandle { id: "s1".to_owned() });
+    session
+        .client
+        .send_binary(Channel::Stream(handle.clone()), b"client-stream".to_vec());
+
+    let host_received = session
+        .frames
+        .wait_for(Duration::from_secs(10), |frame| {
+            matches!(
+                frame,
+                Frame::ConnBinary { bytes, channel: Some(label), .. }
+                    if label.as_str() == "stream:s1" && bytes.as_slice() == b"client-stream"
+            )
+        })
+        .is_some();
+    assert!(host_received, "host did not receive stream:s1 binary");
+
+    session.send_host(Frame::ConnBinary {
+        conn_id: session.conn_id.clone(),
+        bytes: b"host-stream".to_vec(),
+        channel: Some("stream:s1".to_owned()),
+    });
+    let client_received = session.listener.wait_for(Duration::from_secs(10), |events| {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                Recorded::Binary(Channel::Stream(handle), bytes)
+                    if handle.id == "s1" && bytes.as_slice() == b"host-stream"
+            )
+        })
+    });
+    assert!(
+        client_received,
+        "client did not receive stream:s1 binary: {:?}",
+        session.listener.events()
+    );
+    assert!(
+        session.listener.events().iter().any(|event| {
+            matches!(event, Recorded::Open(Channel::Stream(handle)) if handle.id == "s1")
+        }),
+        "client did not report the stream channel open"
+    );
+
+    let close_text =
+        json!({"t": "stream.close", "stream_id": "s1", "reason": "complete"}).to_string();
+    session.send_host(Frame::ConnText {
+        conn_id: session.conn_id.clone(),
+        text: close_text.clone(),
+    });
+    let saw_close = session.listener.wait_for(Duration::from_secs(5), |events| {
+        events.iter().any(|event| {
+            matches!(event, Recorded::Text(Channel::Rpc, text) if text == &close_text)
+        })
+    });
+    assert!(saw_close, "client did not see stream.close text");
+    std::thread::sleep(Duration::from_millis(300));
+
+    // The link outlives its streams and a closed stream can be reopened.
+    session
+        .client
+        .send_text(Channel::Rpc, "still-here".to_owned());
+    assert!(
+        session
+            .frames
+            .wait_for(Duration::from_secs(5), |frame| {
+                matches!(frame, Frame::ConnText { text, .. } if text.as_str() == "still-here")
+            })
+            .is_some(),
+        "the link closed with the stream"
+    );
+
+    let reopened = session.client.open_stream("s1".to_owned());
+    session
+        .client
+        .send_binary(Channel::Stream(reopened), b"again".to_vec());
+    assert!(
+        session
+            .frames
+            .wait_for(Duration::from_secs(10), |frame| {
+                matches!(
+                    frame,
+                    Frame::ConnBinary { bytes, channel: Some(label), .. }
+                        if label.as_str() == "stream:s1" && bytes.as_slice() == b"again"
+                )
+            })
+            .is_some(),
+        "host did not receive reopened stream:s1 binary"
+    );
+}
+
+#[derive(Clone, Debug)]
+struct VideoFrame {
+    nal_units: Vec<u8>,
+    timestamp_us: u64,
+    keyframe: bool,
+}
+
+#[derive(Clone, Default)]
+struct VideoRecorder {
+    inner: Arc<(Mutex<Vec<VideoFrame>>, Condvar)>,
+}
+
+impl VideoRecorder {
+    fn frames(&self) -> Vec<VideoFrame> {
+        self.inner.0.lock().expect("video recorder").clone()
+    }
+
+    fn wait_for(&self, timeout: Duration, count: usize) -> bool {
+        let deadline = Instant::now() + timeout;
+        let (lock, condvar) = &*self.inner;
+        let mut guard = lock.lock().expect("video recorder");
+        while guard.len() < count {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next, result) = condvar.wait_timeout(guard, left).expect("wait");
+            guard = next;
+            if result.timed_out() && guard.len() < count {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl VideoListener for VideoRecorder {
+    fn on_frame(&self, nal_units: Vec<u8>, timestamp_us: u64, keyframe: bool) {
+        let (lock, condvar) = &*self.inner;
+        lock.lock().expect("video recorder").push(VideoFrame {
+            nal_units,
+            timestamp_us,
+            keyframe,
+        });
+        condvar.notify_all();
+    }
+}
+
+struct CaptureSignal {
+    offer_tx: mpsc::Sender<String>,
+    candidates: Arc<Mutex<Vec<String>>>,
+}
+
+impl Signaling for CaptureSignal {
+    fn send_offer(&self, sdp: String) {
+        let _ = self.offer_tx.send(sdp);
+    }
+
+    fn send_candidate(&self, candidate: String) {
+        self.candidates
+            .lock()
+            .expect("candidates")
+            .push(candidate);
+    }
+}
+
+fn annexb(nals: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nal in nals {
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(nal);
+    }
+    out
+}
+
+fn test_video_frames() -> Vec<Vec<u8>> {
+    let sps: Vec<u8> = vec![0x67, 0x42, 0xe0, 0x1f, 0xaa, 0xbb, 0xcc, 0xdd];
+    let pps: Vec<u8> = vec![0x68, 0xce, 0x3c, 0x80];
+    let mut idr: Vec<u8> = vec![0x65];
+    idr.extend((0..3000).map(|index| ((index % 250) + 1) as u8));
+    let mut p1: Vec<u8> = vec![0x41];
+    p1.extend((0..500).map(|index| ((index % 240) + 2) as u8));
+    let mut p2: Vec<u8> = vec![0x41];
+    p2.extend((0..2500).map(|index| ((index % 200) + 3) as u8));
+    vec![
+        annexb(&[&sps, &pps, &idr]),
+        annexb(&[&p1]),
+        annexb(&[&p2]),
+    ]
+}
+
+fn host_channel_config(id: u16, label: &str) -> ChannelConfig {
+    ChannelConfig {
+        label: label.to_owned(),
+        ordered: true,
+        reliability: Reliability::Reliable,
+        negotiated: Some(id),
+        protocol: String::new(),
+    }
+}
+
+#[test]
+#[ignore = "green after W2"]
+fn client_receives_h264_nal_units_with_timestamps() {
+    let frames = test_video_frames();
+    let listener = Recorder::new();
+    let video = VideoRecorder::default();
+    let client = Arc::new(LinkClient::new(LinkConfig {
+        client_name: "video-test".to_owned(),
+    }));
+    client.set_listener(Arc::new(listener.clone()));
+    client.start_video(Arc::new(video.clone()));
+
+    let (offer_tx, offer_rx) = mpsc::channel();
+    let candidates = Arc::new(Mutex::new(Vec::new()));
+    let signaling = Arc::new(CaptureSignal {
+        offer_tx,
+        candidates: Arc::clone(&candidates),
+    });
+    let signer = Arc::new(NoopSigner {
+        calls: Arc::new(AtomicUsize::new(0)),
+    });
+    client.connect(signaling, signer).expect("connect");
+    let offer_sdp = offer_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("client offer");
+    assert!(
+        offer_sdp.contains("m=video"),
+        "video offer has no video m-line:\n{offer_sdp}"
+    );
+    assert!(
+        offer_sdp.contains("42e01f"),
+        "video offer does not advertise constrained baseline:\n{offer_sdp}"
+    );
+
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind host udp");
+    sock.set_nonblocking(true).expect("nonblocking host udp");
+    let local_addr = sock.local_addr().expect("local address");
+    let mut builder = Rtc::builder()
+        .set_sctp_max_buffered_amount(4 * 1024 * 1024)
+        .clear_codecs();
+    builder
+        .codec_config()
+        .add_h264(108.into(), Some(109.into()), true, 0x42e0_1f);
+    let mut rtc = builder.build(Instant::now());
+    let host_candidate = Candidate::host(local_addr, "udp").expect("host candidate");
+    let host_candidate_sdp = rtc
+        .add_local_candidate(host_candidate)
+        .map(|candidate| candidate.to_sdp_string())
+        .expect("local candidate accepted");
+
+    let offer = SdpOffer::from_sdp_string(&offer_sdp).expect("parse offer");
+    let answer = rtc.sdp_api().accept_offer(offer).expect("accept offer");
+    let mut host_channels: Vec<(u16, String, ChannelId, bool)> = Vec::new();
+    for (id, label) in [(RPC, "rpc"), (EVENTS, "events"), (FILES, "files")] {
+        let channel_id = rtc
+            .direct_api()
+            .create_data_channel(host_channel_config(id, label));
+        host_channels.push((id, label.to_owned(), channel_id, false));
+    }
+    client.on_answer(answer.to_sdp_string(), vec![host_candidate_sdp]);
+    for candidate in candidates.lock().expect("candidates").iter() {
+        let line = candidate.trim().trim_start_matches("a=");
+        if let Ok(parsed) = Candidate::from_sdp_string(line) {
+            rtc.add_remote_candidate(parsed);
+        }
+    }
+
+    let mut video_mid: Option<Mid> = None;
+    let mut sent = 0_usize;
+    let mut last_send = Instant::now() - Duration::from_millis(50);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut buf = [0_u8; 16 * 1024];
+    while Instant::now() < deadline && video.frames().len() < frames.len() {
+        let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+        loop {
+            match rtc.poll_output().expect("poll output") {
+                Output::Timeout(_) => break,
+                Output::Transmit(transmit) => {
+                    let _ = sock.send_to(&transmit.contents, transmit.destination);
+                }
+                Output::Event(event) => match event {
+                    Event::ChannelOpen(id, _) => {
+                        if let Some(channel) =
+                            host_channels.iter_mut().find(|channel| channel.2 == id)
+                        {
+                            channel.3 = true;
+                        }
+                    }
+                    Event::MediaAdded(added) if added.kind == MediaKind::Video => {
+                        video_mid = Some(added.mid);
+                    }
+                    _ => {}
+                },
+            }
+        }
+        loop {
+            match sock.recv_from(&mut buf) {
+                Ok((size, source)) => {
+                    if let Ok(received) =
+                        Receive::new(Protocol::Udp, source, local_addr, &buf[..size])
+                    {
+                        let _ = rtc.handle_input(Input::Receive(Instant::now(), received));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        if sent < frames.len()
+            && video_mid.is_some()
+            && rtc.is_connected()
+            && host_channels.iter().all(|channel| channel.3)
+            && last_send.elapsed() >= Duration::from_millis(20)
+        {
+            let mid = video_mid.expect("video mid");
+            let pt = {
+                let writer = rtc.writer(mid).expect("video writer");
+                writer
+                    .payload_params()
+                    .find(|params| {
+                        let spec = params.spec();
+                        spec.codec == Codec::H264
+                            && spec.format.profile_level_id == Some(0x42e0_1f)
+                            && spec.format.packetization_mode == Some(1)
+                    })
+                    .map(|params| params.pt())
+                    .expect("negotiated H264 payload type")
+            };
+            let timestamp = 900_000 + (sent as u64) * 3_000;
+            rtc.writer(mid)
+                .expect("video writer")
+                .write(
+                    pt,
+                    Instant::now(),
+                    MediaTime::from_90khz(timestamp),
+                    frames[sent].clone(),
+                )
+                .expect("write video frame");
+            sent += 1;
+            last_send = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(sent, frames.len(), "host did not send every frame");
+    assert!(
+        video.wait_for(Duration::from_secs(5), frames.len()),
+        "client received {} of {} frames: {:?}",
+        video.frames().len(),
+        frames.len(),
+        video.frames()
+    );
+    let received = video.frames();
+    assert_eq!(received.len(), frames.len());
+    assert_eq!(received[0].nal_units, frames[0], "first access unit");
+    assert!(received[0].keyframe, "first frame is an IDR keyframe");
+    assert_eq!(received[0].timestamp_us, 0);
+    assert_eq!(received[1].nal_units, frames[1], "second access unit");
+    assert!(!received[1].keyframe, "second frame is not a keyframe");
+    assert_eq!(received[1].timestamp_us, 33_333);
+    assert_eq!(received[2].nal_units, frames[2], "third access unit");
+    assert!(!received[2].keyframe, "third frame is not a keyframe");
+    assert_eq!(received[2].timestamp_us, 66_666);
+
+    client.close();
+}
+
+#[test]
+#[ignore = "green after W2"]
+fn close_propagates() {
+    let session = ClientSession::connect();
+    session.wait_connected();
+    session.client.close();
+    assert!(
+        session.listener.wait_for(Duration::from_secs(10), |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, Recorded::Close(1000, _)))
+                && events
+                    .iter()
+                    .any(|event| *event == Recorded::State(LinkState::Closed))
+        }),
+        "client did not report close: {:?}",
+        session.listener.events()
+    );
+    assert!(
+        session
+            .frames
+            .wait_for(Duration::from_secs(10), |frame| {
+                matches!(frame, Frame::ConnClose { conn_id, .. } if *conn_id == session.conn_id)
+            })
+            .is_some(),
+        "host did not observe the client closing"
+    );
+    drop(session);
+
+    let session = ClientSession::connect();
+    session.wait_connected();
+    session.send_host(Frame::ConnClose {
+        conn_id: session.conn_id.clone(),
+        code: 1000,
+        reason: "closed".to_owned(),
+    });
+    assert!(
+        session.listener.wait_for(Duration::from_secs(10), |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, Recorded::Close(1000, _)))
+                && events
+                    .iter()
+                    .any(|event| *event == Recorded::State(LinkState::Closed))
+        }),
+        "client did not observe the host closing: {:?}",
+        session.listener.events()
+    );
+}
