@@ -28,14 +28,7 @@ fn target_dir() -> PathBuf {
 }
 
 fn ffi_library() -> PathBuf {
-    let file = if cfg!(target_os = "macos") {
-        "libsevn_link_ffi.dylib"
-    } else if cfg!(target_os = "windows") {
-        "sevn_link_ffi.dll"
-    } else {
-        "libsevn_link_ffi.so"
-    };
-    target_dir().join("debug").join(file)
+    target_dir().join("debug").join("libsevn_link_ffi.a")
 }
 
 fn generated_swift() -> &'static str {
@@ -48,7 +41,10 @@ fn generated_swift() -> &'static str {
             .args(["-p", "sevn-link-ffi", "--lib"])
             .status()
             .expect("run cargo build for sevn-link-ffi");
-        assert!(status.success(), "cargo build -p sevn-link-ffi --lib failed");
+        assert!(
+            status.success(),
+            "cargo build -p sevn-link-ffi --lib failed"
+        );
         let lib = ffi_library();
         assert!(
             lib.is_file(),
@@ -65,7 +61,14 @@ fn generated_swift() -> &'static str {
         ));
         fs::create_dir_all(&out).expect("create temp dir");
         let output = Command::new(env!("CARGO_BIN_EXE_uniffi-bindgen"))
-            .args(["generate", "--no-format", "--language", "swift", "--out-dir"])
+            .current_dir(root.join("link"))
+            .args([
+                "generate",
+                "--no-format",
+                "--language",
+                "swift",
+                "--out-dir",
+            ])
             .arg(&out)
             .arg(&lib)
             .output()
@@ -90,7 +93,7 @@ fn protocol_methods(swift: &str) -> BTreeMap<String, BTreeSet<String>> {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("public protocol ") {
             let name = rest
-                .split(|ch: char| ch == ':' || ch == ' ' || ch == '{')
+                .split([':', ' ', '{'])
                 .next()
                 .expect("protocol name")
                 .to_owned();
@@ -150,10 +153,20 @@ fn exported_api_matches_d2() {
     let expected_protocols: BTreeMap<String, BTreeSet<String>> = BTreeMap::from([
         (
             "LinkClientProtocol".to_owned(),
-            ["close", "connect", "onAnswer", "onCandidate", "openStream", "sendBinary", "sendText", "setListener", "startVideo"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            [
+                "close",
+                "connect",
+                "onAnswer",
+                "onCandidate",
+                "openStream",
+                "sendBinary",
+                "sendText",
+                "setListener",
+                "startVideo",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         ),
         (
             "Signaling".to_owned(),
@@ -190,10 +203,7 @@ fn exported_api_matches_d2() {
             "connect".to_owned(),
             "connect(signaling: Signaling, signer: HandshakeSigner) throws".to_owned(),
         ),
-        (
-            "new".to_owned(),
-            "init(config: LinkConfig)".to_owned(),
-        ),
+        ("new".to_owned(), "init(config: LinkConfig)".to_owned()),
         (
             "onAnswer".to_owned(),
             "onAnswer(sdp: String, candidates: [String])".to_owned(),
@@ -244,8 +254,8 @@ fn exported_api_matches_d2() {
 #[ignore = "green after W3"]
 fn test_generated_swift_bindings_in_sync() {
     let generated = generated_swift();
-    let committed_path = repo_root()
-        .join("apps/apple/Packages/SevnLink/Sources/SevnLink/SevnLink.swift");
+    let committed_path =
+        repo_root().join("apps/apple/Packages/SevnLink/Sources/SevnLink/SevnLink.swift");
     let committed = fs::read_to_string(&committed_path)
         .unwrap_or_else(|err| panic!("read {}: {err}", committed_path.display()));
     if committed != generated {
@@ -392,10 +402,7 @@ fn callbacks_invoked_off_caller_thread() {
     }
     let entries = log.snapshot();
     for (name, thread) in &entries {
-        assert_ne!(
-            *thread, caller,
-            "callback {name} ran on the caller thread"
-        );
+        assert_ne!(*thread, caller, "callback {name} ran on the caller thread");
     }
     assert!(
         entries.iter().any(|(name, _)| *name == "send_offer"),

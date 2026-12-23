@@ -52,4 +52,4 @@ expected = {
 }
 assert seen == expected, f"slices {sorted(seen)} != expected {sorted(expected)}"
 print("xcframework slices:", sorted(seen))
-'
+' "$xc"
