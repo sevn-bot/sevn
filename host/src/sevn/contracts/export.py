@@ -112,10 +112,13 @@ def methods_module() -> str:
 
 
 def export_contracts(root: Path) -> None:
-    """Write the schema and ``methods.ts`` under ``root``."""
+    """Write the schema, ``methods.ts`` and Swift contracts under ``root``."""
+    from sevn.contracts.swift_export import export_swift
+
     schema_path = root / "contracts" / "protocol.schema.json"
     methods_path = root / "web" / "src" / "contracts" / "methods.ts"
     schema_path.parent.mkdir(parents=True, exist_ok=True)
     methods_path.parent.mkdir(parents=True, exist_ok=True)
     schema_path.write_text(schema_text(), encoding="utf-8")
     methods_path.write_text(methods_module(), encoding="utf-8")
+    export_swift(root)

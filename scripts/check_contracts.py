@@ -46,11 +46,25 @@ def _check() -> int:
         schema = root / "contracts" / "protocol.schema.json"
         protocol = root / "web" / "src" / "contracts" / "protocol.ts"
         _write_protocol_ts(schema, protocol)
+        swift_protocol = (
+            root / "apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift"
+        )
+        swift_methods = (
+            root / "apps/apple/Packages/SevnContracts/Sources/SevnContracts/Methods.swift"
+        )
         pairs = (
             ("contracts/protocol.schema.json", schema),
             ("web/src/contracts/methods.ts", root / "web" / "src" / "contracts" / "methods.ts"),
             ("web/src/contracts/protocol.ts", protocol),
             ("contracts/vectors/frames.json", vectors),
+            (
+                "apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift",
+                swift_protocol,
+            ),
+            (
+                "apps/apple/Packages/SevnContracts/Sources/SevnContracts/Methods.swift",
+                swift_methods,
+            ),
         )
         drifted = False
         for relative, generated in pairs:

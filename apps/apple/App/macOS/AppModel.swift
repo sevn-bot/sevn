@@ -1,0 +1,332 @@
+import AppKit
+import Combine
+import Foundation
+import SevnContracts
+import SevnKit
+import SevnUI
+import SwiftUI
+import UserNotifications
+
+enum MacSection: String, CaseIterable, Identifiable {
+    case chat
+    case settings
+    case permissions
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chat: return "Chat"
+        case .settings: return "Settings"
+        case .permissions: return "Permissions"
+        }
+    }
+}
+
+@MainActor
+final class MacAppModel: ObservableObject, HostMessageSending {
+    @Published var hostManager: HostManager
+    @Published var permissions: PermissionsModel
+    @Published var session: Session?
+    @Published var chat: ChatModel?
+    @Published var quickPrompt: QuickPromptModel
+    @Published var profiles: [HostProfile] = []
+    @Published var selectedSection: MacSection = .chat
+    @Published var quickPromptVisible = false
+    @Published var errorMessage: String?
+    @Published var runningAgents = 0
+    @Published var showCLIChoice = false
+
+    private var bootstrapTask: Task<Void, Never>?
+    private var cancellables = Set<AnyCancellable>()
+
+    init() {
+        let manager = HostManager()
+        self.hostManager = manager
+        self.permissions = PermissionsModel()
+        self.quickPrompt = QuickPromptModel(sender: UnconfiguredSender())
+        self.quickPrompt = QuickPromptModel(sender: QuickPromptProxy())
+        (quickPrompt.sender as? QuickPromptProxy)?.model = self
+        configureSession()
+    }
+
+    private func configureSession() {
+        do {
+            let profiles = try HostProfiles.load()
+            let local = profiles.first(where: { $0.kind == .local }) ?? hostManager.localProfile
+            self.profiles = profiles.isEmpty ? [local] : profiles
+            if profiles.isEmpty {
+                try? HostProfiles.save(self.profiles)
+            }
+            let eventLog = try EventLog(directory: EventLog.defaultDirectory(), hostID: local.hostID)
+            let connection = WebSocketConnection(profile: local)
+            let session = Session(connection: connection, eventLog: eventLog, hostName: local.name)
+            session.onNotification = { [weak self] notification in
+                self?.postNotification(notification)
+            }
+            self.session = session
+            let chat = ChatModel(session: session)
+            self.chat = chat
+            session.$bots
+                .receive(on: RunLoop.main)
+                .sink { [weak self] bots in
+                    guard let self else { return }
+                    if self.quickPrompt.lastBotID == nil {
+                        self.quickPrompt.rememberBot(chat.selectedBot?.id ?? bots.first?.id ?? "")
+                    }
+                    self.updateRunningAgents()
+                }
+                .store(in: &cancellables)
+            session.$agentsByBot
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    self?.updateRunningAgents()
+                }
+                .store(in: &cancellables)
+            chat.$selectedBotID
+                .receive(on: RunLoop.main)
+                .sink { [weak self] botID in
+                    if let botID { self?.quickPrompt.rememberBot(botID) }
+                }
+                .store(in: &cancellables)
+        } catch {
+            errorMessage = String(describing: error)
+        }
+    }
+
+    func bootstrap() async {
+        await hostManager.detectCLIInstall()
+        if hostManager.cliHostRunning {
+            showCLIChoice = true
+        }
+        await hostManager.start()
+        requestNotificationPermission()
+        if let session {
+            do {
+                try await session.start()
+                if let first = session.bots.first, chat?.selectedBotID == nil {
+                    chat?.selectedBotID = first.id
+                    quickPrompt.rememberBot(first.id)
+                }
+            } catch {
+                errorMessage = String(describing: error)
+            }
+        }
+    }
+
+    func send(text: String, botID: String) async throws {
+        guard let session else {
+            throw ConnectionError.notConnected
+        }
+        _ = try await session.sendMessage(botID: botID, text: text)
+    }
+
+    func openQuickPrompt() {
+        quickPromptVisible = true
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func useAppHost() async {
+        await hostManager.useAppHost()
+        showCLIChoice = false
+    }
+
+    func connectToRunningHost() {
+        hostManager.connectToRunningHost()
+        showCLIChoice = false
+    }
+
+    private func updateRunningAgents() {
+        guard let session else {
+            runningAgents = 0
+            return
+        }
+        runningAgents = session.agentsByBot.values.flatMap { $0 }.filter { $0.status == .running }.count
+    }
+
+    private func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func postNotification(_ notification: SevnNotification) {
+        guard notification.priority != "silent" else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notification.title
+        content.body = notification.body
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: UUID().uuidString,
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    func revealLogs() {
+        hostManager.revealLogs()
+    }
+}
+
+/// Breaks the init-time reference cycle between the model and its quick prompt sender.
+@MainActor
+private final class QuickPromptProxy: HostMessageSending {
+    weak var model: MacAppModel?
+
+    func send(text: String, botID: String) async throws {
+        guard let model else { throw ConnectionError.notConnected }
+        try await model.send(text: text, botID: botID)
+    }
+}
+
+@MainActor
+private final class UnconfiguredSender: HostMessageSending {
+    func send(text: String, botID: String) async throws {
+        throw ConnectionError.notConnected
+    }
+}
+
+struct MacRootView: View {
+    @ObservedObject var model: MacAppModel
+
+    var body: some View {
+        NavigationSplitView {
+            VStack(alignment: .leading, spacing: SevnBrand.Spacing.md) {
+                Text("sevn")
+                    .font(.title2.bold())
+                    .foregroundStyle(SevnBrand.bodyText)
+                ForEach(MacSection.allCases) { section in
+                    Button(section.title) {
+                        model.selectedSection = section
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 4)
+                    .foregroundStyle(
+                        model.selectedSection == section ? SevnBrand.primary : SevnBrand.bodyText
+                    )
+                }
+                Divider()
+                HostStatusBadge(model: model)
+                Spacer()
+            }
+            .padding(SevnBrand.Spacing.lg)
+            .frame(minWidth: 180, maxHeight: .infinity, alignment: .topLeading)
+            .background(SevnBrand.surface)
+        } detail: {
+            detail
+        }
+        .sheet(isPresented: $model.quickPromptVisible) {
+            QuickPromptView(model: model.quickPrompt)
+        }
+        .alert("A sevn host is already running", isPresented: $model.showCLIChoice) {
+            Button("Use the app's host") { Task { await model.useAppHost() } }
+            Button("Connect to the running host") { model.connectToRunningHost() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A CLI-installed sevn host is serving the port. Choose which host the app manages.")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.permissions.refresh()
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        switch model.selectedSection {
+        case .chat:
+            if let session = model.session, let chat = model.chat {
+                ChatView(session: session, model: chat)
+            } else {
+                Text(model.errorMessage ?? "Starting…")
+                    .foregroundStyle(SevnBrand.mutedText)
+            }
+        case .settings:
+            if let session = model.session, let bot = model.chat?.selectedBot {
+                SettingsView(session: session, bot: bot)
+            } else {
+                Text("Select a bot first")
+                    .foregroundStyle(SevnBrand.mutedText)
+            }
+        case .permissions:
+            PermissionsGuideView(model: model.permissions)
+        }
+    }
+}
+
+struct HostStatusBadge: View {
+    @ObservedObject var model: MacAppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
+                Text(model.hostManager.status.title)
+                    .font(.caption)
+                    .foregroundStyle(SevnBrand.bodyText)
+            }
+            if model.hostManager.status == .crashLoop {
+                Text(model.hostManager.crashLogTail)
+                    .font(.system(.caption2, design: .monospaced))
+                    .lineLimit(6)
+                    .foregroundStyle(SevnBrand.mutedText)
+                HStack {
+                    Button("Restart") { Task { await model.hostManager.restart() } }
+                    Button("Reveal logs") { model.revealLogs() }
+                }
+                .font(.caption)
+            }
+            if model.hostManager.status == .requiresApproval {
+                Text("Allow sevn in Login Items & Extensions")
+                    .font(.caption2)
+                    .foregroundStyle(SevnBrand.warning)
+            }
+        }
+    }
+
+    private var color: Color {
+        switch model.hostManager.status {
+        case .running: return SevnBrand.success
+        case .starting, .stopping: return SevnBrand.primary
+        case .unhealthy, .crashLoop: return SevnBrand.accent
+        case .requiresApproval: return SevnBrand.warning
+        case .stopped: return SevnBrand.mutedText
+        }
+    }
+}
+
+struct MacMenuBarView: View {
+    @ObservedObject var model: MacAppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SevnBrand.Spacing.md) {
+            HStack {
+                Text("Host")
+                    .font(.headline)
+                Spacer()
+                Text(model.hostManager.status.title)
+                    .font(.caption)
+            }
+            Text("Running agents: \(model.runningAgents)")
+                .font(.caption)
+                .foregroundStyle(SevnBrand.mutedText)
+            QuickPromptView(model: model.quickPrompt)
+            Divider()
+            Button("Open") {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            Toggle(
+                "Keep host running in background",
+                isOn: Binding(
+                    get: { model.hostManager.keepRunningInBackground },
+                    set: { model.hostManager.keepRunningInBackground = $0 }
+                )
+            )
+            Button("Stop host") { Task { await model.hostManager.stop() } }
+            Button("Start host") { Task { await model.hostManager.start() } }
+            Button("Reveal logs") { model.revealLogs() }
+        }
+        .padding(SevnBrand.Spacing.lg)
+        .frame(width: 360)
+    }
+}

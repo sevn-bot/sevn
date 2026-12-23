@@ -1,0 +1,156 @@
+name: Sevn
+options:
+  bundleIdPrefix: bot.sevn
+  deploymentTarget:
+    macOS: "15.0"
+    iOS: "18.0"
+  xcodeVersion: "16.4"
+  createIntermediateGroups: true
+packages:
+  SevnContracts:
+    path: Packages/SevnContracts
+  SevnKit:
+    path: Packages/SevnKit
+  SevnUI:
+    path: Packages/SevnUI
+  ViewInspector:
+    url: https://github.com/nalexn/ViewInspector
+    exactVersion: 0.10.0
+targets:
+  Sevn-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/SevnApp.swift
+      - path: App/macOS
+        excludes:
+          - Info.plist
+          - Resources
+      - path: App/Assets.xcassets
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+      - package: SevnUI
+    postBuildScripts:
+      - name: Copy LaunchAgent
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          dest="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Library/LaunchAgents"
+          mkdir -p "$dest"
+          cp "${SRCROOT}/App/macOS/Resources/com.sevn.host.plist" "$dest/com.sevn.host.plist"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.app
+        PRODUCT_NAME: Sevn
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: App/macOS/Info.plist
+        ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+  Sevn-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/SevnApp.swift
+      - path: App/iOS
+        excludes:
+          - Info.plist
+      - path: App/Assets.xcassets
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+      - package: SevnUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.app
+        PRODUCT_NAME: Sevn
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: App/iOS/Info.plist
+        ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+  SevnKitTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/Support
+      - path: Tests/SevnKitTests
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.kit
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+  SevnUITests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/Support
+      - path: Tests/SevnUITests
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+      - package: SevnUI
+      - package: ViewInspector
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.ui
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+  HostManagerTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/Support
+      - path: Tests/HostManagerTests
+      - path: App/macOS/HostManager
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+      - package: SevnUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.hostmanager
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+schemes:
+  Sevn-macOS:
+    build:
+      targets:
+        Sevn-macOS: all
+        SevnKitTests: [test]
+        SevnUITests: [test]
+        HostManagerTests: [test]
+    test:
+      targets:
+        - SevnKitTests
+        - SevnUITests
+        - HostManagerTests
+  Sevn-iOS:
+    build:
+      targets:
+        Sevn-iOS: all

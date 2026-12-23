@@ -1,0 +1,595 @@
+import Combine
+import Foundation
+import SevnContracts
+
+public struct SevnNotification: Equatable, Sendable {
+    public let botID: String
+    public let agentID: String
+    public let title: String
+    public let body: String
+    public let priority: String
+
+    public init(botID: String, agentID: String, title: String, body: String, priority: String) {
+        self.botID = botID
+        self.agentID = agentID
+        self.title = title
+        self.body = body
+        self.priority = priority
+    }
+}
+
+/// The app's one host session: durable event log + live protocol connection (D5).
+@MainActor
+public final class Session: ObservableObject {
+    public let connection: any Connection
+    public let eventLog: EventLog
+    public let calls: Calls
+    public let hostName: String
+
+    @Published public private(set) var status: ConnectionStatus = .idle
+    @Published public private(set) var bots: [BotRecord] = []
+    @Published public private(set) var agentsByBot: [String: [AgentRecord]] = [:]
+    @Published public private(set) var messagesByThread: [String: [MessageRecord]] = [:]
+    @Published public private(set) var pending: [PendingRecord] = []
+    @Published public private(set) var surfaces: [String: [JSONObject]] = [:]
+    @Published public private(set) var streaming: [String: String] = [:]
+    @Published public private(set) var lastSeq: Int = 0
+    @Published public private(set) var lastError: String?
+    @Published public private(set) var hostInfo: SystemInfoResult?
+    @Published public private(set) var secretReceipts: [String: String] = [:]
+    @Published public private(set) var notifications: [SevnNotification] = []
+    public var onNotification: ((SevnNotification) -> Void)?
+
+    private var updateTask: Task<Void, Never>?
+    private var started = false
+    private var syncing = false
+    private var welcomeCount = 0
+
+    public init(
+        connection: any Connection,
+        eventLog: EventLog,
+        hostName: String = "This Mac"
+    ) {
+        self.connection = connection
+        self.eventLog = eventLog
+        self.calls = Calls(connection: connection)
+        self.hostName = hostName
+        reloadFromLog()
+    }
+
+    public convenience init(
+        profile: HostProfile,
+        eventLog: EventLog,
+        hostName: String? = nil
+    ) {
+        let connection = WebSocketConnection(profile: profile)
+        self.init(
+            connection: connection,
+            eventLog: eventLog,
+            hostName: hostName ?? profile.name
+        )
+    }
+
+    // MARK: - Persisted projections
+
+    public func reloadFromLog() {
+        bots = (try? eventLog.bots()) ?? []
+        agentsByBot = [:]
+        for agent in ((try? eventLog.agents()) ?? []) {
+            agentsByBot[agent.bot_id, default: []].append(agent)
+        }
+        for key in agentsByBot.keys {
+            agentsByBot[key]?.sort { $0.created_at < $1.created_at }
+        }
+        messagesByThread = [:]
+        for message in ((try? eventLog.messages()) ?? []) {
+            messagesByThread[message.thread_id, default: []].append(message)
+        }
+        for key in messagesByThread.keys {
+            messagesByThread[key]?.sort { left, right in
+                if left.created_at != right.created_at { return left.created_at < right.created_at }
+                return left.id < right.id
+            }
+        }
+        pending = (try? eventLog.pending()) ?? []
+        surfaces = (try? eventLog.surfaces()) ?? [:]
+        lastSeq = (try? eventLog.lastSeq()) ?? 0
+        streaming = [:]
+    }
+
+    // MARK: - Lifecycle
+
+    public func start() async throws {
+        if !started {
+            started = true
+            let stream = await connection.updates()
+            updateTask = Task { @MainActor [weak self] in
+                for await update in stream {
+                    await self?.handle(update)
+                }
+            }
+        }
+        try await connection.connect()
+        try await refreshAndSync()
+    }
+
+    public func stop() async {
+        updateTask?.cancel()
+        updateTask = nil
+        await connection.close()
+    }
+
+    private func handle(_ update: ConnectionUpdate) async {
+        switch update {
+        case .status(let next):
+            status = next
+            if next == .connected {
+                lastError = nil
+            }
+        case .frame(let frame):
+            await handle(frame: frame)
+        }
+    }
+
+    private func handle(frame: ProtocolFrame) async {
+        switch frame {
+        case .welcome:
+            welcomeCount += 1
+            status = .connected
+            if welcomeCount > 1 && !syncing {
+                Task { @MainActor [weak self] in
+                    try? await self?.refreshAndSync()
+                }
+            }
+        case .evt(let event):
+            await ingest(seq: event.s, kind: event.k, data: event.d)
+        case .tick(let tick):
+            applyTick(kind: tick.k, data: tick.d)
+        case .res:
+            break
+        default:
+            break
+        }
+    }
+
+    // MARK: - Snapshots and sync.since
+
+    public func refreshAndSync() async throws {
+        if syncing { return }
+        syncing = true
+        defer { syncing = false }
+        do {
+            try await loadSnapshots()
+            try await syncSinceLoop()
+        } catch {
+            lastError = String(describing: error)
+            throw error
+        }
+    }
+
+    private func loadSnapshots() async throws {
+        let listed = try await calls.botsList()
+        bots = listed
+        try? eventLog.saveBots(listed)
+        var nextAgents: [String: [AgentRecord]] = [:]
+        var nextMessages: [String: [MessageRecord]] = [:]
+        var allMessages: [MessageRecord] = []
+        for bot in listed {
+            let botAgents = try await calls.agentsList(botID: bot.id)
+            nextAgents[bot.id] = botAgents.sorted { $0.created_at < $1.created_at }
+            let page = try await calls.messagesList(botID: bot.id)
+            let ordered = page.messages.sorted { left, right in
+                if left.created_at != right.created_at { return left.created_at < right.created_at }
+                return left.id < right.id
+            }
+            for message in ordered {
+                nextMessages[message.thread_id, default: []].append(message)
+            }
+            allMessages.append(contentsOf: ordered)
+        }
+        agentsByBot = nextAgents
+        messagesByThread = nextMessages
+        try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
+        try? eventLog.saveMessages(allMessages)
+        pending = try await calls.pendingList()
+        try? eventLog.savePending(pending)
+        surfaces = (try? eventLog.surfaces()) ?? [:]
+        if let info = try? await calls.systemInfo() {
+            hostInfo = info
+        }
+    }
+
+    private func syncSinceLoop() async throws {
+        var cursor = lastSeq
+        while true {
+            do {
+                let page = try await calls.syncSince(seq: cursor, limit: 200)
+                if page.more && page.next_seq > cursor {
+                    cursor = page.next_seq
+                    continue
+                }
+                if page.host_seq > lastSeq && page.next_seq > lastSeq && !page.more {
+                    // Events were replayed as evt frames and persisted by ingest().
+                }
+                await connection.setLastSeq(lastSeq)
+                return
+            } catch let rpc as ProtocolRPCError where rpc.code == "resync_required" {
+                let minSeq = rpc.data?["min_seq"]?.intValue ?? 1
+                try? eventLog.clearAll()
+                bots = []
+                agentsByBot = [:]
+                messagesByThread = [:]
+                pending = []
+                surfaces = [:]
+                streaming = [:]
+                let reset = max(0, minSeq - 1)
+                lastSeq = reset
+                await connection.resetLastSeq(to: reset)
+                cursor = reset
+                try await loadSnapshots()
+            }
+        }
+    }
+
+    // MARK: - Durable events
+
+    private func ingest(seq: Int, kind: String, data: JSONObject) async {
+        let inserted = (try? eventLog.append(seq: seq, kind: kind, data: data)) ?? false
+        guard inserted else { return }
+        if seq > lastSeq {
+            lastSeq = seq
+            await connection.setLastSeq(lastSeq)
+        }
+        await applyProjection(kind: kind, data: data)
+    }
+
+    private func applyProjection(kind: String, data: JSONObject) async {
+        switch kind {
+        case "bot.updated":
+            guard let botID = data["bot_id"]?.stringValue else { return }
+            if let index = bots.firstIndex(where: { $0.id == botID }) {
+                var bot = bots[index]
+                if let value = data["name"]?.stringValue { bot.name = value }
+                if let value = data["title"]?.stringValue { bot.title = value }
+                if let value = data["runtime"]?.stringValue { bot.runtime = value }
+                if let value = data["model"]?.stringValue { bot.model = value }
+                if let value = data["access"]?.stringValue, let parsed = AccessName(rawValue: value) {
+                    bot.access = parsed
+                }
+                if let value = data["approval_policy"]?.stringValue,
+                   let parsed = ApprovalPolicy(rawValue: value) {
+                    bot.approval_policy = parsed
+                }
+                bots[index] = bot
+                try? eventLog.upsertBot(bot)
+            } else if let fetched = try? await calls.botsGet(botID: botID) {
+                bots.append(fetched)
+                try? eventLog.upsertBot(fetched)
+            }
+        case "bot.deleted":
+            if let botID = data["bot_id"]?.stringValue ?? data["id"]?.stringValue {
+                bots.removeAll { $0.id == botID }
+                agentsByBot.removeValue(forKey: botID)
+                try? eventLog.deleteBot(botID)
+            }
+        case "agent.updated":
+            guard let agentID = data["agent_id"]?.stringValue else { return }
+            if let botID = agentsByBot.first(where: { $0.value.contains(where: { $0.id == agentID }) })?.key {
+                if var list = agentsByBot[botID], let index = list.firstIndex(where: { $0.id == agentID }) {
+                    var agent = list[index]
+                    if let value = data["status"]?.stringValue, let parsed = AgentStatus(rawValue: value) {
+                        agent.status = parsed
+                    }
+                    if let value = data["runtime"]?.stringValue {
+                        agent.runtime = value
+                    }
+                    list[index] = agent
+                    agentsByBot[botID] = list
+                    try? eventLog.upsertAgent(agent)
+                }
+            } else if let fetched = try? await calls.agentsGet(agentID: agentID) {
+                agentsByBot[fetched.bot_id, default: []].append(fetched)
+                try? eventLog.upsertAgent(fetched)
+            }
+        case "message.created":
+            guard let message = Self.messageRecord(from: data, bots: bots) else { return }
+            var list = messagesByThread[message.thread_id] ?? []
+            if let index = list.firstIndex(where: { $0.id == message.id }) {
+                list[index] = message
+            } else {
+                list.append(message)
+            }
+            list.sort { left, right in
+                if left.created_at != right.created_at { return left.created_at < right.created_at }
+                return left.id < right.id
+            }
+            messagesByThread[message.thread_id] = list
+            try? eventLog.upsertMessage(message)
+            for part in message.parts where part["type"] == "ui_surface" {
+                if let surfaceID = part["surface_id"], let raw = part["messages"] {
+                    await applySurface(surfaceID: surfaceID, version: 1, rawMessages: raw)
+                }
+            }
+        case "pending.created":
+            let listed = (try? await calls.pendingList()) ?? pending
+            pending = listed
+            try? eventLog.savePending(listed)
+        case "pending.resolved":
+            if let pendingID = data["pending_id"]?.stringValue ?? data["id"]?.stringValue {
+                pending.removeAll { $0.id == pendingID }
+                try? eventLog.removePending(pendingID)
+            }
+        case "ui.surface":
+            guard let surfaceID = data["surface_id"]?.stringValue else { return }
+            let version = data["version"]?.intValue ?? 1
+            if let array = data["messages"]?.arrayValue {
+                let messages = array.compactMap { $0.objectValue }
+                if version == 1 {
+                    surfaces[surfaceID] = messages
+                } else {
+                    surfaces[surfaceID, default: []].append(contentsOf: messages)
+                }
+                try? eventLog.upsertSurface(surfaceID: surfaceID, state: surfaces[surfaceID] ?? [])
+            } else if let raw = data["messages"]?.stringValue {
+                await applySurface(surfaceID: surfaceID, version: version, rawMessages: raw)
+            }
+        case "secret.saved":
+            if let name = data["name"]?.stringValue {
+                let status = data["status"]?.stringValue ?? "saved"
+                secretReceipts[name] = status
+            }
+        case "notify":
+            let notification = SevnNotification(
+                botID: data["bot_id"]?.stringValue ?? "",
+                agentID: data["agent_id"]?.stringValue ?? "",
+                title: data["title"]?.stringValue ?? "sevn",
+                body: data["body"]?.stringValue ?? "",
+                priority: data["priority"]?.stringValue ?? "normal"
+            )
+            notifications.append(notification)
+            onNotification?(notification)
+        case "turn.started":
+            if let agentID = data["agent_id"]?.stringValue {
+                streaming[agentID] = ""
+            }
+        case "turn.finished":
+            if let agentID = data["agent_id"]?.stringValue {
+                streaming.removeValue(forKey: agentID)
+            }
+        default:
+            break
+        }
+    }
+
+    private func applySurface(surfaceID: String, version: Int, rawMessages: String) async {
+        guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(rawMessages.utf8)),
+              let array = value.arrayValue else {
+            return
+        }
+        let messages = array.compactMap { $0.objectValue }
+        if version == 1 {
+            surfaces[surfaceID] = messages
+        } else {
+            surfaces[surfaceID, default: []].append(contentsOf: messages)
+        }
+        try? eventLog.upsertSurface(surfaceID: surfaceID, state: surfaces[surfaceID] ?? [])
+    }
+
+    private func applyTick(kind: String, data: JSONObject) {
+        switch kind {
+        case "turn.delta":
+            if let agentID = data["agent_id"]?.stringValue,
+               let text = data["text"]?.stringValue {
+                streaming[agentID, default: ""] += text
+            } else if let turnID = data["turn_id"]?.stringValue,
+                      let text = data["text"]?.stringValue {
+                streaming[turnID, default: ""] += text
+            }
+        case "turn.finished":
+            if let agentID = data["agent_id"]?.stringValue {
+                streaming.removeValue(forKey: agentID)
+            }
+        default:
+            break
+        }
+    }
+
+    private static func messageRecord(from data: JSONObject, bots: [BotRecord]) -> MessageRecord? {
+        let messageID = data["message_id"]?.stringValue ?? data["id"]?.stringValue
+        guard let messageID, !messageID.isEmpty else { return nil }
+        let role = data["role"]?.stringValue ?? "assistant"
+        var parts: [[String: String]] = []
+        if let array = data["parts"]?.arrayValue {
+            for item in array {
+                guard let object = item.objectValue else { continue }
+                var strings: [String: String] = [:]
+                for (key, value) in object {
+                    if let text = value.stringValue {
+                        strings[key] = text
+                    } else {
+                        strings[key] = value.canonicalString
+                    }
+                }
+                parts.append(strings)
+            }
+        }
+        let agentID = data["agent_id"]?.stringValue ?? ""
+        let author = data["author"]?.stringValue
+            ?? (role == "user" ? "user" : bots.first(where: { bot in
+                bot.id == agentID
+            })?.id ?? "")
+        return MessageRecord(
+            agent_id: agentID,
+            author: author,
+            created_at: data["created_at"]?.stringValue ?? "",
+            id: messageID,
+            parts: parts,
+            role: role,
+            thread_id: data["thread_id"]?.stringValue ?? "",
+            turn_id: data["turn_id"]?.stringValue ?? ""
+        )
+    }
+
+    // MARK: - Derived views
+
+    public func agents(forBot botID: String) -> [AgentRecord] {
+        agentsByBot[botID] ?? []
+    }
+
+    public func messages(forThread threadID: String) -> [MessageRecord] {
+        messagesByThread[threadID] ?? []
+    }
+
+    public func messages(forBot botID: String) -> [MessageRecord] {
+        let agentIDs = Set(agents(forBot: botID).map(\.id))
+        var seen = Set<String>()
+        var combined: [MessageRecord] = []
+        for (threadID, list) in messagesByThread {
+            for message in list where agentIDs.isEmpty || agentIDs.contains(message.agent_id) {
+                if seen.insert(message.id).inserted {
+                    combined.append(message)
+                }
+            }
+            _ = threadID
+        }
+        return combined.sorted { left, right in
+            if left.created_at != right.created_at { return left.created_at < right.created_at }
+            return left.id < right.id
+        }
+    }
+
+    public func messages(forAgent agentID: String) -> [MessageRecord] {
+        messagesByThread.values.flatMap { $0 }.filter { $0.agent_id == agentID }.sorted { left, right in
+            if left.created_at != right.created_at { return left.created_at < right.created_at }
+            return left.id < right.id
+        }
+    }
+
+    public func pending(forBot botID: String) -> [PendingRecord] {
+        let agentIDs = Set(agents(forBot: botID).map(\.id))
+        if agentIDs.isEmpty { return pending }
+        return pending.filter { agentIDs.contains($0.agent_id) }
+    }
+
+    public func streamingText(forBot botID: String) -> String {
+        agents(forBot: botID)
+            .compactMap { streaming[$0.id] }
+            .joined()
+    }
+
+    public func surfaces(forBot botID: String) -> [String: [JSONObject]] {
+        let agentIDs = Set(agents(forBot: botID).map(\.id))
+        let messageSurfaceIDs = Set(
+            messages(forBot: botID).flatMap { message in
+                message.parts.compactMap { part in
+                    part["type"] == "ui_surface" ? part["surface_id"] : nil
+                }
+            }
+        )
+        if agentIDs.isEmpty && messageSurfaceIDs.isEmpty { return surfaces }
+        return surfaces.filter { key, _ in
+            messageSurfaceIDs.contains(key) || key.contains(botID)
+        }
+    }
+
+    // MARK: - Actions
+
+    @discardableResult
+    public func createBot(name: String, title: String? = nil) async throws -> BotRecord {
+        let bot = try await calls.botsCreate(name: name, title: title)
+        if let index = bots.firstIndex(where: { $0.id == bot.id }) {
+            bots[index] = bot
+        } else {
+            bots.append(bot)
+        }
+        try? eventLog.upsertBot(bot)
+        return bot
+    }
+
+    @discardableResult
+    public func sendMessage(
+        botID: String,
+        text: String,
+        agentID: String? = nil,
+        newAgent: Bool = false
+    ) async throws -> MessagesSendResult {
+        try await calls.messagesSend(
+            botID: botID,
+            text: text,
+            agentID: agentID,
+            newAgent: newAgent
+        )
+    }
+
+    @discardableResult
+    public func reroute(
+        messageID: String,
+        agentID: String? = nil,
+        new: Bool = false
+    ) async throws -> MessagesRerouteResult {
+        try await calls.messagesReroute(messageID: messageID, agentID: agentID, new: new)
+    }
+
+    @discardableResult
+    public func answerPending(_ pendingID: String, decision: String) async throws -> PendingAnswerResult {
+        let result = try await calls.pendingAnswer(pendingID: pendingID, answer: decision)
+        pending.removeAll { $0.id == pendingID }
+        try? eventLog.removePending(pendingID)
+        return result
+    }
+
+    @discardableResult
+    public func answerQuestion(
+        pendingID: String,
+        optionID: String? = nil,
+        text: String? = nil
+    ) async throws -> PendingAnswerResult {
+        let result = try await calls.pendingAnswer(
+            pendingID: pendingID,
+            optionID: optionID,
+            text: text
+        )
+        pending.removeAll { $0.id == pendingID }
+        try? eventLog.removePending(pendingID)
+        return result
+    }
+
+    public func submitSecret(requestID: String, value: String) async throws -> Receipt {
+        let receipt = try await calls.secretSubmit(requestID: requestID, value: value)
+        secretReceipts[receipt.name] = receipt.status
+        return receipt
+    }
+
+    @discardableResult
+    public func act(
+        surfaceID: String,
+        action: String,
+        data: JSONObject = [:]
+    ) async throws -> UiActionResult {
+        try await calls.uiAction(surfaceID: surfaceID, action: action, data: data)
+    }
+
+    public func loadMemories(botID: String) async throws -> [MemoryRecord] {
+        try await calls.memoriesList(botID: botID)
+    }
+
+    public func pinMemory(id: String, tier: String) async throws -> MemoryRecord {
+        try await calls.memoriesPin(id: id, tier: tier)
+    }
+
+    public func deleteMemory(id: String) async throws {
+        try await calls.memoriesDelete(id: id)
+    }
+
+    public func loadSkills(botID: String) async throws -> [SkillSummary] {
+        try await calls.skillsList(botID: botID)
+    }
+
+    public func loadSecrets() async throws -> [SecretMetadata] {
+        try await calls.secretsList()
+    }
+
+    public func loadFleet() async throws -> FleetOverview {
+        try await calls.fleetOverview()
+    }
+}

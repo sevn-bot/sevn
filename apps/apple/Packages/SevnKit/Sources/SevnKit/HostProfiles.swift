@@ -1,0 +1,269 @@
+import Foundation
+import Security
+
+public enum HostProfileKind: String, Codable, Equatable, Sendable {
+    case local
+    case remote
+}
+
+public enum TokenSource: Codable, Equatable, Sendable {
+    case tokenFile(path: String?)
+    case keychain(service: String, account: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case path
+        case service
+        case account
+    }
+
+    private enum Kind: String, Codable {
+        case tokenFile = "token_file"
+        case keychain
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(Kind.self, forKey: .type)
+        switch kind {
+        case .tokenFile:
+            self = .tokenFile(path: try container.decodeIfPresent(String.self, forKey: .path))
+        case .keychain:
+            self = .keychain(
+                service: try container.decode(String.self, forKey: .service),
+                account: try container.decode(String.self, forKey: .account)
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .tokenFile(let path):
+            try container.encode(Kind.tokenFile, forKey: .type)
+            try container.encodeIfPresent(path, forKey: .path)
+        case .keychain(let service, let account):
+            try container.encode(Kind.keychain, forKey: .type)
+            try container.encode(service, forKey: .service)
+            try container.encode(account, forKey: .account)
+        }
+    }
+}
+
+/// D6 host profile: `{host_id, name, url, token_source, kind}`.
+public struct HostProfile: Codable, Equatable, Identifiable, Sendable {
+    public var hostID: String
+    public var name: String
+    public var url: String
+    public var tokenSource: TokenSource
+    public var kind: HostProfileKind
+
+    public var id: String { hostID }
+
+    public init(
+        hostID: String,
+        name: String,
+        url: String,
+        tokenSource: TokenSource,
+        kind: HostProfileKind
+    ) {
+        self.hostID = hostID
+        self.name = name
+        self.url = url
+        self.tokenSource = tokenSource
+        self.kind = kind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hostID = "host_id"
+        case name
+        case url
+        case tokenSource = "token_source"
+        case kind
+    }
+
+    public var websocketURL: URL {
+        URL(string: url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
+    }
+}
+
+public enum TokenFile {
+    public struct MissingToken: Error, Equatable, Sendable {
+        public let path: String
+    }
+
+    /// The host home for this user: `$SEVN_HOME` when set, else Application Support/sevn.
+    public static func defaultHome(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let raw = environment["SEVN_HOME"], !raw.isEmpty {
+            let expanded = (raw as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("sevn", isDirectory: true)
+    }
+
+    public static func tokenURL(home: URL) -> URL {
+        home.appendingPathComponent("run", isDirectory: true).appendingPathComponent("token")
+    }
+
+    public static func read(home: URL) throws -> String {
+        let url = tokenURL(home: home.standardizedFileURL)
+        let raw = try String(contentsOf: url, encoding: .utf8)
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if token.isEmpty {
+            throw MissingToken(path: url.path)
+        }
+        return token
+    }
+
+    public static func write(_ token: String, home: URL) throws {
+        let url = tokenURL(home: home)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try token.write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+public enum TokenResolver {
+    public static func token(for source: TokenSource) async throws -> String {
+        switch source {
+        case .tokenFile(let path):
+            if let path, !path.isEmpty {
+                let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                return try TokenFile.read(home: url.deletingLastPathComponent().deletingLastPathComponent())
+            }
+            return try TokenFile.read(home: TokenFile.defaultHome())
+        case .keychain(let service, let account):
+            guard let token = KeychainStore.read(service: service, account: account) else {
+                throw TokenFile.MissingToken(path: "keychain:\(service)/\(account)")
+            }
+            return token
+        }
+    }
+}
+
+public enum KeychainStore {
+    public static func save(_ value: String, service: String, account: String) -> Bool {
+        let data = Data(value.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    public static func read(service: String, account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func delete(service: String, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+public enum HostProfiles {
+    public static let defaultPort = 8787
+
+    public static func storeURL() -> URL {
+        TokenFile.defaultHome()
+            .appendingPathComponent("clients", isDirectory: true)
+            .appendingPathComponent("profiles.json")
+    }
+
+    public static func load(from url: URL? = nil) throws -> [HostProfile] {
+        let target = url ?? storeURL()
+        guard FileManager.default.fileExists(atPath: target.path) else { return [] }
+        let data = try Data(contentsOf: target)
+        return try JSONDecoder().decode([HostProfile].self, from: data)
+    }
+
+    public static func save(_ profiles: [HostProfile], to url: URL? = nil) throws {
+        let target = url ?? storeURL()
+        try FileManager.default.createDirectory(
+            at: target.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(profiles)
+        try data.write(to: target, options: .atomic)
+    }
+
+    /// D6: the local profile the host manager creates automatically.
+    public static func localDefault(
+        hostID: String = "local",
+        name: String = "This Mac",
+        port: Int = HostProfiles.defaultPort
+    ) -> HostProfile {
+        HostProfile(
+            hostID: hostID,
+            name: name,
+            url: "ws://127.0.0.1:\(port)/ws",
+            tokenSource: .tokenFile(path: nil),
+            kind: .local
+        )
+    }
+
+    /// D6: another local URL (for example Docker on the same Mac) with a pasted token.
+    public static func addLocal(
+        name: String,
+        url: String,
+        token: String,
+        hostID: String = UUID().uuidString.lowercased(),
+        keychainService: String = "bot.sevn.app"
+    ) -> HostProfile {
+        _ = KeychainStore.save(token, service: keychainService, account: hostID)
+        return HostProfile(
+            hostID: hostID,
+            name: name,
+            url: url,
+            tokenSource: .keychain(service: keychainService, account: hostID),
+            kind: .local
+        )
+    }
+
+    /// Profiles grouped by host: local hosts first, then remote hosts, sorted by name.
+    public static func grouped(_ profiles: [HostProfile]) -> [(hostID: String, profiles: [HostProfile])] {
+        let order: (HostProfile) -> Int = { $0.kind == .local ? 0 : 1 }
+        let sorted = profiles.sorted { left, right in
+            if order(left) != order(right) { return order(left) < order(right) }
+            if left.name != right.name { return left.name < right.name }
+            return left.hostID < right.hostID
+        }
+        var groups: [(hostID: String, profiles: [HostProfile])] = []
+        for profile in sorted {
+            if let index = groups.firstIndex(where: { $0.hostID == profile.hostID }) {
+                groups[index].profiles.append(profile)
+            } else {
+                groups.append((profile.hostID, [profile]))
+            }
+        }
+        return groups
+    }
+}

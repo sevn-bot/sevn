@@ -1,0 +1,601 @@
+import Foundation
+import SevnContracts
+
+/// One transport of a single WebSocket connection (or an in-memory test double).
+public protocol FrameTransport: Sendable {
+    func send(_ text: String) async throws
+    func receive() async throws -> String
+    func close(code: Int, reason: String) async
+}
+
+public struct TransportClosed: Error, Equatable, Sendable {
+    public let code: Int?
+    public let reason: String
+
+    public init(code: Int?, reason: String) {
+        self.code = code
+        self.reason = reason
+    }
+}
+
+public enum ConnectionStatus: String, Equatable, Sendable {
+    case idle
+    case connecting
+    case connected
+    case reconnecting
+    case unauthorized
+    case incompatible
+    case closed
+}
+
+public enum ConnectionUpdate: Equatable, Sendable {
+    case status(ConnectionStatus)
+    case frame(ProtocolFrame)
+}
+
+public enum ConnectionError: Error, Equatable, Sendable, LocalizedError {
+    case notConnected
+    case closed
+    case unauthorized
+    case incompatible
+    case timeout
+    case transport(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notConnected: return "not connected"
+        case .closed: return "connection closed"
+        case .unauthorized: return "unauthorized"
+        case .incompatible: return "incompatible host"
+        case .timeout: return "connection timed out"
+        case .transport(let message): return message
+        }
+    }
+}
+
+public struct ProtocolRPCError: Error, Equatable, Sendable, LocalizedError {
+    public let code: String
+    public let message: String
+    public let data: JSONObject?
+
+    public init(code: String, message: String, data: JSONObject? = nil) {
+        self.code = code
+        self.message = message
+        self.data = data
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// The protocol connection shared by the WebSocket client and the later sevn-link transport.
+public protocol Connection: Sendable {
+    func connect() async throws
+    func close() async
+    func request(method: String, params: JSONObject, opId: String?) async throws -> JSONObject
+    func send(_ frame: ProtocolFrame) async throws
+    func status() async -> ConnectionStatus
+    func updates() async -> AsyncStream<ConnectionUpdate>
+    func setLastSeq(_ seq: Int) async
+    func resetLastSeq(to seq: Int) async
+}
+
+extension Connection {
+    public func request(
+        method: String,
+        params: JSONObject = [:]
+    ) async throws -> JSONObject {
+        try await request(method: method, params: params, opId: nil)
+    }
+
+    public func updates() async -> AsyncStream<ConnectionUpdate> {
+        AsyncStream { continuation in
+            continuation.finish()
+        }
+    }
+
+    public func setLastSeq(_ seq: Int) async {}
+    public func resetLastSeq(to seq: Int) async {}
+}
+
+/// URLSession WebSocket transport: `ws://` / `wss://` with text frames.
+public actor WebSocketFrameTransport: FrameTransport {
+    private let task: URLSessionWebSocketTask
+    private let session: URLSession
+
+    public init(url: URL) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.waitsForConnectivity = false
+        let session = URLSession(configuration: configuration)
+        self.session = session
+        self.task = session.webSocketTask(with: url)
+        self.task.resume()
+    }
+
+    public func send(_ text: String) async throws {
+        do {
+            try await task.send(.string(text))
+        } catch {
+            throw Self.mapped(error, task: task)
+        }
+    }
+
+    public func receive() async throws -> String {
+        do {
+            switch try await task.receive() {
+            case .string(let text):
+                return text
+            case .data(let data):
+                return String(decoding: data, as: UTF8.self)
+            @unknown default:
+                throw TransportClosed(code: nil, reason: "unknown websocket message")
+            }
+        } catch let closed as TransportClosed {
+            throw closed
+        } catch {
+            throw Self.mapped(error, task: task)
+        }
+    }
+
+    public func close(code: Int, reason: String) async {
+        let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
+        task.cancel(with: closeCode, reason: Data(reason.utf8))
+        session.invalidateAndCancel()
+    }
+
+    private static func mapped(_ error: Error, task: URLSessionWebSocketTask) -> Error {
+        let raw = task.closeCode.rawValue
+        if raw != 0 {
+            let reasonData = task.closeReason ?? Data()
+            let reason = String(decoding: reasonData, as: UTF8.self)
+            return TransportClosed(code: raw, reason: reason.isEmpty ? "connection closed" : reason)
+        }
+        if let urlError = error as? URLError {
+            if urlError.code == .timedOut {
+                return TransportClosed(code: nil, reason: "connection timed out")
+            }
+            return TransportClosed(code: nil, reason: urlError.localizedDescription)
+        }
+        return TransportClosed(code: nil, reason: error.localizedDescription)
+    }
+}
+
+/// `SevnKit.Connection` (D3): WebSocket to `ws://127.0.0.1:<port>/ws` with the token file.
+public actor WebSocketConnection: Connection {
+    private let url: URL
+    private let tokenProvider: @Sendable () async throws -> String
+    private let client: String
+    private let device: String
+    private let caps: [String]
+    private let transportFactory: @Sendable (URL) -> any FrameTransport
+    private let reconnectBaseMillis: UInt64
+    private let reconnectMaxMillis: UInt64
+
+    private var currentStatus: ConnectionStatus = .idle
+    private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
+    private var pending: [String: CheckedContinuation<JSONObject, Error>] = [:]
+    private var handshakeWaiters: [CheckedContinuation<Void, Error>] = []
+    private var welcomeCont: CheckedContinuation<Void, Error>?
+    private var runTask: Task<Void, Never>?
+    private var currentTransport: (any FrameTransport)?
+    private var shouldRun = false
+    private var everConnected = false
+    private var welcomed = false
+    private var nextID = 1
+    private var lastSeq = 0
+    private var lastCloseCode: Int?
+
+    public init(
+        url: URL,
+        tokenProvider: @escaping @Sendable () async throws -> String,
+        client: String = "apple-macos",
+        device: String = "dev_apple",
+        caps: [String] = ["agui_events", "files"],
+        transportFactory: @escaping @Sendable (URL) -> any FrameTransport = { url in
+            WebSocketFrameTransport(url: url)
+        },
+        reconnectBaseMillis: UInt64 = 500,
+        reconnectMaxMillis: UInt64 = 10_000
+    ) {
+        self.url = url
+        self.tokenProvider = tokenProvider
+        self.client = client
+        self.device = device
+        self.caps = caps
+        self.transportFactory = transportFactory
+        self.reconnectBaseMillis = reconnectBaseMillis
+        self.reconnectMaxMillis = reconnectMaxMillis
+    }
+
+    public init(
+        profile: HostProfile,
+        client: String = "apple-macos",
+        device: String = "dev_apple",
+        caps: [String] = ["agui_events", "files"],
+        transportFactory: @escaping @Sendable (URL) -> any FrameTransport = { url in
+            WebSocketFrameTransport(url: url)
+        },
+        reconnectBaseMillis: UInt64 = 500,
+        reconnectMaxMillis: UInt64 = 10_000
+    ) {
+        let url = URL(string: profile.url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
+        let source = profile.tokenSource
+        self.init(
+            url: url,
+            tokenProvider: {
+                try await TokenResolver.token(for: source)
+            },
+            client: client,
+            device: device,
+            caps: caps,
+            transportFactory: transportFactory,
+            reconnectBaseMillis: reconnectBaseMillis,
+            reconnectMaxMillis: reconnectMaxMillis
+        )
+    }
+
+    public init(
+        url: URL,
+        token: String,
+        client: String = "apple-macos",
+        device: String = "dev_apple",
+        caps: [String] = ["agui_events", "files"],
+        transportFactory: @escaping @Sendable (URL) -> any FrameTransport = { url in
+            WebSocketFrameTransport(url: url)
+        },
+        reconnectBaseMillis: UInt64 = 500,
+        reconnectMaxMillis: UInt64 = 10_000
+    ) {
+        self.init(
+            url: url,
+            tokenProvider: { token },
+            client: client,
+            device: device,
+            caps: caps,
+            transportFactory: transportFactory,
+            reconnectBaseMillis: reconnectBaseMillis,
+            reconnectMaxMillis: reconnectMaxMillis
+        )
+    }
+
+    public func status() -> ConnectionStatus {
+        currentStatus
+    }
+
+    public func updates() -> AsyncStream<ConnectionUpdate> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            observers[id] = continuation
+            continuation.yield(.status(currentStatus))
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeObserver(id) }
+            }
+        }
+    }
+
+    private func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
+    }
+
+    public func setLastSeq(_ seq: Int) async {
+        lastSeq = seq
+    }
+
+    public func resetLastSeq(to seq: Int) async {
+        lastSeq = max(0, seq)
+    }
+
+    public func connect() async throws {
+        if currentStatus == .connected { return }
+        if currentStatus == .unauthorized { throw ConnectionError.unauthorized }
+        if currentStatus == .incompatible { throw ConnectionError.incompatible }
+        shouldRun = true
+        if runTask == nil {
+            runTask = Task { [weak self] in
+                await self?.runLoop()
+            }
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if currentStatus == .connected {
+                continuation.resume()
+            } else {
+                handshakeWaiters.append(continuation)
+            }
+        }
+    }
+
+    public func close() async {
+        shouldRun = false
+        runTask?.cancel()
+        runTask = nil
+        if let transport = currentTransport {
+            await transport.close(code: 1000, reason: "closed")
+        }
+        currentTransport = nil
+        finishHandshake(.closed)
+        failPending(ConnectionError.closed)
+        if let continuation = welcomeCont {
+            welcomeCont = nil
+            continuation.resume(throwing: ConnectionError.closed)
+        }
+        setStatus(.closed)
+    }
+
+    public func send(_ frame: ProtocolFrame) async throws {
+        guard currentStatus == .connected, let transport = currentTransport else {
+            throw ConnectionError.notConnected
+        }
+        do {
+            try await transport.send(try FrameCodec.encode(frame))
+        } catch {
+            throw Self.mappedConnectionError(error)
+        }
+    }
+
+    public func request(
+        method: String,
+        params: JSONObject,
+        opId: String?
+    ) async throws -> JSONObject {
+        try await performRequest(method: method, params: params, opId: opId)
+    }
+
+    private func performRequest(
+        method: String,
+        params: JSONObject,
+        opId: String?
+    ) async throws -> JSONObject {
+        guard currentStatus == .connected, let transport = currentTransport else {
+            throw ConnectionError.notConnected
+        }
+        var body = params
+        let given = opId ?? body["op_id"]?.stringValue
+        if ProtocolMethods.isMutating(method) {
+            if let given, !given.isEmpty {
+                body["op_id"] = .string(given)
+            } else {
+                body["op_id"] = .string(UUID().uuidString.lowercased())
+            }
+        } else if let given, !given.isEmpty {
+            body["op_id"] = .string(given)
+        }
+        let id = String(nextID)
+        nextID += 1
+        let req = Req(id: id, m: method, p: body)
+        let text = try FrameCodec.encode(.req(req))
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONObject, Error>) in
+            pending[id] = continuation
+            Task { [weak self, transport] in
+                do {
+                    try await transport.send(text)
+                } catch {
+                    await self?.failRequest(id, error: Self.mappedConnectionError(error))
+                }
+            }
+        }
+    }
+
+    private func failRequest(_ id: String, error: Error) {
+        if let continuation = pending.removeValue(forKey: id) {
+            continuation.resume(throwing: error)
+        }
+    }
+
+    private func runLoop() async {
+        var attempt = 0
+        while shouldRun {
+            if !Task.isCancelled {
+                setStatus(everConnected || attempt > 0 ? .reconnecting : .connecting)
+            }
+            let transport = transportFactory(url)
+            currentTransport = transport
+            welcomed = false
+            lastCloseCode = nil
+            let recvTask = Task { [weak self] in
+                await self?.receiveLoop(transport)
+            }
+            do {
+                let token = try await tokenProvider()
+                let hello = Hello(
+                    caps: caps,
+                    client: client,
+                    device: device,
+                    last_seq: lastSeq,
+                    proto: [1, 1]
+                )
+                try await transport.send(try FrameCodec.encode(.hello(hello)))
+                try await transport.send(try FrameCodec.encode(.authToken(AuthToken(token: token))))
+                try await waitForWelcome()
+                attempt = 0
+                await recvTask.value
+            } catch {
+                let mapped = Self.mappedHandshakeError(error)
+                await transport.close(code: 1000, reason: "dial_failed")
+                await recvTask.value
+                if !everConnected {
+                    currentTransport = nil
+                    finishHandshake(mapped)
+                    setTerminal(mapped)
+                    shouldRun = false
+                    break
+                }
+            }
+            currentTransport = nil
+            if !shouldRun { break }
+            let code = lastCloseCode ?? 0
+            if code == 4001 || code == 4003 {
+                setStatus(.unauthorized)
+                finishHandshake(.unauthorized)
+                shouldRun = false
+                break
+            }
+            if code == 4002 {
+                setStatus(.incompatible)
+                finishHandshake(.incompatible)
+                shouldRun = false
+                break
+            }
+            attempt += 1
+            if Task.isCancelled { break }
+            setStatus(.reconnecting)
+            let shift = UInt64(min(attempt - 1, 10))
+            let base = min(reconnectMaxMillis, reconnectBaseMillis << shift)
+            let delay = attempt == 1 ? reconnectBaseMillis : base
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: delay * 1_000_000)
+            }
+            if Task.isCancelled || !shouldRun { break }
+        }
+        if !shouldRun {
+            if currentStatus == .connecting || currentStatus == .reconnecting {
+                setStatus(.closed)
+            }
+        }
+    }
+
+    private func waitForWelcome() async throws {
+        if welcomed { return }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            welcomeCont = continuation
+        }
+    }
+
+    private func receiveLoop(_ transport: any FrameTransport) async {
+        do {
+            while true {
+                let text = try await transport.receive()
+                let frame = try FrameCodec.decode(text)
+                await handle(frame: frame)
+                if Task.isCancelled { return }
+            }
+        } catch {
+            receiveEnded(error: Self.mappedTransportError(error))
+        }
+    }
+
+    private func receiveEnded(error: Error) {
+        if let closed = error as? TransportClosed {
+            lastCloseCode = closed.code
+        }
+        if let continuation = welcomeCont {
+            welcomeCont = nil
+            continuation.resume(throwing: Self.mappedHandshakeError(error))
+        }
+        failPending(error)
+    }
+
+    private func handle(frame: ProtocolFrame) async {
+        switch frame {
+        case .welcome(let welcome):
+            if !welcomed {
+                welcomed = true
+                everConnected = true
+                setStatus(.connected)
+                if let continuation = welcomeCont {
+                    welcomeCont = nil
+                    continuation.resume()
+                }
+                finishHandshake(nil)
+            }
+            emit(.frame(.welcome(welcome)))
+        case .challenge:
+            emit(.frame(frame))
+            shouldRun = false
+            setStatus(.unauthorized)
+            finishHandshake(.unauthorized)
+            failPending(ConnectionError.unauthorized)
+            if let transport = currentTransport {
+                await transport.close(code: 1000, reason: "token required")
+            }
+        case .res(let res):
+            guard let continuation = pending.removeValue(forKey: res.id) else { return }
+            if let result = res.r {
+                continuation.resume(returning: result)
+            } else if let error = res.e {
+                continuation.resume(
+                    throwing: ProtocolRPCError(
+                        code: error.code,
+                        message: error.message,
+                        data: error.data
+                    )
+                )
+            } else {
+                continuation.resume(
+                    throwing: ConnectionError.transport("response without result or error")
+                )
+            }
+        case .evt, .tick, .pairComplete, .paired, .deviceCaps, .deviceCall,
+             .deviceCancel, .deviceResult, .streamOpen, .streamClose, .req,
+             .hello, .authToken, .authDevice:
+            emit(.frame(frame))
+        }
+    }
+
+    private func emit(_ update: ConnectionUpdate) {
+        for continuation in observers.values {
+            continuation.yield(update)
+        }
+    }
+
+    private func setStatus(_ next: ConnectionStatus) {
+        if currentStatus == next { return }
+        currentStatus = next
+        emit(.status(next))
+    }
+
+    private func setTerminal(_ error: ConnectionError) {
+        switch error {
+        case .unauthorized:
+            setStatus(.unauthorized)
+        case .incompatible:
+            setStatus(.incompatible)
+        default:
+            setStatus(.closed)
+        }
+    }
+
+    private func finishHandshake(_ error: ConnectionError?) {
+        let waiters = handshakeWaiters
+        handshakeWaiters = []
+        for waiter in waiters {
+            if let error {
+                waiter.resume(throwing: error)
+            } else {
+                waiter.resume()
+            }
+        }
+    }
+
+    private func failPending(_ error: Error) {
+        let waiting = pending
+        pending = [:]
+        for continuation in waiting.values {
+            continuation.resume(throwing: error)
+        }
+    }
+
+    private static func mappedTransportError(_ error: Error) -> Error {
+        if let closed = error as? TransportClosed { return closed }
+        return TransportClosed(code: nil, reason: error.localizedDescription)
+    }
+
+    private static func mappedHandshakeError(_ error: Error) -> ConnectionError {
+        if let connectionError = error as? ConnectionError { return connectionError }
+        if let closed = error as? TransportClosed {
+            if closed.code == 4002 { return .incompatible }
+            if closed.code == 4001 || closed.code == 4003 { return .unauthorized }
+            if closed.reason == "connection timed out" { return .timeout }
+            return .transport(closed.reason.isEmpty ? "connection closed" : closed.reason)
+        }
+        if let rpc = error as? ProtocolRPCError { return .transport(rpc.message) }
+        return .transport(error.localizedDescription)
+    }
+
+    private static func mappedConnectionError(_ error: Error) -> ConnectionError {
+        if let connectionError = error as? ConnectionError { return connectionError }
+        if let closed = error as? TransportClosed {
+            return .transport(closed.reason)
+        }
+        return .transport(error.localizedDescription)
+    }
+}
