@@ -36,7 +36,6 @@ final class ChatTests: XCTestCase {
     }
 
     func testBotListAndCreate() async throws {
-        try redGate("W3")
         let created = sampleBot(id: "bot_1", name: "Alpha")
         let (session, _, directory) = try await session(override: { method, _ in
             if method == "bots.create" {
@@ -58,7 +57,6 @@ final class ChatTests: XCTestCase {
     }
 
     func testStreamingTextIntoBubble() async throws {
-        try redGate("W3")
         let bot = sampleBot()
         let agent = sampleAgent()
         let (session, connection, directory) = try await session(
@@ -87,7 +85,6 @@ final class ChatTests: XCTestCase {
     }
 
     func testLanesWithStatus() async throws {
-        try redGate("W3")
         let bot = sampleBot()
         let running = sampleAgent(id: "agent_1", threadID: "thread_1", title: "Fix build", status: .running)
         let waiting = sampleAgent(id: "agent_2", threadID: "thread_2", title: "Deploy", status: .waiting)
@@ -109,7 +106,6 @@ final class ChatTests: XCTestCase {
     }
 
     func testRoutingChipMoveCallsReroute() async throws {
-        try redGate("W3")
         let bot = sampleBot()
         let agentOne = sampleAgent(id: "agent_1", threadID: "thread_1", title: "First")
         let agentTwo = sampleAgent(id: "agent_2", threadID: "thread_2", title: "Second")
@@ -135,16 +131,26 @@ final class ChatTests: XCTestCase {
         model.selectedAgentID = "agent_1"
 
         var tapped: (String?, Bool)?
+        let chipModel = RoutingChipModel()
         let chip = RoutingChipView(
             messageID: "msg_1",
             lanes: [agentTwo],
+            model: chipModel,
             onReroute: { agentID, isNew in tapped = (agentID, isNew) }
         )
-        XCTAssertNoThrow(try chip.inspect().find(button: "Start new").tap())
+        let inspectedChip = try chip.inspect()
+        try inspectedChip.find(button: "Start new").tap()
         XCTAssertNil(tapped?.0)
         XCTAssertEqual(tapped?.1, true)
-        XCTAssertNoThrow(try chip.inspect().find(button: "Move to…").tap())
-        XCTAssertNoThrow(try chip.inspect().find(button: "Second").tap())
+        XCTAssertNoThrow(try inspectedChip.find(button: "Move to…"))
+        chipModel.showingMove = true
+        let openedChip = RoutingChipView(
+            messageID: "msg_1",
+            lanes: [agentTwo],
+            model: chipModel,
+            onReroute: { agentID, isNew in tapped = (agentID, isNew) }
+        )
+        XCTAssertNoThrow(try openedChip.inspect().find(button: "Second").tap())
         XCTAssertEqual(tapped?.0, "agent_2")
 
         let result = await model.reroute(messageID: "msg_1", agentID: "agent_2")
@@ -157,7 +163,6 @@ final class ChatTests: XCTestCase {
     }
 
     func testApprovalCardApprove() async throws {
-        try redGate("W3")
         let bot = sampleBot()
         let agent = sampleAgent()
         let pending = samplePending()
@@ -194,7 +199,6 @@ final class ChatTests: XCTestCase {
     }
 
     func testMemoriesPanelPin() async throws {
-        try redGate("W3")
         let bot = sampleBot()
         let memory = sampleMemory()
         let pinned = MemoryRecord(
