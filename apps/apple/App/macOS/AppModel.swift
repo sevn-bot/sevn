@@ -40,6 +40,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private var bootstrapTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
     private let hotKey = GlobalHotKey()
+    private let updates = UpdateController()
 
     init() {
         let manager = HostManager()
@@ -97,6 +98,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func bootstrap() async {
+        updates.start()
         await hostManager.detectCLIInstall()
         if hostManager.cliHostRunning {
             showCLIChoice = true
@@ -171,6 +173,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     func revealLogs() {
         hostManager.revealLogs()
+    }
+
+    func checkForUpdates() {
+        updates.checkForUpdates()
     }
 }
 
@@ -338,6 +344,7 @@ struct MacMenuBarView: View {
             Button("Stop host") { Task { await model.hostManager.stop() } }
             Button("Start host") { Task { await model.hostManager.start() } }
             Button("Reveal logs") { model.revealLogs() }
+            Button("Check for Updates…") { model.checkForUpdates() }
         }
         .padding(SevnBrand.Spacing.lg)
         .frame(width: 360)

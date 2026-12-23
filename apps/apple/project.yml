@@ -16,6 +16,9 @@ packages:
   ViewInspector:
     url: https://github.com/nalexn/ViewInspector
     exactVersion: 0.10.0
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.9.6
 targets:
   Sevn-macOS:
     type: application
@@ -31,6 +34,8 @@ targets:
       - package: SevnContracts
       - package: SevnKit
       - package: SevnUI
+      - package: Sparkle
+        product: Sparkle
     postBuildScripts:
       - name: Copy LaunchAgent
         basedOnDependencyAnalysis: false
@@ -54,6 +59,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: App/macOS/Info.plist
         ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+        SEVN_UPDATE_FEED_URL: https://sevn.bot/appcast/macos.xml
+        SEVN_UPDATE_PUBLIC_KEY: ""
   Sevn-iOS:
     type: application
     platform: iOS

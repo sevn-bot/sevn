@@ -32,6 +32,51 @@ In a chat, **Actions** shows recent tool activity and links to the associated tu
 
 The host supervises the Rust sidecar `sevn-link` (`link/`) when the binary is present under `$SEVN_HOME/runtimes/sevn-link/` or beside the sevn package; `make build-link` installs it for development. The sidecar connects to `$SEVN_HOME/run/link.sock` (mode 0600) using length-prefixed frames with a `hello` version check. A web client connected over WebSocket can upgrade to local WebRTC through signalling on its authenticated session (`link.offer`, `link.candidate`, `link.close`): sevn-link terminates ordered, reliable DataChannels `rpc`, `events` and `files` (plus `stream:*` on demand), and sevnd hands each authenticated peer to the protocol as one more session carrying the WebSocket session’s identity. Local mode uses host ICE candidates only, with no edge or TURN, and falls back to WebSocket when ICE does not finish within five seconds. Configure `link.enabled`, `link.binary` and `link.local_ice = "host"` in `$SEVN_HOME/config.toml`.
 
+## macOS app
+
+The SwiftUI multiplatform app ([apps/apple](apps/apple)) is the native macOS client; the iOS
+target compiles in CI and ships later. It bundles the Python host and `sevn-link` in `Sevn.app`
+following the spike 0005 packaging recipe, manages them with a login-time launch agent
+(`bot.sevn.app.host`), and keeps the chat UI, task lanes, routing chips, approvals, A2UI
+surfaces, secure secret forms (`SecureField`), and Settings → Secrets.
+
+**Build and test locally** (Xcode 16.4+, macOS 15+):
+
+```bash
+make build-apple   # builds Sevn.app under apps/apple/build/Build/Products/Release
+make test-apple    # runs the Swift unit/UI suites, builds the bundle, and verifies /health
+```
+
+`make build-apple` assembles the app ad hoc for local checks; the operator supplies Developer ID
+signing and notarization. The manual workflow `.github/workflows/release-macos.yml` signs,
+notarizes, staples, and uploads a DMG artifact using the repository secrets `MACOS_CERT_P12`,
+`MACOS_CERT_PASSWORD`, `NOTARY_KEY_ID`, `NOTARY_ISSUER`, and `NOTARY_KEY_P8`.
+
+**Install and first run.** Open `Sevn.dmg` and drag `sevn` to Applications. On first launch the
+host manager registers the bundled agent (`com.sevn.host.plist` → `Contents/MacOS/sevn-host`)
+and starts the host on `ws://127.0.0.1:8787`. If a CLI-installed host (`sevn service install`)
+is already serving the port, the app offers **Use the app's host** or **Connect to the running
+host**; two hosts never bind the same port. The menu-bar item shows host status, the running
+agent count, a quick prompt (⌥⌘7, configurable) that sends to the last bot, and Open. Quit with
+"Keep host running in background" off stops the host; on leaves it running. Five crashes within
+five minutes stop the agent and show the last 50 log lines with **Restart** and **Reveal logs**.
+Notifications are posted from host `notify` events (approvals and finished work); choose Allow
+when macOS asks.
+
+**Permissions.** Settings → Permissions checks Screen Recording (`CGPreflightScreenCaptureAccess`)
+and Accessibility (`AXIsProcessTrusted`), opens the matching System Settings panes, and re-checks
+every 30 seconds while the pane is open and when the app becomes active. Bots cannot use screen
+or computer control until both are granted; a revoke is detected on the next check.
+
+**Data.** The host home is `~/Library/Application Support/sevn`: `sevn.db` (host database),
+`run/token` (loopback token, read only by this user's app), `keys/`, and `secrets.age` when the
+age-file backend is selected. Each host's client event log is in
+`~/Library/Application Support/sevn/clients/<host_id>.sqlite` (GRDB; events by `seq` and
+projections). Host logs are in `~/Library/Logs/sevn/host.{out,err}.log`; the launch agent keeps
+them under 20 MB at start. App updates use Sparkle 2 with the feed in the app's `SUFeedURL`; the
+operator holds the EdDSA public key (`SUPublicEDKey`) and signing identity, and a version change
+restarts the bundled launch agent on the next start.
+
 ## Linux app
 
 The Linux desktop app ([apps/linux](apps/linux/README.md)) wraps the same web app in a Tauri window for Omarchy (Hyprland) and Ubuntu 24.04 (GNOME), on x86_64 and arm64. It keeps host profiles and device keys in the Secret Service and adds notifications for approvals and questions that open the app on that host, a tray icon with the waiting count, a `Super+Shift+S` toggle, start at login, and a Settings → Devices card that tries the XDG desktop portals. It shows only the hosts you pair; pages that belong to a serving host, such as Secrets and the fleet dashboard, stay in the browser. No release carries it yet: build the AppImage on Linux with `make build-linux-app`. Each host must accept the app's origin with `http.allowed_origins = ["tauri://localhost"]`. Then pair with `sevn pair --scope owner` and **Add a host**. The app README covers the runtime packages, the AUR package, pairing with a host on the same computer, tray and hotkey setup on Hyprland, Omarchy and GNOME, and unlocking the keyring.

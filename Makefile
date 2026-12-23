@@ -1,7 +1,7 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
+.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple build-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
@@ -65,6 +65,13 @@ test-edge:
 test-apple:
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
 	SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_LIVE="$(LIVE)" xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+	@$(MAKE) --no-print-directory build-apple
+	@apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app
+
+build-apple:
+	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
+	xcodebuild -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -configuration Release -destination 'platform=macOS' -derivedDataPath apps/apple/build -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+	@apps/apple/scripts/bundle_host.sh apps/apple/build/Build/Products/Release/Sevn.app
 
 db-heads:
 	@heads=$$(uv run alembic -c host/alembic.ini heads); \

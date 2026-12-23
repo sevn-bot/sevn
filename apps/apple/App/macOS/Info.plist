@@ -31,5 +31,9 @@
 	<string>Copyright © 2026 sevn</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>SUFeedURL</key>
+	<string>$(SEVN_UPDATE_FEED_URL)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(SEVN_UPDATE_PUBLIC_KEY)</string>
 </dict>
 </plist>

@@ -49,10 +49,12 @@
 		ACE104C32F66AA83AA06E12C /* GlobalHotKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBE880004E998D038F0E911 /* GlobalHotKey.swift */; };
 		B210A0699EE22C6F4340C20B /* LaunchAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DBB6B82B153CA786B8F151A /* LaunchAgent.swift */; };
 		B476511CFFE25E961901F6DB /* Bundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61D168055AAEC11CDFB6FF88 /* Bundle.swift */; };
+		BB8E594A77852F69B54C3029 /* UpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC461E8C8B83B0C6345F5AC /* UpdateController.swift */; };
 		C76E7DC754D61724736B0589 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4EAAFE84404708F1AA3751FD /* SevnKit */; };
 		D42ACE7AB1774B76C576643F /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = 52DBC2F6C2EC8EAEA2C6CB93 /* SevnUI */; };
 		E6AA132E4E61B026CF6093C9 /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = CC01ACCC1EF0AC88061D500B /* SevnUI */; };
 		ED86B60D5697CF55B2400ACB /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = 5A634E092F62620035872BF2 /* SevnContracts */; };
+		F21706B9F1E779D8492C770F /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = E5E7D4F0FB3B093A8AD0125E /* Sparkle */; };
 		F2333DC0A6742D1E9A8E9D55 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
 		F3527CAF6697625A42F42FC2 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
 		F7F458BE3488B35663E2A4E6 /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = C83BE70958CDB8F47D852918 /* SevnContracts */; };
@@ -71,6 +73,7 @@
 		3BACCA4AB2DC68AC7304B324 /* SevnApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SevnApp.swift; sourceTree = "<group>"; };
 		3CA7C4C40DBEF1DC791441E9 /* SevnKitTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SevnKitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3DBB6B82B153CA786B8F151A /* LaunchAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchAgent.swift; sourceTree = "<group>"; };
+		4EC461E8C8B83B0C6345F5AC /* UpdateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateController.swift; sourceTree = "<group>"; };
 		591D6E5E3CCF458E457E3B7D /* HostManagerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HostManagerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A490F59709D42A16D9F2D8C /* Permissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Permissions.swift; sourceTree = "<group>"; };
 		61D168055AAEC11CDFB6FF88 /* Bundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bundle.swift; sourceTree = "<group>"; };
@@ -116,6 +119,7 @@
 				A339D15D26811DACC1F60680 /* SevnContracts in Frameworks */,
 				3A080EB38D748A103AD4205B /* SevnKit in Frameworks */,
 				E6AA132E4E61B026CF6093C9 /* SevnUI in Frameworks */,
+				F21706B9F1E779D8492C770F /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -196,6 +200,7 @@
 			children = (
 				88E135CEC752AC3296E2FA72 /* AppModel.swift */,
 				0DBE880004E998D038F0E911 /* GlobalHotKey.swift */,
+				4EC461E8C8B83B0C6345F5AC /* UpdateController.swift */,
 				752530AB96F086D6A2671D8E /* HostManager */,
 			);
 			path = macOS;
@@ -285,6 +290,7 @@
 				B537642B4AECF7ED26560652 /* SevnContracts */,
 				0A60E6599E961D856B2EFB97 /* SevnKit */,
 				CC01ACCC1EF0AC88061D500B /* SevnUI */,
+				E5E7D4F0FB3B093A8AD0125E /* Sparkle */,
 			);
 			productName = "Sevn-macOS";
 			productReference = 38E8E9EB4F253570FA31B623 /* Sevn-macOS.app */;
@@ -416,6 +422,7 @@
 			mainGroup = 16D7FCCB3278A6D11FE0B667;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				C55FB056DDB3003D118EBA55 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				6DF0487BBD0A4285E92A83BF /* XCRemoteSwiftPackageReference "ViewInspector" */,
 				21A2E7108A2F486A71ABF89C /* XCLocalSwiftPackageReference "Packages/SevnContracts" */,
 				C198210495B89B737324D0CE /* XCLocalSwiftPackageReference "Packages/SevnKit" */,
@@ -503,6 +510,7 @@
 				57967800F35837124B8829BB /* MenuBarModel.swift in Sources */,
 				50017F1764083394A616C696 /* Permissions.swift in Sources */,
 				83440330B57040C79B13B3E7 /* SevnApp.swift in Sources */,
+				BB8E594A77852F69B54C3029 /* UpdateController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -666,6 +674,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.app;
 				PRODUCT_NAME = Sevn;
 				SDKROOT = macosx;
+				SEVN_UPDATE_FEED_URL = "https://sevn.bot/appcast/macos.xml";
+				SEVN_UPDATE_PUBLIC_KEY = "";
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -732,6 +742,8 @@
 				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.app;
 				PRODUCT_NAME = Sevn;
 				SDKROOT = macosx;
+				SEVN_UPDATE_FEED_URL = "https://sevn.bot/appcast/macos.xml";
+				SEVN_UPDATE_PUBLIC_KEY = "";
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
@@ -974,6 +986,14 @@
 				version = 0.10.0;
 			};
 		};
+		C55FB056DDB3003D118EBA55 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.9.6;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1033,6 +1053,11 @@
 		DFC1019CD24FDAF0C985FAFB /* SevnContracts */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SevnContracts;
+		};
+		E5E7D4F0FB3B093A8AD0125E /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = C55FB056DDB3003D118EBA55 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 		F66E9E68C209EEB6AEFF4A6A /* SevnContracts */ = {
 			isa = XCSwiftPackageProductDependency;
