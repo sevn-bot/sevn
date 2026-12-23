@@ -87,34 +87,45 @@ public struct LaneStatusBadge: View {
     }
 }
 
+@MainActor
+public final class RoutingChipModel: ObservableObject {
+    @Published public var showingMove = false
+
+    public init(showingMove: Bool = false) {
+        self.showingMove = showingMove
+    }
+}
+
 /// Routing chip: Move to… or Start new (messages.reroute).
 public struct RoutingChipView: View {
     public let messageID: String
     public let lanes: [AgentRecord]
     public let onReroute: (String?, Bool) -> Void
-    @State private var showingMove = false
+    @StateObject private var model: RoutingChipModel
 
     public init(
         messageID: String,
         lanes: [AgentRecord],
+        model: RoutingChipModel = RoutingChipModel(),
         onReroute: @escaping (String?, Bool) -> Void
     ) {
         self.messageID = messageID
         self.lanes = lanes
         self.onReroute = onReroute
+        _model = StateObject(wrappedValue: model)
     }
 
     public var body: some View {
         HStack(spacing: SevnBrand.Spacing.sm) {
             if !lanes.isEmpty {
                 Button("Move to…") {
-                    showingMove.toggle()
+                    model.showingMove.toggle()
                 }
                 .accessibilityIdentifier("move-to")
-                if showingMove {
+                if model.showingMove {
                     ForEach(lanes, id: \.id) { lane in
                         Button(lane.title.isEmpty ? "New task" : lane.title) {
-                            showingMove = false
+                            model.showingMove = false
                             onReroute(lane.id, false)
                         }
                         .accessibilityIdentifier("move-to-\(lane.id)")
