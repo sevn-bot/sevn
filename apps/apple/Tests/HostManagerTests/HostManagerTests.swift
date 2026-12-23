@@ -29,7 +29,7 @@ final class FakeLaunchAgent: LaunchAgentControlling {
     }
 }
 
-final class FakeHealthChecker: HealthChecking {
+final class FakeHealthChecker: HealthChecking, @unchecked Sendable {
     private let lock = NSLock()
     private var script: [Bool]
     private var index = 0
@@ -39,27 +39,31 @@ final class FakeHealthChecker: HealthChecking {
         self.script = script
     }
 
-    func setScript(_ next: [Bool]) {
+    private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
-        script = next
-        index = 0
-        lock.unlock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    func setScript(_ next: [Bool]) {
+        withLock {
+            script = next
+            index = 0
+        }
     }
 
     var checkCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return checks
+        withLock { checks }
     }
 
     func check(port: Int) async -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        checks += 1
-        guard !script.isEmpty else { return false }
-        let value = script[min(index, script.count - 1)]
-        index += 1
-        return value
+        withLock {
+            checks += 1
+            guard !script.isEmpty else { return false }
+            let value = script[min(index, script.count - 1)]
+            index += 1
+            return value
+        }
     }
 }
 
@@ -103,7 +107,7 @@ final class HostManagerTests: XCTestCase {
         return defaults
     }
 
-    private func manager(
+    private func makeManager(
         launcher: FakeLaunchAgent,
         checker: FakeHealthChecker,
         defaults: UserDefaults,
@@ -128,7 +132,7 @@ final class HostManagerTests: XCTestCase {
         try redGate("W5")
         let launcher = FakeLaunchAgent(plistName: "test.sevn.host.label")
         let checker = FakeHealthChecker([true])
-        let manager = manager(launcher: launcher, checker: checker, defaults: defaults())
+        let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
         XCTAssertEqual(HostManager.defaultPlistName, "com.sevn.host.plist")
         await manager.start()
         let running = await waitUntil { manager.status == .running }
@@ -145,7 +149,7 @@ final class HostManagerTests: XCTestCase {
         try redGate("W5")
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])
-        let manager = manager(launcher: launcher, checker: checker, defaults: defaults())
+        let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
         await manager.start()
         XCTAssertEqual(manager.status, .starting)
         XCTAssertEqual(manager.health, .starting)
@@ -155,7 +159,7 @@ final class HostManagerTests: XCTestCase {
 
         let badLauncher = FakeLaunchAgent()
         let badChecker = FakeHealthChecker([false, false])
-        let failing = manager(
+        let failing = makeManager(
             launcher: badLauncher,
             checker: badChecker,
             defaults: defaults()
@@ -176,7 +180,7 @@ final class HostManagerTests: XCTestCase {
         store.set("1.0 (1)", forKey: HostBundleInfo.versionKey)
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])
-        let manager = manager(
+        let manager = makeManager(
             launcher: launcher,
             checker: checker,
             defaults: store,
@@ -193,7 +197,7 @@ final class HostManagerTests: XCTestCase {
         let sameLauncher = FakeLaunchAgent()
         let sameStore = defaults()
         sameStore.set("2.0 (2)", forKey: HostBundleInfo.versionKey)
-        let same = manager(
+        let same = makeManager(
             launcher: sameLauncher,
             checker: FakeHealthChecker([true]),
             defaults: sameStore,
@@ -255,7 +259,7 @@ final class HostManagerTests: XCTestCase {
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true, false, true, false, true, false, true, false, true, false])
         let expectedTail = (11...60).map { "log line \($0)" }.joined(separator: "\n")
-        let manager = manager(
+        let manager = makeManager(
             launcher: launcher,
             checker: checker,
             defaults: defaults(),
@@ -285,7 +289,7 @@ final class HostManagerTests: XCTestCase {
         try redGate("W5")
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])
-        let manager = manager(launcher: launcher, checker: checker, defaults: defaults())
+        let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
         await manager.start()
         let running = await waitUntil { manager.status == .running }
         XCTAssertTrue(running)

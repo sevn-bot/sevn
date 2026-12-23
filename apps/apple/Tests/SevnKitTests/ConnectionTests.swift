@@ -56,43 +56,41 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     private var failure: Error?
     private var closed = false
 
-    func send(_ text: String) async throws {
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
-        if closed {
-            throw TransportClosed(code: 1000, reason: "closed")
+        return try body()
+    }
+
+    func send(_ text: String) async throws {
+        try withLock {
+            if closed {
+                throw TransportClosed(code: 1000, reason: "closed")
+            }
+            sent.append(text)
         }
-        sent.append(text)
     }
 
     func receive() async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            if let failure {
-                lock.unlock()
-                continuation.resume(throwing: failure)
-                return
+            let outcome: Result<String, Error>? = withLock {
+                if let failure { return .failure(failure) }
+                if !incoming.isEmpty { return .success(incoming.removeFirst()) }
+                waiters.append(continuation)
+                return nil
             }
-            if !incoming.isEmpty {
-                let next = incoming.removeFirst()
-                lock.unlock()
-                continuation.resume(returning: next)
-                return
+            if let outcome {
+                continuation.resume(with: outcome)
             }
-            waiters.append(continuation)
-            lock.unlock()
         }
     }
 
     func push(_ text: String) {
-        lock.lock()
-        if !waiters.isEmpty {
-            let waiter = waiters.removeFirst()
-            lock.unlock()
+        let waiter = withLock { waiters.isEmpty ? nil : waiters.removeFirst() }
+        if let waiter {
             waiter.resume(returning: text)
         } else {
-            incoming.append(text)
-            lock.unlock()
+            withLock { incoming.append(text) }
         }
     }
 
@@ -101,31 +99,31 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     }
 
     func fail(_ error: Error) {
-        lock.lock()
-        failure = error
-        let pending = waiters
-        waiters = []
+        let pending = withLock {
+            failure = error
+            let current = waiters
+            waiters = []
+            return current
+        }
         for waiter in pending {
             waiter.resume(throwing: error)
         }
-        lock.unlock()
     }
 
     func close(code: Int, reason: String) async {
-        lock.lock()
-        closed = true
-        let pending = waiters
-        waiters = []
+        let pending: [CheckedContinuation<String, Error>] = withLock {
+            closed = true
+            let current = waiters
+            waiters = []
+            return current
+        }
         for waiter in pending {
             waiter.resume(throwing: TransportClosed(code: code, reason: reason))
         }
-        lock.unlock()
     }
 
     func sentTexts() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return sent
+        withLock { sent }
     }
 }
 
@@ -142,7 +140,8 @@ final class ConnectionTests: XCTestCase {
             reconnectMaxMillis: 5
         )
         let task = Task { try await connection.connect() }
-        let transport = try XCTUnwrap(await server.waitForTransport())
+        let maybeTransport = await server.waitForTransport()
+        let transport = try XCTUnwrap(maybeTransport)
         let sent = await server.waitForSent(2)
         XCTAssertEqual(sent.count, 2)
         try transport.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
@@ -168,7 +167,8 @@ final class ConnectionTests: XCTestCase {
             reconnectMaxMillis: 5
         )
         let task = Task { try await connection.connect() }
-        let transport = try XCTUnwrap(await server.waitForTransport())
+        let maybeTransport = await server.waitForTransport()
+        let transport = try XCTUnwrap(maybeTransport)
         let sent = await server.waitForSent(2)
         XCTAssertEqual(sent.count, 2)
         let helloFrame = try FrameCodec.decode(sent[0])
@@ -241,10 +241,10 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(list.p["op_id"])
         // Reply out of order; correlation must match each request id.
         try transport.push(
-            ProtocolFrame.res(Res(r: ["bots": .array([])], id: list.id))
+            ProtocolFrame.res(Res(id: list.id, r: ["bots": .array([])]))
         )
         try transport.push(
-            ProtocolFrame.res(Res(r: ["job_id": .string("job_1")], id: send.id))
+            ProtocolFrame.res(Res(id: send.id, r: ["job_id": .string("job_1")]))
         )
         let firstResult = try await first
         let secondResult = try await second
@@ -300,7 +300,8 @@ final class ConnectionTests: XCTestCase {
             reconnectMaxMillis: 5
         )
         let task = Task { try await connection.connect() }
-        let transport = try XCTUnwrap(await server.waitForTransport())
+        let maybeTransport = await server.waitForTransport()
+        let transport = try XCTUnwrap(maybeTransport)
         _ = await server.waitForSent(2)
         transport.fail(TransportClosed(code: 4001, reason: "unauthorized"))
         do {

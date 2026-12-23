@@ -11,7 +11,7 @@ final class ChatTests: XCTestCase {
         agents: [AgentRecord] = [],
         messages: [MessageRecord] = [],
         pending: [PendingRecord] = [],
-        override: @escaping FakeConnection.Handler? = nil
+        override: FakeConnection.Handler? = nil
     ) async throws -> (Session, FakeConnection, URL) {
         let (log, directory) = try temporaryEventLog()
         let base = snapshotHandler(
