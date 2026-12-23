@@ -37,6 +37,7 @@ final class TestHost: @unchecked Sendable {
         environment["SEVN_DEV"] = "1"
         environment["SEVN_TEST_MODEL"] = "echo"
         environment["SEVN_HOME"] = home.path
+        environment["SEVN_SECRETS__BACKEND"] = "age-file"
         process.environment = environment
         process.standardOutput = logHandle
         process.standardError = logHandle
