@@ -129,7 +129,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testLaunchAgentRegisterUnregister() async throws {
-        try redGate("W5")
         let launcher = FakeLaunchAgent(plistName: "test.sevn.host.label")
         let checker = FakeHealthChecker([true])
         let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
@@ -146,7 +145,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testHealthPollingStates() async throws {
-        try redGate("W5")
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])
         let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
@@ -175,7 +173,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testRestartWhenBundleVersionChanged() async throws {
-        try redGate("W5")
         let store = defaults()
         store.set("1.0 (1)", forKey: HostBundleInfo.versionKey)
         let launcher = FakeLaunchAgent()
@@ -211,7 +208,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testPermissionsGuideReflectsPreflight() async throws {
-        try redGate("W5")
         let checker = FakePermissionChecker(
             PermissionSnapshot(screenRecording: .notDetermined, accessibility: .denied)
         )
@@ -240,7 +236,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testQuickPromptSendsToLastBot() async throws {
-        try redGate("W5")
         let sender = FakeMessageSender()
         let model = QuickPromptModel(sender: sender, lastBotID: "bot_7")
         XCTAssertEqual(model.hotKey.label, "⌥⌘7")
@@ -255,7 +250,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testCrashLoopStopsAfterFiveAndShowsLogs() async throws {
-        try redGate("W5")
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true, false, true, false, true, false, true, false, true, false])
         let expectedTail = (11...60).map { "log line \($0)" }.joined(separator: "\n")
@@ -286,7 +280,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testStopWaitsForHealthDown() async throws {
-        try redGate("W5")
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])
         let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
@@ -302,7 +295,6 @@ final class HostManagerTests: XCTestCase {
     }
 
     func testPermissionFlowDeniedGrantedRevoked() throws {
-        try redGate("W5")
         try liveTest("tcc-flows: operator clicks in System Settings")
         // Live path (operator): reset only this app's ids, follow the prompts, and
         // check that the guide reflects denied → granted → revoked within 30 s.
