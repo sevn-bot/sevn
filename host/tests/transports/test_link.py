@@ -242,10 +242,10 @@ def test_shutdown_sigterm_then_kill(home: Path, monkeypatch: pytest.MonkeyPatch)
     assert not alive, f"fake link {pid} survived shutdown"
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_link_signalling_methods_require_session(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import sevn.api.link  # noqa: F401 — registers the link.* methods
     from sevn.protocol.registry import dispatch
     from sevn.protocol.session import Session
 
@@ -277,7 +277,6 @@ def _parse_req(data: dict[str, Any]) -> Any:
     return parse(json.dumps(data))
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 def test_webrtc_session_inherits_ws_identity(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     binary = _fake_link(home)
     log = home / "fake.log"
@@ -303,7 +302,6 @@ def test_webrtc_session_inherits_ws_identity(home: Path, monkeypatch: pytest.Mon
             socket.__exit__(None, None, None)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W3")
 def test_protocol_works_over_link(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     binary = _fake_link(home)
     log = home / "fake.log"

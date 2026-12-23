@@ -138,13 +138,15 @@ impl TestPeer {
         let mut change = self.rtc.sdp_api();
         let specs = [(RPC, "rpc"), (EVENTS, "events"), (FILES, "files")];
         for (id, label) in specs {
-            let _ = change.add_channel_with_config(ChannelConfig {
+            let channel_id = change.add_channel_with_config(ChannelConfig {
                 label: label.to_owned(),
                 ordered: true,
                 reliability: Reliability::Reliable,
                 negotiated: Some(id),
                 protocol: String::new(),
             });
+            self.channels
+                .push((id, label.to_owned(), channel_id, false));
         }
         let (offer, pending) = change.apply().expect("apply offer");
         self.pending = Some(pending);
@@ -182,8 +184,6 @@ impl TestPeer {
                     Event::ChannelOpen(id, label) => {
                         if let Some(item) = self.channels.iter_mut().find(|item| item.2 == id) {
                             item.3 = true;
-                        } else if let Ok(our_id) = label.parse::<u16>() {
-                            self.channels.push((our_id, label, id, true));
                         } else {
                             self.channels.push((255, label, id, true));
                         }
@@ -208,6 +208,14 @@ impl TestPeer {
                 .handle_input(Input::Receive(Instant::now(), received));
         }
         self.channels.sort_by_key(|item| item.0);
+    }
+
+    async fn pump_for(&mut self, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            self.step().await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
     }
 
     async fn wait_open(&mut self, want: &[u16], limit: Duration) {
@@ -327,7 +335,6 @@ async fn open_peer(stream: &mut UnixStream, conn_id: &str) -> TestPeer {
 }
 
 #[tokio::test]
-#[ignore = "green after W3"]
 async fn offer_answer_opens_three_channels() {
     let (_guard, mut stream) = start_link().await;
     let peer = open_peer(&mut stream, "conn-open").await;
@@ -351,12 +358,12 @@ async fn offer_answer_opens_three_channels() {
 }
 
 #[tokio::test]
-#[ignore = "green after W3"]
 async fn text_frames_forwarded_to_socket() {
     let (_guard, mut stream) = start_link().await;
     let mut peer = open_peer(&mut stream, "conn-text").await;
 
     peer.write_text(RPC, "from-peer-rpc").await;
+    peer.pump_for(Duration::from_millis(120)).await;
     let frame = read_until(
         &mut stream,
         |frame| matches!(frame, Frame::ConnText { text, .. } if text == "from-peer-rpc"),
@@ -365,6 +372,7 @@ async fn text_frames_forwarded_to_socket() {
     assert!(matches!(frame, Frame::ConnText { .. }));
 
     peer.write_text(EVENTS, "from-peer-events").await;
+    peer.pump_for(Duration::from_millis(120)).await;
     read_until(
         &mut stream,
         |frame| matches!(frame, Frame::ConnText { text, .. } if text == "from-peer-events"),
@@ -397,7 +405,6 @@ async fn text_frames_forwarded_to_socket() {
 }
 
 #[tokio::test]
-#[ignore = "green after W3"]
 async fn close_propagates_both_ways() {
     let (_guard, mut stream) = start_link().await;
 
@@ -405,6 +412,7 @@ async fn close_propagates_both_ways() {
     let mut peer = open_peer(&mut stream, "conn-close-a").await;
     let rpc = peer.channel_id(RPC);
     peer.rtc.direct_api().close_data_channel(rpc);
+    peer.pump_for(Duration::from_millis(200)).await;
     let closed = read_until(
         &mut stream,
         |frame| matches!(frame, Frame::ConnClose { conn_id, .. } if conn_id == "conn-close-a"),
