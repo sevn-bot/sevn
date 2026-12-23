@@ -31,6 +31,8 @@ public final class HostManager: ObservableObject {
     public static let maxCrashes = 5
     public static let crashWindow: TimeInterval = 300
     public static let startupGrace: TimeInterval = 30
+    // D12: each 30 s without health is one failed restart attempt, longer than launchd's
+    // 10 s ThrottleInterval, so a host that never recovers stops after maxCrashes attempts.
     public static let failedAttemptInterval: TimeInterval = 30
     public static let logLineCount = 50
 
@@ -267,7 +269,10 @@ public final class HostManager: ObservableObject {
         }
     }
 
-    /// One failed attempt is counted per startup grace or launchd restart interval, never per poll.
+    /// D12: one failed attempt is counted per startup grace or launchd restart interval, never
+    /// per poll. Repeated failed attempts during one long outage are intentional: every 30 s
+    /// without health represents another failed launchd restart, so a host that never recovers
+    /// reaches crashLoop after 5 attempts inside the 300 s window (about 150 s from startup).
     private func evaluateFailedAttempt(now: Date) {
         if nextFailureAt == nil {
             let start = attemptStartedAt ?? now
