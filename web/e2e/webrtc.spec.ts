@@ -5,7 +5,6 @@ import { statePath } from "./global-setup.ts";
 test("Chromium upgrades to WebRTC through sevn-link and Ping works", async ({
   page,
 }) => {
-  test.skip(process.env.SEVN_RUN_MARKED !== "1", "green after W4");
   const { baseURL, token } = JSON.parse(readFileSync(statePath, "utf8")) as {
     baseURL: string;
     token: string;

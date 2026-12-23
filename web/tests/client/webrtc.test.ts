@@ -1,5 +1,4 @@
-import { expect, vi } from "vitest";
-import { red } from "../support/red.ts";
+import { expect, test, vi } from "vitest";
 
 const url = "ws://127.0.0.1:9876/ws";
 
@@ -138,7 +137,7 @@ function frameOf(data: unknown): Frame {
 async function setupHost(caps: string[] = ["link"]): Promise<{
   server: MockServer;
   wsRequests: Frame[];
-  socket: MockSocket;
+  socket: () => MockSocket | undefined;
 }> {
   const { Server, WebSocket } = await loadMock();
   vi.stubGlobal("WebSocket", WebSocket);
@@ -179,18 +178,10 @@ async function setupHost(caps: string[] = ["link"]): Promise<{
       }
     });
   });
-  if (socket === undefined) {
-    // wait for connection
-    await vi.waitFor(() => {
-      if (socket === undefined) throw new Error("waiting for socket");
-    });
-  }
-  return { server, wsRequests, socket: socket as MockSocket };
+  return { server, wsRequests, socket: () => socket };
 }
 
-const marked = red("W4");
-
-marked("auto upgrades when caps.link", async () => {
+test("auto upgrades when caps.link", async () => {
   const { connect } = await loadClient();
   const { server } = await setupHost(["link"]);
   try {
@@ -229,7 +220,7 @@ marked("auto upgrades when caps.link", async () => {
   }
 });
 
-marked("falls back to ws after ice timeout", async () => {
+test("falls back to ws after ice timeout", async () => {
   const { connect } = await loadClient();
   const { server, wsRequests } = await setupHost(["link"]);
   try {
@@ -259,7 +250,7 @@ marked("falls back to ws after ice timeout", async () => {
   }
 });
 
-marked("rpc moves to datachannel after open", async () => {
+test("rpc moves to datachannel after open", async () => {
   const { connect } = await loadClient();
   const { server, wsRequests } = await setupHost(["link"]);
   try {
