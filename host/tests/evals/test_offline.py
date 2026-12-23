@@ -1090,8 +1090,10 @@ def test_cli_evals_help_lists_its_commands() -> None:
     """F5: the evals commands still hang off ``sevn evals`` after the move."""
     result = _cli("evals", "--help")
     assert result.exit_code == 0, result.output
+    # GitHub Actions makes Typer colour its help.
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
     for command in ("run", "list", "report"):
-        assert re.search(rf"^\W*{command}\b", result.output, re.MULTILINE), command
+        assert re.search(rf"^\W*{command}\b", text, re.MULTILINE), command
 
 
 async def test_case_agent_is_told_its_case_workspace(
