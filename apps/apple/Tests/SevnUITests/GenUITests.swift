@@ -101,6 +101,45 @@ final class GenUITests: XCTestCase {
         XCTAssertFalse(JSONValue.object(engine.currentDataModel()).canonicalString.contains(canary))
         XCTAssertFalse(engine.snapshot().hierarchy.contains(canary))
 
+        // Submitting through the session sends the value only to secret.submit and never
+        // persists it in the GRDB event log.
+        let (eventLog, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = snapshotHandler()
+        let connection = FakeConnection { method, params in
+            if method == "secret.submit" {
+                let request = params["request_id"]?.stringValue ?? ""
+                return encodedObject(Receipt(name: "opencode_api_key", request_id: request, status: "saved"))
+            }
+            return try await base(method, params)
+        }
+        let session = Session(connection: connection, eventLog: eventLog)
+        try await session.start()
+        let receipt = try await session.submitSecret(
+            requestID: submittedRequest,
+            value: submittedValue
+        )
+        XCTAssertEqual(receipt.status, "saved")
+        let submitted = await connection.requests.filter { $0.method == "secret.submit" }
+        XCTAssertEqual(submitted.count, 1)
+        XCTAssertEqual(submitted.first?.params["request_id"]?.stringValue, "p3-secret")
+        await connection.emitEvent(
+            seq: 1,
+            kind: "secret.saved",
+            data: ["name": .string("opencode_api_key"), "status": .string("saved")]
+        )
+        let saved = await waitUntil { session.secretReceipts["opencode_api_key"] == "saved" }
+        XCTAssertTrue(saved)
+        let events = try eventLog.events()
+        XCTAssertFalse(events.contains { $0.data.canonicalStringContains(canary) })
+        let sqlite = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "sqlite" }
+        for file in sqlite {
+            let dump = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            XCTAssertFalse(dump.contains(canary), "secret value leaked into \(file.lastPathComponent)")
+        }
+        await session.stop()
+
         // The SecureField clears its value once submitted.
         var received: [String] = []
         let input = SecretFieldInputModel()
@@ -224,5 +263,12 @@ final class GenUITests: XCTestCase {
         XCTAssertTrue(after.hierarchy.contains("9"), after.hierarchy)
         XCTAssertFalse(after.hierarchy.contains("\n1\n"), after.hierarchy)
         XCTAssertTrue(after.hierarchy.contains("Lin"))
+    }
+}
+
+
+private extension JSONObject {
+    func canonicalStringContains(_ needle: String) -> Bool {
+        JSONValue.object(self).canonicalString.contains(needle)
     }
 }
