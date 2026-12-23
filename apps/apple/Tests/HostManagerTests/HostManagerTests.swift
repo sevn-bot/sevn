@@ -98,6 +98,31 @@ final class FakeMessageSender: HostMessageSending {
     }
 }
 
+final class FakeServiceRunner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var responses: [(Int32, String)]
+    private var recorded: [[String]] = []
+
+    init(_ responses: [(Int32, String)]) {
+        self.responses = responses
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    var calls: [[String]] { withLock { recorded } }
+
+    func run(_ arguments: [String]) async -> (Int32, String) {
+        withLock {
+            recorded.append(arguments)
+            return responses.isEmpty ? (0, "") : responses.removeFirst()
+        }
+    }
+}
+
 @MainActor
 final class HostManagerTests: XCTestCase {
     private func defaults() -> UserDefaults {
@@ -112,7 +137,10 @@ final class HostManagerTests: XCTestCase {
         checker: FakeHealthChecker,
         defaults: UserDefaults,
         version: @escaping () -> String = { "1.0 (1)" },
-        logReader: @escaping (Int) -> String = { _ in "" }
+        logReader: @escaping (Int) -> String = { _ in "" },
+        serviceRunner: @escaping @Sendable ([String]) async -> (Int32, String) = { _ in
+            (0, "{\"state\":\"not-installed\"}")
+        }
     ) -> HostManager {
         HostManager(
             launcher: launcher,
@@ -124,7 +152,8 @@ final class HostManagerTests: XCTestCase {
             port: 8799,
             pollInterval: .milliseconds(3),
             stopPollInterval: .milliseconds(2),
-            stopTimeout: .milliseconds(150)
+            stopTimeout: .milliseconds(150),
+            serviceRunner: serviceRunner
         )
     }
 
@@ -292,6 +321,61 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(manager.health, .down)
         XCTAssertGreaterThanOrEqual(checker.checkCount, 4)
         XCTAssertEqual(launcher.unregisterCount, 1)
+    }
+
+    func testCLIConflictIsDetectedAndUninstalledBeforeRegistering() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([
+            (0, "{\"state\":\"running\",\"exit_code\":null}"),
+            (0, "removed /tmp/bot.sevn.host.plist"),
+            (0, "{}"),
+        ])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        await manager.detectCLIInstall()
+        XCTAssertTrue(manager.cliHostRunning)
+        XCTAssertEqual(launcher.registerCount, 0, "detecting a CLI host must not start the app agent")
+        await manager.useAppHost()
+        XCTAssertEqual(runner.calls, [
+            ["service", "status", "--json"],
+            ["service", "uninstall"],
+        ])
+        XCTAssertFalse(manager.cliHostRunning)
+        XCTAssertEqual(launcher.registerCount, 1)
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        await manager.stop()
+
+        let stoppedRunner = FakeServiceRunner([(0, "{\"state\":\"stopped\"}")])
+        let stopped = makeManager(
+            launcher: FakeLaunchAgent(),
+            checker: FakeHealthChecker([false]),
+            defaults: defaults(),
+            serviceRunner: { arguments in await stoppedRunner.run(arguments) }
+        )
+        await stopped.detectCLIInstall()
+        XCTAssertFalse(stopped.cliHostRunning)
+    }
+
+    func testConnectToRunningHostManagesNothing() async throws {
+        let launcher = FakeLaunchAgent()
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([true]),
+            defaults: defaults()
+        )
+        manager.connectToRunningHost()
+        XCTAssertEqual(manager.status, .running)
+        XCTAssertFalse(manager.managesAgent)
+        await manager.stop()
+        XCTAssertEqual(launcher.unregisterCount, 0)
+        XCTAssertEqual(launcher.registerCount, 0)
+        XCTAssertNotNil(manager.lastError)
     }
 
     func testPermissionFlowDeniedGrantedRevoked() throws {

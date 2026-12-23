@@ -121,42 +121,58 @@ struct SevnSecretFieldView: View {
     let node: Node
     let context: GenUICatalogContext
     @State private var saved = false
+    @State private var removed = false
 
     var body: some View {
-        SecretFieldCardView(
-            name: node.string(for: "name") ?? "",
-            label: node.string(for: "label") ?? "",
-            help: node.string(for: "help"),
-            link: node.string(for: "link"),
-            kind: node.string(for: "kind") ?? "api_key",
-            isSaved: saved || node.string(for: "status") == "saved",
-            onSubmit: { value in
-                let name = node.string(for: "name") ?? ""
-                let requestID = node.string(for: "requestId") ?? node.string(for: "request_id")
-                context.engine?.submitSecret(
-                    surfaceID: context.surfaceID,
-                    name: name,
-                    value: value,
-                    requestID: requestID
-                )
-                saved = true
-            },
-            onReplace: {
-                saved = false
-                context.engine?.emit(
-                    surfaceID: context.surfaceID,
-                    action: "rotate",
-                    data: ["name": .string(node.string(for: "name") ?? "")]
-                )
-            },
-            onRemove: {
-                context.engine?.emit(
-                    surfaceID: context.surfaceID,
-                    action: "remove",
-                    data: ["name": .string(node.string(for: "name") ?? "")]
-                )
-            }
-        )
+        if removed {
+            Text("Secret removed")
+                .foregroundStyle(SevnBrand.bodyText)
+        } else {
+            SecretFieldCardView(
+                name: node.string(for: "name") ?? "",
+                label: node.string(for: "label") ?? "",
+                help: node.string(for: "help"),
+                link: node.string(for: "link"),
+                kind: node.string(for: "kind") ?? "api_key",
+                isSaved: saved || node.string(for: "status") == "saved",
+                onSubmit: { value in
+                    let name = node.string(for: "name") ?? ""
+                    let requestID = node.string(for: "requestId") ?? node.string(for: "request_id")
+                    let ok = await context.engine?.submitSecret(
+                        surfaceID: context.surfaceID,
+                        name: name,
+                        value: value,
+                        requestID: requestID
+                    ) ?? false
+                    if ok { saved = true }
+                    return ok
+                },
+                onReplace: {
+                    let name = node.string(for: "name") ?? ""
+                    Task { @MainActor in
+                        let ok = await context.engine?.maintainSecret(
+                            action: "rotate",
+                            name: name,
+                            scope: node.string(for: "scope"),
+                            ownerID: node.string(for: "ownerId") ?? node.string(for: "owner_id")
+                        ) ?? false
+                        if ok { saved = false }
+                    }
+                },
+                onRemove: {
+                    let name = node.string(for: "name") ?? ""
+                    Task { @MainActor in
+                        let ok = await context.engine?.maintainSecret(
+                            action: "remove",
+                            name: name,
+                            scope: node.string(for: "scope"),
+                            ownerID: node.string(for: "ownerId") ?? node.string(for: "owner_id")
+                        ) ?? false
+                        if ok { removed = true }
+                    }
+                }
+            )
+        }
     }
 }
 

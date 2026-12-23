@@ -44,6 +44,8 @@ public final class Session: ObservableObject {
     private var started = false
     private var syncing = false
     private var welcomeCount = 0
+    private var eventBufferDepth = 0
+    private var bufferedEvents: [(seq: Int, kind: String, data: JSONObject)] = []
 
     public init(
         connection: any Connection,
@@ -167,36 +169,57 @@ public final class Session: ObservableObject {
         }
     }
 
+    private func beginEventBuffering() {
+        eventBufferDepth += 1
+    }
+
+    private func endEventBufferingAndFlush() async {
+        eventBufferDepth = max(0, eventBufferDepth - 1)
+        guard eventBufferDepth == 0 else { return }
+        let events = bufferedEvents.sorted { $0.seq < $1.seq }
+        bufferedEvents = []
+        for event in events {
+            await ingest(seq: event.seq, kind: event.kind, data: event.data)
+        }
+    }
+
     private func loadSnapshots() async throws {
-        let listed = try await calls.botsList()
-        bots = listed
-        try? eventLog.saveBots(listed)
-        var nextAgents: [String: [AgentRecord]] = [:]
-        var nextMessages: [String: [MessageRecord]] = [:]
-        var allMessages: [MessageRecord] = []
-        for bot in listed {
-            let botAgents = try await calls.agentsList(botID: bot.id)
-            nextAgents[bot.id] = botAgents.sorted { $0.created_at < $1.created_at }
-            let page = try await calls.messagesList(botID: bot.id)
-            let ordered = page.messages.sorted { left, right in
-                if left.created_at != right.created_at { return left.created_at < right.created_at }
-                return left.id < right.id
+        beginEventBuffering()
+        do {
+            let listed = try await calls.botsList()
+            bots = listed
+            try? eventLog.saveBots(listed)
+            var nextAgents: [String: [AgentRecord]] = [:]
+            var nextMessages: [String: [MessageRecord]] = [:]
+            var allMessages: [MessageRecord] = []
+            for bot in listed {
+                let botAgents = try await calls.agentsList(botID: bot.id)
+                nextAgents[bot.id] = botAgents.sorted { $0.created_at < $1.created_at }
+                let page = try await calls.messagesList(botID: bot.id)
+                let ordered = page.messages.sorted { left, right in
+                    if left.created_at != right.created_at { return left.created_at < right.created_at }
+                    return left.id < right.id
+                }
+                for message in ordered {
+                    nextMessages[message.thread_id, default: []].append(message)
+                }
+                allMessages.append(contentsOf: ordered)
             }
-            for message in ordered {
-                nextMessages[message.thread_id, default: []].append(message)
+            agentsByBot = nextAgents
+            messagesByThread = nextMessages
+            try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
+            try? eventLog.saveMessages(allMessages)
+            pending = try await calls.pendingList()
+            try? eventLog.savePending(pending)
+            surfaces = (try? eventLog.surfaces()) ?? [:]
+            if let info = try? await calls.systemInfo() {
+                hostInfo = info
             }
-            allMessages.append(contentsOf: ordered)
+        } catch {
+            await endEventBufferingAndFlush()
+            throw error
         }
-        agentsByBot = nextAgents
-        messagesByThread = nextMessages
-        try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
-        try? eventLog.saveMessages(allMessages)
-        pending = try await calls.pendingList()
-        try? eventLog.savePending(pending)
-        surfaces = (try? eventLog.surfaces()) ?? [:]
-        if let info = try? await calls.systemInfo() {
-            hostInfo = info
-        }
+        await endEventBufferingAndFlush()
     }
 
     private func syncSinceLoop() async throws {
@@ -215,6 +238,8 @@ public final class Session: ObservableObject {
                 return
             } catch let rpc as ProtocolRPCError where rpc.code == "resync_required" {
                 let minSeq = rpc.data?["min_seq"]?.intValue ?? 1
+                let reset = max(0, minSeq - 1)
+                beginEventBuffering()
                 try? eventLog.clearAll()
                 bots = []
                 agentsByBot = [:]
@@ -222,11 +247,17 @@ public final class Session: ObservableObject {
                 pending = []
                 surfaces = [:]
                 streaming = [:]
-                let reset = max(0, minSeq - 1)
                 lastSeq = reset
+                bufferedEvents.removeAll { $0.seq <= reset }
                 await connection.resetLastSeq(to: reset)
                 cursor = reset
-                try await loadSnapshots()
+                do {
+                    try await loadSnapshots()
+                } catch {
+                    await endEventBufferingAndFlush()
+                    throw error
+                }
+                await endEventBufferingAndFlush()
             }
         }
     }
@@ -234,6 +265,10 @@ public final class Session: ObservableObject {
     // MARK: - Durable events
 
     private func ingest(seq: Int, kind: String, data: JSONObject) async {
+        if eventBufferDepth > 0 {
+            bufferedEvents.append((seq, kind, data))
+            return
+        }
         let inserted = (try? eventLog.append(seq: seq, kind: kind, data: data)) ?? false
         guard inserted else { return }
         if seq > lastSeq {
@@ -442,15 +477,15 @@ public final class Session: ObservableObject {
 
     public func messages(forBot botID: String) -> [MessageRecord] {
         let agentIDs = Set(agents(forBot: botID).map(\.id))
+        guard !agentIDs.isEmpty else { return [] }
         var seen = Set<String>()
         var combined: [MessageRecord] = []
-        for (threadID, list) in messagesByThread {
-            for message in list where agentIDs.isEmpty || agentIDs.contains(message.agent_id) {
+        for list in messagesByThread.values {
+            for message in list where agentIDs.contains(message.agent_id) {
                 if seen.insert(message.id).inserted {
                     combined.append(message)
                 }
             }
-            _ = threadID
         }
         return combined.sorted { left, right in
             if left.created_at != right.created_at { return left.created_at < right.created_at }
@@ -467,7 +502,7 @@ public final class Session: ObservableObject {
 
     public func pending(forBot botID: String) -> [PendingRecord] {
         let agentIDs = Set(agents(forBot: botID).map(\.id))
-        if agentIDs.isEmpty { return pending }
+        guard !agentIDs.isEmpty else { return [] }
         return pending.filter { agentIDs.contains($0.agent_id) }
     }
 
@@ -478,18 +513,15 @@ public final class Session: ObservableObject {
     }
 
     public func surfaces(forBot botID: String) -> [String: [JSONObject]] {
-        let agentIDs = Set(agents(forBot: botID).map(\.id))
-        let messageSurfaceIDs = Set(
+        let surfaceIDs = Set(
             messages(forBot: botID).flatMap { message in
                 message.parts.compactMap { part in
                     part["type"] == "ui_surface" ? part["surface_id"] : nil
                 }
             }
         )
-        if agentIDs.isEmpty && messageSurfaceIDs.isEmpty { return surfaces }
-        return surfaces.filter { key, _ in
-            messageSurfaceIDs.contains(key) || key.contains(botID)
-        }
+        guard !surfaceIDs.isEmpty else { return [:] }
+        return surfaces.filter { surfaceIDs.contains($0.key) }
     }
 
     // MARK: - Actions

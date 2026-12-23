@@ -51,8 +51,12 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
     @Published public private(set) var errors: [String] = []
     public private(set) var actions: [GenUIAction] = []
 
+    public typealias SecretSubmitHandler = @MainActor (String, String, String, String?) async throws -> Void
+    public typealias SecretMaintainHandler = @MainActor (String, String, String?, String?) async throws -> Void
+
     public var onAction: ((GenUIAction) -> Void)?
-    public var onSecret: ((String, String, String, String?) -> Void)?
+    public var onSecret: SecretSubmitHandler?
+    public var onSecretMaintain: SecretMaintainHandler?
 
     private static let surfaceCatalogID = "https://sevn.bot/a2ui/catalog.json"
 
@@ -169,20 +173,51 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
         onAction?(action)
     }
 
+    /// Submits the value only through `secret.submit` (wired by the surface host) and
+    /// reports success. It never emits a `ui.action` and never stores or logs the value.
+    @discardableResult
     public func submitSecret(
         surfaceID: String,
         name: String,
         value: String,
         requestID: String?
-    ) {
+    ) async -> Bool {
         let request = requestID ?? surfaceID
-        onSecret?(request, name, value, surfaceID)
-        emit(
-            surfaceID: surfaceID,
-            action: "save",
-            data: ["secret_submitted": .bool(true), "name": .string(name)],
-            redact: true
-        )
+        guard let handler = onSecret else {
+            errors.append("Could not save this secret. Enter it again to retry.")
+            return false
+        }
+        do {
+            try await handler(request, name, value, surfaceID)
+            logLines.append("secret.submit «redacted»")
+            return true
+        } catch {
+            logLines.append("secret.submit failed «redacted»")
+            errors.append("Could not save this secret. Enter it again to retry.")
+            return false
+        }
+    }
+
+    /// Replace / Remove use `secrets.rotate` and `secrets.remove`, not a UI action.
+    @discardableResult
+    public func maintainSecret(
+        action: String,
+        name: String,
+        scope: String?,
+        ownerID: String?
+    ) async -> Bool {
+        guard let handler = onSecretMaintain else {
+            errors.append("Could not update this secret.")
+            return false
+        }
+        do {
+            try await handler(action, name, scope, ownerID)
+            logLines.append("secrets.\(action) \(name)")
+            return true
+        } catch {
+            errors.append("Could not update this secret.")
+            return false
+        }
     }
 
     nonisolated public func handle(action: ResolvedAction, from surfaceID: String) {

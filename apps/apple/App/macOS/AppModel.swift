@@ -36,6 +36,8 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     @Published var errorMessage: String?
     @Published var runningAgents = 0
     @Published var showCLIChoice = false
+    @Published var updatesConfigured = false
+    @Published var updateMessage: String?
 
     private var cancellables = Set<AnyCancellable>()
     private let hotKey = GlobalHotKey()
@@ -46,8 +48,17 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         self.hostManager = manager
         self.permissions = PermissionsModel()
         self.quickPrompt = QuickPromptModel(sender: QuickPromptProxy())
+        self.updatesConfigured = updates.isConfigured
         (quickPrompt.sender as? QuickPromptProxy)?.model = self
         hotKey.register(quickPrompt.hotKey)
+        hostManager.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        .store(in: &cancellables)
+        permissions.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        .store(in: &cancellables)
         configureSession()
     }
 
@@ -96,23 +107,29 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func bootstrap() async {
-        updates.start()
+        if updatesConfigured {
+            updates.start()
+        }
         await hostManager.detectCLIInstall()
+        requestNotificationPermission()
         if hostManager.cliHostRunning {
             showCLIChoice = true
+            return
         }
         await hostManager.start()
-        requestNotificationPermission()
-        if let session {
-            do {
-                try await session.start()
-                if let first = session.bots.first, chat?.selectedBotID == nil {
-                    chat?.selectedBotID = first.id
-                    quickPrompt.rememberBot(first.id)
-                }
-            } catch {
-                errorMessage = String(describing: error)
+        await startSessionIfNeeded()
+    }
+
+    private func startSessionIfNeeded() async {
+        guard let session else { return }
+        do {
+            try await session.start()
+            if let first = session.bots.first, chat?.selectedBotID == nil {
+                chat?.selectedBotID = first.id
+                quickPrompt.rememberBot(first.id)
             }
+        } catch {
+            errorMessage = String(describing: error)
         }
     }
 
@@ -136,11 +153,18 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     func useAppHost() async {
         await hostManager.useAppHost()
         showCLIChoice = false
+        await startSessionIfNeeded()
+    }
+
+    func startHost() async {
+        await hostManager.start()
+        await startSessionIfNeeded()
     }
 
     func connectToRunningHost() {
         hostManager.connectToRunningHost()
         showCLIChoice = false
+        Task { await startSessionIfNeeded() }
     }
 
     private func updateRunningAgents() {
@@ -175,6 +199,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     func checkForUpdates() {
         updates.checkForUpdates()
+        updateMessage = updates.message
     }
 }
 
@@ -333,9 +358,15 @@ struct MacMenuBarView: View {
                 )
             )
             Button("Stop host") { Task { await model.hostManager.stop() } }
-            Button("Start host") { Task { await model.hostManager.start() } }
+            Button("Start host") { Task { await model.startHost() } }
             Button("Reveal logs") { model.revealLogs() }
             Button("Check for Updates…") { model.checkForUpdates() }
+                .disabled(!model.updatesConfigured)
+            if let message = model.updateMessage {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundStyle(SevnBrand.mutedText)
+            }
         }
         .padding(SevnBrand.Spacing.lg)
         .frame(width: 360)

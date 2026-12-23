@@ -37,6 +37,15 @@ final class FakeServer: @unchecked Sendable {
         return latest
     }
 
+    func waitForCount(_ count: Int, timeout: TimeInterval = 2) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if self.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return self.count >= count
+    }
+
     func waitForSent(_ count: Int, timeout: TimeInterval = 2) async -> [String] {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -311,6 +320,34 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(server.count, 1, "unauthorized must not retry")
     }
 
+    func testRetriesInitialConnectionUntilReachable() async throws {
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10
+        )
+        let task = Task { try await connection.connect() }
+        let firstMaybe = await server.waitForTransport()
+        let first = try XCTUnwrap(firstMaybe)
+        _ = await server.waitForSent(2)
+        first.fail(TransportClosed(code: nil, reason: "connection refused"))
+        let retried = await server.waitForCount(2)
+        XCTAssertTrue(retried, "initial transport failure must retry")
+        let secondMaybe = await server.waitForTransport()
+        let second = try XCTUnwrap(secondMaybe)
+        XCTAssertFalse(first === second)
+        let sent = await server.waitForSent(2)
+        XCTAssertEqual(sent.count, 2)
+        try second.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await task.value
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        await connection.close()
+    }
+
     func testReopenRendersFromLogThenSyncs() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -382,6 +419,60 @@ final class ConnectionTests: XCTestCase {
         }
         let events = try log.events()
         XCTAssertTrue(events.isEmpty, "resync clears the stale durable log")
+        await session.stop()
+    }
+
+    func testSnapshotLoadKeepsLiveEventThatArrivesDuringLoad() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let oldMessage = sampleMessage(id: "msg_old", text: "old")
+        let newMessage = sampleMessage(id: "msg_new", role: "assistant", text: "new")
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" {
+                return encodedObject(BotsListResult(bots: [bot]))
+            }
+            if method == "agents.list" {
+                return encodedObject(AgentsListResult(agents: [agent]))
+            }
+            if method == "messages.list" {
+                if params["cursor"]?.stringValue == nil {
+                    await connection.emitEvent(
+                        seq: 1,
+                        kind: "message.created",
+                        data: [
+                            "message_id": .string(newMessage.id),
+                            "thread_id": .string(newMessage.thread_id),
+                            "turn_id": .string(newMessage.turn_id),
+                            "agent_id": .string(newMessage.agent_id),
+                            "role": .string(newMessage.role),
+                            "parts": .array([.object(["type": .string("text"), "text": .string("new")])]),
+                        ]
+                    )
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    return encodedObject(MessagesListResult(messages: [oldMessage], next_cursor: nil))
+                }
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" {
+                return encodedObject(PendingListResult(pending: []))
+            }
+            if method == "sync.since" {
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            if method == "system.info" {
+                throw ProtocolRPCError(code: "forbidden", message: "skip")
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        let ids = await MainActor.run { session.messages(forBot: "bot_1").map(\.id) }
+        XCTAssertTrue(ids.contains("msg_new"), "live event arriving during snapshot load must survive: \(ids)")
+        XCTAssertTrue(ids.contains("msg_old"))
+        XCTAssertEqual(try log.events().map(\.seq), [1])
         await session.stop()
     }
 

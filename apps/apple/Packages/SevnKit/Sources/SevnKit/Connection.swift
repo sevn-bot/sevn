@@ -414,10 +414,14 @@ public actor WebSocketConnection: Connection {
                 await recvTask.value
                 if !everConnected {
                     currentTransport = nil
-                    finishHandshake(mapped)
-                    setTerminal(mapped)
-                    shouldRun = false
-                    break
+                    if mapped == .unauthorized || mapped == .incompatible {
+                        finishHandshake(mapped)
+                        setTerminal(mapped)
+                        shouldRun = false
+                        break
+                    }
+                    // The host may still be starting (or restarting): keep the connect()
+                    // caller waiting and retry with backoff until it answers or we stop.
                 }
             }
             currentTransport = nil

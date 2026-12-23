@@ -79,27 +79,41 @@ final class GenUITests: XCTestCase {
         }
         var actionPayloads: [JSONObject] = []
         engine.onAction = { action in actionPayloads.append(action.data) }
-        engine.submitSecret(
+        let submitted = await engine.submitSecret(
             surfaceID: "p3-secret",
             name: "opencode_api_key",
             value: canary,
             requestID: "p3-secret"
         )
+        XCTAssertTrue(submitted)
         XCTAssertEqual(submittedRequest, "p3-secret")
         XCTAssertEqual(submittedName, "opencode_api_key")
         XCTAssertEqual(submittedValue, canary)
-        XCTAssertEqual(actionPayloads.count, 1)
-        XCTAssertEqual(
-            actionPayloads[0],
-            ["secret_submitted": .bool(true), "name": .string("opencode_api_key")]
-        )
-        let actionJSON = JSONValue.object(actionPayloads[0]).canonicalString
-        XCTAssertFalse(actionJSON.contains(canary))
+        XCTAssertTrue(actionPayloads.isEmpty, "secret.submit must not emit a ui.action")
+        XCTAssertTrue(engine.actions.isEmpty)
         let log = engine.logLines.joined(separator: "\n")
-        XCTAssertTrue(log.contains("«redacted»"), log)
+        XCTAssertTrue(log.contains("secret.submit «redacted»"), log)
         XCTAssertFalse(log.contains(canary))
         XCTAssertFalse(JSONValue.object(engine.currentDataModel()).canonicalString.contains(canary))
         XCTAssertFalse(engine.snapshot().hierarchy.contains(canary))
+
+        // A rejected secret is reported as failure, never as Saved.
+        let failing = GenUIEngine()
+        failing.load(messages: golden.messages)
+        failing.onSecret = { _, _, _, _ in
+            throw ProtocolRPCError(code: "forbidden", message: "nope")
+        }
+        let failed = await failing.submitSecret(
+            surfaceID: "p3-secret",
+            name: "opencode_api_key",
+            value: canary,
+            requestID: "p3-secret"
+        )
+        XCTAssertFalse(failed)
+        XCTAssertTrue(failing.actions.isEmpty)
+        XCTAssertFalse(failing.errors.isEmpty)
+        XCTAssertFalse(failing.logLines.joined(separator: "\n").contains(canary))
+        XCTAssertFalse(failing.errors.joined(separator: "\n").contains(canary))
 
         // Submitting through the session sends the value only to secret.submit and never
         // persists it in the GRDB event log.
@@ -120,9 +134,9 @@ final class GenUITests: XCTestCase {
             value: submittedValue
         )
         XCTAssertEqual(receipt.status, "saved")
-        let submitted = await connection.requests.filter { $0.method == "secret.submit" }
-        XCTAssertEqual(submitted.count, 1)
-        XCTAssertEqual(submitted.first?.params["request_id"]?.stringValue, "p3-secret")
+        let submittedRequests = await connection.requests.filter { $0.method == "secret.submit" }
+        XCTAssertEqual(submittedRequests.count, 1)
+        XCTAssertEqual(submittedRequests.first?.params["request_id"]?.stringValue, "p3-secret")
         await connection.emitEvent(
             seq: 1,
             kind: "secret.saved",
@@ -147,7 +161,10 @@ final class GenUITests: XCTestCase {
         let field = SecretFieldCardView(
             name: "opencode_api_key",
             label: "OpenCode API key",
-            onSubmit: { value in received.append(value) }
+            onSubmit: { value in
+                received.append(value)
+                return true
+            }
         )
         XCTAssertNoThrow(try field.inspect().find(ViewType.SecureField.self))
         let taken = input.takeAndClear()

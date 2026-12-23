@@ -42,6 +42,7 @@ public final class HostManager: ObservableObject {
     public let pollInterval: Duration
     public let stopPollInterval: Duration
     public let stopTimeout: Duration
+    public let serviceRunner: @Sendable ([String]) async -> (Int32, String)
 
     @Published public private(set) var status: HostStatus = .stopped
     @Published public private(set) var health: HostHealth = .unknown
@@ -50,6 +51,7 @@ public final class HostManager: ObservableObject {
     @Published public private(set) var crashTimes: [Date] = []
     @Published public var keepRunningInBackground = false
     @Published public private(set) var cliHostRunning = false
+    @Published public private(set) var managesAgent = true
 
     private var pollTask: Task<Void, Never>?
     private var running = false
@@ -66,7 +68,10 @@ public final class HostManager: ObservableObject {
         port: Int = HostBundleInfo.defaultPort,
         pollInterval: Duration = .milliseconds(500),
         stopPollInterval: Duration = .milliseconds(250),
-        stopTimeout: Duration = .seconds(10)
+        stopTimeout: Duration = .seconds(10),
+        serviceRunner: @escaping @Sendable ([String]) async -> (Int32, String) = { arguments in
+            await HostManager.runServiceProcess(arguments)
+        }
     ) {
         self.launcher = launcher
         self.healthChecker = healthChecker
@@ -78,6 +83,7 @@ public final class HostManager: ObservableObject {
         self.pollInterval = pollInterval
         self.stopPollInterval = stopPollInterval
         self.stopTimeout = stopTimeout
+        self.serviceRunner = serviceRunner
     }
 
     public var localProfile: HostProfile {
@@ -86,6 +92,7 @@ public final class HostManager: ObservableObject {
 
     /// Start the host agent, restarting it when the bundle version changed (D10/D12).
     public func start() async {
+        managesAgent = true
         HostBundleInfo.truncateLargeLogs()
         let version = versionProvider()
         let previous = defaults.string(forKey: HostBundleInfo.versionKey)
@@ -116,6 +123,10 @@ public final class HostManager: ObservableObject {
 
     /// D12: stop = unregister + wait (<= 10 s) for /health to fail.
     public func stop() async {
+        guard managesAgent else {
+            lastError = "This host was started by the CLI"
+            return
+        }
         running = false
         pollTask?.cancel()
         pollTask = nil
@@ -176,6 +187,7 @@ public final class HostManager: ObservableObject {
 
     /// Synchronous quit hook for applicationWillTerminate.
     public func handleQuitSync() {
+        guard managesAgent else { return }
         pollTask?.cancel()
         pollTask = nil
         if !keepRunningInBackground {
@@ -252,39 +264,61 @@ public final class HostManager: ObservableObject {
 
     // MARK: - CLI-installed agent (D12, plan 0025)
 
-    public func detectCLIInstall() async {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["sevn", "service", "status"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            cliHostRunning = process.terminationStatus == 0
-                && (output.contains("active") || output.contains("running"))
-        } catch {
-            cliHostRunning = false
+    nonisolated public static func runServiceProcess(_ arguments: [String]) async -> (Int32, String) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                process.arguments = ["sevn"] + arguments
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                do {
+                    try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    continuation.resume(
+                        returning: (
+                            process.terminationStatus,
+                            String(data: data, encoding: .utf8) ?? ""
+                        )
+                    )
+                } catch {
+                    continuation.resume(returning: (127, ""))
+                }
+            }
         }
+    }
+
+    public func detectCLIInstall() async {
+        let result = await serviceRunner(["service", "status", "--json"])
+        guard result.0 == 0,
+              let data = result.1.data(using: .utf8),
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let state = body["state"] as? String else {
+            cliHostRunning = false
+            return
+        }
+        cliHostRunning = state == "running"
     }
 
     /// "Use the app's host": uninstall the CLI agent and register the bundled one.
     public func useAppHost() async {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["sevn", "service", "uninstall"]
-        try? process.run()
-        process.waitUntilExit()
+        let result = await serviceRunner(["service", "uninstall"])
+        if result.0 != 0 && !result.1.contains("not-installed") {
+            lastError = result.1.trimmingCharacters(in: .whitespacesAndNewlines)
+            return
+        }
         cliHostRunning = false
+        managesAgent = true
         await start()
     }
 
     /// "Connect to the running host": manage nothing and use the existing local host.
     public func connectToRunningHost() {
         cliHostRunning = false
+        lastError = nil
+        managesAgent = false
         status = .running
         health = .running
     }

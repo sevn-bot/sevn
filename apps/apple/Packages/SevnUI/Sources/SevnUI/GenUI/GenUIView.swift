@@ -36,16 +36,19 @@ public struct GenUISurfaceHost: View {
     @StateObject private var engine = GenUIEngine()
     public let messages: [JSONObject]
     public let onAction: ((GenUIAction) -> Void)?
-    public let onSecret: ((String, String, String, String?) -> Void)?
+    public let onSecret: GenUIEngine.SecretSubmitHandler?
+    public let onSecretMaintain: GenUIEngine.SecretMaintainHandler?
 
     public init(
         messages: [JSONObject],
         onAction: ((GenUIAction) -> Void)? = nil,
-        onSecret: ((String, String, String, String?) -> Void)? = nil
+        onSecret: GenUIEngine.SecretSubmitHandler? = nil,
+        onSecretMaintain: GenUIEngine.SecretMaintainHandler? = nil
     ) {
         self.messages = messages
         self.onAction = onAction
         self.onSecret = onSecret
+        self.onSecretMaintain = onSecretMaintain
     }
 
     public var body: some View {
@@ -53,6 +56,7 @@ public struct GenUISurfaceHost: View {
             .onAppear {
                 engine.onAction = onAction
                 engine.onSecret = onSecret
+                engine.onSecretMaintain = onSecretMaintain
                 engine.load(messages: messages)
             }
             .onChange(of: messages.count) { _, _ in
@@ -97,8 +101,21 @@ public struct SurfaceMessageView: View {
         engine.onSecret = { request, _, value, surface in
             let fallback = (surface?.isEmpty ?? true) ? surfaceID : (surface ?? surfaceID)
             let target = request.isEmpty ? fallback : request
-            Task { @MainActor in
-                _ = try? await session.submitSecret(requestID: target, value: value)
+            _ = try await session.submitSecret(requestID: target, value: value)
+        }
+        engine.onSecretMaintain = { action, name, scope, ownerID in
+            if action == "rotate" {
+                _ = try await session.calls.secretsRotate(
+                    name: name,
+                    scope: scope ?? "host",
+                    ownerID: ownerID
+                )
+            } else if action == "remove" {
+                try await session.calls.secretsRemove(
+                    name: name,
+                    scope: scope ?? "host",
+                    ownerID: ownerID
+                )
             }
         }
         let messages = session.surfaces[surfaceID] ?? []

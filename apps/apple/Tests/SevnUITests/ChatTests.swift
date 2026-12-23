@@ -250,4 +250,92 @@ final class ChatTests: XCTestCase {
         XCTAssertNoThrow(try updatedPanel.inspect().find(text: "Pinned"))
         XCTAssertNoThrow(try updatedPanel.inspect().find(button: "Unpin"))
     }
+    func testSessionDataIsIsolatedPerBot() async throws {
+        let botOne = sampleBot(id: "bot_1", name: "One")
+        let botTwo = sampleBot(id: "bot_2", name: "Two")
+        let agentOne = sampleAgent(id: "agent_1", botID: "bot_1", threadID: "thread_1")
+        let agentTwo = sampleAgent(id: "agent_2", botID: "bot_2", threadID: "thread_2")
+        let messageOne = MessageRecord(
+            agent_id: "agent_1",
+            author: "user",
+            created_at: "2026-12-23T00:00:01+00:00",
+            id: "msg_1",
+            parts: [
+                ["type": "text", "text": "bot one"],
+                ["type": "ui_surface", "surface_id": "surface_1", "messages": "[]"],
+            ],
+            role: "user",
+            thread_id: "thread_1",
+            turn_id: "turn_1"
+        )
+        let messageTwo = MessageRecord(
+            agent_id: "agent_2",
+            author: "user",
+            created_at: "2026-12-23T00:00:02+00:00",
+            id: "msg_2",
+            parts: [
+                ["type": "text", "text": "bot two"],
+                ["type": "ui_surface", "surface_id": "surface_2", "messages": "[]"],
+            ],
+            role: "user",
+            thread_id: "thread_2",
+            turn_id: "turn_2"
+        )
+        let pendingOne = samplePending(id: "pending_1", agentID: "agent_1")
+        let pendingTwo = samplePending(id: "pending_2", agentID: "agent_2")
+        let (session, connection, directory) = try await session(
+            bots: [botOne, botTwo],
+            agents: [agentOne, agentTwo],
+            messages: [messageOne, messageTwo],
+            pending: [pendingOne, pendingTwo]
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        await connection.emitEvent(
+            seq: 1,
+            kind: "ui.surface",
+            data: [
+                "surface_id": .string("surface_1"),
+                "version": .int(1),
+                "messages": .array([
+                    .object([
+                        "version": .string("v0.9"),
+                        "updateComponents": .object([
+                            "surfaceId": .string("surface_1"),
+                            "components": .array([]),
+                        ]),
+                    ]),
+                ]),
+            ]
+        )
+        await connection.emitEvent(
+            seq: 2,
+            kind: "ui.surface",
+            data: [
+                "surface_id": .string("surface_2"),
+                "version": .int(1),
+                "messages": .array([
+                    .object([
+                        "version": .string("v0.9"),
+                        "updateComponents": .object([
+                            "surfaceId": .string("surface_2"),
+                            "components": .array([]),
+                        ]),
+                    ]),
+                ]),
+            ]
+        )
+        let surfacesReady = await waitUntil {
+            session.surfaces["surface_1"] != nil && session.surfaces["surface_2"] != nil
+        }
+        XCTAssertTrue(surfacesReady)
+        XCTAssertEqual(session.messages(forBot: "bot_1").map(\.id), ["msg_1"])
+        XCTAssertEqual(session.messages(forBot: "bot_2").map(\.id), ["msg_2"])
+        XCTAssertEqual(session.pending(forBot: "bot_1").map(\.id), ["pending_1"])
+        XCTAssertEqual(session.pending(forBot: "bot_2").map(\.id), ["pending_2"])
+        XCTAssertEqual(Set(session.surfaces(forBot: "bot_1").keys), ["surface_1"])
+        XCTAssertEqual(Set(session.surfaces(forBot: "bot_2").keys), ["surface_2"])
+        XCTAssertTrue(session.messages(forBot: "bot_empty").isEmpty)
+        XCTAssertTrue(session.pending(forBot: "bot_empty").isEmpty)
+        XCTAssertTrue(session.surfaces(forBot: "bot_empty").isEmpty)
+    }
 }

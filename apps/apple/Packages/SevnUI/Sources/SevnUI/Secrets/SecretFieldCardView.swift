@@ -29,11 +29,13 @@ public struct SecretFieldCardView: View {
     public let link: String?
     public let kind: String
     public let isSaved: Bool
-    public let onSubmit: (String) -> Void
+    public let onSubmit: @MainActor (String) async -> Bool
     public let onReplace: () -> Void
     public let onRemove: () -> Void
 
     @StateObject private var input = SecretFieldInputModel()
+    @State private var busy = false
+    @State private var errorMessage: String?
 
     public init(
         name: String,
@@ -42,7 +44,7 @@ public struct SecretFieldCardView: View {
         link: String? = nil,
         kind: String = "api_key",
         isSaved: Bool = false,
-        onSubmit: @escaping (String) -> Void,
+        onSubmit: @escaping @MainActor (String) async -> Bool,
         onReplace: @escaping () -> Void = {},
         onRemove: @escaping () -> Void = {}
     ) {
@@ -66,6 +68,7 @@ public struct SecretFieldCardView: View {
                     Button("Replace", action: onReplace)
                     Button("Remove", action: onRemove)
                 }
+                .disabled(busy)
             } else if kind == "oauth" {
                 Text(label)
                     .foregroundStyle(SevnBrand.bodyText)
@@ -97,11 +100,28 @@ public struct SecretFieldCardView: View {
                             input.value = pasted
                         }
                     }
+                    .disabled(busy)
                     Button("Save securely") {
                         let value = input.takeAndClear()
-                        onSubmit(value)
+                        guard !value.isEmpty else { return }
+                        busy = true
+                        errorMessage = nil
+                        Task { @MainActor in
+                            let ok = await onSubmit(value)
+                            busy = false
+                            if !ok {
+                                errorMessage = "Could not save this secret. Enter it again to retry."
+                            }
+                        }
                     }
+                    .disabled(busy)
                     .accessibilityIdentifier("save-secret")
+                }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(SevnBrand.accent)
+                        .accessibilityIdentifier("secret-error")
                 }
             }
         }
