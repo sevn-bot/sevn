@@ -24,6 +24,7 @@ from sevn.api import secrets as secret_api
 from sevn.computer import caps as computer_caps
 from sevn.contracts.methods import (
     METHODS,
+    LinkConnStats,
     SyncSinceParams,
     SyncSinceResult,
     SystemCaps,
@@ -54,6 +55,39 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
     identity = ctx.hub.identity
     allow_all = await asyncio.to_thread(allow_all_enabled)
     computer = await asyncio.to_thread(computer_caps.host_caps)
+    from sevn.transports import link as link_transport
+
+    supervisor = link_transport.active()
+    link_ready = supervisor is not None and supervisor.enabled and ctx.scope == "owner"
+    link_stats: list[LinkConnStats] | None = None
+    if supervisor is not None and ctx.scope == "owner":
+        collected: list[LinkConnStats] = []
+        for item in supervisor.stats():
+            conn_id = item.get("conn_id")
+            if not isinstance(conn_id, str):
+                continue
+            raw_rtt = item.get("rtt_ms")
+            rtt_ms = (
+                float(raw_rtt)
+                if isinstance(raw_rtt, int | float) and not isinstance(raw_rtt, bool)
+                else None
+            )
+            raw_sent = item.get("bytes_sent")
+            bytes_sent = raw_sent if isinstance(raw_sent, int) else 0
+            raw_received = item.get("bytes_received")
+            bytes_received = raw_received if isinstance(raw_received, int) else 0
+            raw_type = item.get("candidate_type")
+            candidate_type = raw_type if isinstance(raw_type, str) else "host"
+            collected.append(
+                LinkConnStats(
+                    conn_id=conn_id,
+                    rtt_ms=rtt_ms,
+                    bytes_sent=bytes_sent,
+                    bytes_received=bytes_received,
+                    candidate_type=candidate_type,
+                )
+            )
+        link_stats = collected
     return SystemInfoResult(
         host_id=identity.host_id,
         version=__version__,
@@ -63,6 +97,8 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
             panel_methods=sorted(name for name, spec in METHODS.items() if not spec.mutating),
             computer_use=computer_caps.CAP in computer,
             computer_use_wayland=computer_caps.WAYLAND_PARTIAL in computer,
+            link=link_ready,
+            link_stats=link_stats,
         ),
         host_pubkey_fp=identity.host_pubkey_fp,
         session_scope=ctx.scope,

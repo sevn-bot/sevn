@@ -1,7 +1,7 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build
+.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
@@ -31,7 +31,7 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 	@if [ -f web/biome.json ]; then pnpm --dir web exec biome check .; else echo "skip: web not present"; fi
-	@if [ -d link ]; then cargo fmt --check --manifest-path link/Cargo.toml && cargo clippy --manifest-path link/Cargo.toml --all-targets -- -D warnings; else echo "skip: link not present"; fi
+	@if [ -f link/Cargo.toml ]; then cargo fmt --check --manifest-path link/Cargo.toml && cargo clippy --manifest-path link/Cargo.toml --all-targets -- -D warnings; else echo "skip: link not present"; fi
 	@if [ -d edge ]; then pnpm --dir edge exec biome check .; else echo "skip: edge not present"; fi
 	@if [ -d apps/apple ]; then swiftlint lint --strict --quiet apps/apple; else echo "skip: apple not present"; fi
 
@@ -53,8 +53,10 @@ test-web:
 	cd web && SEVN_RUN_MARKED="$(RUN_MARKED)" pnpm exec vitest run --passWithNoTests
 
 test-link:
-	@if [ ! -d link ]; then echo "skip: link not present"; exit 0; fi; \
-	cargo test --manifest-path link/Cargo.toml
+	@if [ ! -f link/Cargo.toml ]; then echo "skip: link not present"; exit 0; fi; \
+	flags=""; \
+	if [ "$(RUN_MARKED)" = "1" ]; then flags="-- --include-ignored --skip live"; fi; \
+	cargo test --manifest-path link/Cargo.toml $$flags
 
 test-edge:
 	@if [ ! -d edge ]; then echo "skip: edge not present"; exit 0; fi; \
@@ -94,6 +96,13 @@ dev:
 	trap 'kill $$pid 2>/dev/null || true' EXIT INT TERM; \
 	pnpm --dir web dev
 
+build-link:
+	@if [ ! -f link/Cargo.toml ]; then echo "skip: link not present"; exit 0; fi
+	cargo build --manifest-path link/Cargo.toml --bin sevn-link
+	@dest=$$(uv run python -c 'from sevn.paths import Paths; print(Paths.from_env().home)' 2>/dev/null)/runtimes/sevn-link; \
+	if [ -z "$$dest" ] || [ "$$dest" = "/runtimes/sevn-link" ]; then echo "could not resolve SEVN_HOME" >&2; exit 1; fi; \
+	mkdir -p "$$dest" && cp link/target/debug/sevn-link "$$dest/sevn-link" && ls -l "$$dest/sevn-link"
+
 build-web:
 	pnpm --dir web run build
 	rm -rf host/src/sevn/_web
@@ -101,6 +110,7 @@ build-web:
 	cp -R web/dist/. host/src/sevn/_web/
 
 e2e:
+	@if [ -f link/Cargo.toml ]; then cargo build --manifest-path link/Cargo.toml --bin sevn-link; fi
 	pnpm --dir web run build
 	cd web && SEVN_RUN_MARKED="$(RUN_MARKED)" pnpm exec playwright test --config e2e/playwright.config.ts
 

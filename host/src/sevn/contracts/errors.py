@@ -51,6 +51,7 @@ type ErrorCode = Literal[
     "device_offline",
     "device_refused",
     "device_timeout",
+    "link_unavailable",
     "internal",
 ]
 

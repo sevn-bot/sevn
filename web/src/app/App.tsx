@@ -121,6 +121,7 @@ export default function App() {
 
 function OwnerApp() {
   const [status, setStatus] = useState<Status>("connecting");
+  const [transport, setTransport] = useState<"ws" | "webrtc">("ws");
   const ownProblem = problemText(status, null);
   const [scope, setScope] = useState<DeviceScope>("read_only");
   const [hostId, setHostId] = useState("");
@@ -206,6 +207,7 @@ function OwnerApp() {
     let connectionStatus: Status = "connecting";
     let generation = 0;
     setScope("read_only");
+    setTransport("ws");
 
     const isCurrent = (session: number) =>
       alive &&
@@ -272,6 +274,14 @@ function OwnerApp() {
           refreshSession(connection);
           connection.onEvent((event) => {
             if (!alive) {
+              return;
+            }
+            if (event.k === "transport.webrtc") {
+              setTransport("webrtc");
+              return;
+            }
+            if (event.k === "transport.fallback") {
+              setTransport("ws");
               return;
             }
             if (event.k === "notify") showHostNotification(event.d);
@@ -391,6 +401,14 @@ function OwnerApp() {
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <header className="flex flex-wrap items-baseline gap-3 border-b border-zinc-800 px-4 py-3">
         {served ? <p>{status}</p> : null}
+        {served ? (
+          <p
+            data-testid="transport"
+            className="font-mono text-xs text-zinc-500"
+          >
+            {transport}
+          </p>
+        ) : null}
         {ownProblem !== undefined ? (
           <p role="alert" className="text-sm text-red-300">
             {ownProblem}

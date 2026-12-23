@@ -38,6 +38,7 @@ import sevn.api.devices as device_api
 import sevn.api.evals as evals_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
+import sevn.api.link as link_api
 import sevn.api.mcp as mcp_api
 import sevn.api.memories as memory_api
 import sevn.api.messages as message_api
@@ -85,6 +86,8 @@ from sevn.store.db import upgrade
 from sevn.store.oplog import OpLog
 from sevn.store.outbox import Outbox
 from sevn.tools.bots import recover_peer_replies, set_fanout_clock
+from sevn.transports import link as link_transport
+from sevn.transports.link import LinkSupervisor
 from sevn.transports.ws import WsConnection
 
 # Importing these modules registers their protocol methods.
@@ -95,6 +98,9 @@ _REGISTERED = (
     files_api.read_file,
     system.system_info,
     system.system_ping,
+    link_api.link_offer,
+    link_api.link_candidate,
+    link_api.link_close,
     system.sync_since,
     sandbox_policy.set_sandbox_mode,
     bot_api.bots_create,
@@ -394,6 +400,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     expiry: asyncio.Task[None] | None = None
     routines: asyncio.Task[None] | None = None
     worker: Worker | None = None
+    link_supervisor: LinkSupervisor | None = None
     resumes: list[asyncio.Task[None]] = []
     retention = asyncio.create_task(_retain_loop(outbox, oplog))
     try:
@@ -419,11 +426,23 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
             state.runtime.port,
         )
         register("loopback/token", state.token)
+        link_supervisor = LinkSupervisor(paths=paths, hub=state.hub, settings=state.settings)
+        try:
+            await link_supervisor.start()
+        except Exception as exc:  # noqa: BLE001 — the host runs without the sidecar
+            logger.warning("link supervisor unavailable: {}", exc)
+        else:
+            link_transport.set_active(link_supervisor)
         control_server = await _ControlServer.start(app, paths)
         if state.runtime.open_browser:
             browser = asyncio.create_task(_open_browser(state))
         yield
     finally:
+        if link_transport.active() is link_supervisor:
+            link_transport.set_active(None)
+        if link_supervisor is not None:
+            with suppress(Exception):
+                await link_supervisor.stop()
         await mcp_oauth.shutdown()
         set_fanout_clock(None)
         if control_server is not None:

@@ -181,6 +181,21 @@ export const methods = {
     params: "SandboxModeParams",
     result: "SandboxModeResult",
   },
+  "link.candidate": {
+    mutating: false,
+    params: "LinkCandidateParams",
+    result: "LinkOkResult",
+  },
+  "link.close": {
+    mutating: false,
+    params: "LinkCloseParams",
+    result: "LinkOkResult",
+  },
+  "link.offer": {
+    mutating: false,
+    params: "LinkOfferParams",
+    result: "LinkOfferResult",
+  },
   "mcp.add": {
     mutating: true,
     params: "McpAddParams",

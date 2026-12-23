@@ -1,0 +1,10 @@
+[package]
+name = "sevn-link-proto"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+serde_json = "1"
+thiserror = "2"

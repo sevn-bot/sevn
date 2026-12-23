@@ -74,6 +74,18 @@ class SystemInfoParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class LinkConnStats(BaseModel):
+    """One live WebRTC connection's metrics (plan 0065 D8)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    conn_id: str
+    rtt_ms: float | None = None
+    bytes_sent: int = 0
+    bytes_received: int = 0
+    candidate_type: str = "host"
+
+
 class SystemCaps(BaseModel):
     """Capabilities ``system.info`` reports to every client (D14)."""
 
@@ -85,6 +97,40 @@ class SystemCaps(BaseModel):
     # Wayland session limits the driver to X11/XWayland windows.
     computer_use: bool = False
     computer_use_wayland: bool = False
+    # Plan 0065 D7: local WebRTC upgrade availability and the owner-only stats (D8).
+    link: bool = False
+    link_stats: list[LinkConnStats] | None = None
+
+
+class LinkOfferParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sdp: str = Field(min_length=1)
+
+
+class LinkOfferResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer_sdp: str
+    candidates: list[str] = Field(default_factory=list)
+
+
+class LinkCandidateParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate: str = Field(min_length=1)
+    sdp_mid: str | None = None
+    sdp_mline_index: int | None = None
+
+
+class LinkCloseParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LinkOkResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
 
 
 class SystemInfoResult(BaseModel):
@@ -935,6 +981,9 @@ METHODS: dict[str, MethodSpec] = {
         _spec("files.list", WorkspacePath, FilesList, mutating=False),
         _spec("history.read", HistoryParams, HistoryResult, mutating=False),
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
+        _spec("link.offer", LinkOfferParams, LinkOfferResult, mutating=False),
+        _spec("link.candidate", LinkCandidateParams, LinkOkResult, mutating=False),
+        _spec("link.close", LinkCloseParams, LinkOkResult, mutating=False),
         _spec("host.set_sandbox_mode", SandboxModeParams, SandboxModeResult, mutating=True),
         _spec("sync.since", SyncSinceParams, SyncSinceResult, mutating=False),
         _spec("apps.read", AppsReadParams, AppsReadResult, mutating=False),

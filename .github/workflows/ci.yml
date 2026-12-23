@@ -39,6 +39,11 @@ jobs:
       - name: Setup
         run: make setup
 
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal -c rustfmt,clippy
+          rustup default 1.98.1
+
       - name: Install Playwright browsers
         run: pnpm --dir web exec playwright install --with-deps chromium
 

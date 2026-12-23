@@ -1,5 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -55,6 +61,10 @@ export default async function globalSetup(): Promise<void> {
     "utf8",
   );
   const port = await freePort();
+  const linkBinary = path.join(repo, "link", "target", "debug", "sevn-link");
+  const linkEnv = existsSync(linkBinary)
+    ? { SEVN_LINK__BINARY: linkBinary }
+    : {};
   const child: ChildProcess = spawn(
     "uv",
     [
@@ -80,6 +90,7 @@ export default async function globalSetup(): Promise<void> {
         SEVN_DEV: "1",
         SEVN_TEST_MODEL: "echo",
         SEVN_WORKSPACES: path.join(home, "workspaces"),
+        ...linkEnv,
       },
     },
   );

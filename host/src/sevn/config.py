@@ -33,6 +33,15 @@ class ProtocolSettings(BaseModel):
     session_queue_limit: int = 1000
 
 
+class LinkSettings(BaseModel):
+    """The local WebRTC sidecar (plan 0065 D3, D5)."""
+
+    enabled: bool | None = None
+    local_ice: Literal["host"] = "host"
+    binary: Path | None = None
+    term_timeout: float = Field(default=5.0, gt=0)
+
+
 class SecretsSettings(BaseModel):
     backend: BackendName | None = None
 
@@ -301,6 +310,7 @@ class Settings(BaseSettings):
 
     host: HostSettings = Field(default_factory=HostSettings)
     protocol: ProtocolSettings = Field(default_factory=ProtocolSettings)
+    link: LinkSettings = Field(default_factory=LinkSettings)
     secrets: SecretsSettings = Field(default_factory=SecretsSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)

@@ -19,6 +19,8 @@ import {
 } from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
 import { ScreencastFrames, type ScreencastHandler } from "./screencast.ts";
+import { WebRtcTransport } from "./transports/webrtc.ts";
+import { closeCode, messageText } from "./transports/ws.ts";
 import { uploadVoice, VoiceFrames } from "./voice.ts";
 
 export type { ScreencastFrame, ScreencastHandler } from "./screencast.ts";
@@ -562,6 +564,13 @@ export type MethodParams = PanelParams & {
   "runtime.signin": { runtime: string; op_id?: string };
   "runtime.signin.status": { request_id: string };
   "system.ping": { note: string; op_id?: string };
+  "link.offer": { sdp: string };
+  "link.candidate": {
+    candidate: string;
+    sdp_mid?: string | null;
+    sdp_mline_index?: number | null;
+  };
+  "link.close": Record<string, never>;
   "sync.since": { seq: number; limit?: number };
   "apps.read": { bot_id: string; message_id: string; attachment_id: string };
   "ui.action": {
@@ -788,11 +797,24 @@ export type MethodResult = PanelMethods & {
       panel_methods?: string[];
       computer_use?: boolean;
       computer_use_wayland?: boolean;
+      link?: boolean;
+      link_stats?:
+        | {
+            conn_id: string;
+            rtt_ms: number | null;
+            bytes_sent: number;
+            bytes_received: number;
+            candidate_type: string;
+          }[]
+        | null;
     };
     session_scope?: DeviceScope;
     host_pubkey_fp: string;
   };
   "system.ping": { seq: number };
+  "link.offer": { answer_sdp: string; candidates: string[] };
+  "link.candidate": { ok: boolean };
+  "link.close": { ok: boolean };
   "sync.since": { host_seq: number; next_seq: number; more: boolean };
   "apps.read": { html: string };
   "ui.action": { surface_id: string; job_id: string | null; seq: number };
@@ -982,6 +1004,10 @@ export type ConnectOptions = {
   token?: string;
   lastSeq?: number;
   device?: DeviceAuth;
+  /** `auto` upgrades to local WebRTC when the host advertises `link` (0065 D7). */
+  transport?: "auto" | "ws";
+  /** Test override for the 5 s ICE fallback (0065 D7). */
+  iceTimeoutMs?: number;
   /** Called from the first status on, so a refusal before `welcome` is seen too. */
   onStatus?: (status: Status) => void;
 };
@@ -1145,6 +1171,11 @@ function start(
   let catchUpAgain = false;
   let stopCaps: () => void = () => undefined;
   let capsVersion = 0;
+  let linkTransport: WebRtcTransport | null = null;
+  let linkActive = false;
+  let linkAttempted = false;
+  let linkAllowed = false;
+  let linkRetryTimer: ReturnType<typeof setTimeout> | undefined;
   const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
@@ -1229,6 +1260,13 @@ function start(
     close() {
       stopped = true;
       stopCaps();
+      if (linkRetryTimer !== undefined) {
+        clearTimeout(linkRetryTimer);
+        linkRetryTimer = undefined;
+      }
+      linkTransport?.close();
+      linkTransport = null;
+      linkActive = false;
       deviceCalls.dropAll();
       if (timer !== undefined) {
         clearTimeout(timer);
@@ -1563,6 +1601,10 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
+      if (Array.isArray(frame.caps) && frame.caps.includes("link")) {
+        linkAllowed = true;
+      }
+      maybeStartLink();
       return;
     }
     if (
@@ -1604,6 +1646,20 @@ function start(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
+    if (linkRetryTimer !== undefined) {
+      clearTimeout(linkRetryTimer);
+      linkRetryTimer = undefined;
+    }
+    if (linkTransport !== null) {
+      linkTransport.close();
+      linkTransport = null;
+    }
+    if (linkActive) {
+      linkActive = false;
+      emitLocalEvent("transport.fallback", { reason: "ws_closed" });
+    }
+    linkAttempted = false;
+    linkAllowed = false;
     deviceCalls.dropAll();
     rejectPending(new Error("closed"));
     if (stopped) {
@@ -1644,7 +1700,11 @@ function start(
     params: MethodParams[M],
   ): Promise<MethodResult[M]> {
     const current = socket;
-    if (current === null || current.readyState !== WebSocket.OPEN) {
+    const useLink = linkActive && linkTransport?.isOpen === true;
+    if (
+      !useLink &&
+      (current === null || current.readyState !== WebSocket.OPEN)
+    ) {
       return Promise.reject(new Error("not connected"));
     }
     const id = String(nextId);
@@ -1658,8 +1718,140 @@ function start(
         reject,
       });
     });
-    current.send(JSON.stringify({ t: "req", id, m: method, p: body }));
+    const framed = JSON.stringify({ t: "req", id, m: method, p: body });
+    if (useLink && linkTransport?.sendRpc(framed) === true) {
+      return promise;
+    }
+    if (current === null || current.readyState !== WebSocket.OPEN) {
+      pending.delete(id);
+      return Promise.reject(new Error("not connected"));
+    }
+    current.send(framed);
     return promise;
+  }
+
+  function emitLocalEvent(kind: string, data: Record<string, unknown>): void {
+    const event: ProtocolEvent = { s: 0, k: kind, d: data };
+    for (const handler of [...eventHandlers]) {
+      handler(event);
+    }
+  }
+
+  function handleLinkFrame(text: string): void {
+    let frame: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) {
+        return;
+      }
+      frame = parsed;
+    } catch {
+      return;
+    }
+    if (frame.t === "res") {
+      settleResponse(frame);
+      return;
+    }
+    if (frame.t === "evt") {
+      acceptEvent(frame);
+      return;
+    }
+    if (frame.t === "tick") {
+      acceptTick(frame);
+      return;
+    }
+    if (frame.t === "stream.open" || frame.t === "stream.close") {
+      if (!screencast.control(frame)) voice.control(frame);
+      return;
+    }
+    if (frame.t === "device.call") {
+      deviceCalls.answer(frame, (reply) => {
+        if (socket !== null && socket.readyState === WebSocket.OPEN) {
+          socket.send(reply);
+        }
+      });
+      return;
+    }
+    if (frame.t === "device.cancel") {
+      deviceCalls.cancel(frame);
+    }
+  }
+
+  function scheduleLinkRetry(): void {
+    if (
+      stopped ||
+      !linkAllowed ||
+      status !== "connected" ||
+      linkActive ||
+      linkTransport !== null ||
+      linkRetryTimer !== undefined
+    ) {
+      return;
+    }
+    linkRetryTimer = setTimeout(() => {
+      linkRetryTimer = undefined;
+      if (stopped || !linkAllowed || status !== "connected") {
+        return;
+      }
+      linkAttempted = false;
+      maybeStartLink();
+    }, 1000);
+  }
+
+  function maybeStartLink(): void {
+    if (
+      linkAttempted ||
+      stopped ||
+      !linkAllowed ||
+      (options.transport ?? "auto") !== "auto"
+    ) {
+      return;
+    }
+    linkAttempted = true;
+    const transport = new WebRtcTransport({
+      call: async (method, params) => {
+        if (method === "link.offer") {
+          return (await request("link.offer", {
+            sdp: String(params.sdp ?? ""),
+          })) as unknown as Record<string, unknown>;
+        }
+        if (method === "link.candidate") {
+          return (await request(
+            "link.candidate",
+            params as MethodParams["link.candidate"],
+          )) as unknown as Record<string, unknown>;
+        }
+        return (await request("link.close", {})) as unknown as Record<
+          string,
+          unknown
+        >;
+      },
+      onRpcText: handleLinkFrame,
+      onEventsText: handleLinkFrame,
+      onFilesBinary: (data) => {
+        if (status === "connected" && !screencast.append(data)) {
+          voice.append(data);
+        }
+      },
+      onOpen: () => {
+        linkActive = true;
+        emitLocalEvent("transport.webrtc", { transport: "webrtc" });
+      },
+      onFallback: (reason) => {
+        const wasActive = linkActive;
+        linkActive = false;
+        linkTransport = null;
+        emitLocalEvent("transport.fallback", { reason });
+        if (wasActive) {
+          scheduleLinkRetry();
+        }
+      },
+      ...(options.iceTimeoutMs === undefined
+        ? {}
+        : { iceTimeoutMs: options.iceTimeoutMs }),
+    });
+    linkTransport = transport;
+    void transport.start();
   }
 
   function settleResponse(frame: Record<string, unknown>): void {
@@ -1879,19 +2071,4 @@ function originOf(url: string): string {
   } catch {
     return url;
   }
-}
-
-function messageText(event: Event): string {
-  if ("data" in event) {
-    const data = (event as MessageEvent).data;
-    return typeof data === "string" ? data : String(data);
-  }
-  return String(event);
-}
-
-function closeCode(event: Event): number {
-  if ("code" in event && typeof (event as CloseEvent).code === "number") {
-    return (event as CloseEvent).code;
-  }
-  return 1005;
 }

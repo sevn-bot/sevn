@@ -1,0 +1,717 @@
+"""sevn-link supervisor and Unix-socket bridge (plan 0065 D2, D3)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import socket
+import stat
+import sys
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, cast
+
+import sevn
+from sevn.config import LinkSettings, Settings
+from sevn.log import logger
+from sevn.paths import Paths
+from sevn.protocol.errors import Scope
+from sevn.protocol.session import Session
+from sevn.transports.base import ConnectionClosed
+
+if TYPE_CHECKING:
+    from sevn.protocol.hub import Hub
+
+MAX_FRAME_BYTES = 2 * 1024 * 1024
+HELLO_VERSION = 1
+KIND_CONN_OPEN = 0x01
+KIND_CONN_TEXT = 0x02
+KIND_CONN_BINARY = 0x03
+KIND_CONN_CLOSE = 0x04
+KIND_SIGNAL = 0x10
+KIND_METRICS = 0x20
+KIND_HELLO = 0x7F
+
+RESTART_MIN_S = 0.5
+RESTART_MAX_S = 30.0
+_RESTART_STABLE_S = 10.0
+
+
+class LinkError(Exception):
+    """Base error for the sevn-link bridge."""
+
+
+class LinkUnavailable(LinkError):
+    """sevn-link is disabled, not connected, or has gone away."""
+
+
+class LinkSignallingError(LinkError):
+    """A signalling call had no matching connection or timed out."""
+
+
+def _frame_bytes(kind: int, payload: dict[str, object]) -> bytes:
+    body = bytes((kind,)) + json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    if len(body) > MAX_FRAME_BYTES:
+        raise LinkError(f"frame too large: {len(body)} > {MAX_FRAME_BYTES}")
+    return len(body).to_bytes(4, "big") + body
+
+
+async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, dict[str, object]] | None:
+    try:
+        prefix = await reader.readexactly(4)
+    except (asyncio.IncompleteReadError, ConnectionError):
+        return None
+    size = int.from_bytes(prefix, "big")
+    if size > MAX_FRAME_BYTES:
+        raise LinkError(f"frame too large: {size} > {MAX_FRAME_BYTES}")
+    if size < 1:
+        raise LinkError("empty frame")
+    try:
+        body = await reader.readexactly(size)
+    except (asyncio.IncompleteReadError, ConnectionError):
+        return None
+    kind = body[0]
+    try:
+        payload = json.loads(body[1:].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LinkError(f"invalid frame payload: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise LinkError("frame payload is not an object")
+    return kind, cast("dict[str, object]", payload)
+
+
+def _resolve_binary(settings: LinkSettings, paths: Paths) -> Path | None:
+    if settings.binary is not None:
+        return settings.binary
+    env_binary = os.environ.get("SEVN_LINK__BINARY")
+    if env_binary:
+        return Path(env_binary)
+    home_candidate = paths.home / "runtimes" / "sevn-link" / "sevn-link"
+    if home_candidate.is_file():
+        return home_candidate
+    package_candidate = Path(sevn.__file__).resolve().parent / "sevn-link"
+    if package_candidate.is_file():
+        return package_candidate
+    return None
+
+
+type _QueueItem = (
+    tuple[Literal["text"], str]
+    | tuple[Literal["binary"], bytes]
+    | tuple[Literal["close"], int, str]
+)
+
+
+class LinkConnection:
+    """One WebRTC peer exposed as a protocol ``Connection``."""
+
+    def __init__(self, conn_id: str, supervisor: LinkSupervisor) -> None:
+        self.conn_id = conn_id
+        self._supervisor = supervisor
+        self._queue: asyncio.Queue[_QueueItem] = asyncio.Queue()
+        self._closed = False
+        self._close_sent = False
+        self._code = 1000
+        self._reason = ""
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    async def send_text(self, text: str) -> None:
+        if self._closed:
+            raise ConnectionClosed(self._code, self._reason)
+        try:
+            await self._supervisor.send_conn_text(self.conn_id, text)
+        except LinkUnavailable as exc:
+            self._mark(1006, "link gone")
+            raise ConnectionClosed(self._code, self._reason) from exc
+
+    async def send_bytes(self, data: bytes) -> None:
+        if self._closed:
+            raise ConnectionClosed(self._code, self._reason)
+        channel: str | None = None
+        if len(data) >= 17 and data[0] == 0x10:
+            import uuid
+
+            stream_id = str(uuid.UUID(bytes=data[1:17]))
+            channel = f"stream:{stream_id}"
+        try:
+            await self._supervisor.send_conn_binary(self.conn_id, data, channel)
+        except LinkUnavailable as exc:
+            self._mark(1006, "link gone")
+            raise ConnectionClosed(self._code, self._reason) from exc
+
+    async def recv_frame(self) -> str | bytes:
+        while True:
+            if self._closed and self._queue.empty():
+                raise ConnectionClosed(self._code, self._reason)
+            item = await self._queue.get()
+            match item:
+                case ("text", text):
+                    return text
+                case ("binary", data):
+                    return data
+                case ("close", code, reason):
+                    self._mark(code, reason)
+                    raise ConnectionClosed(code, reason)
+
+    async def recv_text(self) -> str:
+        frame = await self.recv_frame()
+        if isinstance(frame, bytes):
+            await self.close(1002, "protocol error")
+            raise ConnectionClosed(1002, "protocol error")
+        return frame
+
+    async def close(self, code: int, reason: str) -> None:
+        if self._closed:
+            return
+        self._mark(code, reason)
+        if not self._close_sent:
+            self._close_sent = True
+            with suppress(LinkError):
+                await self._supervisor.send_conn_close(self.conn_id, code, reason)
+
+    def feed_text(self, text: str) -> None:
+        if not self._closed:
+            self._queue.put_nowait(("text", text))
+
+    def feed_binary(self, data: bytes) -> None:
+        if not self._closed:
+            self._queue.put_nowait(("binary", data))
+
+    def feed_close(self, code: int, reason: str) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._code = code
+        self._reason = reason
+        self._queue.put_nowait(("close", code, reason))
+
+    def _mark(self, code: int, reason: str) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._code = code
+        self._reason = reason
+        self._queue.put_nowait(("close", code, reason))
+
+
+@dataclass
+class _PendingOffer:
+    conn_id: str
+    session: Session
+    future: asyncio.Future[dict[str, object]]
+    scope: Scope
+    loopback: bool
+    device_id: str | None
+    device_caps: tuple[str, ...]
+    agui: bool
+
+
+@dataclass
+class _ConnectionRecord:
+    connection: LinkConnection
+    session: Session
+    owner_id: int
+    task: asyncio.Task[None] | None = None
+
+
+class LinkSupervisor:
+    """Owns ``$SEVN_HOME/run/link.sock`` and the supervised ``sevn-link`` child."""
+
+    def __init__(self, *, paths: Paths, hub: Hub, settings: Settings) -> None:
+        self.paths = paths
+        self.hub = hub
+        self.settings = settings
+        self.socket_path = paths.run / "link.sock"
+        self.binary = _resolve_binary(settings.link, paths)
+        if settings.link.enabled is not None:
+            self.enabled = settings.link.enabled
+        else:
+            self.enabled = sys.platform in {"darwin", "linux"} and self.binary is not None
+        if self.enabled and self.binary is None:
+            logger.warning("link enabled but the sevn-link binary was not found")
+            self.enabled = False
+        self._server: asyncio.AbstractServer | None = None
+        self._raw_socket: socket.socket | None = None
+        self._process: asyncio.subprocess.Process | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._ready_event = asyncio.Event()
+        self._write_lock = asyncio.Lock()
+        self._stopping = False
+        self._supervise_task: asyncio.Task[None] | None = None
+        self._offers: dict[str, _PendingOffer] = {}
+        self._connections: dict[str, _ConnectionRecord] = {}
+        self._session_conn: dict[int, str] = {}
+        self._closed_sessions: set[int] = set()
+        self._metrics: dict[str, dict[str, object]] = {}
+        self._client_tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def ready(self) -> bool:
+        return self._writer is not None and not self._writer.is_closing()
+
+    @property
+    def sessions(self) -> dict[str, Session]:
+        """Adopted protocol sessions by ``conn_id`` (used by tests and stats)."""
+        return {conn_id: record.session for conn_id, record in self._connections.items()}
+
+    def stats(self) -> list[dict[str, object]]:
+        return [dict(value) for value in self._metrics.values()]
+
+    async def wait_ready(self, limit: float = 2.0) -> bool:
+        if self.ready:
+            return True
+        try:
+            async with asyncio.timeout(limit):
+                await self._ready_event.wait()
+        except TimeoutError:
+            return False
+        return self.ready
+
+    async def start(self) -> None:
+        if not self.enabled:
+            return
+        self._stopping = False
+        await asyncio.to_thread(self._bind_socket)
+        raw_socket = self._raw_socket
+        if raw_socket is None:
+            raise LinkError("link socket was not bound")
+        self._server = await asyncio.start_unix_server(self._on_client, sock=raw_socket)
+        self._raw_socket = None
+        self._supervise_task = asyncio.create_task(self._supervise())
+        logger.info("link supervisor started", component="link")
+
+    def _bind_socket(self) -> None:
+        run = self.paths.run
+        run.mkdir(mode=0o700, parents=True, exist_ok=True)
+        run.chmod(0o700)
+        path = self.socket_path
+        if path.exists() or path.is_symlink():
+            with suppress(FileNotFoundError):
+                if stat.S_ISSOCK(path.lstat().st_mode):
+                    path.unlink()
+                else:
+                    raise LinkError(f"{path} exists and is not a socket")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(path))
+            os.chmod(path, 0o600)
+            sock.listen(16)
+            sock.setblocking(False)
+        except OSError:
+            sock.close()
+            raise
+        self._raw_socket = sock
+
+    async def stop(self) -> None:
+        self._stopping = True
+        if self._supervise_task is not None:
+            self._supervise_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._supervise_task
+            self._supervise_task = None
+        await self._stop_process()
+        if self._writer is not None:
+            self._writer.close()
+            with suppress(Exception):
+                await self._writer.wait_closed()
+            self._writer = None
+        if self._server is not None:
+            self._server.close()
+            with suppress(Exception):
+                await self._server.wait_closed()
+            self._server = None
+        for record in list(self._connections.values()):
+            if record.task is not None and not record.task.done():
+                record.task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await record.task
+            await record.session.close(1000, "shutdown")
+        self._connections.clear()
+        for offer in list(self._offers.values()):
+            if not offer.future.done():
+                offer.future.set_exception(LinkUnavailable("link stopped"))
+        self._offers.clear()
+        with suppress(FileNotFoundError):
+            if self.socket_path.exists() and stat.S_ISSOCK(self.socket_path.lstat().st_mode):
+                self.socket_path.unlink()
+
+    async def _stop_process(self) -> None:
+        process = self._process
+        self._process = None
+        if process is None or process.returncode is not None:
+            return
+        with suppress(ProcessLookupError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=self.settings.link.term_timeout)
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+    async def _supervise(self) -> None:
+        backoff = RESTART_MIN_S
+        while not self._stopping:
+            if self.binary is None:
+                return
+            started = asyncio.get_running_loop().time()
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    str(self.binary),
+                    "--sock",
+                    str(self.socket_path),
+                    "--log-json",
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except OSError as exc:
+                logger.error("could not start sevn-link: {error}", error=exc, component="link")
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, RESTART_MAX_S)
+                continue
+            self._process = process
+            stderr_task = (
+                asyncio.create_task(self._read_stderr(process.stderr))
+                if process.stderr is not None
+                else None
+            )
+            code = await process.wait()
+            if stderr_task is not None:
+                stderr_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await stderr_task
+            if self._process is process:
+                self._process = None
+            if self._stopping:
+                break
+            if asyncio.get_running_loop().time() - started > _RESTART_STABLE_S:
+                backoff = RESTART_MIN_S
+            logger.warning(
+                "sevn-link exited with code {code}; restarting in {delay:.1f}s",
+                code=code,
+                delay=backoff,
+                component="link",
+            )
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, RESTART_MAX_S)
+
+    async def _read_stderr(self, stream: asyncio.StreamReader) -> None:
+        with suppress(asyncio.CancelledError, Exception):
+            while True:
+                raw = await stream.readline()
+                if not raw:
+                    return
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    payload = json.loads(line)
+                except json.JSONDecodeError:
+                    logger.bind(component="link").info(line)
+                    continue
+                if not isinstance(payload, dict):
+                    logger.bind(component="link").info(line)
+                    continue
+                body = cast("dict[str, object]", payload)
+                level = str(body.get("level", "INFO")).upper()
+                if level not in {
+                    "TRACE",
+                    "DEBUG",
+                    "INFO",
+                    "SUCCESS",
+                    "WARNING",
+                    "ERROR",
+                    "CRITICAL",
+                }:
+                    level = "INFO"
+                if level == "SUCCESS":
+                    level = "INFO"
+                message = body.get("message") or body.get("msg") or line
+                extra = {
+                    key: value
+                    for key, value in body.items()
+                    if key not in {"level", "message", "msg", "timestamp", "time", "target"}
+                }
+                logger.bind(component="link", **extra).log(str(level), str(message))
+
+    async def _on_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._writer is not None and not self._writer.is_closing():
+            writer.close()
+            with suppress(Exception):
+                await writer.wait_closed()
+            return
+        task = asyncio.current_task()
+        if task is not None:
+            self._client_tasks.add(task)
+        self._writer = writer
+        self._ready_event.set()
+        try:
+            await self._send_frame(KIND_HELLO, {"version": HELLO_VERSION})
+            while True:
+                frame = await _read_frame(reader)
+                if frame is None:
+                    break
+                await self._dispatch(frame[0], frame[1])
+        except (LinkError, ConnectionError, OSError) as exc:
+            logger.warning("link bridge connection failed: {error}", error=exc, component="link")
+        finally:
+            if self._writer is writer:
+                self._writer = None
+                self._ready_event.clear()
+            for offer in list(self._offers.values()):
+                if not offer.future.done():
+                    offer.future.set_exception(LinkUnavailable("sevn-link disconnected"))
+            self._offers.clear()
+            for record in list(self._connections.values()):
+                record.connection.feed_close(1006, "link gone")
+            if task is not None:
+                self._client_tasks.discard(task)
+            writer.close()
+            with suppress(Exception):
+                await writer.wait_closed()
+
+    async def _send_frame(self, kind: int, payload: dict[str, object]) -> None:
+        writer = self._writer
+        if writer is None or writer.is_closing():
+            raise LinkUnavailable("sevn-link is not connected")
+        data = _frame_bytes(kind, payload)
+        async with self._write_lock:
+            writer.write(data)
+            await writer.drain()
+
+    async def offer(self, session: Session, sdp: str) -> dict[str, object]:
+        if not self.ready and not await self.wait_ready():
+            raise LinkUnavailable("sevn-link is not connected")
+        conn_id = f"conn_{secrets.token_hex(8)}"
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[dict[str, object]] = loop.create_future()
+        scope = session.scope
+        offer = _PendingOffer(
+            conn_id=conn_id,
+            session=session,
+            future=future,
+            scope=scope,
+            loopback=session.loopback,
+            device_id=session.device_id,
+            device_caps=session.device_caps,
+            agui=getattr(session, "_agui", False),
+        )
+        self._offers[conn_id] = offer
+        self._session_conn[id(session)] = conn_id
+        owner_id = id(session)
+        if owner_id not in self._closed_sessions:
+            session.on_close(lambda: self._close_session_conns(owner_id))
+        try:
+            await self._send_frame(
+                KIND_SIGNAL,
+                {"conn_id": conn_id, "json": {"kind": "offer", "sdp": sdp}},
+            )
+            return await asyncio.wait_for(future, timeout=10.0)
+        except TimeoutError as exc:
+            self._offers.pop(conn_id, None)
+            raise LinkSignallingError("sevn-link did not answer the offer") from exc
+        except LinkError:
+            self._offers.pop(conn_id, None)
+            raise
+
+    async def candidate(
+        self,
+        session: Session,
+        candidate: str,
+        sdp_mid: str | None = None,
+        sdp_mline_index: int | None = None,
+    ) -> None:
+        conn_id = self._conn_id_for(session)
+        payload: dict[str, object] = {"kind": "candidate", "candidate": candidate}
+        if sdp_mid is not None:
+            payload["sdp_mid"] = sdp_mid
+        if sdp_mline_index is not None:
+            payload["sdp_mline_index"] = sdp_mline_index
+        await self._send_frame(KIND_SIGNAL, {"conn_id": conn_id, "json": payload})
+
+    async def close_session(self, session: Session) -> None:
+        conn_id = self._session_conn.get(id(session))
+        if conn_id is None:
+            return
+        with suppress(LinkError):
+            await self._send_frame(
+                KIND_CONN_CLOSE,
+                {"conn_id": conn_id, "code": 1000, "reason": "closed"},
+            )
+        await self._close_conn(conn_id)
+
+    async def _close_session_conns(self, owner_id: int) -> None:
+        conn_ids = {
+            conn_id for conn_id, record in self._connections.items() if record.owner_id == owner_id
+        }
+        conn_ids.update(
+            conn_id for conn_id, offer in self._offers.items() if id(offer.session) == owner_id
+        )
+        for conn_id in conn_ids:
+            with suppress(LinkError):
+                await self._send_frame(
+                    KIND_CONN_CLOSE,
+                    {"conn_id": conn_id, "code": 1000, "reason": "closed"},
+                )
+
+    def _conn_id_for(self, session: Session) -> str:
+        conn_id = self._session_conn.get(id(session))
+        if conn_id is None:
+            raise LinkSignallingError("no link offer for this session")
+        return conn_id
+
+    async def send_conn_text(self, conn_id: str, text: str) -> None:
+        await self._send_frame(KIND_CONN_TEXT, {"conn_id": conn_id, "text": text})
+
+    async def send_conn_binary(self, conn_id: str, data: bytes, channel: str | None) -> None:
+        import base64
+
+        payload: dict[str, object] = {
+            "conn_id": conn_id,
+            "bytes": base64.b64encode(data).decode("ascii"),
+        }
+        if channel is not None:
+            payload["channel"] = channel
+        await self._send_frame(KIND_CONN_BINARY, payload)
+
+    async def send_conn_close(self, conn_id: str, code: int, reason: str) -> None:
+        await self._send_frame(
+            KIND_CONN_CLOSE, {"conn_id": conn_id, "code": code, "reason": reason}
+        )
+
+    async def _dispatch(self, kind: int, payload: dict[str, object]) -> None:
+        conn_id = str(payload.get("conn_id", ""))
+        if kind == KIND_SIGNAL:
+            signal = payload.get("json")
+            if not isinstance(signal, dict):
+                return
+            body = cast("dict[str, object]", signal)
+            if body.get("kind") == "answer":
+                offer = self._offers.get(conn_id)
+                if offer is None or offer.future.done():
+                    return
+                sdp = body.get("sdp")
+                raw_candidates = body.get("candidates", [])
+                if not isinstance(sdp, str) or not isinstance(raw_candidates, list):
+                    return
+                candidates = [str(item) for item in cast("list[object]", raw_candidates)]
+                offer.future.set_result({"answer_sdp": sdp, "candidates": candidates})
+            return
+        if kind == KIND_CONN_OPEN:
+            await self._on_conn_open(conn_id)
+            return
+        if kind == KIND_CONN_TEXT:
+            record = self._connections.get(conn_id)
+            text = payload.get("text")
+            if record is not None and isinstance(text, str):
+                record.connection.feed_text(text)
+            return
+        if kind == KIND_CONN_BINARY:
+            record = self._connections.get(conn_id)
+            encoded = payload.get("bytes")
+            if record is not None and isinstance(encoded, str):
+                import base64
+
+                with suppress(ValueError):
+                    record.connection.feed_binary(base64.b64decode(encoded))
+            return
+        if kind == KIND_CONN_CLOSE:
+            record = self._connections.get(conn_id)
+            code = payload.get("code", 1000)
+            reason = payload.get("reason", "")
+            if record is not None:
+                record.connection.feed_close(
+                    code if isinstance(code, int) else 1000,
+                    reason if isinstance(reason, str) else "",
+                )
+            await self._close_conn(conn_id)
+            return
+        if kind == KIND_METRICS:
+            report = payload.get("json")
+            if isinstance(report, dict):
+                connections = cast("dict[str, object]", report).get("connections")
+                if isinstance(connections, list):
+                    for item in cast("list[object]", connections):
+                        if isinstance(item, dict):
+                            entry = cast("dict[str, object]", item)
+                            key = entry.get("conn_id")
+                            if isinstance(key, str):
+                                self._metrics[key] = dict(entry)
+            return
+
+    async def _on_conn_open(self, conn_id: str) -> None:
+        offer = self._offers.pop(conn_id, None)
+        if offer is None:
+            return
+        if offer.session.closed:
+            with suppress(LinkError):
+                await self._send_frame(
+                    KIND_CONN_CLOSE,
+                    {"conn_id": conn_id, "code": 1000, "reason": "closed"},
+                )
+            return
+        connection = LinkConnection(conn_id, self)
+        adopted = Session.adopt(
+            connection,
+            self.hub,
+            scope=offer.scope,
+            loopback=offer.loopback,
+            device_id=offer.device_id,
+            device_caps=offer.device_caps,
+            agui=offer.agui,
+            queue_limit=self.settings.protocol.session_queue_limit,
+        )
+        record = _ConnectionRecord(
+            connection=connection,
+            session=adopted,
+            owner_id=id(offer.session),
+        )
+        self._connections[conn_id] = record
+        adopted.on_close(lambda: self._forget_connection(conn_id))
+        record.task = asyncio.create_task(adopted.run_adopted())
+
+    async def _forget_connection(self, conn_id: str) -> None:
+        self._connections.pop(conn_id, None)
+        for session_id, value in list(self._session_conn.items()):
+            if value == conn_id:
+                self._session_conn.pop(session_id, None)
+
+    async def _close_conn(self, conn_id: str) -> None:
+        record = self._connections.get(conn_id)
+        offer = self._offers.pop(conn_id, None)
+        if offer is not None and not offer.future.done():
+            offer.future.set_exception(LinkUnavailable("link connection closed"))
+        self._session_conn = {
+            key: value for key, value in self._session_conn.items() if value != conn_id
+        }
+        self._metrics.pop(conn_id, None)
+        if record is None:
+            return
+        if record.task is not None and not record.task.done():
+            with suppress(asyncio.CancelledError, Exception):
+                await record.session.close(1000, "closed")
+        await self._forget_connection(conn_id)
+
+
+_active: LinkSupervisor | None = None
+
+
+def set_active(supervisor: LinkSupervisor | None) -> None:
+    global _active
+    _active = supervisor
+
+
+def active() -> LinkSupervisor | None:
+    return _active
+
+
+def link_capable() -> bool:
+    supervisor = _active
+    return supervisor is not None and supervisor.enabled
