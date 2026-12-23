@@ -47,7 +47,7 @@ export class WebRtcTransport {
   private readonly options: LinkUpgradeOptions;
   private readonly pc: RTCPeerConnection;
   private readonly channels: Map<string, RTCDataChannel>;
-  private readonly dynamicChannels: RTCDataChannel[] = [];
+  private readonly dynamicChannels = new Set<RTCDataChannel>();
   private readonly openChannels = new Set<string>();
   private readonly pending: PendingCandidate[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -169,7 +169,11 @@ export class WebRtcTransport {
     channel.onmessage = (event: MessageEvent) => {
       this.deliverBinary(event.data);
     };
-    this.dynamicChannels.push(channel);
+    // The host closes a stream's channel once the stream has been sent.
+    channel.onclose = () => {
+      this.dynamicChannels.delete(channel);
+    };
+    this.dynamicChannels.add(channel);
   }
 
   private deliverBinary(data: unknown): void {
@@ -271,7 +275,7 @@ export class WebRtcTransport {
         // already closed
       }
     }
-    this.dynamicChannels.length = 0;
+    this.dynamicChannels.clear();
     try {
       this.pc.close();
     } catch {

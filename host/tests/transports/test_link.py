@@ -502,8 +502,11 @@ def test_bad_sidecar_hello_is_not_ready(home: Path, monkeypatch: pytest.MonkeyPa
     with running_app(home, monkeypatch):
         from sevn.transports import link as link_transport
 
-        _wait_until(lambda: _log_lines(log))
-        time.sleep(0.3)
+        # The sidecar exits only when the host drops it, so a second start proves the
+        # first one was rejected.
+        _wait_until(
+            lambda: len([row for row in _log_lines(log) if row.get("event") == "start"]) >= 2
+        )
         supervisor = link_transport.active()
         assert supervisor is not None
         assert not supervisor.ready

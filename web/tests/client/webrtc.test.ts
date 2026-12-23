@@ -380,8 +380,13 @@ test("routes in-band stream data channels to the binary consumer", async () => {
   dynamic.onmessage?.({ data: bytes.buffer });
   expect(chunks).toHaveLength(1);
   expect(new Uint8Array(chunks[0])).toEqual(bytes);
+  const finished = new FakeChannel("stream:done", undefined);
+  pc.ondatachannel?.({ channel: finished });
+  finished.onclose?.({});
   transport.close();
   expect(dynamic.closed).toBe(true);
+  // A channel the host already closed is forgotten, not kept until teardown.
+  expect(finished.closed).toBe(false);
   vi.unstubAllGlobals();
 });
 
