@@ -45,7 +45,6 @@ final class GenUITests: XCTestCase {
     }
 
     func testCatalogRenders() throws {
-        try redGate("W4")
         let golden = try fixtureMessages("p1-form")
         let engine = makeEngine(messages: golden.messages)
         let snapshot = engine.snapshot()
@@ -63,7 +62,6 @@ final class GenUITests: XCTestCase {
     }
 
     func testSecretFieldIsSecureAndSubmitsViaSecretSubmit() async throws {
-        try redGate("W4")
         let golden = try fixtureMessages("p3-secret")
         let engine = makeEngine(messages: golden.messages)
         let snapshot = engine.snapshot()
@@ -121,7 +119,6 @@ final class GenUITests: XCTestCase {
     }
 
     func testSignInCardShowsCode() throws {
-        try redGate("W4")
         let messages = windowMessages(component: [
             "id": .string("root"),
             "component": .string("sevn.SignInCard"),
@@ -146,7 +143,6 @@ final class GenUITests: XCTestCase {
     }
 
     func testUnknownComponentFallback() throws {
-        try redGate("W4")
         let messages = windowMessages(
             surfaceID: "unknown-surface",
             component: [
@@ -185,7 +181,6 @@ final class GenUITests: XCTestCase {
     }
 
     func testEveryGoldenPayloadRenders() throws {
-        try redGate("W4")
         let goldenDir = TestPaths.fixture("contracts/a2ui/golden")
         let files = try FileManager.default.contentsOfDirectory(atPath: goldenDir.path)
             .filter { $0.hasSuffix(".json") }
@@ -211,7 +206,6 @@ final class GenUITests: XCTestCase {
     }
 
     func testIncrementalUpdateKeepsViewIdentity() throws {
-        try redGate("W4")
         let p2 = try fixtureMessages("p2-table-update")
         let engine = GenUIEngine()
         engine.load(messages: p2.messages)
