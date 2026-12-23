@@ -132,6 +132,9 @@ public struct ChatThreadView: View {
                     LazyVStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
                         ForEach(model.messages, id: \.id) { message in
                             MessageBubbleView(message: message)
+                            ForEach(surfaceIDs(in: message), id: \.self) { surfaceID in
+                                SurfaceMessageView(surfaceID: surfaceID, session: session)
+                            }
                             if message.role == "user" {
                                 RoutingChipView(
                                     messageID: message.id,
@@ -200,5 +203,11 @@ public struct ChatView: View {
             ChatThreadView(session: session, model: model)
                 .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+private func surfaceIDs(in message: MessageRecord) -> [String] {
+    message.parts.compactMap { part in
+        part["type"] == "ui_surface" ? part["surface_id"] : nil
     }
 }
