@@ -85,8 +85,6 @@ while True:
                 params = {{"note": "hi", "op_id": "op-link-ping"}}
                 req = {{"t": "req", "id": "r1", "m": "system.ping", "p": params}}
                 send_frame(0x02, {{"conn_id": conn_id, "text": json.dumps(req)}})
-    if kind == 0x04:
-        break
 sock.close()
 """
 
@@ -378,3 +376,81 @@ def test_link_stderr_log_redacts_registered_secret(
             logger.remove(sink_id)
         assert any("link started with" in line for line in captured)
         assert all(probe.value not in line for line in captured)
+
+
+async def test_closing_one_ws_session_keeps_the_other_link(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from support.serve import make_home, serve
+    from websockets.asyncio.client import connect
+
+    root = home / "serve"
+    root.mkdir(parents=True, exist_ok=True)
+    binary = _fake_link(home)
+    log = home / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    serve_home = make_home(root)
+    (serve_home / "config.toml").write_text(
+        '[secrets]\nbackend = "age-file"\n\n'
+        '[http]\nhost = "127.0.0.1"\n\n'
+        f'[link]\nenabled = true\nbinary = "{binary}"\n',
+        encoding="utf-8",
+    )
+    with serve(serve_home) as served:
+
+        async def open_session() -> Any:
+            ws = await connect(served.url)
+            await ws.send(json.dumps(_HELLO))
+            await ws.send(json.dumps({"t": "auth", "token": token}))
+            while True:
+                frame = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if frame.get("t") == "welcome":
+                    return ws
+
+        async def request(ws: Any, req_id: str, method: str, params: dict[str, Any]) -> Any:
+            await ws.send(json.dumps({"t": "req", "id": req_id, "m": method, "p": params}))
+            while True:
+                frame = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                if frame.get("t") == "res" and frame.get("id") == req_id:
+                    return frame
+
+        token = (serve_home / "run" / "token").read_text(encoding="utf-8").strip()
+        first = await open_session()
+        second = await open_session()
+        try:
+            frame = await request(first, "offer-1", "link.offer", {"sdp": "v=0 one"})
+            assert frame["r"]["answer_sdp"] == "v=0 fake answer"
+            frame = await request(second, "offer-2", "link.offer", {"sdp": "v=0 two"})
+            assert frame["r"]["answer_sdp"] == "v=0 fake answer"
+            offers = [
+                row["payload"]["conn_id"]
+                for row in _log_lines(log)
+                if row.get("event") == "frame"
+                and row.get("kind") == 0x10
+                and row["payload"].get("json", {}).get("kind") == "offer"
+            ]
+            assert len(offers) == 2
+            await first.close()
+            deadline = time.monotonic() + 8
+            closes: list[dict[str, Any]] = []
+            while time.monotonic() < deadline:
+                closes = [
+                    row
+                    for row in _log_lines(log)
+                    if row.get("event") == "frame" and row.get("kind") == 0x04
+                ]
+                if closes:
+                    break
+                await asyncio.sleep(0.05)
+            assert [row["payload"]["conn_id"] for row in closes] == [offers[0]]
+            frame = await request(
+                second,
+                "ping",
+                "system.ping",
+                {"note": "still here", "op_id": "op-still"},
+            )
+            assert frame["r"]["seq"] >= 1
+        finally:
+            await second.close()
