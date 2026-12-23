@@ -171,7 +171,15 @@ public struct ChatThreadView: View {
                                 ApprovalCardView(
                                     pending: item,
                                     onApprove: { Task { await model.approve(pendingID: item.id) } },
-                                    onDeny: { Task { await model.deny(pendingID: item.id) } }
+                                    onDeny: { Task { await model.deny(pendingID: item.id) } },
+                                    onOption: { optionID in
+                                        Task {
+                                            await model.answerOption(
+                                                pendingID: item.id,
+                                                optionID: optionID
+                                            )
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -229,12 +237,20 @@ public struct ChatView: View {
     }
 
     public var body: some View {
-        HSplitView {
-            BotListView(session: session, model: model)
-                .frame(minWidth: 220, idealWidth: 260)
-            ChatThreadView(session: session, model: model)
-                .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
-        }
+        #if os(macOS)
+            HSplitView {
+                BotListView(session: session, model: model)
+                    .frame(minWidth: 220, idealWidth: 260)
+                ChatThreadView(session: session, model: model)
+                    .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        #else
+            NavigationSplitView {
+                BotListView(session: session, model: model)
+            } detail: {
+                ChatThreadView(session: session, model: model)
+            }
+        #endif
     }
 }
 

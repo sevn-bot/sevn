@@ -1,33 +1,65 @@
 import SevnContracts
 import SwiftUI
 
-/// Approval card (§5.1): Approve / Deny on a pending request.
+/// Approval card (§5.1): Approve / Deny on a pending request, or a device-grant card's options.
 public struct ApprovalCardView: View {
     public let pending: PendingRecord
     public let onApprove: () -> Void
     public let onDeny: () -> Void
+    public let onOption: ((String) -> Void)?
 
-    public init(pending: PendingRecord, onApprove: @escaping () -> Void, onDeny: @escaping () -> Void) {
+    public init(
+        pending: PendingRecord,
+        onApprove: @escaping () -> Void,
+        onDeny: @escaping () -> Void,
+        onOption: ((String) -> Void)? = nil
+    ) {
         self.pending = pending
         self.onApprove = onApprove
         self.onDeny = onDeny
+        self.onOption = onOption
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
-            Text(pending.name.isEmpty ? pending.kind : pending.name)
-                .font(.headline)
-                .foregroundStyle(SevnBrand.bodyText)
-            ForEach(Array(summaryLines.enumerated()), id: \.offset) { _, line in
-                Text(line)
+            if let card = pending.card {
+                Text(card.text)
+                    .font(.headline)
+                    .foregroundStyle(SevnBrand.bodyText)
+                Text(pending.name.isEmpty ? pending.kind : pending.name)
                     .font(.caption)
                     .foregroundStyle(SevnBrand.mutedText)
-            }
-            HStack(spacing: SevnBrand.Spacing.sm) {
-                Button("Approve", action: onApprove)
-                    .accessibilityIdentifier("approve-\(pending.id)")
-                Button("Deny", action: onDeny)
-                    .accessibilityIdentifier("deny-\(pending.id)")
+                ForEach(Array(summaryLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(SevnBrand.mutedText)
+                }
+                Text("Risk: \(card.risk)")
+                    .font(.caption)
+                    .foregroundStyle(SevnBrand.warning)
+                VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
+                    ForEach(card.options, id: \.id) { option in
+                        Button(option.label) {
+                            onOption?(option.id)
+                        }
+                        .accessibilityIdentifier("option-\(option.id)")
+                    }
+                }
+            } else {
+                Text(pending.name.isEmpty ? pending.kind : pending.name)
+                    .font(.headline)
+                    .foregroundStyle(SevnBrand.bodyText)
+                ForEach(Array(summaryLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.caption)
+                        .foregroundStyle(SevnBrand.mutedText)
+                }
+                HStack(spacing: SevnBrand.Spacing.sm) {
+                    Button("Approve", action: onApprove)
+                        .accessibilityIdentifier("approve-\(pending.id)")
+                    Button("Deny", action: onDeny)
+                        .accessibilityIdentifier("deny-\(pending.id)")
+                }
             }
         }
         .padding(SevnBrand.Spacing.md)

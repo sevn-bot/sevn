@@ -198,6 +198,108 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(requests.first?.params["answer"]?.stringValue, "approve")
     }
 
+    func testDeviceGrantCardChoosesOption() async throws {
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let card = DeviceGrantCard(
+            cap: "device.camera",
+            device_id: "dev_1",
+            options: [
+                CardOption(id: "allow_once", label: "Allow once"),
+                CardOption(id: "always", label: "Always allow for this bot"),
+                CardOption(id: "deny", label: "Deny"),
+            ],
+            risk: "medium",
+            text: "Let Alpha use this Mac's camera?"
+        )
+        let pending = PendingRecord(
+            agent_id: "agent_1",
+            args: [:],
+            card: card,
+            id: "pending_device",
+            kind: "approval",
+            name: "device.camera",
+            status: "waiting",
+            turn_id: "turn_1"
+        )
+        let (session, connection, directory) = try await session(
+            bots: [bot],
+            agents: [agent],
+            pending: [pending],
+            override: { method, _ in
+                if method == "pending.answer" {
+                    return encodedObject(
+                        PendingAnswerResult(id: "pending_device", status: "resolved")
+                    )
+                }
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(session: session, selectedBotID: "bot_1")
+        var chosen: String?
+        let view = ApprovalCardView(
+            pending: pending,
+            onApprove: {},
+            onDeny: {},
+            onOption: { chosen = $0 }
+        )
+        XCTAssertNoThrow(try view.inspect().find(text: card.text))
+        XCTAssertNoThrow(try view.inspect().find(button: "Allow once"))
+        XCTAssertNoThrow(try view.inspect().find(button: "Always allow for this bot").tap())
+        XCTAssertEqual(chosen, "always")
+        await model.answerOption(pendingID: "pending_device", optionID: "always")
+        let gone = await waitUntil { model.pendingCards.isEmpty }
+        XCTAssertTrue(gone)
+        let requests = await connection.requests.filter { $0.method == "pending.answer" }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.params["pending_id"]?.stringValue, "pending_device")
+        XCTAssertEqual(requests.first?.params["option_id"]?.stringValue, "always")
+        XCTAssertNil(requests.first?.params["answer"])
+    }
+
+    func testNoSelectedLaneShowsAllLanesAndSendsUnrouted() async throws {
+        let bot = sampleBot()
+        let one = sampleAgent(id: "agent_1", threadID: "thread_1", title: "First")
+        let two = sampleAgent(id: "agent_2", threadID: "thread_2", title: "Second")
+        let first = sampleMessage(
+            id: "msg_1",
+            threadID: "thread_1",
+            agentID: "agent_1",
+            text: "first lane"
+        )
+        let second = sampleMessage(
+            id: "msg_2",
+            threadID: "thread_2",
+            agentID: "agent_2",
+            text: "second lane"
+        )
+        let (session, connection, directory) = try await session(
+            bots: [bot],
+            agents: [one, two],
+            messages: [first, second],
+            override: { method, _ in
+                if method == "messages.send" {
+                    return encodedObject(
+                        MessagesSendResult(agent_id: "agent_2", job_id: "job_2")
+                    )
+                }
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(session: session, selectedBotID: "bot_1")
+        XCTAssertNil(model.selectedAgent)
+        XCTAssertEqual(model.messages.map(\.id), ["msg_1", "msg_2"])
+        model.draft = "route me"
+        await model.send()
+        let requests = await connection.requests.filter { $0.method == "messages.send" }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(requests.first?.params["agent_id"])
+        model.selectedAgentID = "agent_1"
+        XCTAssertEqual(model.messages.map(\.id), ["msg_1"])
+    }
+
     func testQuestionCardsAnswerFromFleetOverview() async throws {
         let bot = sampleBot()
         let agent = sampleAgent()

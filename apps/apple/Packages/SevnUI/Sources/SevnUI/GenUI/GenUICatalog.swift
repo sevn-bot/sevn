@@ -122,6 +122,8 @@ struct SevnSecretFieldView: View {
     let context: GenUICatalogContext
     @State private var saved = false
     @State private var removed = false
+    @State private var replacing = false
+    @State private var rotationRequestID: String?
 
     var body: some View {
         if removed {
@@ -134,41 +136,51 @@ struct SevnSecretFieldView: View {
                 help: node.string(for: "help"),
                 link: node.string(for: "link"),
                 kind: node.string(for: "kind") ?? "api_key",
-                isSaved: saved || node.string(for: "status") == "saved",
+                isSaved: !replacing && (saved || node.string(for: "status") == "saved"),
                 onSubmit: { value in
                     let name = node.string(for: "name") ?? ""
-                    let requestID = node.string(for: "requestId") ?? node.string(for: "request_id")
+                    let requestID = rotationRequestID
+                        ?? node.string(for: "requestId")
+                        ?? node.string(for: "request_id")
                     let ok = await context.engine?.submitSecret(
                         surfaceID: context.surfaceID,
                         name: name,
                         value: value,
                         requestID: requestID
                     ) ?? false
-                    if ok { saved = true }
+                    if ok {
+                        saved = true
+                        replacing = false
+                        rotationRequestID = nil
+                    }
                     return ok
                 },
                 onReplace: {
                     let name = node.string(for: "name") ?? ""
                     Task { @MainActor in
-                        let ok = await context.engine?.maintainSecret(
+                        let outcome = await context.engine?.maintainSecret(
                             action: "rotate",
                             name: name,
                             scope: node.string(for: "scope"),
                             ownerID: node.string(for: "ownerId") ?? node.string(for: "owner_id")
-                        ) ?? false
-                        if ok { saved = false }
+                        ) ?? .failed
+                        if case .rotated(let requestID) = outcome {
+                            rotationRequestID = requestID
+                            replacing = true
+                            saved = false
+                        }
                     }
                 },
                 onRemove: {
                     let name = node.string(for: "name") ?? ""
                     Task { @MainActor in
-                        let ok = await context.engine?.maintainSecret(
+                        let outcome = await context.engine?.maintainSecret(
                             action: "remove",
                             name: name,
                             scope: node.string(for: "scope"),
                             ownerID: node.string(for: "ownerId") ?? node.string(for: "owner_id")
-                        ) ?? false
-                        if ok { removed = true }
+                        ) ?? .failed
+                        if outcome == .done { removed = true }
                     }
                 }
             )

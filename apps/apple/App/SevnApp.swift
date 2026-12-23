@@ -6,7 +6,7 @@ import SwiftUI
         @StateObject private var model = MacAppModel()
 
         var body: some Scene {
-            WindowGroup("sevn") {
+            WindowGroup("sevn", id: "main") {
                 MacRootView(model: model)
                     .frame(minWidth: 980, minHeight: 640)
                     .task { await model.bootstrap() }

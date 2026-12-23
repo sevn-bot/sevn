@@ -59,6 +59,24 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             self?.objectWillChange.send()
         }
         .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: .sevnQuickPrompt)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.openQuickPrompt()
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.permissions.refresh()
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.hostManager.handleQuitSync()
+            }
+            .store(in: &cancellables)
         configureSession()
     }
 
@@ -253,15 +271,6 @@ struct MacRootView: View {
         } message: {
             Text("A CLI-installed sevn host is serving the port. Choose which host the app manages.")
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            model.permissions.refresh()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sevnQuickPrompt)) { _ in
-            model.openQuickPrompt()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            model.hostManager.handleQuitSync()
-        }
     }
 
     @ViewBuilder
@@ -332,6 +341,7 @@ struct HostStatusBadge: View {
 
 struct MacMenuBarView: View {
     @ObservedObject var model: MacAppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.md) {
@@ -348,6 +358,7 @@ struct MacMenuBarView: View {
             QuickPromptView(model: model.quickPrompt)
             Divider()
             Button("Open") {
+                openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             }
             Toggle(

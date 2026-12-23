@@ -32,10 +32,8 @@ public final class ChatModel: ObservableObject {
     }
 
     public var selectedAgent: AgentRecord? {
-        if let selectedAgentID, let agent = lanes.first(where: { $0.id == selectedAgentID }) {
-            return agent
-        }
-        return lanes.first
+        guard let selectedAgentID else { return nil }
+        return lanes.first { $0.id == selectedAgentID }
     }
 
     public var messages: [MessageRecord] {
@@ -146,6 +144,15 @@ public final class ChatModel: ObservableObject {
     public func deny(pendingID: String) async {
         do {
             _ = try await session.answerPending(pendingID, decision: "deny")
+            errorMessage = nil
+        } catch {
+            errorMessage = String(describing: error)
+        }
+    }
+
+    public func answerOption(pendingID: String, optionID: String) async {
+        do {
+            _ = try await session.answerPending(pendingID, optionID: optionID)
             errorMessage = nil
         } catch {
             errorMessage = String(describing: error)

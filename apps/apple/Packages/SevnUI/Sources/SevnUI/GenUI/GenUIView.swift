@@ -105,11 +105,12 @@ public struct SurfaceMessageView: View {
         }
         engine.onSecretMaintain = { action, name, scope, ownerID in
             if action == "rotate" {
-                _ = try await session.calls.secretsRotate(
+                let receipt = try await session.calls.secretsRotate(
                     name: name,
                     scope: scope ?? "host",
                     ownerID: ownerID
                 )
+                return receipt.request_id
             } else if action == "remove" {
                 try await session.calls.secretsRemove(
                     name: name,
@@ -117,6 +118,7 @@ public struct SurfaceMessageView: View {
                     ownerID: ownerID
                 )
             }
+            return nil
         }
         let messages = session.surfaces[surfaceID] ?? []
         engine.load(messages: messages)

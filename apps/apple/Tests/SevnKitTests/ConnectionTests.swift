@@ -672,6 +672,187 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testLiveEventDuringSyncDoesNotResetLog() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        try log.saveBots([bot])
+        try log.append(seq: 5, kind: "system.ping", data: [:])
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                let seq = params["seq"]?.intValue ?? -1
+                if seq == 5 {
+                    await connection.emitEvent(seq: 6, kind: "system.ping", data: [:])
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 5, more: false, next_seq: 6))
+                }
+                return encodedObject(SyncSinceResult(host_seq: 5, more: false, next_seq: 5))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        let calls = await connection.requests.filter { $0.method == "sync.since" }
+        XCTAssertEqual(calls.count, 1, "a live event ahead of host_seq is not a host reset")
+        XCTAssertEqual(calls.first?.params["seq"]?.intValue, 5)
+        XCTAssertEqual(try log.events().map(\.seq), [5, 6])
+        let seq = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(seq, 6)
+        await session.stop()
+    }
+
+    func testReplayedMessageEventKeepsSnapshotTimestamp() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let snapshotTime = "2026-12-20T09:00:00+00:00"
+        let message = sampleMessage(id: "msg_known", text: "snapshot", createdAt: snapshotTime)
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [bot],
+            agents: [agent],
+            messages: [message]
+        ))
+        let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log, clock: { fixedNow })
+        }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_known"),
+                "thread_id": .string("thread_1"),
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_1"),
+                "role": .string("user"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("replayed")])]),
+            ]
+        )
+        let updated = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(updated)
+        let messages = await MainActor.run { session.messages(forBot: "bot_1") }
+        XCTAssertEqual(messages.first?.created_at, snapshotTime)
+        XCTAssertEqual(try log.messages().first?.created_at, snapshotTime)
+        await session.stop()
+    }
+
+    func testLiveMessageStampsStrictlyIncreaseWithFixedClock() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot], agents: [agent]))
+        let fixedNow = Date(timeIntervalSince1970: 1_800_000_000.123456)
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log, clock: { fixedNow })
+        }
+        try await session.start()
+        for (seq, id) in [(1, "msg_live_1"), (2, "msg_live_2")] {
+            await connection.emitEvent(
+                seq: seq,
+                kind: "message.created",
+                data: [
+                    "message_id": .string(id),
+                    "thread_id": .string("thread_1"),
+                    "turn_id": .string("turn_1"),
+                    "agent_id": .string("agent_1"),
+                    "role": .string("assistant"),
+                    "parts": .array([.object(["type": .string("text"), "text": .string(id)])]),
+                ]
+            )
+        }
+        let updated = await waitUntil { session.lastSeq == 2 }
+        XCTAssertTrue(updated)
+        let messages = await MainActor.run { session.messages(forBot: "bot_1") }
+        XCTAssertEqual(messages.map(\.id), ["msg_live_1", "msg_live_2"])
+        XCTAssertLessThan(messages[0].created_at, messages[1].created_at)
+        XCTAssertNotEqual(messages[0].created_at, messages[1].created_at)
+        await session.stop()
+    }
+
+    func testReplayedSurfaceUpdateAlreadyInSnapshotIsNotDuplicated() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let state: [JSONObject] = [
+            [
+                "version": .string("v0.9"),
+                "updateComponents": .object([
+                    "surfaceId": .string("surface_1"),
+                    "components": .array([]),
+                ]),
+            ],
+        ]
+        let raw = JSONValue.array(state.map { .object($0) }).canonicalString
+        let message = MessageRecord(
+            agent_id: "agent_1",
+            author: "bot_1",
+            created_at: "2026-12-23T00:00:02+00:00",
+            id: "msg_surface",
+            parts: [[
+                "type": "ui_surface",
+                "surface_id": "surface_1",
+                "version": "2",
+                "messages": raw,
+            ]],
+            role: "assistant",
+            thread_id: "thread_1",
+            turn_id: "turn_1"
+        )
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [message], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                let seq = params["seq"]?.intValue ?? -1
+                if seq == 0 {
+                    await connection.emitEvent(
+                        seq: 1,
+                        kind: "ui.surface",
+                        data: [
+                            "surface_id": .string("surface_1"),
+                            "version": .int(2),
+                            "messages": .array([.object([
+                                "version": .string("v0.9"),
+                                "updateComponents": .object([
+                                    "surfaceId": .string("surface_1"),
+                                    "components": .array([]),
+                                ]),
+                            ])]),
+                        ]
+                    )
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+                }
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        let updated = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(updated)
+        let surfaces = await MainActor.run { session.surfaces["surface_1"] }
+        XCTAssertEqual(surfaces?.count, 1, "replayed version 2 must not append to snapshot version 2")
+        XCTAssertEqual(try log.surfaces()["surface_1"]?.count, 1)
+        await session.stop()
+    }
+
     func testFrameVectorsRoundTrip() throws {
         let url = TestPaths.fixture("contracts/vectors/frames.json")
         let data = try Data(contentsOf: url)

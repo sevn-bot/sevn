@@ -67,6 +67,34 @@ final class FakeHealthChecker: HealthChecking, @unchecked Sendable {
     }
 }
 
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    private let automaticStep: TimeInterval
+
+    init(
+        _ start: Date = Date(timeIntervalSince1970: 1_700_000_000),
+        automaticStep: TimeInterval = 0
+    ) {
+        self.current = start
+        self.automaticStep = automaticStep
+    }
+
+    func now() -> Date {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = current
+        current = current.addingTimeInterval(automaticStep)
+        return value
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        lock.lock()
+        defer { lock.unlock() }
+        current = current.addingTimeInterval(seconds)
+    }
+}
+
 final class FakePermissionChecker: PermissionChecking {
     var snapshot: PermissionSnapshot
     var requested: [PermissionKind] = []
@@ -137,7 +165,9 @@ final class HostManagerTests: XCTestCase {
         checker: FakeHealthChecker,
         defaults: UserDefaults,
         version: @escaping () -> String = { "1.0 (1)" },
+        clock: @escaping () -> Date = Date.init,
         logReader: @escaping (Int) -> String = { _ in "" },
+        pollInterval: Duration = .milliseconds(3),
         serviceRunner: @escaping @Sendable ([String]) async -> (Int32, String) = { _ in
             (0, "{\"state\":\"not-installed\"}")
         }
@@ -147,10 +177,10 @@ final class HostManagerTests: XCTestCase {
             healthChecker: checker,
             versionProvider: version,
             defaults: defaults,
-            clock: Date.init,
+            clock: clock,
             logReader: logReader,
             port: 8799,
-            pollInterval: .milliseconds(3),
+            pollInterval: pollInterval,
             stopPollInterval: .milliseconds(2),
             stopTimeout: .milliseconds(150),
             serviceRunner: serviceRunner
@@ -308,22 +338,97 @@ final class HostManagerTests: XCTestCase {
         await manager.stop()
     }
 
+    func testSlowStartIsNotTreatedAsCrashLoop() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([
+            false, false, false, false, false, false, false, false, true,
+        ])
+        let clock = TestClock(automaticStep: 0.5)
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            clock: { clock.now() }
+        )
+        await manager.start()
+        let settled = await waitUntil(timeout: 2) {
+            checker.checkCount >= 9 || manager.status == .crashLoop
+        }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(manager.status, .running, "a slow cold start must become running")
+        XCTAssertEqual(launcher.unregisterCount, 0)
+        XCTAssertTrue(manager.crashTimes.isEmpty)
+        await manager.stop()
+    }
+
+    func testSingleOutageCountsOneCrashAndRecovers() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true] + Array(repeating: false, count: 20) + [true])
+        let clock = TestClock(automaticStep: 0.5)
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            clock: { clock.now() }
+        )
+        await manager.start()
+        let settled = await waitUntil(timeout: 2) {
+            checker.checkCount >= 22 || manager.status == .crashLoop
+        }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(manager.status, .running, "host recovers after one outage")
+        XCTAssertEqual(manager.crashTimes.count, 1, "an outage is one crash, not one per poll")
+        XCTAssertEqual(launcher.unregisterCount, 0)
+        await manager.stop()
+    }
+
     func testStartupFailuresReachCrashLoop() async throws {
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([false])
+        let clock = TestClock()
         let tail = "startup failed: config error"
         let manager = makeManager(
             launcher: launcher,
             checker: checker,
             defaults: defaults(),
+            clock: { clock.now() },
             logReader: { count in
                 XCTAssertEqual(count, 50)
                 return tail
-            }
+            },
+            pollInterval: .seconds(3600)
         )
+        defer {
+            manager.keepRunningInBackground = true
+            manager.handleQuitSync()
+        }
         await manager.start()
-        let crashed = await waitUntil(timeout: 5) { manager.status == .crashLoop }
-        XCTAssertTrue(crashed, "a host that never answers health must reach crash loop")
+        let initialPoll = await waitUntil(timeout: 1) { checker.checkCount >= 1 }
+        XCTAssertTrue(initialPoll)
+        XCTAssertEqual(manager.status, .starting)
+
+        for _ in 0..<8 {
+            clock.advance(0.5)
+            _ = await manager.refreshNow()
+        }
+        XCTAssertEqual(manager.status, .unhealthy("Host is not answering"))
+        XCTAssertTrue(manager.crashTimes.isEmpty, "polls inside startup grace are one start")
+        XCTAssertEqual(launcher.unregisterCount, 0)
+
+        // One failed start attempt is counted after the startup grace period.
+        clock.advance(26)
+        _ = await manager.refreshNow()
+        XCTAssertEqual(manager.crashTimes.count, 1)
+        XCTAssertEqual(launcher.unregisterCount, 0)
+
+        // A host that never starts keeps failing launchd attempts until crash loop.
+        var steps = 0
+        while manager.status != .crashLoop && steps < 10 {
+            clock.advance(30)
+            _ = await manager.refreshNow()
+            steps += 1
+        }
+        XCTAssertEqual(manager.status, .crashLoop)
         XCTAssertEqual(manager.crashTimes.count, HostManager.maxCrashes)
         XCTAssertEqual(launcher.registerCount, 1)
         XCTAssertEqual(launcher.unregisterCount, 1)
@@ -398,6 +503,35 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(launcher.unregisterCount, 0)
         XCTAssertEqual(launcher.registerCount, 0)
         XCTAssertNotNil(manager.lastError)
+    }
+
+    func testServiceCommandFindsCLIOutsideMinimalPath() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-home-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let executable = bin.appendingPathComponent("sevn")
+        try Data("#!/bin/sh\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+
+        let found = HostManager.serviceCommand(
+            arguments: ["service", "status", "--json"],
+            environment: ["PATH": "/usr/bin:/bin"],
+            homeDirectory: home
+        )
+        XCTAssertEqual(found.executable.path, executable.path)
+        XCTAssertEqual(found.arguments, ["service", "status", "--json"])
+
+        let fallback = HostManager.serviceCommand(
+            arguments: ["service", "status"],
+            environment: ["PATH": "/usr/bin:/bin"],
+            homeDirectory: home,
+            isExecutable: { _ in false }
+        )
+        XCTAssertEqual(fallback.executable.path, "/usr/bin/env")
+        XCTAssertEqual(fallback.arguments, ["sevn", "service", "status"])
     }
 
     func testPermissionFlowDeniedGrantedRevoked() throws {

@@ -33,6 +33,7 @@ public final class Session: ObservableObject {
     @Published public private(set) var pending: [PendingRecord] = []
     @Published public private(set) var surfaces: [String: [JSONObject]] = [:]
     @Published public private(set) var streaming: [String: String] = [:]
+    private var surfaceVersions: [String: Int] = [:]
     @Published public private(set) var lastSeq: Int = 0
     @Published public private(set) var lastError: String?
     @Published public private(set) var hostInfo: SystemInfoResult?
@@ -42,7 +43,7 @@ public final class Session: ObservableObject {
     public var onNotification: ((SevnNotification) -> Void)?
 
     private let clock: () -> Date
-    private var lastLiveTime: TimeInterval = 0
+    private var lastLiveMicroseconds: Int64 = 0
 
     private var updateTask: Task<Void, Never>?
     private var started = false
@@ -101,6 +102,7 @@ public final class Session: ObservableObject {
         }
         pending = (try? eventLog.pending()) ?? []
         surfaces = (try? eventLog.surfaces()) ?? [:]
+        surfaceVersions = [:]
         lastSeq = (try? eventLog.lastSeq()) ?? 0
         streaming = [:]
         waitingQuestions = []
@@ -230,6 +232,7 @@ public final class Session: ObservableObject {
             try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
             try? eventLog.saveMessages(Array(allMessages.values))
             var nextSurfaces = (try? eventLog.surfaces()) ?? [:]
+            var nextVersions: [String: Int] = [:]
             for message in allMessages.values {
                 for part in message.parts where part["type"] == "ui_surface" {
                     guard let surfaceID = part["surface_id"],
@@ -237,11 +240,15 @@ public final class Session: ObservableObject {
                           let state = Self.decodeSurfaceState(raw) else {
                         continue
                     }
+                    let version = Int(part["version"] ?? "") ?? 1
+                    if version < (nextVersions[surfaceID] ?? -1) { continue }
                     nextSurfaces[surfaceID] = state
+                    nextVersions[surfaceID] = version
                     try? eventLog.upsertSurface(surfaceID: surfaceID, state: state)
                 }
             }
             surfaces = nextSurfaces
+            surfaceVersions = nextVersions
             pending = try await calls.pendingList()
             try? eventLog.savePending(pending)
             await refreshQuestions()
@@ -273,8 +280,9 @@ public final class Session: ObservableObject {
         var cursor = lastSeq
         while true {
             do {
+                let requestCursor = cursor
                 let page = try await calls.syncSince(seq: cursor, limit: 200)
-                if page.host_seq < lastSeq {
+                if page.host_seq < requestCursor {
                     // The host database was reset/recreated while our cache kept the old seq.
                     try? eventLog.clearAll()
                     bots = []
@@ -282,6 +290,7 @@ public final class Session: ObservableObject {
                     messagesByThread = [:]
                     pending = []
                     surfaces = [:]
+                    surfaceVersions = [:]
                     streaming = [:]
                     waitingQuestions = []
                     bufferedEvents.removeAll()
@@ -307,6 +316,7 @@ public final class Session: ObservableObject {
                 messagesByThread = [:]
                 pending = []
                 surfaces = [:]
+                surfaceVersions = [:]
                 streaming = [:]
                 waitingQuestions = []
                 lastSeq = reset
@@ -389,10 +399,16 @@ public final class Session: ObservableObject {
                 try? eventLog.upsertAgent(fetched)
             }
         case "message.created":
+            let messageID = data["message_id"]?.stringValue ?? data["id"]?.stringValue
+            let threadID = data["thread_id"]?.stringValue ?? ""
+            let existing = messageID.flatMap { id in
+                messagesByThread[threadID]?.first(where: { $0.id == id })
+            }
+            let fallbackCreatedAt = existing?.created_at ?? liveMessageTimestamp()
             guard let message = Self.messageRecord(
                 from: data,
                 bots: bots,
-                fallbackCreatedAt: liveMessageTimestamp()
+                fallbackCreatedAt: fallbackCreatedAt
             ) else { return }
             var list = messagesByThread[message.thread_id] ?? []
             if let index = list.firstIndex(where: { $0.id == message.id }) {
@@ -408,7 +424,8 @@ public final class Session: ObservableObject {
             try? eventLog.upsertMessage(message)
             for part in message.parts where part["type"] == "ui_surface" {
                 if let surfaceID = part["surface_id"], let raw = part["messages"] {
-                    await applySurface(surfaceID: surfaceID, version: 1, rawMessages: raw)
+                    let version = Int(part["version"] ?? "") ?? 1
+                    await applySurfaceSnapshot(surfaceID: surfaceID, version: version, rawMessages: raw)
                 }
             }
         case "pending.created":
@@ -425,6 +442,7 @@ public final class Session: ObservableObject {
         case "ui.surface":
             guard let surfaceID = data["surface_id"]?.stringValue else { return }
             let version = data["version"]?.intValue ?? 1
+            if let known = surfaceVersions[surfaceID], version <= known { return }
             if let array = data["messages"]?.arrayValue {
                 let messages = array.compactMap { $0.objectValue }
                 if version == 1 {
@@ -432,6 +450,7 @@ public final class Session: ObservableObject {
                 } else {
                     surfaces[surfaceID, default: []].append(contentsOf: messages)
                 }
+                surfaceVersions[surfaceID] = version
                 try? eventLog.upsertSurface(surfaceID: surfaceID, state: surfaces[surfaceID] ?? [])
             } else if let raw = data["messages"]?.stringValue {
                 await applySurface(surfaceID: surfaceID, version: version, rawMessages: raw)
@@ -465,13 +484,27 @@ public final class Session: ObservableObject {
     }
 
     private func applySurface(surfaceID: String, version: Int, rawMessages: String) async {
+        if let known = surfaceVersions[surfaceID], version <= known { return }
         guard let messages = Self.decodeSurfaceState(rawMessages) else { return }
         if version == 1 {
             surfaces[surfaceID] = messages
         } else {
             surfaces[surfaceID, default: []].append(contentsOf: messages)
         }
+        surfaceVersions[surfaceID] = version
         try? eventLog.upsertSurface(surfaceID: surfaceID, state: surfaces[surfaceID] ?? [])
+    }
+
+    private func applySurfaceSnapshot(
+        surfaceID: String,
+        version: Int,
+        rawMessages: String
+    ) async {
+        if let known = surfaceVersions[surfaceID], version < known { return }
+        guard let messages = Self.decodeSurfaceState(rawMessages) else { return }
+        surfaces[surfaceID] = messages
+        surfaceVersions[surfaceID] = max(version, surfaceVersions[surfaceID] ?? version)
+        try? eventLog.upsertSurface(surfaceID: surfaceID, state: messages)
     }
 
     private func applyTick(kind: String, data: JSONObject) {
@@ -494,16 +527,18 @@ public final class Session: ObservableObject {
     }
 
     private func liveMessageTimestamp() -> String {
-        var now = clock().timeIntervalSince1970
-        if now <= lastLiveTime {
-            now = lastLiveTime + 0.000001
+        var microseconds = Int64((clock().timeIntervalSince1970 * 1_000_000).rounded(.down))
+        if microseconds <= lastLiveMicroseconds {
+            microseconds = lastLiveMicroseconds + 1
         }
-        lastLiveTime = now
+        lastLiveMicroseconds = microseconds
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'"
-        return formatter.string(from: Date(timeIntervalSince1970: now))
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        let seconds = Date(timeIntervalSince1970: TimeInterval(microseconds / 1_000_000))
+        let fraction = microseconds % 1_000_000
+        return formatter.string(from: seconds) + String(format: ".%06lldZ", fraction)
     }
 
     private static func messageRecord(
@@ -647,6 +682,19 @@ public final class Session: ObservableObject {
     public func answerPending(_ pendingID: String, decision: String) async throws -> PendingAnswerResult {
         let result = try await calls.pendingAnswer(pendingID: pendingID, answer: decision)
         pending.removeAll { $0.id == pendingID }
+        waitingQuestions.removeAll { $0.id == pendingID }
+        try? eventLog.removePending(pendingID)
+        return result
+    }
+
+    @discardableResult
+    public func answerPending(
+        _ pendingID: String,
+        optionID: String
+    ) async throws -> PendingAnswerResult {
+        let result = try await calls.pendingAnswer(pendingID: pendingID, optionID: optionID)
+        pending.removeAll { $0.id == pendingID }
+        waitingQuestions.removeAll { $0.id == pendingID }
         try? eventLog.removePending(pendingID)
         return result
     }

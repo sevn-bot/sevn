@@ -52,7 +52,13 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
     public private(set) var actions: [GenUIAction] = []
 
     public typealias SecretSubmitHandler = @MainActor (String, String, String, String?) async throws -> Void
-    public typealias SecretMaintainHandler = @MainActor (String, String, String?, String?) async throws -> Void
+    public typealias SecretMaintainHandler = @MainActor (String, String, String?, String?) async throws -> String?
+
+    public enum SecretMaintainOutcome: Equatable, Sendable {
+        case done
+        case rotated(requestID: String)
+        case failed
+    }
 
     public var onAction: ((GenUIAction) -> Void)?
     public var onSecret: SecretSubmitHandler?
@@ -199,24 +205,33 @@ public final class GenUIEngine: ObservableObject, ActionHandling {
     }
 
     /// Replace / Remove use `secrets.rotate` and `secrets.remove`, not a UI action.
+    /// A rotate returns the new request id so the replacement value is submitted after it.
     @discardableResult
     public func maintainSecret(
         action: String,
         name: String,
         scope: String?,
         ownerID: String?
-    ) async -> Bool {
+    ) async -> SecretMaintainOutcome {
         guard let handler = onSecretMaintain else {
             errors.append("Could not update this secret.")
-            return false
+            return .failed
         }
         do {
-            try await handler(action, name, scope, ownerID)
+            let requestID = try await handler(action, name, scope, ownerID)
+            if action == "rotate" {
+                guard let requestID, !requestID.isEmpty else {
+                    errors.append("Could not update this secret.")
+                    return .failed
+                }
+                logLines.append("secrets.\(action) \(name)")
+                return .rotated(requestID: requestID)
+            }
             logLines.append("secrets.\(action) \(name)")
-            return true
+            return .done
         } catch {
             errors.append("Could not update this secret.")
-            return false
+            return .failed
         }
     }
 

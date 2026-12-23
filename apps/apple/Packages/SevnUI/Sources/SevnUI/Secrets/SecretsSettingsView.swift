@@ -7,6 +7,7 @@ import SwiftUI
 public final class SecretsModel: ObservableObject {
     public let session: Session
     @Published public var secrets: [SecretMetadata] = []
+    @Published public var pendingRotations: [String: String] = [:]
     @Published public var errorMessage: String?
 
     public init(session: Session) {
@@ -29,23 +30,49 @@ public final class SecretsModel: ObservableObject {
                 scope: secret.scope,
                 ownerID: secret.owner_id
             )
+            pendingRotations.removeValue(forKey: secret.name)
             await load()
         } catch {
             errorMessage = String(describing: error)
         }
     }
 
-    public func rotate(_ secret: SecretMetadata) async {
+    @discardableResult
+    public func rotate(_ secret: SecretMetadata) async -> String? {
         do {
-            _ = try await session.calls.secretsRotate(
+            let receipt = try await session.calls.secretsRotate(
                 name: secret.name,
                 scope: secret.scope,
                 ownerID: secret.owner_id
             )
+            pendingRotations[secret.name] = receipt.request_id
             errorMessage = nil
+            return receipt.request_id
         } catch {
             errorMessage = String(describing: error)
+            return nil
         }
+    }
+
+    public func submitRotation(
+        _ secret: SecretMetadata,
+        value: String
+    ) async -> Bool {
+        guard let requestID = pendingRotations[secret.name] else { return false }
+        do {
+            let receipt = try await session.submitSecret(requestID: requestID, value: value)
+            pendingRotations.removeValue(forKey: secret.name)
+            await load()
+            errorMessage = nil
+            return receipt.status == "saved"
+        } catch {
+            errorMessage = String(describing: error)
+            return false
+        }
+    }
+
+    public func cancelRotation(_ secret: SecretMetadata) {
+        pendingRotations.removeValue(forKey: secret.name)
     }
 }
 
@@ -74,11 +101,24 @@ public struct SecretsSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(SevnBrand.mutedText)
                     }
-                    HStack {
-                        Button("Rotate") { Task { await model.rotate(secret) } }
-                        Button("Remove") { Task { await model.remove(secret) } }
+                    if model.pendingRotations[secret.name] != nil {
+                        SecretFieldCardView(
+                            name: secret.name,
+                            label: "New value for \(secret.name)",
+                            kind: secret.kind,
+                            isSaved: false,
+                            onSubmit: { value in
+                                await model.submitRotation(secret, value: value)
+                            },
+                            onRemove: { model.cancelRotation(secret) }
+                        )
+                    } else {
+                        HStack {
+                            Button("Rotate") { Task { await model.rotate(secret) } }
+                            Button("Remove") { Task { await model.remove(secret) } }
+                        }
+                        .font(.caption)
                     }
-                    .font(.caption)
                 }
             }
             if let error = model.errorMessage {

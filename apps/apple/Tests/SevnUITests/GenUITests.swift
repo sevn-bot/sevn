@@ -174,6 +174,81 @@ final class GenUITests: XCTestCase {
         XCTAssertEqual(received, [canary])
     }
 
+    func testSecretRotateCarriesNewRequestIDIntoSubmit() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let secret = SecretMetadata(
+            kind: "api_key",
+            name: "opencode_api_key",
+            owner_id: "host",
+            scope: "host",
+            used_by: []
+        )
+        let base = snapshotHandler()
+        let connection = FakeConnection { method, params in
+            if method == "secrets.list" {
+                return encodedObject(SecretsListResult(secrets: [secret]))
+            }
+            if method == "secrets.rotate" {
+                return encodedObject(
+                    Receipt(name: "opencode_api_key", request_id: "sr_rotated", status: "pending")
+                )
+            }
+            if method == "secret.submit" {
+                let request = params["request_id"]?.stringValue ?? ""
+                return encodedObject(
+                    Receipt(name: "opencode_api_key", request_id: request, status: "saved")
+                )
+            }
+            return try await base(method, params)
+        }
+        let session = Session(connection: connection, eventLog: log)
+        try await session.start()
+        let model = SecretsModel(session: session)
+        let requestID = await model.rotate(secret)
+        XCTAssertEqual(requestID, "sr_rotated")
+        XCTAssertEqual(model.pendingRotations[secret.name], "sr_rotated")
+        let canary = "canary-\(UUID().uuidString)"
+        let saved = await model.submitRotation(secret, value: canary)
+        XCTAssertTrue(saved)
+        XCTAssertNil(model.pendingRotations[secret.name])
+        let submits = await connection.requests.filter { $0.method == "secret.submit" }
+        XCTAssertEqual(submits.count, 1)
+        XCTAssertEqual(submits.first?.params["request_id"]?.stringValue, "sr_rotated")
+        await session.stop()
+
+        // Surface Replace rotates first, then submits the new value with the fresh request id.
+        let engine = GenUIEngine()
+        var maintainCalls: [(String, String)] = []
+        engine.onSecretMaintain = { action, name, _, _ in
+            maintainCalls.append((action, name))
+            return "sr_surface_rotated"
+        }
+        var submittedRequest = ""
+        engine.onSecret = { request, _, _, _ in
+            submittedRequest = request
+        }
+        let outcome = await engine.maintainSecret(
+            action: "rotate",
+            name: "opencode_api_key",
+            scope: "host",
+            ownerID: "host"
+        )
+        XCTAssertEqual(outcome, .rotated(requestID: "sr_surface_rotated"))
+        XCTAssertEqual(maintainCalls.count, 1)
+        XCTAssertEqual(maintainCalls.first?.0, "rotate")
+        let submitted = await engine.submitSecret(
+            surfaceID: "p3-secret",
+            name: "opencode_api_key",
+            value: canary,
+            requestID: "sr_surface_rotated"
+        )
+        XCTAssertTrue(submitted)
+        XCTAssertEqual(submittedRequest, "sr_surface_rotated")
+        XCTAssertTrue(engine.actions.isEmpty)
+        XCTAssertFalse(engine.logLines.joined(separator: "\n").contains(canary))
+    }
+
     func testSignInCardShowsCode() throws {
         let messages = windowMessages(component: [
             "id": .string("root"),

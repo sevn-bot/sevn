@@ -30,6 +30,8 @@ public final class HostManager: ObservableObject {
     public static let defaultPlistName = "com.sevn.host.plist"
     public static let maxCrashes = 5
     public static let crashWindow: TimeInterval = 300
+    public static let startupGrace: TimeInterval = 30
+    public static let failedAttemptInterval: TimeInterval = 30
     public static let logLineCount = 50
 
     public let launcher: any LaunchAgentControlling
@@ -56,6 +58,8 @@ public final class HostManager: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var running = false
     private var startingChecks = 0
+    private var attemptStartedAt: Date?
+    private var nextFailureAt: Date?
     private var didStartAgent = false
 
     public init(
@@ -112,6 +116,8 @@ public final class HostManager: ObservableObject {
                 return
             }
             startingChecks = 0
+            attemptStartedAt = clock()
+            nextFailureAt = nil
             status = .starting
             health = .starting
             startPolling()
@@ -160,6 +166,8 @@ public final class HostManager: ObservableObject {
         crashLogTail = ""
         lastError = nil
         startingChecks = 0
+        attemptStartedAt = clock()
+        nextFailureAt = nil
         do {
             try launcher.register()
             status = .starting
@@ -222,29 +230,34 @@ public final class HostManager: ObservableObject {
                 return true
             }
             startingChecks = 0
+            attemptStartedAt = nil
+            nextFailureAt = nil
             health = .running
             status = .running
             return true
         }
+        let now = clock()
         switch status {
         case .running:
             health = .down
             status = .unhealthy("Host stopped unexpectedly")
-            recordCrash()
+            recordCrash(at: now)
             if status == .crashLoop { return false }
+            nextFailureAt = now.addingTimeInterval(Self.failedAttemptInterval)
             return true
         case .starting:
             startingChecks += 1
             if startingChecks >= 2 {
                 health = .down
                 status = .unhealthy("Host is not answering")
-                recordCrash()
-                if status == .crashLoop { return false }
             }
+            if attemptStartedAt == nil { attemptStartedAt = now }
+            evaluateFailedAttempt(now: now)
+            if status == .crashLoop { return false }
             return true
         case .unhealthy:
             health = .down
-            recordCrash()
+            evaluateFailedAttempt(now: now)
             if status == .crashLoop { return false }
             return true
         case .stopping, .stopped, .crashLoop:
@@ -254,8 +267,21 @@ public final class HostManager: ObservableObject {
         }
     }
 
-    private func recordCrash() {
-        let now = clock()
+    /// One failed attempt is counted per startup grace or launchd restart interval, never per poll.
+    private func evaluateFailedAttempt(now: Date) {
+        if nextFailureAt == nil {
+            let start = attemptStartedAt ?? now
+            attemptStartedAt = start
+            nextFailureAt = start.addingTimeInterval(Self.startupGrace)
+        }
+        guard let due = nextFailureAt, now >= due else { return }
+        recordCrash(at: now)
+        if status != .crashLoop {
+            nextFailureAt = now.addingTimeInterval(Self.failedAttemptInterval)
+        }
+    }
+
+    private func recordCrash(at now: Date) {
         crashTimes.append(now)
         crashTimes = crashTimes.filter { now.timeIntervalSince($0) <= Self.crashWindow }
         if crashTimes.count >= Self.maxCrashes {
@@ -271,12 +297,37 @@ public final class HostManager: ObservableObject {
 
     // MARK: - CLI-installed agent (D12, plan 0025)
 
+    /// Finder-launched apps get a minimal PATH; search the documented install locations too.
+    nonisolated public static func serviceCommand(
+        arguments: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> (executable: URL, arguments: [String]) {
+        var directories = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let home = homeDirectory.path
+        directories.append(contentsOf: [
+            "\(home)/.local/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.cargo/bin",
+        ])
+        for directory in directories where !directory.isEmpty {
+            let candidate = URL(fileURLWithPath: directory).appendingPathComponent("sevn").path
+            if isExecutable(candidate) {
+                return (URL(fileURLWithPath: candidate), arguments)
+            }
+        }
+        return (URL(fileURLWithPath: "/usr/bin/env"), ["sevn"] + arguments)
+    }
+
     nonisolated public static func runServiceProcess(_ arguments: [String]) async -> (Int32, String) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = ["sevn"] + arguments
+                let command = Self.serviceCommand(arguments: arguments)
+                process.executableURL = command.executable
+                process.arguments = command.arguments
                 let pipe = Pipe()
                 process.standardOutput = pipe
                 process.standardError = pipe
