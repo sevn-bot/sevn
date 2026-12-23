@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -24,9 +25,13 @@ def test_export_writes_swift_contracts(tmp_path: Path) -> None:
 def test_contracts_check_detects_swift_drift(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import check_contracts
-
-    root = Path(check_contracts.__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "check_contracts", root / "scripts" / "check_contracts.py"
+    )
+    assert spec is not None and spec.loader is not None
+    check_contracts = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_contracts)
     export_contracts(tmp_path)
     web = tmp_path / "web"
     web.mkdir(parents=True, exist_ok=True)
