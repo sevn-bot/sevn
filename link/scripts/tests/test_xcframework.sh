@@ -6,11 +6,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 xc="${SEVN_XCFRAMEWORK:-$root/apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework}"
 
 if [ ! -d "$xc" ]; then
-  if [ "${SEVN_RUN_MARKED:-0}" != "1" ]; then
-    echo "skip: green after W3 (SevnLinkFFI.xcframework not built)"
-    exit 0
-  fi
-  echo "SevnLinkFFI.xcframework not found: $xc" >&2
+  echo "SevnLinkFFI.xcframework not found: $xc (run make build-xcframework)" >&2
   exit 1
 fi
 

@@ -145,7 +145,6 @@ fn class_methods(swift: &str) -> BTreeMap<String, String> {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn exported_api_matches_d2() {
     let swift = generated_swift();
 
@@ -251,7 +250,6 @@ fn exported_api_matches_d2() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn test_generated_swift_bindings_in_sync() {
     let generated = generated_swift();
     let committed_path =
@@ -367,7 +365,6 @@ impl VideoListener for NoopVideo {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn callbacks_invoked_off_caller_thread() {
     let caller = std::thread::current().id();
     let log = ThreadLog::default();
