@@ -25,6 +25,18 @@ pub fn channel_for_text(text: &str) -> &'static str {
     }
 }
 
+/// The `stream:<id>` label a `stream.close` frame ends, if `text` is one.
+pub fn closed_stream_label(text: &str) -> Option<String> {
+    if !text.contains("stream.close") {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(text).ok()?;
+    if value.get("t")?.as_str()? != "stream.close" {
+        return None;
+    }
+    Some(stream_label(value.get("stream_id")?.as_str()?))
+}
+
 pub fn is_known_label(label: &str) -> bool {
     CHANNEL_LABELS.contains(&label) || label.starts_with("stream:")
 }

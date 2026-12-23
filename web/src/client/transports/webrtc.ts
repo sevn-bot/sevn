@@ -47,6 +47,7 @@ export class WebRtcTransport {
   private readonly options: LinkUpgradeOptions;
   private readonly pc: RTCPeerConnection;
   private readonly channels: Map<string, RTCDataChannel>;
+  private readonly dynamicChannels = new Set<RTCDataChannel>();
   private readonly openChannels = new Set<string>();
   private readonly pending: PendingCandidate[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -59,6 +60,9 @@ export class WebRtcTransport {
     const PeerConnection =
       options.PeerConnection ?? globalThis.RTCPeerConnection;
     this.pc = new PeerConnection({ iceServers: [] });
+    this.pc.ondatachannel = (event: RTCDataChannelEvent) => {
+      this.acceptDynamicChannel(event.channel);
+    };
     this.channels = new Map();
     for (let index = 0; index < LABELS.length; index += 1) {
       const label = LABELS[index];
@@ -157,7 +161,22 @@ export class WebRtcTransport {
     this.options.onOpen();
   }
 
-  private onFilesMessage(data: unknown): void {
+  private acceptDynamicChannel(channel: RTCDataChannel): void {
+    if (!channel.label.startsWith("stream:")) {
+      return;
+    }
+    channel.binaryType = "arraybuffer";
+    channel.onmessage = (event: MessageEvent) => {
+      this.deliverBinary(event.data);
+    };
+    // The host closes a stream's channel once the stream has been sent.
+    channel.onclose = () => {
+      this.dynamicChannels.delete(channel);
+    };
+    this.dynamicChannels.add(channel);
+  }
+
+  private deliverBinary(data: unknown): void {
     if (data instanceof ArrayBuffer) {
       this.options.onFilesBinary?.(data);
       return;
@@ -170,6 +189,10 @@ export class WebRtcTransport {
       ).slice();
       this.options.onFilesBinary?.(copy.buffer);
     }
+  }
+
+  private onFilesMessage(data: unknown): void {
+    this.deliverBinary(data);
   }
 
   async start(): Promise<void> {
@@ -242,13 +265,17 @@ export class WebRtcTransport {
   }
 
   private teardown(): void {
-    for (const channel of this.channels.values()) {
+    for (const channel of [
+      ...this.channels.values(),
+      ...this.dynamicChannels,
+    ]) {
       try {
         channel.close();
       } catch {
         // already closed
       }
     }
+    this.dynamicChannels.clear();
     try {
       this.pc.close();
     } catch {

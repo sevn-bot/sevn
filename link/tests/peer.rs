@@ -147,6 +147,7 @@ struct TestPeer {
     channels: Vec<(u16, String, ChannelId, bool)>,
     received: Vec<(u16, Vec<u8>)>,
     closed: bool,
+    closed_labels: Vec<String>,
 }
 
 impl TestPeer {
@@ -164,6 +165,7 @@ impl TestPeer {
             channels: Vec::new(),
             received: Vec::new(),
             closed: false,
+            closed_labels: Vec::new(),
         }
     }
 
@@ -226,7 +228,13 @@ impl TestPeer {
                             self.received.push((item.0, data.data));
                         }
                     }
-                    Event::ChannelClose(_) | Event::Closed => self.closed = true,
+                    Event::ChannelClose(id) => {
+                        self.closed = true;
+                        if let Some(item) = self.channels.iter().find(|item| item.2 == id) {
+                            self.closed_labels.push(item.1.clone());
+                        }
+                    }
+                    Event::Closed => self.closed = true,
                     _ => {}
                 },
             }
@@ -516,4 +524,72 @@ async fn files_channel_10mb_sha256() {
         format!("{:x}", Sha256::digest(&received)),
         format!("{expected:x}")
     );
+}
+
+#[tokio::test]
+async fn finished_streams_close_their_channels() {
+    const STREAMS: usize = 40;
+    const CHUNKS: usize = 3;
+    let (_guard, mut stream) = start_link().await;
+    let mut peer = open_peer(&mut stream, "conn-streams").await;
+
+    for index in 0..STREAMS {
+        for _ in 0..CHUNKS {
+            send_frame(
+                &mut stream,
+                &Frame::ConnBinary {
+                    conn_id: "conn-streams".into(),
+                    bytes: vec![index as u8; 16 * 1024],
+                    channel: Some(format!("stream:{index}")),
+                },
+            )
+            .await;
+        }
+        let close =
+            json!({"t": "stream.close", "stream_id": index.to_string(), "reason": "complete"});
+        send_frame(
+            &mut stream,
+            &Frame::ConnText {
+                conn_id: "conn-streams".into(),
+                text: close.to_string(),
+            },
+        )
+        .await;
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while peer.closed_labels.len() < STREAMS {
+        peer.step().await;
+        assert!(
+            Instant::now() < deadline,
+            "only {} of {STREAMS} stream channels closed",
+            peer.closed_labels.len()
+        );
+    }
+    let mut labels = peer.closed_labels.clone();
+    labels.sort();
+    let mut expected: Vec<String> = (0..STREAMS)
+        .map(|index| format!("stream:{index}"))
+        .collect();
+    expected.sort();
+    assert_eq!(labels, expected);
+    for index in 0..STREAMS {
+        let bytes: usize = peer
+            .received
+            .iter()
+            .filter(|(id, data)| *id == 255 && data[0] == index as u8)
+            .map(|(_, data)| data.len())
+            .sum();
+        assert_eq!(bytes, CHUNKS * 16 * 1024, "stream {index} lost data");
+    }
+
+    // The link outlives its streams: the fixed channels still carry both directions.
+    peer.write_text(RPC, "still-here").await;
+    peer.pump_for(Duration::from_millis(120)).await;
+    let frame = read_until(&mut stream, |frame| {
+        matches!(frame, Frame::ConnClose { .. })
+            || matches!(frame, Frame::ConnText { text, .. } if text == "still-here")
+    })
+    .await;
+    assert!(matches!(frame, Frame::ConnText { .. }), "the link closed");
 }

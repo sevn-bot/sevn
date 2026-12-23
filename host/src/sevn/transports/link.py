@@ -247,13 +247,16 @@ class LinkSupervisor:
         self._offers: dict[str, _PendingOffer] = {}
         self._connections: dict[str, _ConnectionRecord] = {}
         self._session_conn: dict[int, str] = {}
-        self._closed_sessions: set[int] = set()
         self._metrics: dict[str, dict[str, object]] = {}
         self._client_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def ready(self) -> bool:
-        return self._writer is not None and not self._writer.is_closing()
+        return (
+            self._ready_event.is_set()
+            and self._writer is not None
+            and not self._writer.is_closing()
+        )
 
     @property
     def sessions(self) -> dict[str, Session]:
@@ -451,13 +454,28 @@ class LinkSupervisor:
         if task is not None:
             self._client_tasks.add(task)
         self._writer = writer
-        self._ready_event.set()
         try:
             await self._send_frame(KIND_HELLO, {"version": HELLO_VERSION})
+            first = await _read_frame(reader)
+            if first is None:
+                return
+            kind, payload = first
+            version = payload.get("version")
+            if kind != KIND_HELLO or not isinstance(version, int) or version != HELLO_VERSION:
+                logger.warning(
+                    "rejecting sevn-link bridge: bad hello (kind={kind}, version={version})",
+                    kind=kind,
+                    version=version,
+                    component="link",
+                )
+                return
+            self._ready_event.set()
             while True:
                 frame = await _read_frame(reader)
                 if frame is None:
                     break
+                if frame[0] == KIND_HELLO:
+                    continue
                 await self._dispatch(frame[0], frame[1])
         except (LinkError, ConnectionError, OSError) as exc:
             logger.warning("link bridge connection failed: {error}", error=exc, component="link")
@@ -471,6 +489,7 @@ class LinkSupervisor:
             self._offers.clear()
             for record in list(self._connections.values()):
                 record.connection.feed_close(1006, "link gone")
+            self._metrics.clear()
             if task is not None:
                 self._client_tasks.discard(task)
             writer.close()
@@ -506,8 +525,7 @@ class LinkSupervisor:
         self._offers[conn_id] = offer
         self._session_conn[id(session)] = conn_id
         owner_id = id(session)
-        if owner_id not in self._closed_sessions:
-            session.on_close(lambda: self._close_session_conns(owner_id))
+        session.on_close(lambda: self._close_session_conns(owner_id))
         try:
             await self._send_frame(
                 KIND_SIGNAL,
@@ -560,6 +578,7 @@ class LinkSupervisor:
                     KIND_CONN_CLOSE,
                     {"conn_id": conn_id, "code": 1000, "reason": "closed"},
                 )
+            await self._close_conn(conn_id)
 
     def _conn_id_for(self, session: Session) -> str:
         conn_id = self._session_conn.get(id(session))
@@ -694,7 +713,16 @@ class LinkSupervisor:
         self._metrics.pop(conn_id, None)
         if record is None:
             return
+        if not record.connection.closed:
+            record.connection.feed_close(1000, "closed")
         if record.task is not None and not record.task.done():
+            with suppress(asyncio.CancelledError, Exception):
+                await record.session.close(1000, "closed")
+            if not record.task.done():
+                record.task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await record.task
+        else:
             with suppress(asyncio.CancelledError, Exception):
                 await record.session.close(1000, "closed")
         await self._forget_connection(conn_id)
