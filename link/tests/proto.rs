@@ -10,7 +10,6 @@ use sevn_link_proto::{
 };
 
 #[test]
-#[ignore = "green after W2"]
 fn frame_roundtrip_each_kind() {
     let frames = vec![
         Frame::ConnOpen {
@@ -64,7 +63,6 @@ fn frame_roundtrip_each_kind() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn rejects_frame_over_2mib() {
     let huge = Frame::ConnText {
         conn_id: "c1".into(),
@@ -92,7 +90,6 @@ fn rejects_frame_over_2mib() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn hello_version_mismatch_errors() {
     let ok = Frame::Hello {
         version: HELLO_VERSION,
@@ -117,7 +114,6 @@ fn hello_version_mismatch_errors() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn frames_vectors_rust() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../contracts/vectors/frames.json");
     let text = fs::read_to_string(&path).expect("read frames.json");

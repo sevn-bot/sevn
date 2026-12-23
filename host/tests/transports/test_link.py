@@ -90,6 +90,14 @@ sock.close()
 """
 
 
+@pytest.fixture
+def home() -> Any:
+    from support.serve import short_root
+
+    with short_root() as root:
+        yield root
+
+
 def _fake_link(tmp_path: Path) -> Path:
     script = tmp_path / "fake-link"
     script.write_text(_FAKE_LINK.format(python=sys.executable), encoding="utf-8")
@@ -158,16 +166,13 @@ def _recv_res(socket: Any, req_id: str) -> dict[str, Any]:
     raise AssertionError("no matching res frame")
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
-def test_supervisor_starts_and_restarts_link(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    binary = _fake_link(tmp_path)
-    log = tmp_path / "fake.log"
+def test_supervisor_starts_and_restarts_link(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
     monkeypatch.setenv("FAKE_LINK_EXIT_IMMEDIATELY", "1")
-    _write_config(tmp_path, binary)
-    with running_app(tmp_path, monkeypatch):
+    _write_config(home, binary)
+    with running_app(home, monkeypatch):
         starts = _wait_until(
             lambda: (
                 [row for row in _log_lines(log) if row.get("event") == "start"]
@@ -178,30 +183,26 @@ def test_supervisor_starts_and_restarts_link(
         assert len(starts) >= 2
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
-def test_socket_mode_0600(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    binary = _fake_link(tmp_path)
-    log = tmp_path / "fake.log"
+def test_socket_mode_0600(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
-    _write_config(tmp_path, binary)
-    with running_app(tmp_path, monkeypatch):
-        sock = tmp_path / "run" / "link.sock"
+    _write_config(home, binary)
+    with running_app(home, monkeypatch):
+        sock = home / "run" / "link.sock"
         _wait_until(lambda: sock.exists())
         mode = stat.S_IMODE(sock.stat().st_mode)
         assert mode == 0o600
         _wait_until(lambda: _log_lines(log))
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
-def test_stderr_json_ingested_with_component(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stderr_json_ingested_with_component(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sevn.log import logger
 
-    binary = _fake_link(tmp_path)
-    log = tmp_path / "fake.log"
+    binary = _fake_link(home)
+    log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
-    _write_config(tmp_path, binary)
+    _write_config(home, binary)
     captured: list[str] = []
     sink_id = logger.add(
         lambda message: captured.append(str(message)),
@@ -209,22 +210,21 @@ def test_stderr_json_ingested_with_component(
         filter=lambda record: record["extra"].get("component") == "link",
     )
     try:
-        with running_app(tmp_path, monkeypatch):
+        with running_app(home, monkeypatch):
             _wait_until(lambda: any("link|fake link started" in line for line in captured))
     finally:
         logger.remove(sink_id)
     assert any("link|fake link started" in line for line in captured)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
-def test_shutdown_sigterm_then_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    binary = _fake_link(tmp_path)
-    log = tmp_path / "fake.log"
+def test_shutdown_sigterm_then_kill(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
     monkeypatch.setenv("FAKE_LINK_IGNORE_SIGTERM", "1")
-    _write_config(tmp_path, binary, term_timeout=0.2)
+    _write_config(home, binary, term_timeout=0.2)
     started = time.monotonic()
-    with running_app(tmp_path, monkeypatch):
+    with running_app(home, monkeypatch):
         entry = _wait_until(lambda: _log_lines(log) or None)[0]
         assert entry["event"] == "start"
         pid = int(entry["pid"])
@@ -244,12 +244,12 @@ def test_shutdown_sigterm_then_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.xfail(strict=False, reason="green after W3")
 async def test_link_signalling_methods_require_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sevn.protocol.registry import dispatch
     from sevn.protocol.session import Session
 
-    _write_config(tmp_path, _fake_link(tmp_path))
+    _write_config(home, _fake_link(home))
     session = Session.for_test(scope="read_only")
     for method, params in (
         ("link.offer", {"sdp": "v=0"}),
@@ -262,7 +262,7 @@ async def test_link_signalling_methods_require_session(
         )
         assert outcome.e is not None
         assert outcome.e.code == "forbidden"
-    with running_app(tmp_path, monkeypatch) as (_app, _token, client):
+    with running_app(home, monkeypatch) as (_app, _token, client):
         with client.websocket_connect("/ws") as socket:  # type: ignore[attr-defined]
             socket.send_json(_HELLO)
             socket.send_json({"t": "req", "id": "early", "m": "link.offer", "p": {"sdp": "v=0"}})
@@ -278,14 +278,12 @@ def _parse_req(data: dict[str, Any]) -> Any:
 
 
 @pytest.mark.xfail(strict=False, reason="green after W3")
-def test_webrtc_session_inherits_ws_identity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    binary = _fake_link(tmp_path)
-    log = tmp_path / "fake.log"
+def test_webrtc_session_inherits_ws_identity(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
-    _write_config(tmp_path, binary)
-    with running_app(tmp_path, monkeypatch) as (_app, token, client):
+    _write_config(home, binary)
+    with running_app(home, monkeypatch) as (_app, token, client):
         from sevn.transports import link as link_transport
 
         socket = _login_and_socket(client, token)
@@ -306,13 +304,13 @@ def test_webrtc_session_inherits_ws_identity(
 
 
 @pytest.mark.xfail(strict=False, reason="green after W3")
-def test_protocol_works_over_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    binary = _fake_link(tmp_path)
-    log = tmp_path / "fake.log"
+def test_protocol_works_over_link(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
     monkeypatch.setenv("FAKE_LINK_MODE", "protocol")
-    _write_config(tmp_path, binary)
-    with running_app(tmp_path, monkeypatch) as (_app, token, client):
+    _write_config(home, binary)
+    with running_app(home, monkeypatch) as (_app, token, client):
         socket = _login_and_socket(client, token)
         try:
             socket.send_json(
