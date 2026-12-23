@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sevn_link_proto::{Frame, HELLO_VERSION, decode_frame, encode_frame, validate_hello};
+use sha2::{Digest, Sha256};
 use str0m::Candidate;
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
@@ -79,13 +80,41 @@ where
     }
 }
 
+async fn read_frame_pumping(
+    stream: &mut UnixStream,
+    peer: &mut TestPeer,
+    pending: &mut Vec<u8>,
+) -> Frame {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if pending.len() >= 4 {
+            let len = u32::from_be_bytes([pending[0], pending[1], pending[2], pending[3]]) as usize;
+            if pending.len() >= 4 + len {
+                let frame: Vec<u8> = pending.drain(..4 + len).collect();
+                return decode_frame(&frame).expect("decode frame");
+            }
+        }
+        peer.step().await;
+        let mut tmp = [0_u8; 64 * 1024];
+        match stream.try_read(&mut tmp) {
+            Ok(0) => panic!("stream closed"),
+            Ok(size) => pending.extend_from_slice(&tmp[..size]),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "frame did not arrive in time");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Err(err) => panic!("stream read failed: {err}"),
+        }
+    }
+}
+
 async fn start_link() -> (ChildGuard, UnixStream) {
     let path = temp_sock();
     let listener = UnixListener::bind(&path).expect("bind unix listener");
     let child = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
         .args(["--sock", path.to_str().expect("path"), "--log-json"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
         .expect("spawn sevn-link");
     let guard = ChildGuard(child);
@@ -443,4 +472,44 @@ async fn close_propagates_both_ways() {
         assert!(Instant::now() < deadline, "peer did not observe close");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+#[tokio::test]
+async fn files_channel_10mb_sha256() {
+    let (_guard, mut stream) = start_link().await;
+    let mut peer = open_peer(&mut stream, "conn-files").await;
+    let blob: Vec<u8> = (0..10 * 1024 * 1024)
+        .map(|index| ((index * 31 + 7) % 251) as u8)
+        .collect();
+    let expected = Sha256::digest(&blob);
+    let files = peer.channel_id(FILES);
+    let mut received = Vec::with_capacity(blob.len());
+    let mut pending = Vec::new();
+    for chunk in blob.chunks(16 * 1024) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            peer.step().await;
+            let accepted = match peer.rtc.channel(files) {
+                Some(mut channel) => channel.write(true, chunk).expect("files write"),
+                None => false,
+            };
+            if accepted {
+                break;
+            }
+            assert!(Instant::now() < deadline, "files write timed out");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        loop {
+            let frame = read_frame_pumping(&mut stream, &mut peer, &mut pending).await;
+            if let Frame::ConnBinary { bytes, .. } = frame {
+                received.extend_from_slice(&bytes);
+                break;
+            }
+        }
+    }
+    assert_eq!(received.len(), blob.len());
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&received)),
+        format!("{expected:x}")
+    );
 }
