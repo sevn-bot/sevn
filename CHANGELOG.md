@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Add the `sevn-link` sidecar with local WebRTC transport: the host supervises it over a 0600 Unix socket, web clients upgrade from WebSocket to DataChannels signalling on their authenticated session, and fall back to WebSocket when local ICE fails.
+- Fix `make lint` for the `sevn-link` workspace: `cargo fmt` needs `--all` when the root manifest has no package of its own.
+- Fix three tests that failed on correct code: the evals help test under GitHub Actions colours, the shell cancel test under bubblewrap's process numbering, and the Apple packaging verdict test without signing credentials.
 - Run hosted CI on pushes to `test`: the full `make ci` gate, the host tests on Arch Linux and both container images. Pushes to `main` also run the clean-system installer and Linux desktop app jobs.
 - Withhold the driver's error text from Pydantic AI, Codex and ACP turns too: a failed computer action returns a fixed notice, so typed password text or window titles quoted in an error are not stored with the turn.
 - Ask before Shift+Insert pastes into a password or unidentified field, stop `browser.evaluate` and `browser.fill_secret` when the browser is turned off while their approval waits, and keep an origin protected when filling a secret fails after the text reached the page.

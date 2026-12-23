@@ -259,20 +259,34 @@ async def test_cancelled_shell_kills_the_command(
 
     bot, agent = await _pair(tmp_path, monkeypatch, access="full")
     workspace = Path(str(bot.workspace_path))
-    task = asyncio.create_task(
-        execute(bot.id, agent.id, "echo $$ > child.pid; exec sleep 30", approved=True)
-    )
-    pid_file = workspace / "child.pid"
+    # The command writes a line every 0.1 s for 30 s. Its own pid would not help: under
+    # bubblewrap it is numbered in a separate namespace.
+    beat = workspace / "beat.txt"
+    command = "i=0; while [ $i -lt 300 ]; do echo $i >> beat.txt; i=$((i+1)); sleep 0.1; done"
+    task = asyncio.create_task(execute(bot.id, agent.id, command, approved=True))
     for _ in range(200):
-        if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip():
+        if _size(beat):
             break
         await asyncio.sleep(0.05)
-    pid = int(pid_file.read_text(encoding="utf-8").strip())
+    assert _size(beat), "the command never started"
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    assert await _stops_growing(beat)
+
+
+def _size(path: Path) -> int:
+    return path.stat().st_size if path.is_file() else 0
+
+
+async def _stops_growing(path: Path) -> bool:
+    """True once the file stays the same size for a second; gives up after five tries."""
+    for _ in range(5):
+        before = _size(path)
+        await asyncio.sleep(1)
+        if _size(path) == before:
+            return True
+    return False
 
 
 def _gone(pid: int) -> bool:
