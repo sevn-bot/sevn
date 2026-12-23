@@ -798,6 +798,9 @@ dependencies = [
 name = "sevn-link"
 version = "0.0.0"
 dependencies = [
+ "base64",
+ "libc",
+ "serde",
  "serde_json",
  "sevn-link-proto",
  "str0m",

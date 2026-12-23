@@ -562,6 +562,13 @@ export type MethodParams = PanelParams & {
   "runtime.signin": { runtime: string; op_id?: string };
   "runtime.signin.status": { request_id: string };
   "system.ping": { note: string; op_id?: string };
+  "link.offer": { sdp: string };
+  "link.candidate": {
+    candidate: string;
+    sdp_mid?: string | null;
+    sdp_mline_index?: number | null;
+  };
+  "link.close": Record<string, never>;
   "sync.since": { seq: number; limit?: number };
   "apps.read": { bot_id: string; message_id: string; attachment_id: string };
   "ui.action": {
@@ -793,6 +800,9 @@ export type MethodResult = PanelMethods & {
     host_pubkey_fp: string;
   };
   "system.ping": { seq: number };
+  "link.offer": { answer_sdp: string; candidates: string[] };
+  "link.candidate": { ok: boolean };
+  "link.close": { ok: boolean };
   "sync.since": { host_seq: number; next_seq: number; more: boolean };
   "apps.read": { html: string };
   "ui.action": { surface_id: string; job_id: string | null; seq: number };

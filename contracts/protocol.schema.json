@@ -3873,6 +3873,143 @@
         }
       ]
     },
+    "LinkCandidateParams": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate": {
+          "minLength": 1,
+          "title": "Candidate",
+          "type": "string"
+        },
+        "sdp_mid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sdp Mid"
+        },
+        "sdp_mline_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sdp Mline Index"
+        }
+      },
+      "required": [
+        "candidate"
+      ],
+      "title": "LinkCandidateParams",
+      "type": "object"
+    },
+    "LinkCloseParams": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "LinkCloseParams",
+      "type": "object"
+    },
+    "LinkConnStats": {
+      "additionalProperties": false,
+      "description": "One live WebRTC connection's metrics (plan 0065 D8).",
+      "properties": {
+        "bytes_received": {
+          "default": 0,
+          "title": "Bytes Received",
+          "type": "integer"
+        },
+        "bytes_sent": {
+          "default": 0,
+          "title": "Bytes Sent",
+          "type": "integer"
+        },
+        "candidate_type": {
+          "default": "host",
+          "title": "Candidate Type",
+          "type": "string"
+        },
+        "conn_id": {
+          "title": "Conn Id",
+          "type": "string"
+        },
+        "rtt_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rtt Ms"
+        }
+      },
+      "required": [
+        "conn_id"
+      ],
+      "title": "LinkConnStats",
+      "type": "object"
+    },
+    "LinkOfferParams": {
+      "additionalProperties": false,
+      "properties": {
+        "sdp": {
+          "minLength": 1,
+          "title": "Sdp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sdp"
+      ],
+      "title": "LinkOfferParams",
+      "type": "object"
+    },
+    "LinkOfferResult": {
+      "additionalProperties": false,
+      "properties": {
+        "answer_sdp": {
+          "title": "Answer Sdp",
+          "type": "string"
+        },
+        "candidates": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Candidates",
+          "type": "array"
+        }
+      },
+      "required": [
+        "answer_sdp"
+      ],
+      "title": "LinkOfferResult",
+      "type": "object"
+    },
+    "LinkOkResult": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "LinkOkResult",
+      "type": "object"
+    },
     "LoadedModel": {
       "additionalProperties": false,
       "properties": {
@@ -7376,6 +7513,26 @@
           "title": "Computer Use Wayland",
           "type": "boolean"
         },
+        "link": {
+          "default": false,
+          "title": "Link",
+          "type": "boolean"
+        },
+        "link_stats": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/LinkConnStats"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Link Stats"
+        },
         "panel_methods": {
           "items": {
             "type": "string"
@@ -8184,6 +8341,21 @@
       "mutating": true,
       "params": "SandboxModeParams",
       "result": "SandboxModeResult"
+    },
+    "link.candidate": {
+      "mutating": false,
+      "params": "LinkCandidateParams",
+      "result": "LinkOkResult"
+    },
+    "link.close": {
+      "mutating": false,
+      "params": "LinkCloseParams",
+      "result": "LinkOkResult"
+    },
+    "link.offer": {
+      "mutating": false,
+      "params": "LinkOfferParams",
+      "result": "LinkOfferResult"
     },
     "mcp.add": {
       "mutating": true,

@@ -234,6 +234,7 @@ class LinkSupervisor:
         self._raw_socket: socket.socket | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._ready_event = asyncio.Event()
         self._write_lock = asyncio.Lock()
         self._stopping = False
         self._supervise_task: asyncio.Task[None] | None = None
@@ -255,6 +256,16 @@ class LinkSupervisor:
 
     def stats(self) -> list[dict[str, object]]:
         return [dict(value) for value in self._metrics.values()]
+
+    async def wait_ready(self, limit: float = 2.0) -> bool:
+        if self.ready:
+            return True
+        try:
+            async with asyncio.timeout(limit):
+                await self._ready_event.wait()
+        except TimeoutError:
+            return False
+        return self.ready
 
     async def start(self) -> None:
         if not self.enabled:
@@ -429,6 +440,7 @@ class LinkSupervisor:
         if task is not None:
             self._client_tasks.add(task)
         self._writer = writer
+        self._ready_event.set()
         try:
             await self._send_frame(KIND_HELLO, {"version": HELLO_VERSION})
             while True:
@@ -441,6 +453,7 @@ class LinkSupervisor:
         finally:
             if self._writer is writer:
                 self._writer = None
+                self._ready_event.clear()
             writer.close()
             with suppress(Exception):
                 await writer.wait_closed()
@@ -457,7 +470,7 @@ class LinkSupervisor:
             await writer.drain()
 
     async def offer(self, session: Session, sdp: str) -> dict[str, object]:
-        if not self.ready:
+        if not self.ready and not await self.wait_ready():
             raise LinkUnavailable("sevn-link is not connected")
         conn_id = f"conn_{secrets.token_hex(8)}"
         loop = asyncio.get_running_loop()

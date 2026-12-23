@@ -38,6 +38,7 @@ import sevn.api.devices as device_api
 import sevn.api.evals as evals_api
 import sevn.api.files as files_api
 import sevn.api.fleet as fleet_api
+import sevn.api.link as link_api
 import sevn.api.mcp as mcp_api
 import sevn.api.memories as memory_api
 import sevn.api.messages as message_api
@@ -97,6 +98,9 @@ _REGISTERED = (
     files_api.read_file,
     system.system_info,
     system.system_ping,
+    link_api.link_offer,
+    link_api.link_candidate,
+    link_api.link_close,
     system.sync_since,
     sandbox_policy.set_sandbox_mode,
     bot_api.bots_create,
