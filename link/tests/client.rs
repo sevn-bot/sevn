@@ -412,7 +412,6 @@ fn channel_label(channel: &Channel) -> String {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn client_offer_host_answer_opens_channels() {
     let session = ClientSession::connect();
     session.wait_connected();
@@ -464,7 +463,6 @@ fn client_offer_host_answer_opens_channels() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn client_receives_text_and_binary_in_order() {
     let session = ClientSession::connect();
     session.wait_connected();
@@ -594,7 +592,6 @@ fn client_receives_text_and_binary_in_order() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn client_open_stream_roundtrip() {
     let session = ClientSession::connect();
     session.wait_connected();
@@ -791,7 +788,6 @@ fn host_channel_config(id: u16, label: &str) -> ChannelConfig {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn client_receives_h264_nal_units_with_timestamps() {
     let frames = test_video_frames();
     let listener = Recorder::new();
@@ -956,7 +952,6 @@ fn client_receives_h264_nal_units_with_timestamps() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn close_propagates() {
     let session = ClientSession::connect();
     session.wait_connected();
