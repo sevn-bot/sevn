@@ -134,6 +134,60 @@ async def test_control_requires_owner(tmp_path: Path, monkeypatch: pytest.Monkey
             assert denied.e is not None and denied.e.code == "forbidden"
 
 
+async def test_screen_session_rejects_other_owner_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.memory import handshake, recv_frame, send_req
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        other, _ = host.open()
+        await handshake(other, host.token)
+        attempts = (
+            ("other-control", "screen.control", {"session_id": session_id, "on": False}),
+            (
+                "other-input",
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+            ),
+            (
+                "other-stop",
+                "screen.stop_bot",
+                {"bot_id": bot["id"], "session_id": session_id},
+            ),
+            ("other-close", "screen.close", {"session_id": session_id}),
+        )
+        for req_id, method, params in attempts:
+            await send_req(other, req_id, method, params)
+            frame: dict[str, Any] | None = None
+            for _ in range(30):
+                candidate = await recv_frame(other)
+                if candidate.get("t") == "res" and candidate.get("id") == req_id:
+                    frame = candidate
+                    break
+            assert frame is not None, f"no response for {method}"
+            assert error_body(frame)["code"] == "forbidden"
+
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        assert row is not None and row[0] is None
+        from sevn.computer.control import is_paused
+
+        assert is_paused(bot["id"]) is True
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert is_paused(bot["id"]) is False
+
+
 async def test_control_pauses_cua_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     load_modules("sevn.http")
     driver = fake_driver(tmp_path / "driver")

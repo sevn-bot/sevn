@@ -1,6 +1,7 @@
+import AppKit
 import SevnContracts
 import SevnKit
-import SevnUI
+@testable import SevnUI
 import ViewInspector
 import XCTest
 
@@ -206,6 +207,32 @@ final class ComputerTests: XCTestCase {
         await model.collapse()
         XCTAssertFalse(model.expanded)
         XCTAssertTrue(media.stopped)
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.count, 1)
+        await session.stop()
+    }
+
+    func testClosingComputerWindowCollapsesScreenSession() async throws {
+        let bot = sampleBot()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: sourcesHandler()
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        let presenter = ComputerWindowPresenter()
+        presenter.show(model: model)
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Computer" })
+        window.close()
+        let collapsed = await waitUntil {
+            !model.expanded && model.sessionID == nil && media.stopped
+        }
+        XCTAssertTrue(collapsed, "closing the Computer window must collapse the session")
         let closes = await connection.requests.filter { $0.method == "screen.close" }
         XCTAssertEqual(closes.count, 1)
         await session.stop()

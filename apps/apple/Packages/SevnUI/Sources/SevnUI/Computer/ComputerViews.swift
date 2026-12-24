@@ -6,10 +6,12 @@ import SevnKit
 import SwiftUI
 
 @MainActor
-final class ComputerWindowPresenter: ObservableObject {
+final class ComputerWindowPresenter: NSObject, ObservableObject, NSWindowDelegate {
     private var controller: NSWindowController?
+    private var model: ComputerModel?
 
     func show(model: ComputerModel) {
+        self.model = model
         if let window = controller?.window {
             window.makeKeyAndOrderFront(nil)
             return
@@ -22,6 +24,7 @@ final class ComputerWindowPresenter: ObservableObject {
         )
         window.title = "Computer"
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.contentViewController = NSHostingController(
             rootView: ComputerExpandedView(model: model)
         )
@@ -29,6 +32,19 @@ final class ComputerWindowPresenter: ObservableObject {
         controller = next
         next.showWindow(nil)
         window.center()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = controller?.window,
+              (notification.object as AnyObject?) === window else {
+            return
+        }
+        let closingModel = model
+        model = nil
+        controller = nil
+        Task { @MainActor in
+            await closingModel?.collapse()
+        }
     }
 }
 

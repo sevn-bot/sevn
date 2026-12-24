@@ -312,6 +312,12 @@ def _hook_owner(owner: object) -> None:
     on_close(lambda owner=owner: _owner_hook(owner))
 
 
+def _require_owner(ctx: _Ctx, live: _Live) -> None:
+    """A screen session is owned by the authenticated connection that opened it."""
+    if live.owner is not ctx:
+        raise _protocol_error("forbidden", "screen session belongs to another connection")
+
+
 async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True) -> bool:
     live = _sessions.pop(session_id, None)
     if live is None:
@@ -586,6 +592,7 @@ async def control_session(
     live = _sessions.get(session_id)
     if live is None:
         raise _protocol_error("not_found", "screen session not found")
+    _require_owner(ctx, live)
     if on:
         if not live.control_available:
             raise _protocol_error("control_unavailable", "this source cannot be controlled")
@@ -603,6 +610,9 @@ async def control_session(
 async def close_session(ctx: _Ctx, *, session_id: str) -> bool:
     if ctx.scope != "owner":
         raise _protocol_error("forbidden", "closing a screen session requires the owner scope")
+    live = _sessions.get(session_id)
+    if live is not None:
+        _require_owner(ctx, live)
     return await _finish(session_id, reason="closed")
 
 
@@ -617,6 +627,7 @@ async def send_input(
     live = _sessions.get(session_id)
     if live is None:
         raise _protocol_error("not_found", "screen session not found")
+    _require_owner(ctx, live)
     if not live.control_on:
         raise _protocol_error("not_interactive", "take control before sending input")
     try:
@@ -788,6 +799,10 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
     if ctx.scope != "owner":
         raise _protocol_error("forbidden", "stopping a bot requires the owner scope")
     await _known_bot(bot_id)
+    if session_id is not None:
+        target = _sessions.get(session_id)
+        if target is not None and target.owner is not ctx:
+            _require_owner(ctx, target)
     turn_id: str | None = None
     async with db_session() as session:
         found = await session.scalar(

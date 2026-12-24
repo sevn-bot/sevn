@@ -260,6 +260,33 @@ test("take control sends normalized input", async () => {
   });
 });
 
+test("mouse release outside the control surface still sends up", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  const take = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(take);
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.mouseDown(layer, { clientX: 320, clientY: 100, button: 0 });
+  fireEvent.mouseUp(window, { clientX: 1280, clientY: -100, button: 0 });
+  await vi.waitFor(() => {
+    const ups = fake.calls.filter(
+      (call) =>
+        call.method === "screen.input" &&
+        (call.params.event as Record<string, unknown>).t === "up",
+    );
+    expect(ups).toHaveLength(1);
+    const event = ups[0]?.params.event as Record<string, unknown>;
+    expect(event.x).toBe(1);
+    expect(event.y).toBe(0);
+    expect(event.button).toBe(0);
+  });
+});
+
 test("bot activity overlay and Stop bot", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);
