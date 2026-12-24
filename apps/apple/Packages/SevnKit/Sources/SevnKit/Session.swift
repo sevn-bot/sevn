@@ -191,13 +191,17 @@ public final class Session: ObservableObject {
         if syncing { return }
         syncing = true
         defer { syncing = false }
+        let baselineCursor = lastSeq
+        beginEventBuffering()
         do {
             try await loadSnapshots()
-            try await syncSinceLoop()
+            try await syncSinceLoop(startingAt: baselineCursor)
         } catch {
+            await endEventBufferingAndFlush()
             lastError = String(describing: error)
             throw error
         }
+        await endEventBufferingAndFlush()
     }
 
     private func beginEventBuffering() {
@@ -298,8 +302,8 @@ public final class Session: ObservableObject {
         return array.compactMap { $0.objectValue }
     }
 
-    private func syncSinceLoop() async throws {
-        var cursor = lastSeq
+    private func syncSinceLoop(startingAt startCursor: Int) async throws {
+        var cursor = startCursor
         while true {
             do {
                 let requestCursor = cursor

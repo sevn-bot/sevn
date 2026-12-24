@@ -644,6 +644,51 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSnapshotLoadKeepsPreSnapshotCursorWithLiveEvent() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let old = sampleMessage(id: "msg_old", text: "cached")
+        try log.saveBots([bot])
+        try log.append(seq: 7, kind: "system.ping", data: ["seq": .int(7)])
+        let base = snapshotHandler(bots: [bot], agents: [agent], messages: [old], hostSeq: 101)
+        let liveGate = ResyncOnce()
+        let connection = FakeConnection(welcomeHostSeq: 101)
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" {
+                if await liveGate.takeFirst() {
+                    await connection.emitEvent(seq: 101, kind: "system.ping", data: ["seq": .int(101)])
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return encodedObject(BotsListResult(bots: [bot]))
+            }
+            if method == "sync.since" {
+                let seq = params["seq"]?.intValue ?? -1
+                if seq == 7 {
+                    await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
+                    await connection.emitEvent(seq: 100, kind: "system.ping", data: ["seq": .int(100)])
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return encodedObject(SyncSinceResult(host_seq: 101, more: false, next_seq: 101))
+            }
+            return try await base(method, params)
+        }
+        try await session.start()
+        let syncSeqs = await connection.requests
+            .filter { $0.method == "sync.since" }
+            .map { $0.params["seq"]?.intValue }
+        XCTAssertEqual(syncSeqs, [7], "live event during snapshot load must not skip backlog")
+        let events = try log.events().map(\.seq)
+        XCTAssertEqual(events, [7, 8, 100, 101])
+        let seq = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(seq, 101)
+        let storedSeq = await connection.lastSeqValue
+        XCTAssertEqual(storedSeq, 101)
+        await session.stop()
+    }
+
     func testSnapshotLoadKeepsLiveEventThatArrivesDuringLoad() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
