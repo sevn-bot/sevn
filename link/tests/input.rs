@@ -1,4 +1,4 @@
-//! Normalized input mapping and paste bounds (plan 0075 W1.2; green after W3).
+//! Normalized input mapping and paste bounds (plan 0075 W1.2).
 
 use std::process::Command;
 
@@ -19,7 +19,6 @@ fn selftest(args: &[&str]) -> Value {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn normalized_coords_map_to_pixels() {
     let report = selftest(&["input-map", "0.5", "0.25", "1280", "800"]);
     assert_eq!(report.get("x").and_then(Value::as_u64), Some(640));
@@ -30,7 +29,6 @@ fn normalized_coords_map_to_pixels() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn paste_limit_64k() {
     let ok = selftest(&["input-paste", "65536"]);
     assert_eq!(ok.get("accepted"), Some(&Value::Bool(true)));

@@ -1,7 +1,8 @@
-"""Computer panel host contracts (plan 0075 W1.2; green after W3)."""
+"""Computer panel host contracts (plan 0075 W1.2)."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import sqlite3
@@ -10,12 +11,10 @@ from typing import Any
 
 import pytest
 from support.chat import connected, error_body, load_modules, mint_id, ok, request
-from support.computer import SEARCH, computer_host, places_holding, run_turn
+from support.computer import SEARCH, computer_host, eventually, places_holding, run_turn
 from support.cua import fake_driver
 from support.migrations import down_revision_of, revision_ending, script_head
 from support.repo import repo_root
-
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
 
 
 async def _bot(client: Any) -> dict[str, Any]:
@@ -136,6 +135,7 @@ async def test_control_requires_owner(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 async def test_control_pauses_cua_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_modules("sevn.http")
     driver = fake_driver(tmp_path / "driver")
     try:
         original_run = run_turn
@@ -177,6 +177,7 @@ async def test_control_pauses_cua_calls(tmp_path: Path, monkeypatch: pytest.Monk
 async def test_stop_bot_cancels_driving_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    load_modules("sevn.http")
     driver = fake_driver(tmp_path / "driver")
     try:
         async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
@@ -220,6 +221,7 @@ async def test_snapshot_fallback_jpeg(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 async def test_input_text_not_audited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_modules("sevn.http")
     driver = fake_driver(tmp_path / "driver")
     typed_text = "not-a-secret-typed-text-abcdef0123456789"
     injected: list[dict[str, Any]] = []
@@ -251,6 +253,7 @@ async def test_input_text_not_audited(tmp_path: Path, monkeypatch: pytest.Monkey
 async def test_paste_limit_64k_and_normalized_bounds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    load_modules("sevn.http")
     driver = fake_driver(tmp_path / "driver")
     injected: list[dict[str, Any]] = []
 
@@ -328,6 +331,95 @@ async def test_session_ends_when_owner_closes(
             event.get("session_id") == session_id and event.get("action") == "screen.close"
             for event in events
         )
+
+
+async def test_pause_blocks_mcp_bridge_and_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.bridge import bridge_client
+
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            session_id = ok(opened)["session_id"]
+            async with bridge_client(host) as bridge:
+                failed, answer = await bridge.call("list_windows", {})
+            assert failed is True
+            assert answer["error"] == "paused_by_user"
+            assert driver.tool_calls() == []
+
+            freed, _ = await request(
+                host.client, "screen.control", {"session_id": session_id, "on": False}
+            )
+            assert ok(freed)["paused"] is False
+            async with bridge_client(host) as bridge:
+                failed, answer = await bridge.call("list_windows", {})
+            assert failed is False, answer
+            assert [call["tool"] for call in driver.tool_calls()] == ["list_windows"]
+    finally:
+        driver.cleanup()
+
+
+async def test_pause_blocks_claude_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from support.claude_turn import claude_turn, computer_call
+
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(
+            tmp_path / "home", monkeypatch, driver, runtime="claude", access="full"
+        ) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            assert ok(opened)["session_id"]
+            fake = await claude_turn(host, [computer_call("list_windows", {})])
+            [result] = fake.tool_results
+            assert result["is_error"]
+            assert driver.tool_calls() == []
+    finally:
+        driver.cleanup()
+
+
+async def test_pause_stops_call_waiting_for_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.bridge import bridge_client
+
+    load_modules("sevn.http")
+    monkeypatch.setattr("sevn.computer.approvals._WAIT_S", 5.0)
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            async with bridge_client(host) as bridge:
+                task = asyncio.create_task(bridge.call("kill_app", {"pid": 502}))
+
+                async def waiting_cards() -> list[dict[str, Any]]:
+                    return host.cards("waiting")
+
+                cards = await eventually(waiting_cards)
+                assert cards, "approval card was not shown"
+                opened, _ = await request(
+                    host.client,
+                    "screen.open",
+                    {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+                )
+                assert ok(opened)["session_id"]
+                await host.answer(cards[0], "approve")
+                failed, answer = await asyncio.wait_for(task, timeout=5)
+            assert failed is True
+            assert answer["error"] == "paused_by_user"
+            assert driver.tool_calls("kill_app") == []
+    finally:
+        driver.cleanup()
 
 
 # --- K-MIG --------------------------------------------------------------------
