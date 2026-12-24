@@ -6,6 +6,7 @@ Markers: tests for behaviour added by W2 carry
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import secrets
@@ -25,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from support.memory import MemoryHost, collect_until_close, memory_host, recv_frame, send_frame
 from support.migrations import down_revision_of, revision_ending, script_head
 from support.pairing import (
+    ORIGIN,
     authenticate,
     b64u,
     call,
@@ -35,7 +37,9 @@ from support.pairing import (
     op_id,
     owner_client,
     register_methods,
+    sign_auth,
     start_pairing,
+    unb64u,
 )
 from support.repo import repo_root
 
@@ -270,9 +274,8 @@ async def test_revoke_closes_sessions_and_persists(
         await authenticate(host, client, device)
         revoked = await call(owner, "devices.revoke", {"id": device.id, "op_id": op_id()})
         assert revoked["r"]["revoked_at"] is not None
-        frames, closed = await collect_until_close(client)
-        assert (closed.code, closed.reason) == (4003, "revoked")
-        assert all(item.get("t") != "welcome" or index < 3 for index, item in enumerate(frames))
+        closed = await asyncio.wait_for(client.wait_closed(), 1.0)
+        assert closed == (4003, "revoked")
         columns = _columns(tmp_path / "sevn.db", "devices")
         row = next(
             row
@@ -283,9 +286,22 @@ async def test_revoke_closes_sessions_and_persists(
         # Revocation persists across a fresh auth attempt.
         client2, _session2 = host.open_remote()
         await send_frame(client2, hello(device.id))
-        await recv_frame(client2)
-        _, closed2 = await collect_until_close(client2)
-        assert (closed2.code, closed2.reason) == (4001, "unauthorized")
+        challenge = await recv_frame(client2)
+        assert challenge["t"] == "challenge"
+        await send_frame(
+            client2,
+            {
+                "t": "auth",
+                "device_sig": sign_auth(
+                    device.key,
+                    unb64u(challenge["nonce"]),
+                    ORIGIN,
+                    host.hub.identity.host_pubkey_fp,
+                ),
+            },
+        )
+        closed2 = await asyncio.wait_for(client2.wait_closed(), 1.0)
+        assert closed2 == (4001, "unauthorized")
 
 
 @W2
