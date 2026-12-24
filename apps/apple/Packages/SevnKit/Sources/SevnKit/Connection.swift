@@ -84,6 +84,7 @@ public protocol Connection: Sendable {
     func request(method: String, params: JSONObject, opId: String?) async throws -> JSONObject
     func send(_ frame: ProtocolFrame) async throws
     func status() async -> ConnectionStatus
+    func lastTerminalError() async -> ConnectionError?
     func updates() async -> AsyncStream<ConnectionUpdate>
     func setLastSeq(_ seq: Int) async
     func resetLastSeq(to seq: Int) async
@@ -96,6 +97,8 @@ extension Connection {
     ) async throws -> JSONObject {
         try await request(method: method, params: params, opId: nil)
     }
+
+    public func lastTerminalError() async -> ConnectionError? { nil }
 
     public func updates() async -> AsyncStream<ConnectionUpdate> {
         AsyncStream { continuation in
@@ -293,6 +296,10 @@ public actor WebSocketConnection: Connection {
 
     public func status() -> ConnectionStatus {
         currentStatus
+    }
+
+    public func lastTerminalError() -> ConnectionError? {
+        terminalError
     }
 
     public func updates() -> AsyncStream<ConnectionUpdate> {

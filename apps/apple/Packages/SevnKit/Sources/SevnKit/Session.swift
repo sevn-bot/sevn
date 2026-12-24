@@ -223,8 +223,28 @@ public final class Session: ObservableObject {
             } else if syncing {
                 abortActiveSync(reason: "connection \(next.rawValue)")
             }
+            if started && firstWelcomeProcessed,
+               let fallback = Self.terminalStatusMessage(next) {
+                let detail = await connection.lastTerminalError()?.errorDescription
+                let message = detail.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+                await stop()
+                lastError = message
+            }
         case .frame(let frame):
             await handle(frame: frame)
+        }
+    }
+
+    private static func terminalStatusMessage(_ status: ConnectionStatus) -> String? {
+        switch status {
+        case .unauthorized:
+            return "Host rejected the token (unauthorized). Start the host again to retry."
+        case .incompatible:
+            return "Host protocol is incompatible with this version of the app."
+        case .configuration:
+            return "Host configuration error. Check the host token and try again."
+        default:
+            return nil
         }
     }
 

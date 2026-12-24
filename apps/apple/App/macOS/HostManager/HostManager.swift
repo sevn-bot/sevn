@@ -156,7 +156,7 @@ public final class HostManager: ObservableObject {
 
     /// Start the host agent, restarting it when the bundle version changed (D10/D12).
     public func start() async {
-        if status == .running { return }
+        if status == .running && managesAgent && didStartAgent { return }
         managesAgent = true
         crashTimes = []
         crashLogTail = ""
@@ -596,6 +596,7 @@ public final class HostManager: ObservableObject {
         cliHostRunning = false
         lastError = nil
         managesAgent = false
+        didStartAgent = false
         status = .running
         health = .running
     }

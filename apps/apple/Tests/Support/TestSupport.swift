@@ -19,6 +19,7 @@ actor FakeConnection: Connection {
     private var seq: Int = 0
     private var connects = 0
     private var connectErrors: [Error] = []
+    private var terminalErrorValue: ConnectionError?
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
@@ -44,6 +45,10 @@ actor FakeConnection: Connection {
 
     func failNextConnect(_ error: Error) {
         connectErrors.append(error)
+    }
+
+    func setTerminalError(_ error: ConnectionError?) {
+        terminalErrorValue = error
     }
 
     func connect() async throws {
@@ -81,6 +86,10 @@ actor FakeConnection: Connection {
 
     func status() async -> ConnectionStatus {
         currentStatus
+    }
+
+    func lastTerminalError() async -> ConnectionError? {
+        terminalErrorValue
     }
 
     func updates() async -> AsyncStream<ConnectionUpdate> {

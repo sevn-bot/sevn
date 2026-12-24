@@ -948,6 +948,38 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSessionSurfacesTerminalReconnectStatusAndRecovers() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let connection = FakeConnection(handler: snapshotHandler())
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let cases: [(ConnectionStatus, ConnectionError?, String)] = [
+            (.unauthorized, nil, "unauthorized"),
+            (.incompatible, nil, "incompatible"),
+            (
+                .configuration,
+                .configuration("host token unavailable: /tmp/rotated-token"),
+                "/tmp/rotated-token"
+            ),
+        ]
+        for (terminal, detail, expected) in cases {
+            try await session.start()
+            await connection.setTerminalError(detail)
+            await connection.emitStatus(terminal)
+            let stopped = await waitUntil {
+                session.status == .closed && session.lastError?.contains(expected) == true
+            }
+            XCTAssertTrue(stopped, "terminal \(terminal) must surface an error and reset the session")
+            await connection.setTerminalError(nil)
+            try await session.start()
+            let recovered = await waitUntil {
+                session.status == .connected && session.lastError == nil
+            }
+            XCTAssertTrue(recovered, "session must reconnect after terminal \(terminal)")
+            await session.stop()
+        }
+    }
+
     func testSessionRecoversAfterUnauthorizedAndIncompatibleConnectErrors() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }

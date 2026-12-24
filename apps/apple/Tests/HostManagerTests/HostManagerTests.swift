@@ -1144,6 +1144,50 @@ final class HostManagerTests: XCTestCase {
         XCTAssertNotNil(manager.lastError)
     }
 
+    func testStartAfterConnectToRunningHostWhenCLIStopsRegistersBundledAgent() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([false, true])
+        let runner = FakeServiceRunner([(0, "{\"state\":\"stopped\"}")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        manager.connectToRunningHost()
+        XCTAssertEqual(manager.status, .running)
+        XCTAssertFalse(manager.managesAgent)
+        let started = await manager.startUnlessCLIConflict()
+        XCTAssertTrue(started)
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertTrue(manager.managesAgent)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
+    func testUseAppHostAfterConnectToRunningHostRegistersBundledAgent() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([false, true])
+        let runner = FakeServiceRunner([(0, "not-installed")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        manager.connectToRunningHost()
+        let used = await manager.useAppHost()
+        XCTAssertTrue(used)
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertTrue(manager.managesAgent)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
     func testServiceCommandFindsCLIOutsideMinimalPath() throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-home-\(UUID().uuidString)", isDirectory: true)
