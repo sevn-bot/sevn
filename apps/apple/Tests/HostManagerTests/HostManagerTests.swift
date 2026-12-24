@@ -288,6 +288,33 @@ final class HostManagerTests: XCTestCase {
         await same.stop()
     }
 
+    func testVersionChangeUnregisterFailureKeepsOldVersionAndFails() async throws {
+        let store = defaults()
+        store.set("1.0 (1)", forKey: HostBundleInfo.versionKey)
+        let launcher = FakeLaunchAgent()
+        launcher.statusValue = .enabled
+        launcher.failUnregister = true
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: store,
+            version: { "2.0 (2)" }
+        )
+        await manager.start()
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not stop old host"), reason)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertEqual(manager.health, .unknown)
+        XCTAssertEqual(store.string(forKey: HostBundleInfo.versionKey), "1.0 (1)")
+        XCTAssertEqual(launcher.unregisterCount, 1)
+        XCTAssertEqual(launcher.registerCount, 0, "must not register over an enabled old agent")
+        XCTAssertEqual(launcher.status(), .enabled)
+        XCTAssertEqual(checker.checkCount, 0)
+    }
+
     func testPermissionsGuideReflectsPreflight() async throws {
         let checker = FakePermissionChecker(
             PermissionSnapshot(screenRecording: .notDetermined, accessibility: .denied)

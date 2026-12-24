@@ -108,7 +108,14 @@ public final class HostManager: ObservableObject {
         let previous = defaults.string(forKey: HostBundleInfo.versionKey)
         let versionChanged = previous != nil && previous != version
         if versionChanged {
-            try? launcher.unregister()
+            do {
+                try launcher.unregister()
+            } catch {
+                lastError = String(describing: error)
+                health = .unknown
+                status = .failed("Could not stop old host: \(error.localizedDescription)")
+                return
+            }
         }
         do {
             try launcher.register()
