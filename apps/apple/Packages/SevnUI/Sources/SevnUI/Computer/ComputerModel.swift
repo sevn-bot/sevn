@@ -77,6 +77,7 @@ public final class ComputerModel: ObservableObject {
         selectedSource = source
         thumbnail = nil
         errorMessage = nil
+        await refreshSnapshot()
     }
 
     public func refreshSnapshot() async {
@@ -171,6 +172,12 @@ public final class ComputerModel: ObservableObject {
             )
             activity = nil
             controlOn = false
+            if sessionID != nil || expanded {
+                sessionID = nil
+                expanded = false
+                latestFrame = nil
+                media?.stop()
+            }
             errorMessage = nil
         } catch {
             errorMessage = String(describing: error)

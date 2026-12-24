@@ -199,6 +199,9 @@ export function createHosts(options: {
       speak: (messageId) =>
         entries.get(hostId)?.connection?.speak(messageId) ??
         Promise.reject(new Error("not connected")),
+      enableScreenVideo: () =>
+        entries.get(hostId)?.connection?.enableScreenVideo?.() ??
+        Promise.resolve(),
       onScreencast: (handler) => {
         const entry = entries.get(hostId);
         if (entry === undefined) {

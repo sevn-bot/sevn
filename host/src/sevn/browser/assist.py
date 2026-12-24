@@ -17,7 +17,7 @@ import asyncio
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, cast
 
 from sqlalchemy import select
 
@@ -197,6 +197,39 @@ def _key_spec(key: str) -> CDPMessage:
     return {"key": key}
 
 
+def _mouse_button(value: object) -> str:
+    if isinstance(value, str):
+        name = value.lower()
+        if name in {"left", "middle", "right", "back", "forward"}:
+            return name
+        if name.isdigit():
+            value = int(name)
+        else:
+            return "left"
+    number = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return {0: "left", 1: "middle", 2: "right", 3: "back", 4: "forward"}.get(number, "left")
+
+
+def _key_modifiers(event: Mapping[str, object]) -> int:
+    mods = event.get("mods")
+    if not isinstance(mods, list):
+        return 0
+    bits = 0
+    for raw in cast("list[object]", mods):
+        if not isinstance(raw, str):
+            continue
+        name = raw.lower()
+        if name in {"alt", "option", "opt"}:
+            bits |= 1
+        elif name in {"ctrl", "control"}:
+            bits |= 2
+        elif name in {"meta", "cmd", "command", "super"}:
+            bits |= 4
+        elif name == "shift":
+            bits |= 8
+    return bits
+
+
 async def dispatch_input(session: CDPSession, event: Mapping[str, object]) -> None:
     """Send one client input event (frame coordinates in CSS pixels) to the page."""
     kind = event.get("type")
@@ -210,6 +243,18 @@ async def dispatch_input(session: CDPSession, event: Mapping[str, object]) -> No
                 "Input.dispatchMouseEvent",
                 {"type": phase, "x": x, "y": y, "button": "left", "clickCount": 1},
             )
+    elif kind in {"down", "up"}:
+        x, y = _coordinate(event, "x"), _coordinate(event, "y")
+        await session.send(
+            "Input.dispatchMouseEvent",
+            {
+                "type": "mousePressed" if kind == "down" else "mouseReleased",
+                "x": x,
+                "y": y,
+                "button": _mouse_button(event.get("button")),
+                "clickCount": 1,
+            },
+        )
     elif kind == "scroll":
         x, y = _coordinate(event, "x"), _coordinate(event, "y")
         dx = _coordinate(event, "dx", default=0)
@@ -220,12 +265,19 @@ async def dispatch_input(session: CDPSession, event: Mapping[str, object]) -> No
         )
     elif kind == "key":
         spec = _key_spec(_string(event, "key", KEY_LIMIT))
-        await session.send("Input.dispatchKeyEvent", {"type": "keyDown", **spec})
-        await session.send("Input.dispatchKeyEvent", {"type": "keyUp", **spec})
+        modifiers = _key_modifiers(event)
+        await session.send(
+            "Input.dispatchKeyEvent", {"type": "keyDown", "modifiers": modifiers, **spec}
+        )
+        await session.send(
+            "Input.dispatchKeyEvent", {"type": "keyUp", "modifiers": modifiers, **spec}
+        )
     elif kind == "text":
         await session.send("Input.insertText", {"text": _string(event, "text", TEXT_LIMIT)})
     else:
-        raise BrowserError("invalid_params", "input type must be move, click, scroll, key or text")
+        raise BrowserError(
+            "invalid_params", "input type must be move, click, down, up, scroll, key or text"
+        )
 
 
 __all__ = [

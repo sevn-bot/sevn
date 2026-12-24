@@ -49,6 +49,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private let updates = UpdateController()
     private let screenIndicator = ScreenIndicatorController()
     private var quickPromptWindow: NSWindow?
+    var screenMedia: LinkScreenMedia?
 
     init() {
         let manager = HostManager()
@@ -119,7 +120,12 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             }
             let local = selectedSessionProfile ?? managedLocal
             let eventLog = try EventLog(directory: EventLog.defaultDirectory(), hostID: local.hostID)
-            let connection = WebSocketConnection(profile: local)
+            screenMedia?.stop()
+            screenMedia?.video.close()
+            let video = LinkVideo()
+            let media = LinkScreenMedia(video: video)
+            screenMedia = media
+            let connection = LinkConnection(profile: local, video: video)
             let session = Session(connection: connection, eventLog: eventLog, hostName: local.name)
             session.onNotification = { [weak self] notification in
                 self?.postNotification(notification)
@@ -429,7 +435,7 @@ struct MacRootView: View {
                 HotKeySettingsView(model: model.hotKeySettings)
                 Divider()
                 if let session = model.session, let bot = model.chat?.selectedBot {
-                    SettingsView(session: session, bot: bot)
+                    SettingsView(session: session, bot: bot, media: model.screenMedia)
                         .id(bot.id)
                 } else {
                     Text("Select a bot first")

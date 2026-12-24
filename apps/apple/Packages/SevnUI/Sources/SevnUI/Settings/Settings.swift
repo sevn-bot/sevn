@@ -248,12 +248,18 @@ public struct SettingsView: View {
     @StateObject private var secrets: SecretsModel
     @StateObject private var computer: ComputerModel
 
-    public init(session: Session, bot: BotRecord) {
+    public init(
+        session: Session,
+        bot: BotRecord,
+        media: (any ScreenVideoMedia)? = nil
+    ) {
         self.session = session
         self.bot = bot
         _library = StateObject(wrappedValue: LibraryModel(session: session, botID: bot.id))
         _secrets = StateObject(wrappedValue: SecretsModel(session: session))
-        _computer = StateObject(wrappedValue: ComputerModel(session: session, botID: bot.id))
+        _computer = StateObject(
+            wrappedValue: ComputerModel(session: session, botID: bot.id, media: media)
+        )
     }
 
     public var body: some View {

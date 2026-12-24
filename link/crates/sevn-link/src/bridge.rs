@@ -160,6 +160,12 @@ async fn handle_frame(
                         code: 1000,
                         reason: "closed".into(),
                     }
+                } else if kind == "screen" {
+                    let attach = value
+                        .get("attach")
+                        .and_then(|item| item.as_bool())
+                        .unwrap_or(false);
+                    PeerCommand::Screen { attach }
                 } else {
                     PeerCommand::Signal(value)
                 };

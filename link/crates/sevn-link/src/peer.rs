@@ -34,6 +34,7 @@ const CLOSE_GRACE_MS: u64 = 200;
 #[derive(Debug)]
 pub enum PeerCommand {
     Signal(Value),
+    Screen { attach: bool },
     Text { text: String },
     Binary { channel: String, bytes: Vec<u8> },
     Close { code: u16, reason: String },
@@ -72,24 +73,50 @@ struct ChannelState {
 struct PeerVideo {
     track: Option<VideoTrack>,
     mid: Option<Mid>,
+    want_viewer: bool,
 }
 
 impl PeerVideo {
     fn new(source: Option<CaptureSource>) -> Self {
-        Self {
-            track: source.and_then(|source| match VideoTrack::new(source) {
+        let track = source.and_then(|source| {
+            if matches!(source, CaptureSource::Disabled) {
+                return None;
+            }
+            match VideoTrack::new(source) {
                 Ok(track) => Some(track),
                 Err(err) => {
                     warn!(error = %err, "video encoder unavailable");
                     None
                 }
-            }),
+            }
+        });
+        Self {
+            track,
             mid: None,
+            want_viewer: false,
+        }
+    }
+
+    fn attach(&mut self, now: Instant) {
+        self.want_viewer = true;
+        if self.mid.is_some()
+            && let Some(track) = self.track.as_mut()
+        {
+            track.attach_viewer(now);
+        }
+    }
+
+    fn detach(&mut self) {
+        self.want_viewer = false;
+        if let Some(track) = self.track.as_mut() {
+            track.detach_viewer();
         }
     }
 
     fn active(&self) -> bool {
-        self.mid.is_some() && self.track.as_ref().is_some_and(VideoTrack::is_attached)
+        self.want_viewer
+            && self.mid.is_some()
+            && self.track.as_ref().is_some_and(VideoTrack::is_attached)
     }
 }
 
@@ -242,6 +269,13 @@ async fn run_peer(
                     None => return Ok(()),
                     Some(PeerCommand::Signal(value)) => {
                         handle_signal(&mut rtc, &value, &candidates, &mut channels, event_tx).await?;
+                    }
+                    Some(PeerCommand::Screen { attach }) => {
+                        if attach {
+                            video.attach(Instant::now());
+                        } else {
+                            video.detach();
+                        }
                     }
                     Some(PeerCommand::Text { text }) => {
                         outbound.push_back(Outbound::Text {
@@ -417,7 +451,9 @@ async fn on_event(
         }
         Event::MediaAdded(added) if added.kind == MediaKind::Video => {
             video.mid = Some(added.mid);
-            if let Some(track) = video.track.as_mut() {
+            if video.want_viewer
+                && let Some(track) = video.track.as_mut()
+            {
                 track.attach_viewer(Instant::now());
             }
         }

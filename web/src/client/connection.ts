@@ -992,6 +992,8 @@ export type Connection = VoiceMethods & {
   onScreencast: (handler: ScreencastHandler) => () => void;
   /** WebRTC screen video tracks (plan 0075 D7). Returns an unsubscribe. */
   onScreenVideo: (handler: ScreenVideoHandler) => () => void;
+  /** Negotiate the screen video track on the WebRTC link before `screen.open`. */
+  enableScreenVideo?: () => Promise<void>;
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -1019,6 +1021,8 @@ export type HostClient = VoiceMethods & {
   onScreencast?: (handler: ScreencastHandler) => () => void;
   /** Screen video track updates from sevn-link (plan 0075 D7). */
   onScreenVideo?: (handler: ScreenVideoHandler) => () => void;
+  /** Negotiate the screen video track on this host's WebRTC link (plan 0075 D7). */
+  enableScreenVideo?: () => Promise<void>;
   /** Connection status changes for this host; called once with the current status. */
   onStatus?: (handler: (status: ClientStatus) => void) => () => void;
   call: <M extends MethodName>(
@@ -1147,6 +1151,11 @@ export function onScreenVideo(handler: ScreenVideoHandler): () => void {
   };
 }
 
+/** Negotiate screen video on the serving host's WebRTC link before opening a screen. */
+export function enableScreenVideo(): Promise<void> {
+  return active?.enableScreenVideo?.() ?? Promise.resolve();
+}
+
 export function onEvent(handler: EventHandler): () => void {
   eventListeners.push(handler);
   active?.onEvent(handler);
@@ -1246,6 +1255,8 @@ function start(
   let linkAttempted = false;
   let linkAllowed = false;
   let linkRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let screenVideoWanted = false;
+  let linkWaiters: Array<() => void> = [];
   const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
@@ -1287,6 +1298,46 @@ function start(
         const index = screenVideoHandlers.indexOf(handler);
         if (index >= 0) screenVideoHandlers.splice(index, 1);
       };
+    },
+    async enableScreenVideo() {
+      if (stopped || status !== "connected" || !linkAllowed) {
+        screenVideoWanted = true;
+        return;
+      }
+      if (screenVideoWanted && linkActive) {
+        return;
+      }
+      screenVideoWanted = true;
+      if ((options.transport ?? "auto") !== "auto") {
+        return;
+      }
+      if (linkTransport !== null || linkAttempted) {
+        const old = linkTransport;
+        linkTransport = null;
+        linkActive = false;
+        linkAttempted = false;
+        if (linkRetryTimer !== undefined) {
+          clearTimeout(linkRetryTimer);
+          linkRetryTimer = undefined;
+        }
+        rejectLinkPending(
+          new ProtocolError(
+            "transport_fallback",
+            "WebRTC link reconfigured for screen video",
+          ),
+        );
+        old?.closeLocal();
+        await request("link.close", {}).catch(() => undefined);
+      }
+      if (linkActive || stopped || status !== "connected" || !linkAllowed) {
+        return;
+      }
+      const opened = new Promise<void>((resolve) => {
+        linkWaiters.push(resolve);
+      });
+      linkAttempted = false;
+      maybeStartLink();
+      await opened;
     },
     async transcribe(botId, audio, agentId) {
       const current = socket;
@@ -1875,6 +1926,14 @@ function start(
     }
   }
 
+  function settleLinkWaiters(): void {
+    const waiters = linkWaiters;
+    linkWaiters = [];
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+
   function scheduleLinkRetry(): void {
     if (
       stopped ||
@@ -1907,6 +1966,7 @@ function start(
     }
     linkAttempted = true;
     const transport = new WebRtcTransport({
+      withVideo: screenVideoWanted,
       call: async (method, params) => {
         if (method === "link.offer") {
           return (await request("link.offer", {
@@ -1938,6 +1998,7 @@ function start(
       onOpen: () => {
         linkActive = true;
         emitLocalEvent("transport.webrtc", { transport: "webrtc" });
+        settleLinkWaiters();
       },
       onFallback: (reason) => {
         const wasActive = linkActive;
@@ -1947,6 +2008,7 @@ function start(
           new ProtocolError("transport_fallback", "WebRTC link closed"),
         );
         emitLocalEvent("transport.fallback", { reason });
+        settleLinkWaiters();
         if (wasActive) {
           scheduleLinkRetry();
         }

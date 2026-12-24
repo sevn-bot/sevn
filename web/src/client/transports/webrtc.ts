@@ -13,6 +13,8 @@ export type LinkUpgradeOptions = {
   onEventsText: (text: string) => void;
   onFilesBinary?: (data: ArrayBuffer) => void;
   onVideoTrack?: (stream: MediaStream) => void;
+  /** Add the recvonly screen-video transceiver (only when a screen is being viewed). */
+  withVideo?: boolean;
   onOpen: () => void;
   onFallback: (reason: string) => void;
   iceTimeoutMs?: number;
@@ -72,7 +74,10 @@ export class WebRtcTransport {
         },
       ) => unknown;
     };
-    if (typeof withVideo.addTransceiver === "function") {
+    if (
+      options.withVideo === true &&
+      typeof withVideo.addTransceiver === "function"
+    ) {
       withVideo.addTransceiver("video", { direction: "recvonly" });
     }
     this.pc.ontrack = (event: RTCTrackEvent) => {
@@ -309,12 +314,20 @@ export class WebRtcTransport {
     if (this.closed) {
       return;
     }
+    this.closeLocal();
+    void this.options.call("link.close", {}).catch(() => undefined);
+  }
+
+  /** Tear down the peer locally without sending `link.close` (renegotiating a new link). */
+  closeLocal(): void {
+    if (this.closed) {
+      return;
+    }
     this.closed = true;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
     this.teardown();
-    void this.options.call("link.close", {}).catch(() => undefined);
   }
 }

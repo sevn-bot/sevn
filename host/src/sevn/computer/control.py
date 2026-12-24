@@ -28,8 +28,203 @@ PAUSED_MESSAGE: Final = (
 paused: dict[str, bool] = {}
 #: Held keys and mouse buttons per screen session, released on control-off/close.
 _held: dict[str, dict[str, set[str]]] = {}
+_held_points: dict[str, dict[str, tuple[float, float]]] = {}
 
 _EVENT_TYPES: Final = frozenset({"move", "down", "up", "wheel", "key", "text", "paste"})
+
+_MAC_FLAGS: Final[dict[str, int]] = {
+    "shift": 1 << 17,
+    "ctrl": 1 << 18,
+    "control": 1 << 18,
+    "alt": 1 << 19,
+    "option": 1 << 19,
+    "opt": 1 << 19,
+    "cmd": 1 << 20,
+    "command": 1 << 20,
+    "meta": 1 << 20,
+    "super": 1 << 20,
+    "fn": 1 << 23,
+}
+
+_MAC_KEYCODES: Final[dict[str, int]] = {
+    "a": 0,
+    "s": 1,
+    "d": 2,
+    "f": 3,
+    "h": 4,
+    "g": 5,
+    "z": 6,
+    "x": 7,
+    "c": 8,
+    "v": 9,
+    "b": 11,
+    "q": 12,
+    "w": 13,
+    "e": 14,
+    "r": 15,
+    "y": 16,
+    "t": 17,
+    "1": 18,
+    "2": 19,
+    "3": 20,
+    "4": 21,
+    "6": 22,
+    "5": 23,
+    "=": 24,
+    "9": 25,
+    "7": 26,
+    "-": 27,
+    "8": 28,
+    "0": 29,
+    "]": 30,
+    "o": 31,
+    "u": 32,
+    "[": 33,
+    "i": 34,
+    "p": 35,
+    "l": 37,
+    "j": 38,
+    "'": 39,
+    "k": 40,
+    ";": 41,
+    "\\": 42,
+    ",": 43,
+    "/": 44,
+    "n": 45,
+    "m": 46,
+    ".": 47,
+    "`": 50,
+    " ": 49,
+    "enter": 36,
+    "return": 36,
+    "tab": 48,
+    "space": 49,
+    "backspace": 51,
+    "delete": 51,
+    "forwarddelete": 117,
+    "forward_delete": 117,
+    "escape": 53,
+    "esc": 53,
+    "left": 123,
+    "arrowleft": 123,
+    "right": 124,
+    "arrowright": 124,
+    "down": 125,
+    "arrowdown": 125,
+    "up": 126,
+    "arrowup": 126,
+    "home": 115,
+    "end": 119,
+    "pageup": 116,
+    "pagedown": 121,
+    "insert": 114,
+    "help": 114,
+    "f1": 122,
+    "f2": 120,
+    "f3": 99,
+    "f4": 118,
+    "f5": 96,
+    "f6": 97,
+    "f7": 98,
+    "f8": 100,
+    "f9": 101,
+    "f10": 109,
+    "f11": 103,
+    "f12": 111,
+}
+_SHIFTED_BASE: Final[dict[str, str]] = {
+    "!": "1",
+    "@": "2",
+    "#": "3",
+    "$": "4",
+    "%": "5",
+    "^": "6",
+    "&": "7",
+    "*": "8",
+    "(": "9",
+    ")": "0",
+    "_": "-",
+    "+": "=",
+    "{": "[",
+    "}": "]",
+    "|": "\\",
+    ":": ";",
+    '"': "'",
+    "<": ",",
+    ">": ".",
+    "?": "/",
+    "~": "`",
+}
+_X11_KEY_NAMES: Final[dict[str, str]] = {
+    "enter": "Return",
+    "return": "Return",
+    "tab": "Tab",
+    "space": "space",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "escape": "Escape",
+    "esc": "Escape",
+    "left": "Left",
+    "arrowleft": "Left",
+    "right": "Right",
+    "arrowright": "Right",
+    "up": "Up",
+    "arrowup": "Up",
+    "down": "Down",
+    "arrowdown": "Down",
+    "home": "Home",
+    "end": "End",
+    "pageup": "Prior",
+    "pagedown": "Next",
+    "insert": "Insert",
+    "f1": "F1",
+    "f2": "F2",
+    "f3": "F3",
+    "f4": "F4",
+    "f5": "F5",
+    "f6": "F6",
+    "f7": "F7",
+    "f8": "F8",
+    "f9": "F9",
+    "f10": "F10",
+    "f11": "F11",
+    "f12": "F12",
+}
+_X11_MODS: Final[dict[str, str]] = {
+    "ctrl": "Control_L",
+    "control": "Control_L",
+    "shift": "Shift_L",
+    "alt": "Alt_L",
+    "option": "Alt_L",
+    "opt": "Alt_L",
+    "cmd": "Super_L",
+    "command": "Super_L",
+    "meta": "Super_L",
+    "super": "Super_L",
+}
+_X11_SHIFTED: Final[dict[str, str]] = {
+    "!": "1",
+    "@": "2",
+    "#": "3",
+    "$": "4",
+    "%": "5",
+    "^": "6",
+    "&": "7",
+    "*": "8",
+    "(": "9",
+    ")": "0",
+    "_": "-",
+    "+": "=",
+    "{": "[",
+    "}": "]",
+    "|": "\\",
+    ":": ";",
+    '"': "'",
+    "<": ",",
+    ">": ".",
+    "?": "/",
+    "~": "`",
+}
 
 
 def is_paused(bot_id: str) -> bool:
@@ -48,6 +243,7 @@ def clear_bot(bot_id: str) -> None:
     for state in list(_held.values()):
         state["keys"].clear()
         state["buttons"].clear()
+    _held_points.clear()
 
 
 def _finite_number(
@@ -178,6 +374,52 @@ async def inject_input(
     _ = kind
 
 
+def _mod_names(event: dict[str, object]) -> list[str]:
+    raw = event.get("mods")
+    if not isinstance(raw, list):
+        return []
+    return [item.lower() for item in cast("list[object]", raw) if isinstance(item, str)]
+
+
+def _mac_flags(mods: list[str]) -> int:
+    flags = 0
+    for name in mods:
+        flags |= _MAC_FLAGS.get(name, 0)
+    return flags
+
+
+def _mac_keycode(key: str) -> tuple[int, int] | None:
+    name = key.lower()
+    if name in _MAC_KEYCODES:
+        return _MAC_KEYCODES[name], 0
+    if len(key) == 1:
+        if key.isupper() or key in _SHIFTED_BASE:
+            base = _SHIFTED_BASE.get(key, key.lower())
+            keycode = _MAC_KEYCODES.get(base)
+            return (keycode, _MAC_FLAGS["shift"]) if keycode is not None else None
+        keycode = _MAC_KEYCODES.get(key.lower())
+        if keycode is not None:
+            return keycode, 0
+    return None
+
+
+def _mac_button(value: object) -> tuple[int, int, int]:
+    """Return (CGMouseButton, downEventType, upEventType) for a DOM button id."""
+    if isinstance(value, str):
+        name = value.lower()
+        if name == "right":
+            return 1, 3, 4
+        if name == "middle":
+            return 2, 25, 26
+        return 0, 1, 2
+    number = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    if number == 2:
+        return 1, 3, 4
+    if number == 1:
+        return 2, 25, 26
+    return 0, 1, 2
+
+
 async def _inject_browser(bot_id: str, event: dict[str, object], width: int, height: int) -> None:
     from sevn.browser.assist import dispatch_input, is_interactive
     from sevn.browser.tools import require_browser_enabled, view_session
@@ -197,7 +439,7 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
     if kind == "move":
         mapped = {"type": "move", "x": x, "y": y}
     elif kind in {"down", "up"}:
-        mapped = {"type": "click", "x": x, "y": y}
+        mapped = {"type": kind, "x": x, "y": y, "button": event.get("button")}
     elif kind == "wheel":
         mapped = {
             "type": "scroll",
@@ -207,7 +449,11 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
             "dy": cast("float", event.get("dy", 0.0)),
         }
     elif kind == "key":
-        mapped = {"type": "key", "key": cast("str", event["key"])}
+        mapped = {
+            "type": "key",
+            "key": cast("str", event["key"]),
+            "mods": list(_mod_names(event)),
+        }
     else:
         mapped = {"type": "text", "text": cast("str", event["text"])}
     await dispatch_input(session, mapped)
@@ -234,6 +480,8 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
     cg.CFRelease.argtypes = [ctypes.c_void_p]
     cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
     cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+    cg.CGEventSetFlags.restype = None
+    cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
     cg.CGEventKeyboardSetUnicodeString.argtypes = [
         ctypes.c_void_p,
         ctypes.c_ulong,
@@ -242,8 +490,8 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
 
     point = CGPoint(map_point(x, width), map_point(y, height))
     kind = cast("str", event["t"])
-    button = event.get("button", 0)
-    button_id = 0 if button in (None, 0, "left") else 1 if button in (1, "right") else 2
+    mods = _mod_names(event)
+    flags = _mac_flags(mods)
 
     def post_mouse(phase: int, button: int) -> None:
         cg_event = cg.CGEventCreateMouseEvent(None, phase, point, button)
@@ -251,14 +499,32 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             cg.CGEventPost(0, cg_event)
             cg.CFRelease(cg_event)
 
+    def post_unicode(text: str, event_flags: int) -> None:
+        encoded = text.encode("utf-16-le")
+        length = len(encoded) // 2
+        if length == 0:
+            return
+        units = ctypes.create_string_buffer(encoded)
+        down = cg.CGEventCreateKeyboardEvent(None, 0, True)
+        up = cg.CGEventCreateKeyboardEvent(None, 0, False)
+        if down and up:
+            pointer = ctypes.cast(units, ctypes.POINTER(ctypes.c_uint16))
+            cg.CGEventKeyboardSetUnicodeString(down, length, pointer)
+            cg.CGEventKeyboardSetUnicodeString(up, length, pointer)
+            if event_flags:
+                cg.CGEventSetFlags(down, event_flags)
+                cg.CGEventSetFlags(up, event_flags)
+            cg.CGEventPost(0, down)
+            cg.CGEventPost(0, up)
+            cg.CFRelease(down)
+            cg.CFRelease(up)
+
     if kind == "move":
         post_mouse(5, 0)
-    elif kind == "down":
-        post_mouse(1 if button_id == 0 else 3 if button_id == 1 else 2, button_id)
-    elif kind == "up":
-        post_mouse(2 if button_id == 0 else 4 if button_id == 1 else 3, button_id)
+    elif kind in {"down", "up"}:
+        button, down_phase, up_phase = _mac_button(event.get("button"))
+        post_mouse(down_phase if kind == "down" else up_phase, button)
     elif kind == "wheel":
-        # Scroll event creation uses CGEventCreateScrollWheelEvent; normalized dy.
         cg.CGEventCreateScrollWheelEvent.restype = ctypes.c_void_p
         cg.CGEventCreateScrollWheelEvent.argtypes = [
             ctypes.c_void_p,
@@ -271,23 +537,66 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
         if scroll:
             cg.CGEventPost(0, scroll)
             cg.CFRelease(scroll)
-    elif kind in {"text", "paste", "key"}:
-        text = cast("str", event.get("text", event.get("key", "")))
-        units = ctypes.create_string_buffer(text.encode("utf-16-le"))
-        length = len(text.encode("utf-16-le")) // 2
-        down = cg.CGEventCreateKeyboardEvent(None, 0, True)
-        up = cg.CGEventCreateKeyboardEvent(None, 0, False)
-        if down and up:
-            cg.CGEventKeyboardSetUnicodeString(
-                down, length, ctypes.cast(units, ctypes.POINTER(ctypes.c_uint16))
-            )
-            cg.CGEventKeyboardSetUnicodeString(
-                up, length, ctypes.cast(units, ctypes.POINTER(ctypes.c_uint16))
-            )
-            cg.CGEventPost(0, down)
-            cg.CGEventPost(0, up)
-            cg.CFRelease(down)
-            cg.CFRelease(up)
+    elif kind in {"text", "paste"}:
+        post_unicode(cast("str", event.get("text", "")), flags)
+    elif kind == "key":
+        key = cast("str", event.get("key", ""))
+        resolved = _mac_keycode(key)
+        if resolved is not None:
+            keycode, extra = resolved
+            event_flags = flags | extra
+            for is_down in (True, False):
+                cg_event = cg.CGEventCreateKeyboardEvent(None, keycode, is_down)
+                if cg_event:
+                    cg.CGEventSetFlags(cg_event, event_flags)
+                    cg.CGEventPost(0, cg_event)
+                    cg.CFRelease(cg_event)
+        elif len(key) == 1 and key.isprintable():
+            post_unicode(key, flags)
+
+
+def _x11_send_key(
+    display: int,
+    x11: ctypes.CDLL,
+    xtst: ctypes.CDLL,
+    keysym: int,
+    shift: bool = False,
+) -> bool:
+    if keysym == 0:
+        return False
+    keycode = int(x11.XKeysymToKeycode(display, keysym))
+    if keycode == 0:
+        return False
+    shift_code = 0
+    if shift:
+        shift_sym = int(x11.XStringToKeysym(b"Shift_L"))
+        shift_code = int(x11.XKeysymToKeycode(display, shift_sym))
+        if shift_code:
+            xtst.XTestFakeKeyEvent(display, shift_code, 1, 0)
+    xtst.XTestFakeKeyEvent(display, keycode, 1, 0)
+    xtst.XTestFakeKeyEvent(display, keycode, 0, 0)
+    if shift_code:
+        xtst.XTestFakeKeyEvent(display, shift_code, 0, 0)
+    return True
+
+
+def _x11_char_keysym(x11: ctypes.CDLL, char: str) -> tuple[int, bool]:
+    if char == "\n":
+        char = "\r"
+    named = {"\r": "Return", "\t": "Tab", " ": "space"}
+    if char in named:
+        return int(x11.XStringToKeysym(named[char].encode("utf-8"))), False
+    if char.isalpha() and char.isupper():
+        sym = int(x11.XStringToKeysym(char.lower().encode("utf-8")))
+        return sym, True
+    if char in _X11_SHIFTED:
+        sym = int(x11.XStringToKeysym(_X11_SHIFTED[char].encode("utf-8")))
+        return sym, True
+    encoded = char.encode("utf-8")
+    sym = int(x11.XStringToKeysym(encoded)) if len(encoded) == 1 else 0
+    if sym == 0:
+        sym = 0x01000000 | ord(char)
+    return sym, False
 
 
 def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height: int) -> None:
@@ -329,28 +638,50 @@ def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height
             xtst.XTestFakeMotionEvent(display, -1, px, py, 0)
         if kind in {"down", "up"}:
             raw_button = event.get("button")
-            button = (
-                raw_button
-                if isinstance(raw_button, int) and not isinstance(raw_button, bool)
-                else 1
-            )
-            xtst.XTestFakeButtonEvent(display, max(1, button + 1), 1 if kind == "down" else 0, 0)
+            if isinstance(raw_button, str):
+                names = {"left": 1, "middle": 2, "right": 3}
+                button = names.get(raw_button.lower(), 1)
+            elif isinstance(raw_button, int) and not isinstance(raw_button, bool):
+                button = raw_button + 1
+            else:
+                button = 1
+            xtst.XTestFakeButtonEvent(display, max(1, button), 1 if kind == "down" else 0, 0)
         elif kind == "wheel":
             dy = cast("float", event.get("dy", 0.0))
             if dy != 0:
                 button = 5 if dy > 0 else 4
                 xtst.XTestFakeButtonEvent(display, button, 1, 0)
                 xtst.XTestFakeButtonEvent(display, button, 0, 0)
-        elif kind in {"key", "text", "paste"}:
-            text = cast("str", event.get("text", event.get("key", "")))
-            for char in text[:256]:
-                keysym = x11.XStringToKeysym(char.encode("utf-8"))
-                if keysym == 0:
+        elif kind == "key":
+            key = cast("str", event.get("key", ""))
+            mods = _mod_names(event)
+            mod_codes: list[int] = []
+            for name in mods:
+                sym_name = _X11_MODS.get(name)
+                if sym_name is None:
                     continue
-                code = x11.XKeysymToKeycode(display, keysym)
+                sym = int(x11.XStringToKeysym(sym_name.encode("utf-8")))
+                code = int(x11.XKeysymToKeycode(display, sym))
                 if code:
+                    mod_codes.append(code)
                     xtst.XTestFakeKeyEvent(display, code, 1, 0)
-                    xtst.XTestFakeKeyEvent(display, code, 0, 0)
+            key_sym = 0
+            shift = False
+            name = _X11_KEY_NAMES.get(key.lower())
+            if name is not None:
+                key_sym = int(x11.XStringToKeysym(name.encode("utf-8")))
+            elif len(key) == 1:
+                key_sym, shift = _x11_char_keysym(x11, key)
+            else:
+                key_sym = int(x11.XStringToKeysym(key.encode("utf-8")))
+            _x11_send_key(display, x11, xtst, key_sym, shift and "shift" not in mods)
+            for code in reversed(mod_codes):
+                xtst.XTestFakeKeyEvent(display, code, 0, 0)
+        elif kind in {"text", "paste"}:
+            text = cast("str", event.get("text", ""))
+            for char in text:
+                key_sym, shift = _x11_char_keysym(x11, char)
+                _x11_send_key(display, x11, xtst, key_sym, shift)
         x11.XFlush(display)
     finally:
         x11.XCloseDisplay(display)
@@ -365,6 +696,7 @@ async def release_held(
 ) -> None:
     """Release keys and buttons this session holds, without logging any text."""
     state = _release_state(session_id)
+    points = _held_points.pop(session_id, {})
     if not state["keys"] and not state["buttons"]:
         return
     for key in state["keys"]:
@@ -373,11 +705,12 @@ async def release_held(
         except Exception:  # noqa: BLE001 — teardown is best effort
             logger.warning("releasing held screen key failed")
     for button in state["buttons"]:
+        x, y = points.get(button, (0.0, 0.0))
         try:
             await inject_input(
                 bot_id,
                 source,
-                {"t": "up", "x": 0.0, "y": 0.0, "button": button},
+                {"t": "up", "x": x, "y": y, "button": button},
                 width,
                 height,
             )
@@ -390,7 +723,12 @@ def remember_held(session_id: str, event: dict[str, object]) -> None:
     if kind == "key":
         _remember(session_id, "keys", cast("str", event["key"]))
     elif kind == "down":
-        _remember(session_id, "buttons", str(event.get("button", 0)))
+        button = str(event.get("button", 0))
+        _remember(session_id, "buttons", button)
+        _held_points.setdefault(session_id, {})[button] = (
+            cast("float", event.get("x", 0.0)),
+            cast("float", event.get("y", 0.0)),
+        )
 
 
 def mark_held_for_release(session_id: str, event: dict[str, object]) -> None:
@@ -398,4 +736,6 @@ def mark_held_for_release(session_id: str, event: dict[str, object]) -> None:
     if kind == "key":
         _held.get(session_id, {}).get("keys", set()).discard(cast("str", event["key"]))
     elif kind == "up":
-        _held.get(session_id, {}).get("buttons", set()).discard(str(event.get("button", 0)))
+        button = str(event.get("button", 0))
+        _held.get(session_id, {}).get("buttons", set()).discard(button)
+        _held_points.get(session_id, {}).pop(button, None)

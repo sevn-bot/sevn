@@ -34,6 +34,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match name.as_str() {
         "encoder-pause" => encoder_pause(rest),
         "capture-once" => capture_once(rest),
+        "capture-jpeg" => capture_jpeg(rest),
         "measure-d9" => measure_d9(rest),
         "input-map" => crate::input::selftest_map(rest),
         "input-paste" => crate::input::selftest_paste(rest),
@@ -79,6 +80,30 @@ fn capture_once(args: &[String]) -> Result<(), String> {
         "height": frame.height,
         "bytes": frame.rgb.len(),
         "timestamp_us": frame.timestamp_us,
+    });
+    println!("{report}");
+    Ok(())
+}
+
+fn capture_jpeg(args: &[String]) -> Result<(), String> {
+    use base64::Engine as _;
+    use jpeg_encoder::{ColorType, Encoder};
+
+    let mut source = source_from_args(args, "test-pattern")?;
+    let frame = source
+        .capture(crate::screen::now_us().max(1))
+        .map_err(|err| err.to_string())?;
+    let width = u16::try_from(frame.width).map_err(|_| "frame width too large".to_owned())?;
+    let height = u16::try_from(frame.height).map_err(|_| "frame height too large".to_owned())?;
+    let mut bytes = Vec::new();
+    Encoder::new(&mut bytes, 60)
+        .encode(&frame.rgb, width, height, ColorType::Rgb)
+        .map_err(|err| format!("jpeg encode failed: {err}"))?;
+    let report = json!({
+        "mime": "image/jpeg",
+        "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        "width": frame.width,
+        "height": frame.height,
     });
     println!("{report}");
     Ok(())

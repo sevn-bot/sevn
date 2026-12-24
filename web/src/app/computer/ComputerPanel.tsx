@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ScreenSourceInfo,
   ScreenSourceName,
@@ -57,6 +57,23 @@ export function ComputerPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const sessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    sessionRef.current = sessionId;
+  }, [sessionId]);
+
+  useEffect(
+    () => () => {
+      const active = sessionRef.current;
+      if (active !== null) {
+        void host
+          .call("screen.close", { session_id: active })
+          .catch(() => undefined);
+      }
+    },
+    [host],
+  );
 
   useEffect(() => {
     let alive = true;
@@ -145,6 +162,11 @@ export function ComputerPanel({
       setError(null);
       setBusy(true);
       try {
+        try {
+          await host.enableScreenVideo?.();
+        } catch {
+          // The view can still open over the WebSocket; video needs the link.
+        }
         const opened = await host.call("screen.open", {
           bot_id: botId,
           source: chosen,
@@ -225,7 +247,10 @@ export function ComputerPanel({
         ...(sessionId === null ? {} : { session_id: sessionId }),
       });
       setActivity(null);
+      setExpanded(false);
+      setSessionId(null);
       setControl(false);
+      setStream(null);
     } catch (reason) {
       setError(messageOf(reason, "Could not stop the bot."));
     } finally {

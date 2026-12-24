@@ -191,6 +191,14 @@ async fn test_pattern_track_negotiates_h264() {
     rtc.sdp_api()
         .accept_answer(pending, parsed)
         .expect("accept answer");
+    send_frame(
+        &mut stream,
+        &Frame::Signal {
+            conn_id: "conn-video".into(),
+            json: json!({"kind": "screen", "attach": true}),
+        },
+    )
+    .await;
     if let Some(candidates) = answer.get("candidates").and_then(Value::as_array) {
         for item in candidates.iter().filter_map(Value::as_str) {
             let line = item.trim().trim_start_matches("a=");

@@ -83,6 +83,11 @@ async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, dict[str, obje
     return kind, cast("dict[str, object]", payload)
 
 
+def binary_path(settings: Settings) -> Path | None:
+    """The configured or managed sevn-link binary for screenshot/capture probes."""
+    return _resolve_binary(settings.link, Paths.from_env())
+
+
 def _resolve_binary(settings: LinkSettings, paths: Paths) -> Path | None:
     if settings.binary is not None:
         return settings.binary
@@ -365,7 +370,9 @@ class LinkSupervisor:
                 return
             started = asyncio.get_running_loop().time()
             command = [str(self.binary), "--sock", str(self.socket_path), "--log-json"]
-            if self.settings.screen.test_pattern:
+            if self.settings.screen.enabled is False:
+                command.extend(["--screen-source", "none"])
+            elif self.settings.screen.test_pattern:
                 command.extend(["--screen-source", "test-pattern"])
             try:
                 process = await asyncio.create_subprocess_exec(
@@ -554,6 +561,27 @@ class LinkSupervisor:
             payload["sdp_mline_index"] = sdp_mline_index
         await self._send_frame(KIND_SIGNAL, {"conn_id": conn_id, "json": payload})
 
+    async def screen_attach(self, session: Session, attach: bool) -> None:
+        """Tell sevn-link that an owner-scoped screen session wants frames (plan 0075 D3)."""
+        if session.scope != "owner" or self.settings.screen.enabled is False:
+            return
+        conn_id = self._session_conn.get(id(session))
+        if conn_id is None:
+            conn_id = next(
+                (cid for cid, record in self._connections.items() if record.session is session),
+                None,
+            )
+        if conn_id is None:
+            return
+        with suppress(LinkError):
+            await self._send_frame(
+                KIND_SIGNAL,
+                {
+                    "conn_id": conn_id,
+                    "json": {"kind": "screen", "attach": attach},
+                },
+            )
+
     async def close_session(self, session: Session) -> None:
         conn_id = self._session_conn.get(id(session))
         if conn_id is None:
@@ -693,6 +721,7 @@ class LinkSupervisor:
             owner_id=id(offer.session),
         )
         self._connections[conn_id] = record
+        self._session_conn[id(adopted)] = conn_id
         adopted.on_close(lambda: self._forget_connection(conn_id))
         record.task = asyncio.create_task(adopted.run_adopted())
 

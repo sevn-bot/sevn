@@ -100,9 +100,25 @@ public struct ComputerPanelView: View {
             await model.refreshSnapshot()
             model.updateActivity(model.session.computerActivity[model.botID])
         }
+        .task(id: snapshotPollID) {
+            await model.refreshSnapshot()
+            while !Task.isCancelled && !model.expanded {
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    break
+                }
+                if Task.isCancelled || model.expanded { break }
+                await model.refreshSnapshot()
+            }
+        }
         .onReceive(model.session.computerActivityPublisher) { activity in
             model.updateActivity(activity[model.botID])
         }
+    }
+
+    private var snapshotPollID: String {
+        "\(model.selectedSource.rawValue)-\(model.expanded)-\(model.sources.count)"
     }
 
     private func thumbnailImage(_ data: Data) -> Image? {

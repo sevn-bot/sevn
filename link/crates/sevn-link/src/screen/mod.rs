@@ -119,6 +119,7 @@ pub enum CaptureSource {
     TestPattern(TestPattern),
     Host,
     Desktop,
+    Disabled,
 }
 
 impl CaptureSource {
@@ -129,6 +130,7 @@ impl CaptureSource {
             }
             "host" => Some(Self::Host),
             "desktop" | "x11" => Some(Self::Desktop),
+            "none" | "disabled" => Some(Self::Disabled),
             _ => None,
         }
     }
@@ -146,6 +148,9 @@ impl CaptureSource {
             Self::TestPattern(pattern) => Ok(pattern.capture(timestamp_us)),
             Self::Host => macos::capture_display(timestamp_us),
             Self::Desktop => x11::capture_display(timestamp_us),
+            Self::Disabled => Err(ScreenError::Unsupported(
+                "screen capture is disabled".to_owned(),
+            )),
         }
     }
 }

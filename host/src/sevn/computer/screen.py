@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import ctypes
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, Literal, Protocol, cast
 
 from sqlalchemy import select
@@ -29,6 +32,7 @@ from sevn.domain.session import open_session as db_session
 from sevn.log import logger
 from sevn.protocol.errors import Scope
 from sevn.protocol.hub import Hub
+from sevn.protocol.session import Session
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import ScreenSession
@@ -49,6 +53,55 @@ _JPEG_WIDTH: Final = 64
 _JPEG_HEIGHT: Final = 36
 _DEFAULT_WIDTH: Final = 1280
 _DEFAULT_HEIGHT: Final = 720
+_TEST_PATTERN_SIZE: Final = (640, 360)
+_JPEG_SOF_MARKERS: Final = frozenset(
+    {
+        0xC0,
+        0xC1,
+        0xC2,
+        0xC3,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC9,
+        0xCA,
+        0xCB,
+        0xCD,
+        0xCE,
+        0xCF,
+    }
+)
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Read width and height from a JPEG SOF marker without external libraries."""
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    index = 2
+    while index + 4 <= len(data):
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        marker = data[index + 1]
+        index += 2
+        if marker in {0xD8, 0xD9}:
+            continue
+        if index + 2 > len(data):
+            break
+        length = int.from_bytes(data[index : index + 2], "big")
+        if marker in _JPEG_SOF_MARKERS:
+            if index + 7 <= len(data):
+                height = int.from_bytes(data[index + 3 : index + 5], "big")
+                width = int.from_bytes(data[index + 5 : index + 7], "big")
+                if width > 0 and height > 0:
+                    return width, height
+            return None
+        if length < 2:
+            break
+        index += length
+    return None
+
+
 _WAYLAND_REASON: Final = "Wayland portal control is unavailable (view-only)"
 
 
@@ -130,6 +183,11 @@ async def _known_bot(bot_id: str) -> BotRecord:
 
 
 def _linux_sources(settings: Settings, bot: BotRecord) -> list[Source]:
+    if settings.screen.enabled is False:
+        return [
+            Source("desktop", False, "unavailable", False, "screen capture is turned off"),
+            _browser_source(bot),
+        ]
     if settings.screen.test_pattern:
         return [
             Source("desktop", True, "available", True, None),
@@ -162,12 +220,12 @@ async def sources(bot_id: str) -> list[Source]:
     bot = await _known_bot(bot_id)
     settings = await asyncio.to_thread(Settings.load)
     platform = host_platform()
-    if settings.screen.test_pattern:
+    if settings.screen.enabled is False:
+        host = Source("host", False, "unavailable", False, "screen capture is turned off")
+    elif settings.screen.test_pattern:
         host = Source("host", True, "available", True, "test pattern")
     elif platform == "darwin":
-        if settings.screen.enabled is False:
-            host = Source("host", False, "unavailable", False, "screen capture is turned off")
-        elif not screen_recording_allowed():
+        if not screen_recording_allowed():
             host = Source(
                 "host",
                 False,
@@ -241,6 +299,8 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
     if live.control_on:
         await _release_control(live)
     await indicator.hide(live.hub, session_id)
+    if _needs_video(live):
+        await _sync_owner_attach(live.owner)
     if audit:
         await screen_audit.record(
             live.hub,
@@ -274,6 +334,131 @@ async def _release_control(live: _Live) -> bool:
     if not still_controlled:
         control.set_paused(live.bot_id, False)
     return still_controlled
+
+
+async def _link_screen_attach(owner: object, attach: bool) -> None:
+    """Tell sevn-link whether this owner connection still wants the video track."""
+    from sevn.transports import link as link_transport
+
+    supervisor = link_transport.active()
+    if supervisor is None or not supervisor.enabled:
+        return
+    with contextlib.suppress(Exception):
+        await supervisor.screen_attach(cast("Session", owner), attach)
+
+
+def _needs_video(live: _Live) -> bool:
+    return live.source in {"host", "desktop"}
+
+
+async def _sync_owner_attach(owner: object) -> None:
+    wanted = any(_needs_video(item) and item.owner is owner for item in _sessions.values())
+    await _link_screen_attach(owner, wanted)
+
+
+async def _browser_viewport(bot_id: str) -> tuple[int, int] | None:
+    found: list[tuple[int, int]] = []
+    with contextlib.suppress(Exception):
+        from sevn.browser.tools import require_browser_enabled, view_session
+
+        await require_browser_enabled(bot_id)
+        session = await view_session(bot_id)
+        if session is not None:
+            result = await session.send(
+                "Runtime.evaluate",
+                {
+                    "expression": (
+                        "({width: window.innerWidth || document.documentElement.clientWidth,"
+                        " height: window.innerHeight || document.documentElement.clientHeight})"
+                    ),
+                    "returnByValue": True,
+                },
+            )
+            remote = result.get("result")
+            if isinstance(remote, dict):
+                value = cast("dict[str, object]", remote).get("value")
+                if isinstance(value, dict):
+                    body = cast("dict[str, object]", value)
+                    width = body.get("width")
+                    height = body.get("height")
+                    if (
+                        isinstance(width, int | float)
+                        and isinstance(height, int | float)
+                        and width > 0
+                        and height > 0
+                    ):
+                        found.append((int(width), int(height)))
+    return found[0] if found else None
+
+
+def _mac_display_size() -> tuple[int, int] | None:
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+        cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+        cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
+        display = cg.CGMainDisplayID()
+        width = int(cg.CGDisplayPixelsWide(display))
+        height = int(cg.CGDisplayPixelsHigh(display))
+        if width > 0 and height > 0:
+            return width, height
+    except (OSError, AttributeError):
+        return None
+    return None
+
+
+def _x11_display_size() -> tuple[int, int] | None:
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XDisplayWidth.restype = ctypes.c_int
+        x11.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XDisplayHeight.restype = ctypes.c_int
+        x11.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XDefaultScreen.restype = ctypes.c_int
+        x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return None
+        try:
+            screen = x11.XDefaultScreen(display)
+            width = int(x11.XDisplayWidth(display, screen))
+            height = int(x11.XDisplayHeight(display, screen))
+            if width > 0 and height > 0:
+                return width, height
+        finally:
+            x11.XCloseDisplay(display)
+    except (OSError, AttributeError):
+        return None
+    return None
+
+
+async def _source_dimensions(
+    bot_id: str, source: SourceName, settings: Settings
+) -> tuple[int, int] | None:
+    if source == "browser":
+        return await _browser_viewport(bot_id)
+    if settings.screen.test_pattern:
+        return _TEST_PATTERN_SIZE
+    platform = host_platform()
+    if platform == "darwin":
+        return _mac_display_size()
+    if platform.startswith("linux"):
+        return _x11_display_size()
+    return None
+
+
+def _set_live_size(bot_id: str, source: SourceName, width: int, height: int) -> None:
+    if width <= 0 or height <= 0:
+        return
+    for live in _sessions.values():
+        if live.bot_id == bot_id and live.source == source:
+            live.width = width
+            live.height = height
 
 
 async def open_screen(
@@ -319,6 +504,7 @@ async def open_screen(
             )
         )
         await session.commit()
+    size = await _source_dimensions(bot_id, source, await asyncio.to_thread(Settings.load))
     live = _Live(
         session_id=session_id,
         bot_id=bot_id,
@@ -329,6 +515,8 @@ async def open_screen(
         hub=hub,
         control_on=mode == "control",
         control_available=found.control,
+        width=size[0] if size is not None else _DEFAULT_WIDTH,
+        height=size[1] if size is not None else _DEFAULT_HEIGHT,
     )
     _sessions[session_id] = live
     _hook_owner(ctx)
@@ -351,6 +539,8 @@ async def open_screen(
         source=source,
         mode=mode,
     )
+    if _needs_video(live):
+        await _sync_owner_attach(ctx)
     signal: dict[str, object] = {
         "kind": "screen",
         "session_id": session_id,
@@ -420,14 +610,152 @@ async def send_input(
     return True
 
 
+async def _capture_sidecar_jpeg(source: str, settings: Settings) -> dict[str, object] | None:
+    from sevn.transports import link as link_transport
+
+    binary = link_transport.binary_path(settings)
+    if binary is None or not await asyncio.to_thread(Path(binary).is_file):
+        return None
+    found: list[dict[str, object]] = []
+    with contextlib.suppress(Exception):
+        process = await asyncio.create_subprocess_exec(
+            str(binary),
+            "selftest",
+            "capture-jpeg",
+            "--screen-source",
+            source,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=10.0)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return None
+        if process.returncode == 0:
+            import json
+
+            payload = json.loads(stdout.decode("utf-8"))
+            if isinstance(payload, dict):
+                body = cast("dict[str, object]", payload)
+                encoded = body.get("data")
+                if isinstance(encoded, str):
+                    data = base64.b64decode(encoded, validate=True)
+                    dims = _jpeg_dimensions(data)
+                    if dims is not None:
+                        found.append(
+                            {
+                                "mime": "image/jpeg",
+                                "data": base64.b64encode(data).decode("ascii"),
+                                "width": dims[0],
+                                "height": dims[1],
+                            }
+                        )
+    return found[0] if found else None
+
+
+async def _capture_macos_jpeg() -> dict[str, object] | None:
+    if host_platform() != "darwin" or not screen_recording_allowed():
+        return None
+    handle, raw_path = tempfile.mkstemp(prefix="sevn-screen-", suffix=".jpg")
+    os.close(handle)
+    path = Path(raw_path)
+    found: list[dict[str, object]] = []
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "/usr/sbin/screencapture",
+            "-x",
+            "-t",
+            "jpg",
+            str(path),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(process.wait(), timeout=10.0)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return None
+        if process.returncode == 0 and await asyncio.to_thread(path.is_file):
+            data = await asyncio.to_thread(path.read_bytes)
+            dims = _jpeg_dimensions(data)
+            if dims is not None:
+                found.append(
+                    {
+                        "mime": "image/jpeg",
+                        "data": base64.b64encode(data).decode("ascii"),
+                        "width": dims[0],
+                        "height": dims[1],
+                    }
+                )
+    except (OSError, TimeoutError):
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(path.unlink)
+    return found[0] if found else None
+
+
+async def _capture_browser_jpeg(bot_id: str) -> dict[str, object] | None:
+    found: list[dict[str, object]] = []
+    with contextlib.suppress(Exception):
+        from sevn.browser.tools import require_browser_enabled, view_session
+
+        await require_browser_enabled(bot_id)
+        session = await view_session(bot_id)
+        if session is not None:
+            result = await session.send("Page.captureScreenshot", {"format": "jpeg", "quality": 60})
+            encoded = result.get("data")
+            if isinstance(encoded, str):
+                data = base64.b64decode(encoded, validate=True)
+                dims = _jpeg_dimensions(data)
+                if dims is not None:
+                    found.append(
+                        {
+                            "mime": "image/jpeg",
+                            "data": base64.b64encode(data).decode("ascii"),
+                            "width": dims[0],
+                            "height": dims[1],
+                        }
+                    )
+    return found[0] if found else None
+
+
+async def _capture_source_jpeg(
+    bot_id: str, source: SourceName, settings: Settings
+) -> dict[str, object] | None:
+    if settings.screen.enabled is False:
+        return None
+    if source == "browser":
+        return await _capture_browser_jpeg(bot_id)
+    sidecar_source = "test-pattern" if settings.screen.test_pattern else source
+    captured = await _capture_sidecar_jpeg(sidecar_source, settings)
+    if captured is not None:
+        return captured
+    if source == "host" and not settings.screen.test_pattern:
+        return await _capture_macos_jpeg()
+    return None
+
+
 async def snapshot(bot_id: str, source: SourceName) -> dict[str, object]:
     await _known_bot(bot_id)
-    _ = source
+    settings = await asyncio.to_thread(Settings.load)
+    captured = await _capture_source_jpeg(bot_id, source, settings)
+    if captured is not None:
+        width = int(cast("int", captured["width"]))
+        height = int(cast("int", captured["height"]))
+        _set_live_size(bot_id, source, width, height)
+        return captured
+    fallback_dims = _jpeg_dimensions(_FALLBACK_JPEG) or (1, 1)
     return {
         "mime": "image/jpeg",
         "data": base64.b64encode(_FALLBACK_JPEG).decode("ascii"),
-        "width": _JPEG_WIDTH,
-        "height": _JPEG_HEIGHT,
+        "width": fallback_dims[0],
+        "height": fallback_dims[1],
     }
 
 
