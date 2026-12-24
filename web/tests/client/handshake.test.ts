@@ -171,9 +171,6 @@ test("the test reference reproduces the vectors (guards the helpers)", async () 
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { red } from "../support/red.ts";
-
-const W3 = red("W3");
 
 type DtlsCase = {
   name: string;
@@ -248,75 +245,72 @@ async function loadDtls(): Promise<DtlsHandshake> {
   return (await import(specifier)) as DtlsHandshake;
 }
 
-W3(
-  "vectors_ts: DTLS challenge/auth bytes and signatures match handshake.json",
-  async () => {
-    const handshake = await loadDtls();
-    const vectors = dtlsVectors();
-    const device = await importSeed(
-      vectors.device.seed_hex,
-      vectors.device.pubkey,
-    );
-    for (const vector of vectors.cases) {
-      expect(
-        hex(
-          await handshake.dtlsChallengeMessage(
-            vector.nonce,
-            vector.client_fp,
-            vector.host_fp,
-          ),
+test("vectors_ts: DTLS challenge/auth bytes and signatures match handshake.json", async () => {
+  const handshake = await loadDtls();
+  const vectors = dtlsVectors();
+  const device = await importSeed(
+    vectors.device.seed_hex,
+    vectors.device.pubkey,
+  );
+  for (const vector of vectors.cases) {
+    expect(
+      hex(
+        await handshake.dtlsChallengeMessage(
+          vector.nonce,
+          vector.client_fp,
+          vector.host_fp,
         ),
-      ).toBe(vector.challenge_message_hex);
-      expect(
-        hex(
-          await handshake.dtlsAuthMessage(
-            vector.nonce,
-            vector.host_fp,
-            vector.client_fp,
-          ),
-        ),
-      ).toBe(vector.auth_message_hex);
-      expect(
-        await handshake.signDtlsAuth(
-          device,
+      ),
+    ).toBe(vector.challenge_message_hex);
+    expect(
+      hex(
+        await handshake.dtlsAuthMessage(
           vector.nonce,
           vector.host_fp,
           vector.client_fp,
         ),
-      ).toBe(vector.device_sig);
-      expect(
-        await handshake.verifyDtlsChallenge(
-          vectors.host.pubkey,
-          vector.nonce,
-          vector.client_fp,
-          vector.host_fp,
-          vector.host_sig,
-        ),
-      ).toBe(true);
-      // A changed DTLS fingerprint no longer verifies.
-      expect(
-        await handshake.verifyDtlsChallenge(
-          vectors.host.pubkey,
-          vector.nonce,
-          "0".repeat(64),
-          vector.host_fp,
-          vector.host_sig,
-        ),
-      ).toBe(false);
-      expect(hmacColon(vectors.host.dtls_fp)).toBeTruthy();
-      expect(
-        handshake.normalizeFingerprint(hmacColon(vectors.host.dtls_fp)),
-      ).toBe(vectors.host.dtls_fp);
-    }
-  },
-);
+      ),
+    ).toBe(vector.auth_message_hex);
+    expect(
+      await handshake.signDtlsAuth(
+        device,
+        vector.nonce,
+        vector.host_fp,
+        vector.client_fp,
+      ),
+    ).toBe(vector.device_sig);
+    expect(
+      await handshake.verifyDtlsChallenge(
+        vectors.host.pubkey,
+        vector.nonce,
+        vector.client_fp,
+        vector.host_fp,
+        vector.host_sig,
+      ),
+    ).toBe(true);
+    // A changed DTLS fingerprint no longer verifies.
+    expect(
+      await handshake.verifyDtlsChallenge(
+        vectors.host.pubkey,
+        vector.nonce,
+        "0".repeat(64),
+        vector.host_fp,
+        vector.host_sig,
+      ),
+    ).toBe(false);
+    expect(hmacColon(vectors.host.dtls_fp)).toBeTruthy();
+    expect(
+      handshake.normalizeFingerprint(hmacColon(vectors.host.dtls_fp)),
+    ).toBe(vectors.host.dtls_fp);
+  }
+});
 
 function hmacColon(hexValue: string): string {
   const pairs = hexValue.toUpperCase().match(/../g) ?? [];
   return `sha-256 ${pairs.join(":")}`;
 }
 
-W3("fingerprints read from getStats certificate", async () => {
+test("fingerprints read from getStats certificate", async () => {
   const handshake = await loadDtls();
   const stats = new Map<string, Record<string, unknown>>([
     [
@@ -355,7 +349,7 @@ W3("fingerprints read from getStats certificate", async () => {
   ).toThrow(/certificate/i);
 });
 
-W3("fingerprint mismatch closes with 4001", async () => {
+test("fingerprint mismatch closes with 4001", async () => {
   const handshake = await loadDtls();
   const vectors = dtlsVectors();
   const vector = vectors.cases[0];
