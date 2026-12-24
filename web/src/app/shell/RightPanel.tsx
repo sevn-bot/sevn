@@ -1,12 +1,13 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
+import type { ScreenSourceName } from "../../client/connection.ts";
 import {
   createQueryClient,
   useCall,
   useHostClient,
 } from "../../client/hooks.ts";
-import { BrowserTab } from "../browser/BrowserTab.tsx";
 import { useOpenBrowserView } from "../browser/openView.ts";
+import { ComputerPanel } from "../computer/ComputerPanel.tsx";
 import { ActionsTab } from "./ActionsTab.tsx";
 import { DetailsTab } from "./DetailsTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
@@ -49,11 +50,16 @@ export function RightPanel(props: LaneView) {
 }
 
 function Inspector({ botId, agentId, hostId }: LaneView) {
-  const [tab, setTab] = useState<"Actions" | "Files" | "Browser" | "Details">(
-    "Actions",
+  const [tab, setTab] = useState<"Details" | "Library" | "Computer">("Details");
+  const [computerSource, setComputerSource] = useState<
+    ScreenSourceName | undefined
+  >();
+  useOpenBrowserView(
+    useCallback((source?: ScreenSourceName) => {
+      setTab("Computer");
+      setComputerSource(source ?? "browser");
+    }, []),
   );
-  const showBrowser = useCallback(() => setTab("Browser"), []);
-  useOpenBrowserView(showBrowser);
   const host = useHostClient();
   const history = useLaneHistory({ botId, agentId });
   const info = useCall("system.info", {});
@@ -69,12 +75,7 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       (await host.call("files.read", { bot_id: botId, path })).text,
     [host, botId],
   );
-  const tabs = (["Actions", "Files", "Browser", "Details"] as const).filter(
-    (name) =>
-      (name !== "Files" ||
-        (methods.includes("files.list") && methods.includes("files.read"))) &&
-      (name !== "Browser" || profile.data?.browser_enabled !== false),
-  );
+  const tabs = ["Details", "Library", "Computer"] as const;
   return (
     <div className="space-y-4 text-sm">
       <div
@@ -97,21 +98,25 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
           </button>
         ))}
       </div>
-      {tab === "Actions" ? (
-        history.isError ? (
-          <p role="alert">This host could not load its action history.</p>
-        ) : (
-          <ActionsTab
-            actions={history.data?.actions ?? []}
-            botId={botId}
-            hostId={hostId}
-          />
-        )
+      {tab === "Details" ? (
+        <div className="space-y-4">
+          {profile.data ? (
+            <DetailsTab bot={profile.data} available={methods} />
+          ) : null}
+          {history.isError ? (
+            <p role="alert">This host could not load its action history.</p>
+          ) : (
+            <ActionsTab
+              actions={history.data?.actions ?? []}
+              botId={botId}
+              hostId={hostId}
+            />
+          )}
+        </div>
       ) : null}
-      {tab === "Files" ? <FilesTab list={list} read={read} /> : null}
-      {tab === "Browser" ? <BrowserTab botId={botId} /> : null}
-      {tab === "Details" && profile.data ? (
-        <DetailsTab bot={profile.data} available={methods} />
+      {tab === "Library" ? <FilesTab list={list} read={read} /> : null}
+      {tab === "Computer" ? (
+        <ComputerPanel botId={botId} initialSource={computerSource} />
       ) : null}
     </div>
   );

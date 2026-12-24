@@ -7,6 +7,7 @@ import {
   type MethodParams,
   onEvent,
   onScreencast,
+  onScreenVideo,
   onStatus,
   onTick,
   type ProtocolEvent,
@@ -18,6 +19,7 @@ import {
 export const servingHostClient: HostClient = {
   call,
   onEvent,
+  onScreenVideo,
   onScreencast,
   onStatus,
   onTick,

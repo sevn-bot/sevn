@@ -715,6 +715,17 @@ export type MethodParams = PanelParams & {
   "browser.view.close": { view_id: string };
   "browser.input": { bot_id: string } & BrowserInputEvent;
   "browser.assist.done": { assist_id: string; op_id?: string };
+  "screen.sources": { bot_id: string };
+  "screen.open": {
+    bot_id: string;
+    source: ScreenSourceName;
+    mode?: "view" | "control";
+  };
+  "screen.control": { session_id: string; on: boolean };
+  "screen.close": { session_id: string };
+  "screen.snapshot": { bot_id: string; source?: ScreenSourceName };
+  "screen.input": { session_id: string; event: Record<string, unknown> };
+  "screen.stop_bot": { bot_id: string; session_id?: string };
   "routines.list": { bot_id?: string; include_cancelled?: boolean };
   "routines.create": {
     bot_id: string;
@@ -882,6 +893,30 @@ export type MethodResult = PanelMethods & {
   "browser.view.close": { closed: boolean };
   "browser.input": { ok: boolean };
   "browser.assist.done": { done: boolean };
+  "screen.sources": { sources: ScreenSourceInfo[] };
+  "screen.open": {
+    session_id: string;
+    signal: {
+      kind: "screen";
+      session_id: string;
+      source: ScreenSourceName;
+      mode: "view" | "control";
+    };
+  };
+  "screen.control": { ok: boolean; control: boolean; paused: boolean };
+  "screen.close": { closed: boolean };
+  "screen.snapshot": {
+    mime: string;
+    data: string;
+    width: number;
+    height: number;
+  };
+  "screen.input": { ok: boolean };
+  "screen.stop_bot": {
+    turn_id?: string | null;
+    status: string;
+    cancelled: boolean;
+  };
   "routines.list": { routines: Routine[] };
   "routines.create": Routine & { secret?: string | null };
   "routines.update": Routine;
@@ -931,6 +966,16 @@ export type ProtocolEvent = {
   d: Record<string, unknown>;
 };
 
+export type ScreenVideoHandler = (stream: MediaStream | null) => void;
+export type ScreenSourceName = "host" | "browser" | "desktop";
+export type ScreenSourceInfo = {
+  source: ScreenSourceName;
+  available: boolean;
+  status: "available" | "needs_permission" | "unavailable";
+  control: boolean;
+  reason?: string | null;
+};
+
 type VoiceMethods = {
   transcribe: (
     botId: string,
@@ -945,6 +990,8 @@ export type ClientStatus = Status | "idle" | "refused";
 export type Connection = VoiceMethods & {
   /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
   onScreencast: (handler: ScreencastHandler) => () => void;
+  /** WebRTC screen video tracks (plan 0075 D7). Returns an unsubscribe. */
+  onScreenVideo: (handler: ScreenVideoHandler) => () => void;
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -970,6 +1017,8 @@ export type Connection = VoiceMethods & {
 export type HostClient = VoiceMethods & {
   /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
   onScreencast?: (handler: ScreencastHandler) => () => void;
+  /** Screen video track updates from sevn-link (plan 0075 D7). */
+  onScreenVideo?: (handler: ScreenVideoHandler) => () => void;
   /** Connection status changes for this host; called once with the current status. */
   onStatus?: (handler: (status: ClientStatus) => void) => () => void;
   call: <M extends MethodName>(
@@ -1024,6 +1073,8 @@ type EventHandler = (event: ProtocolEvent) => void;
 const tickListeners: Array<{ kind: string; handler: TickHandler }> = [];
 const eventListeners: EventHandler[] = [];
 const screencastListeners: ScreencastHandler[] = [];
+const screenVideoListeners: ScreenVideoHandler[] = [];
+let replayedScreenVideo: MediaStream | null = null;
 const statusListeners: Array<(status: Status | "idle") => void> = [];
 
 let active: Connection | null = null;
@@ -1082,6 +1133,20 @@ export function onScreencast(handler: ScreencastHandler): () => void {
   };
 }
 
+/** Screen video tracks from the serving host's WebRTC link, across reconnects. */
+export function onScreenVideo(handler: ScreenVideoHandler): () => void {
+  screenVideoListeners.push(handler);
+  if (replayedScreenVideo !== null) {
+    handler(replayedScreenVideo);
+  }
+  return () => {
+    const index = screenVideoListeners.indexOf(handler);
+    if (index >= 0) {
+      screenVideoListeners.splice(index, 1);
+    }
+  };
+}
+
 export function onEvent(handler: EventHandler): () => void {
   eventListeners.push(handler);
   active?.onEvent(handler);
@@ -1097,6 +1162,10 @@ export function onEvent(handler: EventHandler): () => void {
 function attachListeners(connection: Connection): void {
   connection.onScreencast((frame) => {
     for (const handler of [...screencastListeners]) handler(frame);
+  });
+  connection.onScreenVideo((stream) => {
+    replayedScreenVideo = stream;
+    for (const handler of [...screenVideoListeners]) handler(stream);
   });
   for (const entry of tickListeners) {
     connection.onTick(entry.kind, entry.handler);
@@ -1183,7 +1252,9 @@ function start(
   let pending = new Map<string, Pending>();
   const voice = new VoiceFrames();
   const screencast = new ScreencastFrames();
+  let latestScreenVideo: MediaStream | null = null;
   const eventHandlers: Array<(event: ProtocolEvent) => void> = [];
+  const screenVideoHandlers: ScreenVideoHandler[] = [];
   const statusHandlers: Array<(next: Status) => void> =
     options.onStatus === undefined ? [] : [options.onStatus];
   // D6: a paired device trusts a socket only once its challenge verified against the pinned
@@ -1208,6 +1279,14 @@ function start(
     },
     onScreencast(handler) {
       return screencast.subscribe(handler);
+    },
+    onScreenVideo(handler) {
+      screenVideoHandlers.push(handler);
+      if (latestScreenVideo !== null) handler(latestScreenVideo);
+      return () => {
+        const index = screenVideoHandlers.indexOf(handler);
+        if (index >= 0) screenVideoHandlers.splice(index, 1);
+      };
     },
     async transcribe(botId, audio, agentId) {
       const current = socket;
@@ -1851,6 +1930,10 @@ function start(
         if (status === "connected" && !screencast.append(data)) {
           voice.append(data);
         }
+      },
+      onVideoTrack: (stream) => {
+        latestScreenVideo = stream;
+        for (const handler of [...screenVideoHandlers]) handler(stream);
       },
       onOpen: () => {
         linkActive = true;
