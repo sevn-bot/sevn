@@ -32,6 +32,7 @@ public struct SecretFieldCardView: View {
     public let onSubmit: @MainActor (String) async -> Bool
     public let onReplace: () -> Void
     public let onRemove: () -> Void
+    public let onCancel: (() -> Void)?
 
     @StateObject private var input = SecretFieldInputModel()
     @State private var busy = false
@@ -46,7 +47,8 @@ public struct SecretFieldCardView: View {
         isSaved: Bool = false,
         onSubmit: @escaping @MainActor (String) async -> Bool,
         onReplace: @escaping () -> Void = {},
-        onRemove: @escaping () -> Void = {}
+        onRemove: @escaping () -> Void = {},
+        onCancel: (() -> Void)? = nil
     ) {
         self.name = name
         self.label = label
@@ -57,6 +59,7 @@ public struct SecretFieldCardView: View {
         self.onSubmit = onSubmit
         self.onReplace = onReplace
         self.onRemove = onRemove
+        self.onCancel = onCancel
     }
 
     public var body: some View {
@@ -74,6 +77,10 @@ public struct SecretFieldCardView: View {
                     .foregroundStyle(SevnBrand.bodyText)
                 if let url = validProviderLink(link) {
                     Link("Sign in", destination: url)
+                }
+                if let onCancel {
+                    Button("Cancel", action: onCancel)
+                        .accessibilityIdentifier("secret-cancel")
                 }
             } else {
                 Text(label)
@@ -116,6 +123,10 @@ public struct SecretFieldCardView: View {
                     }
                     .disabled(busy)
                     .accessibilityIdentifier("save-secret")
+                    if let onCancel {
+                        Button("Cancel", action: onCancel)
+                            .accessibilityIdentifier("secret-cancel")
+                    }
                 }
                 if let errorMessage {
                     Text(errorMessage)

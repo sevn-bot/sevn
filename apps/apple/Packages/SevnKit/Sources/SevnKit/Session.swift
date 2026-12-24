@@ -197,7 +197,7 @@ public final class Session: ObservableObject {
             try await loadSnapshots()
             try await syncSinceLoop(startingAt: baselineCursor)
         } catch {
-            await endEventBufferingAndFlush()
+            endEventBufferingAndDiscard()
             lastError = String(describing: error)
             throw error
         }
@@ -216,6 +216,12 @@ public final class Session: ObservableObject {
         for event in events {
             await ingest(seq: event.seq, kind: event.kind, data: event.data)
         }
+    }
+
+    private func endEventBufferingAndDiscard() {
+        eventBufferDepth = max(0, eventBufferDepth - 1)
+        guard eventBufferDepth == 0 else { return }
+        bufferedEvents.removeAll()
     }
 
     private func loadSnapshots() async throws {

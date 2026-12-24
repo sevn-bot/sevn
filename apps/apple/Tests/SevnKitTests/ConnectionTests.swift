@@ -1119,6 +1119,58 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testFailedRefreshDiscardsBufferedLiveEventAndRetriesFromBaseline() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        try log.saveBots([bot])
+        try log.append(seq: 7, kind: "system.ping", data: ["seq": .int(7)])
+        let base = snapshotHandler(bots: [bot], agents: [agent], hostSeq: 101)
+        let liveGate = ResyncOnce()
+        let failSync = ResyncOnce()
+        let connection = FakeConnection(welcomeHostSeq: 101)
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" {
+                if await liveGate.takeFirst() {
+                    await connection.emitEvent(seq: 101, kind: "system.ping", data: ["seq": .int(101)])
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return encodedObject(BotsListResult(bots: [bot]))
+            }
+            if method == "sync.since" {
+                let seq = params["seq"]?.intValue ?? -1
+                XCTAssertEqual(seq, 7, "both failed and retried sync start at the baseline cursor")
+                if await failSync.takeFirst() {
+                    throw ProtocolRPCError(code: "unavailable", message: "try again")
+                }
+                await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
+                await connection.emitEvent(seq: 100, kind: "system.ping", data: ["seq": .int(100)])
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 101, more: false, next_seq: 101))
+            }
+            return try await base(method, params)
+        }
+        do {
+            try await session.start()
+            XCTFail("expected sync failure")
+        } catch {}
+        XCTAssertEqual(try log.events().map(\.seq), [7], "failed refresh must not flush buffered 101")
+        let seqAfterFailure = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(seqAfterFailure, 7)
+        let firstSync = await connection.requests.filter { $0.method == "sync.since" }
+        XCTAssertEqual(firstSync.map { $0.params["seq"]?.intValue }, [7])
+
+        try await session.refreshAndSync()
+        let recovered = await waitUntil { session.lastSeq == 100 }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(try log.events().map(\.seq), [7, 8, 100])
+        let syncRequests = await connection.requests.filter { $0.method == "sync.since" }
+        XCTAssertEqual(syncRequests.map { $0.params["seq"]?.intValue }, [7, 7])
+        await session.stop()
+    }
+
     func testSnapshotReloadDropsRemovedSurfaces() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }

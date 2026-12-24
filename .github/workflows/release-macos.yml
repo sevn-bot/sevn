@@ -43,7 +43,20 @@ jobs:
       - name: Build the app bundle (unsigned)
         env:
           SEVN_SKIP_SIGN: "1"
-        run: make build-apple
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SPARKLE_PUBLIC_ED_KEY" ]; then
+            echo "SPARKLE_PUBLIC_ED_KEY repository variable is required for releases" >&2
+            exit 1
+          fi
+          make build-apple APPLE_UPDATE_PUBLIC_KEY="$SPARKLE_PUBLIC_ED_KEY"
+          app=apps/apple/build/Build/Products/Release/Sevn.app
+          actual="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist")"
+          if [ "$actual" != "$SPARKLE_PUBLIC_ED_KEY" ]; then
+            echo "release Info.plist SUPublicEDKey does not match SPARKLE_PUBLIC_ED_KEY" >&2
+            exit 1
+          fi
 
       - name: Import the Developer ID certificate
         env:

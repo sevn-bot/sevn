@@ -72,7 +72,7 @@ test-apple:
 build-apple:
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
-	xcodebuild -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -configuration Release -destination 'platform=macOS' -derivedDataPath apps/apple/build -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+	xcodebuild -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -configuration Release -destination 'platform=macOS' -derivedDataPath apps/apple/build -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= SEVN_UPDATE_PUBLIC_KEY="$(APPLE_UPDATE_PUBLIC_KEY)" build
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple bundle needs macOS"; else apps/apple/scripts/bundle_host.sh apps/apple/build/Build/Products/Release/Sevn.app; fi
 
 db-heads:

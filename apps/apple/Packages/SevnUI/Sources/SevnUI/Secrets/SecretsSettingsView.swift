@@ -130,11 +130,13 @@ public struct SecretsSettingsView: View {
                             onSubmit: { value in
                                 await model.submitRotation(secret, value: value)
                             },
-                            onRemove: { model.cancelRotation(secret) }
+                            onCancel: { model.cancelRotation(secret) }
                         )
                     } else {
                         HStack {
-                            Button("Rotate") { Task { await model.rotate(secret) } }
+                            if secret.kind != "oauth" {
+                                Button("Rotate") { Task { await model.rotate(secret) } }
+                            }
                             Button("Remove") { Task { await model.remove(secret) } }
                         }
                         .font(.caption)

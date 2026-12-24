@@ -182,7 +182,11 @@ struct SevnSecretFieldView: View {
                         ) ?? .failed
                         if outcome == .done { removed = true }
                     }
-                }
+                },
+                onCancel: replacing ? {
+                    replacing = false
+                    rotationRequestID = nil
+                } : nil
             )
         }
     }

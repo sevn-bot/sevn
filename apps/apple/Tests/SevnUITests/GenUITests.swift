@@ -361,6 +361,33 @@ final class GenUITests: XCTestCase {
         await session.stop()
     }
 
+    func testSecretFieldShowsCancelDuringRotation() throws {
+        var cancelled = false
+        let field = SecretFieldCardView(
+            name: "opencode_api_key",
+            label: "New value for opencode_api_key",
+            kind: "api_key",
+            isSaved: false,
+            onSubmit: { _ in true },
+            onCancel: { cancelled = true }
+        )
+        XCTAssertNoThrow(try field.inspect().find(button: "Cancel").tap())
+        XCTAssertTrue(cancelled)
+
+        var oauthCancelled = false
+        let oauth = SecretFieldCardView(
+            name: "oauth_secret",
+            label: "Sign in",
+            link: "https://example.test/auth",
+            kind: "oauth",
+            isSaved: false,
+            onSubmit: { _ in true },
+            onCancel: { oauthCancelled = true }
+        )
+        XCTAssertNoThrow(try oauth.inspect().find(button: "Cancel").tap())
+        XCTAssertTrue(oauthCancelled)
+    }
+
     func testSignInCardShowsCode() throws {
         let messages = windowMessages(component: [
             "id": .string("root"),

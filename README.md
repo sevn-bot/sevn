@@ -50,7 +50,9 @@ make test-apple    # runs the Swift unit/UI suites, builds the bundle, and verif
 `make build-apple` assembles the app ad hoc for local checks; the operator supplies Developer ID
 signing and notarization. The manual workflow `.github/workflows/release-macos.yml` signs,
 notarizes, staples, and uploads a DMG artifact using the repository secrets `MACOS_CERT_P12`,
-`MACOS_CERT_PASSWORD`, `NOTARY_KEY_ID`, `NOTARY_ISSUER`, and `NOTARY_KEY_P8`.
+`MACOS_CERT_PASSWORD`, `NOTARY_KEY_ID`, `NOTARY_ISSUER`, and `NOTARY_KEY_P8`, and the
+`SPARKLE_PUBLIC_ED_KEY` repository variable (the release build overrides and asserts
+`SUPublicEDKey` in the packaged Info.plist).
 
 **Install and first run.** Open `Sevn.dmg` and drag `sevn` to Applications. On first launch the
 host manager registers the bundled agent (`com.sevn.host.plist` → `Contents/MacOS/sevn-host`)

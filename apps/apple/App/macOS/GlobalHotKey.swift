@@ -10,7 +10,8 @@ final class GlobalHotKey: @unchecked Sendable {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
 
-    func register(_ config: HotKeyConfig) {
+    @discardableResult
+    func register(_ config: HotKeyConfig) -> OSStatus {
         unregister()
         var eventType = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
@@ -22,7 +23,7 @@ final class GlobalHotKey: @unchecked Sendable {
             }
             return noErr
         }
-        InstallEventHandler(
+        let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
             handler,
             1,
@@ -30,8 +31,12 @@ final class GlobalHotKey: @unchecked Sendable {
             nil,
             &eventHandler
         )
+        guard installStatus == noErr else {
+            eventHandler = nil
+            return installStatus
+        }
         var hotKeyID = EventHotKeyID(signature: OSType(0x5345_564E), id: 1)
-        RegisterEventHotKey(
+        let registerStatus = RegisterEventHotKey(
             UInt32(Self.keyCode(for: config.key)),
             Self.carbonModifiers(config),
             hotKeyID,
@@ -40,6 +45,14 @@ final class GlobalHotKey: @unchecked Sendable {
             &hotKeyRef
         )
         _ = hotKeyID
+        if registerStatus != noErr {
+            if let eventHandler {
+                RemoveEventHandler(eventHandler)
+                self.eventHandler = nil
+            }
+            hotKeyRef = nil
+        }
+        return registerStatus
     }
 
     func unregister() {

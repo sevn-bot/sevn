@@ -19,6 +19,13 @@ public struct HotKeyConfig: Equatable, Sendable {
         control: false
     )
 
+    /// Fallback shortcuts tried in order when a shortcut is already registered.
+    public static let quickPromptFallbacks: [HotKeyConfig] = [
+        .quickPrompt,
+        HotKeyConfig(key: "8", command: true, option: true, shift: false, control: false),
+        HotKeyConfig(key: "9", command: true, option: true, shift: false, control: false),
+    ]
+
     public init(key: String, command: Bool, option: Bool, shift: Bool, control: Bool) {
         self.key = key
         self.command = command
@@ -50,6 +57,7 @@ public final class QuickPromptModel: ObservableObject {
     @Published public var errorMessage: String?
     @Published public var lastSentText: String?
     @Published public var lastSentBotID: String?
+    @Published public var hotKeyError: String?
     public var hotKey: HotKeyConfig = .quickPrompt
 
     public init(sender: any HostMessageSending, lastBotID: String? = nil) {
@@ -103,6 +111,12 @@ public struct QuickPromptView: View {
                 Text(model.hotKey.label)
                     .font(.caption)
                     .foregroundStyle(SevnBrand.mutedText)
+            }
+            if let hotKeyError = model.hotKeyError {
+                Text(hotKeyError)
+                    .font(.caption)
+                    .foregroundStyle(SevnBrand.warning)
+                    .accessibilityIdentifier("quick-prompt-hotkey-error")
             }
             if let error = model.errorMessage {
                 Text(error)

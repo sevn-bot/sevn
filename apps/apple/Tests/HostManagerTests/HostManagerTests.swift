@@ -567,27 +567,40 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(fallback.arguments, ["sevn", "service", "status"])
     }
 
-    func testSystemPermissionCheckerRemembersScreenRecordingRequest() throws {
+    func testSystemPermissionCheckerRemembersRequestedPermissions() throws {
         let defaults = defaults()
         var preflight = false
+        var trusted = false
         let checker = SystemPermissionChecker(
             defaults: defaults,
             preflightScreenRecording: { preflight },
             requestScreenRecording: { false },
-            accessibilityTrusted: { false }
+            accessibilityTrusted: { trusted }
         )
         XCTAssertEqual(checker.state().screenRecording, .notDetermined)
+        XCTAssertEqual(checker.state().accessibility, .notDetermined)
         checker.request(.screenRecording)
+        checker.request(.accessibility)
         XCTAssertEqual(checker.state().screenRecording, .denied)
+        XCTAssertEqual(checker.state().accessibility, .denied)
         let reloaded = SystemPermissionChecker(
             defaults: defaults,
             preflightScreenRecording: { preflight },
             requestScreenRecording: { false },
-            accessibilityTrusted: { false }
+            accessibilityTrusted: { trusted }
         )
         XCTAssertEqual(reloaded.state().screenRecording, .denied)
+        XCTAssertEqual(reloaded.state().accessibility, .denied)
         preflight = true
+        trusted = true
         XCTAssertEqual(reloaded.state().screenRecording, .granted)
+        XCTAssertEqual(reloaded.state().accessibility, .granted)
+    }
+
+    func testQuickPromptFallbackCandidatesAreDistinct() {
+        let labels = HotKeyConfig.quickPromptFallbacks.map(\.label)
+        XCTAssertEqual(labels, ["⌥⌘7", "⌥⌘8", "⌥⌘9"])
+        XCTAssertEqual(Set(labels).count, labels.count)
     }
 
     func testPermissionFlowDeniedGrantedRevoked() throws {

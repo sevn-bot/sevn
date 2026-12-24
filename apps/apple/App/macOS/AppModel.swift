@@ -32,7 +32,6 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     @Published var quickPrompt: QuickPromptModel
     @Published var profiles: [HostProfile] = []
     @Published var selectedSection: MacSection = .chat
-    @Published var quickPromptVisible = false
     @Published var errorMessage: String?
     @Published var runningAgents = 0
     @Published var showCLIChoice = false
@@ -42,6 +41,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private var cancellables = Set<AnyCancellable>()
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
+    private var quickPromptWindow: NSWindow?
 
     init() {
         let manager = HostManager()
@@ -50,7 +50,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         self.quickPrompt = QuickPromptModel(sender: QuickPromptProxy())
         self.updatesConfigured = updates.isConfigured
         (quickPrompt.sender as? QuickPromptProxy)?.model = self
-        hotKey.register(quickPrompt.hotKey)
+        registerHotKey(quickPrompt.hotKey)
         hostManager.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -158,13 +158,39 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func openQuickPrompt() {
-        quickPromptVisible = true
+        if quickPromptWindow == nil {
+            let hosting = NSHostingController(rootView: QuickPromptView(model: quickPrompt))
+            let window = NSWindow(contentViewController: hosting)
+            window.title = "Quick Prompt"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            quickPromptWindow = window
+        }
         NSApp.activate(ignoringOtherApps: true)
+        quickPromptWindow?.makeKeyAndOrderFront(nil)
     }
 
     func updateHotKey(_ config: HotKeyConfig) {
-        quickPrompt.hotKey = config
-        hotKey.register(config)
+        registerHotKey(config)
+    }
+
+    private func registerHotKey(_ requested: HotKeyConfig) {
+        let candidates = [requested] + HotKeyConfig.quickPromptFallbacks.filter { $0 != requested }
+        var lastStatus: OSStatus = noErr
+        for candidate in candidates {
+            let status = hotKey.register(candidate)
+            if status == noErr {
+                quickPrompt.hotKey = candidate
+                quickPrompt.hotKeyError = candidate == requested
+                    ? nil
+                    : "\(requested.label) is unavailable; using \(candidate.label)."
+                return
+            }
+            lastStatus = status
+        }
+        quickPrompt.hotKey = requested
+        quickPrompt.hotKeyError = "Could not register \(requested.label) (error \(lastStatus))."
     }
 
     func useAppHost() async {
@@ -262,9 +288,6 @@ struct MacRootView: View {
             .background(SevnBrand.surface)
         } detail: {
             detail
-        }
-        .sheet(isPresented: $model.quickPromptVisible) {
-            QuickPromptView(model: model.quickPrompt)
         }
         .alert("A sevn host is already running", isPresented: $model.showCLIChoice) {
             Button("Use the app's host") { Task { await model.useAppHost() } }

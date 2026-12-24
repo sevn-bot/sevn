@@ -50,6 +50,8 @@ public protocol PermissionChecking: AnyObject {
 public final class SystemPermissionChecker: PermissionChecking {
     public static let screenRecordingRequestedKey =
         "bot.sevn.app.permission.screenRecording.requested"
+    public static let accessibilityRequestedKey =
+        "bot.sevn.app.permission.accessibility.requested"
 
     private let defaults: UserDefaults
     private let preflightScreenRecording: () -> Bool
@@ -77,9 +79,17 @@ public final class SystemPermissionChecker: PermissionChecking {
         } else {
             screenRecording = .notDetermined
         }
+        let accessibility: PermissionState
+        if accessibilityTrusted() {
+            accessibility = .granted
+        } else if defaults.bool(forKey: Self.accessibilityRequestedKey) {
+            accessibility = .denied
+        } else {
+            accessibility = .notDetermined
+        }
         return PermissionSnapshot(
             screenRecording: screenRecording,
-            accessibility: accessibilityTrusted() ? .granted : .denied
+            accessibility: accessibility
         )
     }
 
@@ -89,6 +99,7 @@ public final class SystemPermissionChecker: PermissionChecking {
             defaults.set(true, forKey: Self.screenRecordingRequestedKey)
             _ = requestScreenRecording()
         case .accessibility:
+            defaults.set(true, forKey: Self.accessibilityRequestedKey)
             let options: [String: Bool] = ["AXTrustedCheckOptionPrompt": true]
             AXIsProcessTrustedWithOptions(options as CFDictionary)
         }
