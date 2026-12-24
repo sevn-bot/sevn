@@ -13,7 +13,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::channels::channel_for_text;
+use crate::channels::{channel_for_text, closed_stream_label};
 use crate::signal::{self, Outcome};
 
 const SCTP_BUFFER: usize = 4 * 1024 * 1024;
@@ -203,7 +203,7 @@ async fn run_peer(
             }
         };
 
-        let _ = pump_outbound(&mut rtc, &channels, &mut outbound, event_tx).await?;
+        let _ = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
 
         if let Some(deadline) = close_deadline
             && Instant::now() >= deadline
@@ -378,7 +378,17 @@ async fn on_event(
                 }
             }
         }
-        Event::ChannelClose(_) | Event::Closed => {
+        Event::ChannelClose(id) => {
+            // Only losing a fixed channel ends the link; `stream:*` channels come and go.
+            let fixed = channels
+                .iter()
+                .any(|channel| channel.id == id && channel.our_id.is_some());
+            if fixed && !local_close {
+                return Some((1000, "closed".into()));
+            }
+            channels.retain(|channel| channel.id != id || channel.our_id.is_some());
+        }
+        Event::Closed => {
             if !local_close {
                 return Some((1000, "closed".into()));
             }
@@ -408,7 +418,7 @@ async fn on_event(
 
 async fn pump_outbound(
     rtc: &mut Rtc,
-    channels: &[ChannelState],
+    channels: &mut Vec<ChannelState>,
     outbound: &mut VecDeque<Outbound>,
     event_tx: &mpsc::Sender<PeerEvent>,
 ) -> Result<bool, String> {
@@ -418,6 +428,12 @@ async fn pump_outbound(
             Outbound::Text { channel, .. } => channel,
             Outbound::Binary { channel, .. } => channel,
         };
+        if label.starts_with("stream:") && !channels.iter().any(|item| item.label == *label) {
+            // The peer closed this stream; its chunks must not hold up the other channels.
+            outbound.pop_front();
+            progressed = true;
+            continue;
+        }
         let Some(channel) = channels
             .iter()
             .find(|channel| channel.label == *label && channel.open)
@@ -438,7 +454,14 @@ async fn pump_outbound(
                 .map_err(|err| err.to_string())?
         };
         if written {
-            outbound.pop_front();
+            if let Some(Outbound::Text { text, .. }) = outbound.pop_front()
+                && let Some(ended) = closed_stream_label(&text)
+                && let Some(index) = channels.iter().position(|item| item.label == ended)
+            {
+                // SCTP resets the stream only after the peer has acknowledged its data.
+                let finished = channels.remove(index);
+                rtc.direct_api().close_data_channel(finished.id);
+            }
             progressed = true;
             let _ = event_tx
                 .send(PeerEvent::Sent {

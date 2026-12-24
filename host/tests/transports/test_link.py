@@ -65,7 +65,8 @@ def send_frame(kind, payload):
     body = bytes([kind]) + json.dumps(payload).encode("utf-8")
     sock.sendall(struct.pack("!I", len(body)) + body)
 
-send_frame(0x7F, {{"version": 1}})
+hello_version = int(os.environ.get("FAKE_LINK_HELLO_VERSION", "1"))
+send_frame(0x7F, {{"version": hello_version}})
 while True:
     frame = read_frame()
     if frame is None:
@@ -81,6 +82,17 @@ while True:
             answer = {{"kind": "answer", "sdp": "v=0 fake answer", "candidates": []}}
             send_frame(0x10, {{"conn_id": conn_id, "json": answer}})
             send_frame(0x01, {{"conn_id": conn_id, "transport": "webrtc"}})
+            if os.environ.get("FAKE_LINK_METRICS") == "1":
+                metrics = [
+                    {{
+                        "conn_id": conn_id,
+                        "rtt_ms": 3.0,
+                        "bytes_sent": 1,
+                        "bytes_received": 2,
+                        "candidate_type": "host",
+                    }}
+                ]
+                send_frame(0x20, {{"json": {{"connections": metrics}}}})
             if os.environ.get("FAKE_LINK_MODE") == "protocol":
                 params = {{"note": "hi", "op_id": "op-link-ping"}}
                 req = {{"t": "req", "id": "r1", "m": "system.ping", "p": params}}
@@ -244,11 +256,12 @@ def test_shutdown_sigterm_then_kill(home: Path, monkeypatch: pytest.MonkeyPatch)
 async def test_link_signalling_methods_require_session(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sevn.api.link  # noqa: F401 — registers the link.* methods
+    from sevn.api import link as link_api
     from sevn.protocol.registry import dispatch
     from sevn.protocol.session import Session
 
     _write_config(home, _fake_link(home))
+    assert link_api.link_offer is not None
     session = Session.for_test(scope="read_only")
     for method, params in (
         ("link.offer", {"sdp": "v=0"}),
@@ -262,7 +275,8 @@ async def test_link_signalling_methods_require_session(
         assert outcome.e is not None
         assert outcome.e.code == "forbidden"
     with running_app(home, monkeypatch) as (_app, _token, client):
-        with client.websocket_connect("/ws") as socket:  # type: ignore[attr-defined]
+        typed_client: Any = client
+        with typed_client.websocket_connect("/ws") as socket:
             socket.send_json(_HELLO)
             socket.send_json({"t": "req", "id": "early", "m": "link.offer", "p": {"sdp": "v=0"}})
             frame = socket.receive_json()
@@ -391,6 +405,7 @@ async def test_closing_one_ws_session_keeps_the_other_link(
     binary = _fake_link(home)
     log = home / "fake.log"
     monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    monkeypatch.setenv("FAKE_LINK_METRICS", "1")
     serve_home = make_home(root)
     (serve_home / "config.toml").write_text(
         '[secrets]\nbackend = "age-file"\n\n'
@@ -432,6 +447,20 @@ async def test_closing_one_ws_session_keeps_the_other_link(
                 and row["payload"].get("json", {}).get("kind") == "offer"
             ]
             assert len(offers) == 2
+
+            async def link_stats() -> list[dict[str, Any]]:
+                frame = await request(second, "info", "system.info", {})
+                return list(frame["r"]["caps"]["link_stats"] or [])
+
+            deadline = time.monotonic() + 8
+            stats: list[dict[str, Any]] = []
+            while time.monotonic() < deadline:
+                stats = await link_stats()
+                if len(stats) == 2:
+                    break
+                await asyncio.sleep(0.05)
+            assert {item["conn_id"] for item in stats} == set(offers)
+
             await first.close()
             deadline = time.monotonic() + 8
             closes: list[dict[str, Any]] = []
@@ -445,6 +474,14 @@ async def test_closing_one_ws_session_keeps_the_other_link(
                     break
                 await asyncio.sleep(0.05)
             assert [row["payload"]["conn_id"] for row in closes] == [offers[0]]
+            deadline = time.monotonic() + 8
+            stats = []
+            while time.monotonic() < deadline:
+                stats = await link_stats()
+                if [item["conn_id"] for item in stats] == [offers[1]]:
+                    break
+                await asyncio.sleep(0.05)
+            assert [item["conn_id"] for item in stats] == [offers[1]]
             frame = await request(
                 second,
                 "ping",
@@ -454,3 +491,110 @@ async def test_closing_one_ws_session_keeps_the_other_link(
             assert frame["r"]["seq"] >= 1
         finally:
             await second.close()
+
+
+def test_bad_sidecar_hello_is_not_ready(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    monkeypatch.setenv("FAKE_LINK_HELLO_VERSION", "2")
+    _write_config(home, binary)
+    with running_app(home, monkeypatch):
+        from sevn.transports import link as link_transport
+
+        # The sidecar exits only when the host drops it, so a second start proves the
+        # first one was rejected.
+        _wait_until(
+            lambda: len([row for row in _log_lines(log) if row.get("event") == "start"]) >= 2
+        )
+        supervisor = link_transport.active()
+        assert supervisor is not None
+        assert not supervisor.ready
+        assert supervisor.sessions == {}
+
+
+def test_metrics_cleared_when_sidecar_disconnects(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    monkeypatch.setenv("FAKE_LINK_METRICS", "1")
+    _write_config(home, binary)
+    with running_app(home, monkeypatch) as (_app, token, client):
+        socket = _login_and_socket(client, token)
+        try:
+            socket.send_json(
+                {"t": "req", "id": "offer-1", "m": "link.offer", "p": {"sdp": "v=0 offer"}}
+            )
+            assert "answer_sdp" in _recv_res(socket, "offer-1")["r"]
+
+            def fetch_stats() -> list[dict[str, Any]]:
+                socket.send_json({"t": "req", "id": "info", "m": "system.info", "p": {}})
+                frame = _recv_res(socket, "info")
+                return list(frame["r"]["caps"]["link_stats"] or [])
+
+            _wait_until(lambda: fetch_stats() or None)
+            entry = next(row for row in _log_lines(log) if row.get("event") == "start")
+            os.kill(int(entry["pid"]), 9)
+            _wait_until(lambda: fetch_stats() == [] or None)
+            assert fetch_stats() == []
+        finally:
+            socket.__exit__(None, None, None)
+
+
+async def test_reused_session_id_still_closes_its_link(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.protocol.session import Session
+    from sevn.transports.link import KIND_CONN_CLOSE, LinkSupervisor, LinkUnavailable
+
+    frames: list[int] = []
+    sent = asyncio.Event()
+
+    async def record(self: LinkSupervisor, kind: int, payload: dict[str, object]) -> None:
+        frames.append(kind)
+        sent.set()
+
+    monkeypatch.setenv("SEVN_HOME", str(home))
+    monkeypatch.setattr(LinkSupervisor, "ready", property(lambda self: True))
+    monkeypatch.setattr(LinkSupervisor, "_send_frame", record)
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=Paths.from_env(), hub=hub, settings=Settings())
+    session: Any = Session.for_test(scope="owner")
+    session._device_caps = None
+    # An earlier session closed, and Python gave its id() to this one.
+    await supervisor._close_session_conns(id(session))
+
+    offer = asyncio.create_task(supervisor.offer(session, "v=0 offer"))
+    await asyncio.wait_for(sent.wait(), timeout=5)
+    for hook in list(session._close_hooks):
+        await hook()
+    offer.cancel()
+    with pytest.raises((LinkUnavailable, asyncio.CancelledError)):
+        await offer
+    assert frames[-1] == KIND_CONN_CLOSE
+
+
+async def test_link_is_not_ready_before_the_sidecar_hello(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports.link import LinkSupervisor
+
+    class OpenWriter:
+        def is_closing(self) -> bool:
+            return False
+
+    monkeypatch.setenv("SEVN_HOME", str(home))
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=Paths.from_env(), hub=hub, settings=Settings())
+    supervisor._writer = OpenWriter()
+    assert not supervisor.ready
+    supervisor._ready_event.set()
+    assert supervisor.ready

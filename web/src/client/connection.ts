@@ -1015,6 +1015,7 @@ export type ConnectOptions = {
 type Pending = {
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
+  transport: "ws" | "link";
 };
 
 type TickHandler = (data: Record<string, unknown>) => void;
@@ -1716,10 +1717,15 @@ function start(
           resolve(value as MethodResult[M]);
         },
         reject,
+        transport: "ws",
       });
     });
     const framed = JSON.stringify({ t: "req", id, m: method, p: body });
     if (useLink && linkTransport?.sendRpc(framed) === true) {
+      const waiter = pending.get(id);
+      if (waiter !== undefined) {
+        waiter.transport = "link";
+      }
       return promise;
     }
     if (current === null || current.readyState !== WebSocket.OPEN) {
@@ -1728,6 +1734,16 @@ function start(
     }
     current.send(framed);
     return promise;
+  }
+
+  function rejectLinkPending(error: Error): void {
+    for (const [id, waiter] of [...pending]) {
+      if (waiter.transport !== "link") {
+        continue;
+      }
+      pending.delete(id);
+      waiter.reject(error);
+    }
   }
 
   function emitLocalEvent(kind: string, data: Record<string, unknown>): void {
@@ -1766,6 +1782,9 @@ function start(
     }
     if (frame.t === "device.call") {
       deviceCalls.answer(frame, (reply) => {
+        if (linkActive && linkTransport?.sendRpc(reply) === true) {
+          return;
+        }
         if (socket !== null && socket.readyState === WebSocket.OPEN) {
           socket.send(reply);
         }
@@ -1841,6 +1860,9 @@ function start(
         const wasActive = linkActive;
         linkActive = false;
         linkTransport = null;
+        rejectLinkPending(
+          new ProtocolError("transport_fallback", "WebRTC link closed"),
+        );
         emitLocalEvent("transport.fallback", { reason });
         if (wasActive) {
           scheduleLinkRetry();
