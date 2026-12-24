@@ -81,9 +81,14 @@ jobs:
                 && 'Review this pull request using the available repository and CI evidence. The runner is noninteractive. Do not request Web Search or user input. Record any evidence limitations and finish the review with a verdict.'
                 || github.event.inputs.prompt }}
           model: opencode-go/deepseek-v4.1-flash
+          # The Apple entries are generated: Protocol.swift from the host contracts
+          # and project.pbxproj from project.yml. Reading them exhausts the token
+          # budget. Keep this list equal to IGNORE_PATHSPECS in the backup script.
           ignore_paths: |
             host/evals/**/*.jsonl
             CHANGELOG.md
+            apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift
+            apps/apple/Sevn.xcodeproj/project.pbxproj
           model_pin: enabled
           push: disabled
           shell: disabled
