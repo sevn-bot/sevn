@@ -144,20 +144,74 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
+  SevnLinkTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/Support/Red.swift
+      - path: Tests/Support/TestHost.swift
+      - path: Tests/Support/Support.swift
+      - path: Tests/Support/ConnectionConformance.swift
+      - path: Tests/SevnLinkTests
+        excludes:
+          - Fixtures
+      - path: Tests/SevnLinkTests/Fixtures
+        buildPhase: resources
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.link
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+  SevnLinkTests-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Support/Red.swift
+      - path: Tests/Support/TestHost.swift
+      - path: Tests/Support/Support.swift
+      - path: Tests/Support/ConnectionConformance.swift
+      - path: Tests/SevnLinkTests
+        excludes:
+          - Fixtures
+      - path: Tests/SevnLinkTests/Fixtures
+        buildPhase: resources
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.link.ios
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
 schemes:
   Sevn-macOS:
     build:
       targets:
         Sevn-macOS: all
         SevnKitTests: [test]
+        SevnLinkTests: [test]
         SevnUITests: [test]
         HostManagerTests: [test]
     test:
       targets:
         - SevnKitTests
+        - SevnLinkTests
         - SevnUITests
         - HostManagerTests
   Sevn-iOS:
     build:
       targets:
         Sevn-iOS: all
+        SevnLinkTests-iOS: [test]
+    test:
+      targets:
+        - SevnLinkTests-iOS
