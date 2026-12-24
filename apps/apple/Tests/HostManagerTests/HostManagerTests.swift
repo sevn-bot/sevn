@@ -1132,6 +1132,26 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(Set(labels).count, labels.count)
     }
 
+    func testHotKeyConfigRejectsUnsupportedKey() {
+        XCTAssertTrue(HotKeyConfig.quickPrompt.isValid)
+        let unsupported = HotKeyConfig(
+            key: "Z",
+            command: true,
+            option: false,
+            shift: false,
+            control: false
+        )
+        XCTAssertFalse(unsupported.isValid)
+        let noModifiers = HotKeyConfig(
+            key: "7",
+            command: false,
+            option: false,
+            shift: false,
+            control: false
+        )
+        XCTAssertFalse(noModifiers.isValid)
+    }
+
     func testPermissionFlowDeniedGrantedRevoked() throws {
         try liveTest("tcc-flows: operator clicks in System Settings")
         // Live path (operator): reset only this app's ids, follow the prompts, and

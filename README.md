@@ -66,7 +66,9 @@ agent count, a quick prompt (⌥⌘7, configurable) that sends to the last bot, 
 "Keep host running in background" off stops the host; on leaves it running. Five crashes within
 five minutes stop the agent and show the last 50 log lines with **Restart** and **Reveal logs**.
 Notifications are posted from host `notify` events (approvals and finished work); choose Allow
-when macOS asks.
+when macOS asks. The quick-prompt shortcut defaults to ⌥⌘7 and can be changed in Settings; the
+selected shortcut persists across launches, with unavailable choices falling back and showing an
+inline error.
 
 **Permissions.** Settings → Permissions checks Screen Recording (`CGPreflightScreenCaptureAccess`)
 and Accessibility (`AXIsProcessTrusted`), opens the matching System Settings panes, and re-checks
