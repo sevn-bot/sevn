@@ -596,14 +596,32 @@ public final class HostManager: ObservableObject {
         return !isFailedStatus
     }
 
+    /// The message for the "already running" choice. Installs that predate the `home` field in
+    /// `service status --json` leave `cliProfile` nil: the app cannot find their token.
+    public var cliConflictMessage: String {
+        if cliProfile != nil {
+            return "A CLI-installed sevn host is serving the port. Choose which host the app manages."
+        }
+        return "A sevn host is serving the port, but it did not report where its data is, "
+            + "so the app cannot sign in to it. Upgrade that install and try again, "
+            + "or use the app's host."
+    }
+
     /// "Connect to the running host": manage nothing and use the existing local host.
-    public func connectToRunningHost() {
+    /// Returns the profile to connect with, or nil (changing nothing) when the running host
+    /// did not report a usable home: the app's own token would be rejected by that host.
+    public func connectToRunningHost() -> HostProfile? {
+        guard let profile = cliProfile else {
+            lastError = cliConflictMessage
+            return nil
+        }
         cliHostRunning = false
         lastError = nil
         managesAgent = false
         didStartAgent = false
         status = .running
         health = .running
+        return profile
     }
 
     public func revealLogs() {
