@@ -38,6 +38,15 @@ public struct BootstrapGate: Sendable {
         claimed = true
         return true
     }
+
+    @MainActor
+    public static func run(
+        _ operation: @escaping @MainActor @Sendable () async -> Void
+    ) async {
+        await Task { @MainActor in
+            await operation()
+        }.value
+    }
 }
 
 @MainActor
@@ -147,6 +156,7 @@ public final class HostManager: ObservableObject {
 
     /// Start the host agent, restarting it when the bundle version changed (D10/D12).
     public func start() async {
+        if status == .running { return }
         managesAgent = true
         crashTimes = []
         crashLogTail = ""
@@ -482,16 +492,24 @@ public final class HostManager: ObservableObject {
         let result = await serviceRunner(["service", "status", "--json"])
         var state: String?
         var home: String?
+        var reportedPort: Int?
         if result.0 == 0,
            let data = result.1.data(using: .utf8),
            let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             state = body["state"] as? String
             home = body["home"] as? String
+            reportedPort = (body["port"] as? NSNumber)?.intValue
         }
         let reportedProfile = Self.cliHostProfile(home: home, port: port)
         if state == "running" {
-            cliHostRunning = true
-            cliProfile = reportedProfile
+            if let reportedPort, reportedPort != port {
+                cliHostRunning = false
+                cliProfile = nil
+                return
+            }
+            let alive = await healthChecker.check(port: port)
+            cliHostRunning = alive
+            cliProfile = alive ? reportedProfile : nil
             return
         }
         // Finder-launched apps can miss a CLI executable or see `service status` fail even

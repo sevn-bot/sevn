@@ -1109,6 +1109,43 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(afterClose, ConnectionStatus.closed)
     }
 
+    func testCloseResetsConnectionStateForFreshReconnectTimeout() async throws {
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10,
+            handshakeTimeout: .milliseconds(60),
+            requestTimeout: .milliseconds(60)
+        )
+        let initial = Task { try await connection.connect() }
+        let maybeFirst = await server.waitForTransport()
+        let first = try XCTUnwrap(maybeFirst)
+        _ = await server.waitForSent(2)
+        try first.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await initial.value
+        await connection.close()
+
+        let retry = Task { try await connection.connect() }
+        let retried = await server.waitForCount(2)
+        XCTAssertTrue(retried)
+        let maybeSecond = await server.latest
+        let second = try XCTUnwrap(maybeSecond)
+        _ = await server.waitForSent(2)
+        XCTAssertFalse(first === second)
+        do {
+            try await retry.value
+            XCTFail("fresh reconnect without welcome must time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        let status = await connection.status()
+        XCTAssertEqual(status, .closed)
+        XCTAssertEqual(server.count, 2, "timeout after close must terminate instead of retrying")
+    }
+
     func testInitialHandshakeTimeoutFailsConnectAndClosesTransport() async throws {
         let server = FakeServer()
         let connection = WebSocketConnection(
@@ -1430,6 +1467,64 @@ final class ConnectionTests: XCTestCase {
             .filter { $0.method == "sync.since" }
             .compactMap { $0.params["seq"]?.intValue }
         XCTAssertEqual(syncStarts, [0, 0])
+        await session.stop()
+    }
+
+    func testCancelledStartCleansUpPendingWelcomeWaiterAndRetries() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let connection = FakeConnection(
+            welcomeHostSeq: 0,
+            welcomeOnConnect: false,
+            handler: snapshotHandler()
+        )
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let startTask = Task { () -> Bool in
+            do {
+                try await session.start()
+                return true
+            } catch {
+                return false
+            }
+        }
+        let deadline = Date().addingTimeInterval(2)
+        var connected = false
+        while Date() < deadline {
+            if await connection.connectCount >= 1 {
+                connected = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(connected)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        startTask.cancel()
+        let started = await startTask.value
+        XCTAssertFalse(started)
+        let stoppedStatus = await MainActor.run { session.status }
+        XCTAssertEqual(stoppedStatus, .closed)
+
+        let retry = Task { () -> Bool in
+            do {
+                try await session.start()
+                return true
+            } catch {
+                return false
+            }
+        }
+        let retryDeadline = Date().addingTimeInterval(2)
+        var reconnected = false
+        while Date() < retryDeadline {
+            if await connection.connectCount >= 2 {
+                reconnected = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(reconnected)
+        await connection.emit(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        let retried = await retry.value
+        XCTAssertTrue(retried)
         await session.stop()
     }
 

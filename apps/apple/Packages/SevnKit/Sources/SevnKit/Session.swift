@@ -59,7 +59,7 @@ public final class Session: ObservableObject {
     private var pendingRefresh = false
     private var welcomeCount = 0
     private var firstWelcomeProcessed = false
-    private var welcomeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var welcomeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var welcomeAborted = false
     private var eventBufferDepth = 0
     private var bufferedEvents: [(seq: Int, kind: String, data: JSONObject)] = []
@@ -146,17 +146,44 @@ public final class Session: ObservableObject {
             }
             throw error
         }
-        try await waitForFirstWelcome()
+        do {
+            try await waitForFirstWelcome()
+        } catch {
+            await stop()
+            throw error
+        }
         try await refreshAndSync()
     }
 
     private func waitForFirstWelcome() async throws {
         if firstWelcomeProcessed { return }
         if welcomeAborted { throw ConnectionError.closed }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            welcomeWaiters.append(continuation)
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if firstWelcomeProcessed || welcomeAborted || Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                welcomeWaiters[waiterID] = continuation
+            }
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            if welcomeAborted || !started {
+                throw ConnectionError.closed
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelWelcomeWaiter(waiterID)
+            }
         }
-        if welcomeAborted || !started { throw ConnectionError.closed }
+    }
+
+    private func cancelWelcomeWaiter(_ id: UUID) {
+        if let waiter = welcomeWaiters.removeValue(forKey: id) {
+            waiter.resume()
+        }
     }
 
     public func stop() async {
@@ -167,8 +194,8 @@ public final class Session: ObservableObject {
         welcomeCount = 0
         welcomeAborted = true
         let waiters = welcomeWaiters
-        welcomeWaiters = []
-        for waiter in waiters { waiter.resume() }
+        welcomeWaiters = [:]
+        for waiter in waiters.values { waiter.resume() }
         persistenceRecoveryTask?.cancel()
         persistenceRecoveryTask = nil
         persistenceFailed = false
@@ -217,8 +244,8 @@ public final class Session: ObservableObject {
                     lastSeq = welcome.host_seq
                 }
                 let waiters = welcomeWaiters
-                welcomeWaiters = []
-                for waiter in waiters { waiter.resume() }
+                welcomeWaiters = [:]
+                for waiter in waiters.values { waiter.resume() }
             }
             welcomeCount += 1
             status = .connected

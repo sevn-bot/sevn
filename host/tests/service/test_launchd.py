@@ -212,6 +212,26 @@ def test_status_maps_states(
     assert body == {"state": state, "exit_code": exit_code}
 
 
+def test_status_json_reports_configured_port(mac_host: MacHost) -> None:
+    from sevn.service.launchd import render_plist
+
+    mac_host.plist_path.parent.mkdir(parents=True)
+    mac_host.plist_path.write_bytes(render_plist(_EXE, Path("/custom/cli-home"), port=9001))
+    mac_host.runner.on(
+        "launchctl",
+        "print",
+        f"{mac_host.domain}/{_LABEL}",
+        stdout=_PRINT.format(domain=mac_host.domain, state="running", code="(never exited)"),
+    )
+    body = status_json(invoke(["service", "status", "--json"]))
+    assert body == {
+        "state": "running",
+        "exit_code": None,
+        "home": "/custom/cli-home",
+        "port": 9001,
+    }
+
+
 def test_status_json_reports_configured_home(mac_host: MacHost) -> None:
     from sevn.service.launchd import render_plist
 

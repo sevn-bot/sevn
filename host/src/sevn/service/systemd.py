@@ -154,6 +154,7 @@ class SystemdService:
         if not self._installed():
             return ServiceStatus("not-installed")
         home = self._configured_home()
+        port = self._configured_port()
         argv = [
             "systemctl",
             "--user",
@@ -170,19 +171,24 @@ class SystemdService:
         active = props.get("ActiveState", "")
         code = _int(props.get("ExecMainStatus"))
         if active in {"active", "reloading"}:
-            return ServiceStatus("running", home=home)
+            return ServiceStatus("running", home=home, port=port)
         if active == "activating":
             if props.get("SubState") == "auto-restart":
-                return ServiceStatus("failed", code, home=home)
-            return ServiceStatus("running", home=home)
+                return ServiceStatus("failed", code, home=home, port=port)
+            return ServiceStatus("running", home=home, port=port)
         if active == "failed":
-            return ServiceStatus("failed", code, home=home)
-        return ServiceStatus("stopped", code, home=home)
+            return ServiceStatus("failed", code, home=home, port=port)
+        return ServiceStatus("stopped", code, home=home, port=port)
+
+    def _unit_text(self) -> str | None:
+        try:
+            return self.unit.read_text(encoding="utf-8")
+        except OSError:
+            return None
 
     def _configured_home(self) -> Path | None:
-        try:
-            text = self.unit.read_text(encoding="utf-8")
-        except OSError:
+        text = self._unit_text()
+        if text is None:
             return None
         for line in text.splitlines():
             if not line.startswith("Environment="):
@@ -195,6 +201,30 @@ class SystemdService:
                 key, sep, value = word.partition("=")
                 if sep and key == "SEVN_HOME" and value:
                     return Path(value.replace("%%", "%"))
+        return None
+
+    def _configured_port(self) -> int | None:
+        text = self._unit_text()
+        if text is None:
+            return None
+        for line in text.splitlines():
+            if not line.startswith("ExecStart="):
+                continue
+            try:
+                words = shlex.split(line.partition("=")[2])
+            except ValueError:
+                return None
+            try:
+                index = words.index("--port")
+            except ValueError:
+                return None
+            if index + 1 >= len(words):
+                return None
+            try:
+                port = int(words[index + 1])
+            except ValueError:
+                return None
+            return port if 1 <= port <= 65535 else None
         return None
 
     def restart(self) -> None:

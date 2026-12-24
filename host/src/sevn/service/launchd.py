@@ -120,34 +120,59 @@ class LaunchdService:
         if not os.path.lexists(self.plist):
             return ServiceStatus("not-installed")
         home = self._configured_home()
+        port = self._configured_port()
         result = execute(["launchctl", "print", self.target], timeout=_TIMEOUT)
         if not result.ok:
-            return ServiceStatus("stopped", home=home)
+            return ServiceStatus("stopped", home=home, port=port)
         state = _STATE.search(result.stdout)
         if state is not None and state.group(1).strip() == "running":
-            return ServiceStatus("running", home=home)
+            return ServiceStatus("running", home=home, port=port)
         last = _LAST_EXIT.search(result.stdout)
         if last is None:
-            return ServiceStatus("stopped", home=home)
+            return ServiceStatus("stopped", home=home, port=port)
         code = int(last.group(1))
         if code == 0:
-            return ServiceStatus("stopped", 0, home=home)
-        return ServiceStatus("failed", code, home=home)
+            return ServiceStatus("stopped", 0, home=home, port=port)
+        return ServiceStatus("failed", code, home=home, port=port)
 
-    def _configured_home(self) -> Path | None:
+    def _configured_plist(self) -> dict[str, object] | None:
         try:
             loaded: object = plistlib.loads(self.plist.read_bytes())
         except (OSError, ValueError, plistlib.InvalidFileException):
             return None
-        if not isinstance(loaded, dict):
+        return loaded if isinstance(loaded, dict) else None
+
+    def _configured_home(self) -> Path | None:
+        loaded = self._configured_plist()
+        if loaded is None:
             return None
-        env = loaded.get("EnvironmentVariables")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        env = loaded.get("EnvironmentVariables")
         if not isinstance(env, dict):
             return None
         value = env.get("SEVN_HOME")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         if isinstance(value, str) and value:
             return Path(value)
         return None
+
+    def _configured_port(self) -> int | None:
+        loaded = self._configured_plist()
+        if loaded is None:
+            return None
+        raw = loaded.get("ProgramArguments")
+        if not isinstance(raw, list):
+            return None
+        args = [str(item) for item in raw]  # pyright: ignore[reportUnknownVariableType]
+        try:
+            index = args.index("--port")
+        except ValueError:
+            return None
+        if index + 1 >= len(args):
+            return None
+        try:
+            port = int(args[index + 1])
+        except ValueError:
+            return None
+        return port if 1 <= port <= 65535 else None
 
     def restart(self) -> None:
         argv = ["launchctl", "kickstart", "-k", self.target]

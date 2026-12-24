@@ -192,6 +192,7 @@ public actor WebSocketConnection: Connection {
     private var receiveFailure: ConnectionError?
     private var terminalError: ConnectionError?
     private var runTask: Task<Void, Never>?
+    private var runGeneration = 0
     private var currentTransport: (any FrameTransport)?
     private var shouldRun = false
     private var everConnected = false
@@ -329,8 +330,10 @@ public actor WebSocketConnection: Connection {
         }
         shouldRun = true
         if runTask == nil {
+            runGeneration += 1
+            let generation = runGeneration
             runTask = Task { [weak self] in
-                await self?.runLoop()
+                await self?.runLoop(generation: generation)
             }
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -344,6 +347,7 @@ public actor WebSocketConnection: Connection {
 
     public func close() async {
         shouldRun = false
+        runGeneration += 1
         runTask?.cancel()
         runTask = nil
         if let transport = currentTransport {
@@ -354,6 +358,9 @@ public actor WebSocketConnection: Connection {
         failPending(ConnectionError.closed)
         receiveFailure = nil
         terminalError = nil
+        welcomed = false
+        everConnected = false
+        lastCloseCode = nil
         if let continuation = welcomeCont {
             welcomeCont = nil
             continuation.resume(throwing: ConnectionError.closed)
@@ -437,9 +444,9 @@ public actor WebSocketConnection: Connection {
         continuation.resume(throwing: ConnectionError.timeout)
     }
 
-    private func runLoop() async {
+    private func runLoop(generation: Int) async {
         var attempt = 0
-        while shouldRun {
+        while shouldRun && runGeneration == generation {
             if !Task.isCancelled {
                 setStatus(everConnected || attempt > 0 ? .reconnecting : .connecting)
             }
@@ -474,6 +481,10 @@ public actor WebSocketConnection: Connection {
                 let mapped = Self.mappedHandshakeError(error)
                 await transport.close(code: 1000, reason: "dial_failed")
                 await recvTask.value
+                if runGeneration != generation {
+                    currentTransport = nil
+                    break
+                }
                 if mapped.isConfiguration {
                     currentTransport = nil
                     finishHandshake(mapped)
@@ -496,7 +507,7 @@ public actor WebSocketConnection: Connection {
                 }
             }
             currentTransport = nil
-            if !shouldRun { break }
+            if !shouldRun || runGeneration != generation { break }
             let code = lastCloseCode ?? 0
             if code == 4001 || code == 4003 {
                 setStatus(.unauthorized)
@@ -521,7 +532,7 @@ public actor WebSocketConnection: Connection {
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: delay * 1_000_000)
             }
-            if Task.isCancelled || !shouldRun { break }
+            if Task.isCancelled || !shouldRun || runGeneration != generation { break }
         }
         if !shouldRun {
             if currentStatus == .connecting || currentStatus == .reconnecting {

@@ -288,6 +288,66 @@ final class HostManagerTests: XCTestCase {
         XCTAssertFalse(gate.claim())
     }
 
+    func testBootstrapRunnerContinuesAfterCallerCancellation() async {
+        let clock = TestClock()
+        let start = clock.now()
+        let task = Task { @MainActor in
+            await BootstrapGate.run {
+                try? await Task.sleep(for: .milliseconds(30))
+                clock.advance(1)
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(10))
+        task.cancel()
+        await task.value
+        XCTAssertEqual(clock.now().timeIntervalSince(start), 1, accuracy: 0.001)
+    }
+
+    func testStartWhileRunningPreservesCrashHistoryAndRegistration() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            pollInterval: .seconds(3600)
+        )
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        checker.setScript([false])
+        await manager.refreshNow()
+        XCTAssertEqual(manager.crashTimes.count, 1)
+        checker.setScript([true])
+        await manager.refreshNow()
+        XCTAssertEqual(manager.status, .running)
+        let registrations = launcher.registerCount
+        await manager.start()
+        XCTAssertEqual(manager.crashTimes.count, 1, "start while running must not reset crash history")
+        XCTAssertEqual(launcher.registerCount, registrations)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
+    func testRequiresApprovalMovesToRunningWhenApproved() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusAfterRegister = .requiresApproval
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            pollInterval: .milliseconds(5)
+        )
+        await manager.start()
+        XCTAssertEqual(manager.status, .requiresApproval)
+        launcher.statusValue = .enabled
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
     func testLaunchAgentRegisterUnregister() async throws {
         let launcher = FakeLaunchAgent(plistName: "test.sevn.host.label")
         let checker = FakeHealthChecker([true])
@@ -813,6 +873,43 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(profile.kind, .local)
         XCTAssertEqual(profile.tokenSource, .tokenHome("/tmp/custom-cli-home"))
         XCTAssertEqual(launcher.registerCount, 0)
+    }
+
+    func testDetectCLIInstallIgnoresRunningServiceOnDifferentPort() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([
+            (0, "{\"state\":\"running\",\"exit_code\":null,\"home\":\"/tmp/custom-cli-home\",\"port\":9000}"),
+        ])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        await manager.detectCLIInstall()
+        XCTAssertFalse(manager.cliHostRunning)
+        XCTAssertNil(manager.cliProfile)
+        XCTAssertEqual(checker.checkCount, 0, "other-port service must not probe app port")
+        XCTAssertEqual(launcher.registerCount, 0)
+    }
+
+    func testDetectCLIInstallConflictsWhenReportedPortMatches() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([
+            (0, "{\"state\":\"running\",\"exit_code\":null,\"home\":\"/tmp/custom-cli-home\",\"port\":8799}"),
+        ])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        await manager.detectCLIInstall()
+        XCTAssertTrue(manager.cliHostRunning)
+        XCTAssertEqual(manager.cliProfile?.tokenSource, .tokenHome("/tmp/custom-cli-home"))
+        XCTAssertEqual(checker.checkCount, 1)
     }
 
     func testStartUnlessCLIConflictRefusesBundledAgentWhenCLIRunning() async throws {

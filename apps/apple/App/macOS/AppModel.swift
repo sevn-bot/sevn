@@ -43,6 +43,8 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private var sessionCancellables = Set<AnyCancellable>()
     private var bootstrapGate = BootstrapGate()
     private var selectedSessionProfile: HostProfile?
+    private var sessionStartInFlight = false
+    private var sessionIsResetting = false
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
     private var quickPromptWindow: NSWindow?
@@ -67,6 +69,16 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             self?.objectWillChange.send()
         }
         .store(in: &cancellables)
+        hostManager.$status
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] next in
+                guard next == .running else { return }
+                Task { @MainActor [weak self] in
+                    await self?.startSessionIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
         permissions.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -143,6 +155,8 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     private func resetSession(profile: HostProfile? = nil) async {
+        sessionIsResetting = true
+        defer { sessionIsResetting = false }
         if let session {
             await session.stop()
         }
@@ -152,6 +166,13 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     func bootstrap() async {
         guard bootstrapGate.claim() else { return }
+        await BootstrapGate.run { [weak self] in
+            guard let self else { return }
+            await self.performBootstrap()
+        }
+    }
+
+    private func performBootstrap() async {
         if updatesConfigured {
             updates.start()
         }
@@ -167,16 +188,23 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     private func startSessionIfNeeded() async {
         guard let session else { return }
+        guard !sessionIsResetting, !sessionStartInFlight else { return }
+        guard session.status == .idle || session.status == .closed else { return }
+        sessionStartInFlight = true
+        defer { sessionStartInFlight = false }
         if hostManager.managesAgent && hostManager.status != .running {
             let ready = await hostManager.waitForRunning()
             guard ready else {
-                if hostManager.status != .requiresApproval {
+                if hostManager.status == .requiresApproval {
+                    errorMessage = nil
+                } else {
                     errorMessage = hostManager.lastError
                         ?? "Host is not ready: \(hostManager.status.title)"
                 }
                 return
             }
         }
+        guard session.status == .idle || session.status == .closed else { return }
         do {
             try await session.start()
             errorMessage = nil
@@ -266,6 +294,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func connectToRunningHost() {
+        sessionIsResetting = true
         hostManager.connectToRunningHost()
         showCLIChoice = false
         let profile = hostManager.cliProfile ?? hostManager.localProfile

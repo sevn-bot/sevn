@@ -52,6 +52,7 @@ class ServiceStatus:
     state: ServiceState
     exit_code: int | None = None
     home: Path | None = None
+    port: int | None = None
 
     def to_json(self) -> dict[str, str | int | None]:
         body: dict[str, str | int | None] = {
@@ -60,6 +61,8 @@ class ServiceStatus:
         }
         if self.home is not None:
             body["home"] = str(self.home)
+        if self.port is not None:
+            body["port"] = self.port
         return body
 
 
