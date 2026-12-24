@@ -27,6 +27,19 @@ public enum HostStatus: Equatable, Sendable {
     }
 }
 
+/// Guards process-lifetime bootstrap so window re-creation cannot re-run host startup.
+public struct BootstrapGate: Sendable {
+    private var claimed = false
+
+    public init() {}
+
+    public mutating func claim() -> Bool {
+        guard !claimed else { return false }
+        claimed = true
+        return true
+    }
+}
+
 @MainActor
 public final class HostManager: ObservableObject {
     public static let defaultPlistName = "com.sevn.host.plist"
@@ -271,6 +284,17 @@ public final class HostManager: ObservableObject {
         }
         let now = clock()
         switch status {
+        case .requiresApproval:
+            if launcher.status() == .requiresApproval {
+                health = .unknown
+                return true
+            }
+            startingChecks = 0
+            attemptStartedAt = now
+            nextFailureAt = nil
+            status = .starting
+            health = .starting
+            return true
         case .running:
             health = .down
             status = .unhealthy("Host stopped unexpectedly")
@@ -437,7 +461,7 @@ public final class HostManager: ObservableObject {
         await detectCLIInstall()
         guard !cliHostRunning else { return false }
         await start()
-        return true
+        return !isFailedStatus
     }
 
     /// "Use the app's host": uninstall the CLI agent and register the bundled one.
@@ -486,7 +510,7 @@ public final class HostManager: ObservableObject {
         }
         managesAgent = true
         await start()
-        return true
+        return !isFailedStatus
     }
 
     /// "Connect to the running host": manage nothing and use the existing local host.

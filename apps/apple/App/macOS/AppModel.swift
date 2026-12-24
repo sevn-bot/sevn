@@ -40,6 +40,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     private var cancellables = Set<AnyCancellable>()
     private var sessionCancellables = Set<AnyCancellable>()
+    private var bootstrapGate = BootstrapGate()
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
     private var quickPromptWindow: NSWindow?
@@ -138,14 +139,17 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func bootstrap() async {
+        guard bootstrapGate.claim() else { return }
         if updatesConfigured {
             updates.start()
         }
         requestNotificationPermission()
         if await hostManager.startUnlessCLIConflict() {
             await startSessionIfNeeded()
-        } else {
+        } else if hostManager.cliHostRunning {
             showCLIChoice = true
+        } else {
+            errorMessage = hostManager.lastError ?? hostManager.status.title
         }
     }
 
@@ -219,8 +223,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     func startHost() async {
         if await hostManager.startUnlessCLIConflict() {
             await startSessionIfNeeded()
-        } else {
+        } else if hostManager.cliHostRunning {
             showCLIChoice = true
+        } else {
+            errorMessage = hostManager.lastError ?? hostManager.status.title
         }
     }
 

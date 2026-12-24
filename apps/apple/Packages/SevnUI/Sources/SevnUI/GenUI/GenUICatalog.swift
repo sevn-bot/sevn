@@ -212,8 +212,7 @@ struct SevnApprovalCardView: View {
     let node: Node
     let context: GenUICatalogContext
     @Environment(\.sevnSurfaceID) private var environmentSurfaceID
-    @State private var draftName: String = ""
-    @State private var draftTitle: String = ""
+    @State private var edits: [String: String] = [:]
 
     private var surfaceID: String {
         environmentSurfaceID.isEmpty ? context.surfaceID : environmentSurfaceID
@@ -227,26 +226,20 @@ struct SevnApprovalCardView: View {
                     .foregroundStyle(SevnBrand.bodyText)
             }
             if let profile {
-                TextField("Name", text: Binding(
-                    get: { draftName.isEmpty ? (profile.name ?? "") : draftName },
-                    set: { draftName = $0 }
-                ))
-                TextField("Title", text: Binding(
-                    get: { draftTitle.isEmpty ? (profile.title ?? "") : draftTitle },
-                    set: { draftTitle = $0 }
-                ))
+                profileField("Name", key: "name", original: profile.name)
+                profileField("Title", key: "title", original: profile.title)
+                profileField("Scope", key: "scope", original: profile.scope)
+                profileField("Runtime", key: "runtime", original: profile.runtime)
+                profileField("Model", key: "model", original: profile.model)
+                profileField(
+                    "Skills",
+                    key: "skills",
+                    original: profile.skills?.joined(separator: ", ")
+                )
             }
             HStack(spacing: SevnBrand.Spacing.sm) {
                 Button("Approve") {
-                    var data: JSONObject = [:]
-                    if let profile {
-                        data["name"] = .string(draftName.isEmpty ? (profile.name ?? "") : draftName)
-                        let title = draftTitle.isEmpty ? (profile.title ?? "") : draftTitle
-                        if !title.isEmpty { data["title"] = .string(title) }
-                        if let model = profile.model { data["model"] = .string(model) }
-                        if let runtime = profile.runtime { data["runtime"] = .string(runtime) }
-                        if let scope = profile.scope { data["scope"] = .string(scope) }
-                    }
+                    let data = profile.map(approveData) ?? [:]
                     context.engine?.emit(
                         surfaceID: surfaceID,
                         action: "approve",
@@ -263,17 +256,69 @@ struct SevnApprovalCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: SevnBrand.Radius.lg))
     }
 
+    private func profileField(
+        _ label: String,
+        key: String,
+        original: String?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(SevnBrand.mutedText)
+            TextField(label, text: Binding(
+                get: { edits[key] ?? original ?? "" },
+                set: { edits[key] = $0 }
+            ))
+            .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("approval-\(key)")
+        }
+    }
+
+    private func approveData(_ profile: ReviewProfile) -> JSONObject {
+        var data: JSONObject = [:]
+        func put(_ key: String, _ original: String?) {
+            if let edited = edits[key] {
+                data[key] = .string(edited)
+            } else if let original {
+                data[key] = .string(original)
+            }
+        }
+        put("name", profile.name)
+        put("title", profile.title)
+        put("scope", profile.scope)
+        put("runtime", profile.runtime)
+        put("model", profile.model)
+        if let edited = edits["skills"] {
+            let skills = edited
+                .split(separator: ",", omittingEmptySubsequences: false)
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            data["skills"] = .array(skills.map { .string($0) })
+        } else if let skills = profile.skills {
+            data["skills"] = .array(skills.map { .string($0) })
+        }
+        return data
+    }
+
     private var profile: ReviewProfile? {
         guard let raw = node.properties["profile"] as? OrderedJSON.JSONValue,
               case .object(let object) = raw else {
             return nil
         }
+        let skills: [String]? = {
+            guard let field = object["skills"] else { return nil }
+            if case .array(let items) = field {
+                return items.compactMap { $0.string }
+            }
+            return nil
+        }()
         return ReviewProfile(
             name: object["name"]?.string,
             title: object["title"]?.string,
             scope: object["scope"]?.string,
             runtime: object["runtime"]?.string,
-            model: object["model"]?.string
+            model: object["model"]?.string,
+            skills: skills
         )
     }
 
@@ -283,6 +328,7 @@ struct SevnApprovalCardView: View {
         let scope: String?
         let runtime: String?
         let model: String?
+        let skills: [String]?
     }
 }
 

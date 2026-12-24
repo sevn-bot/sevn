@@ -68,6 +68,8 @@ def test_release_workflow_supplies_monotonic_versions_and_checks_appcast() -> No
     assert 'APPLE_BUILD_NUMBER="$APPLE_BUILD_NUMBER"' in workflow
     assert "verify_release_version.py" in workflow
     assert "--appcast" in workflow
+    assert '--write-out "%{http_code}"' in workflow
+    assert "404)" in workflow
 
 
 def test_verify_release_version_requires_version_and_build_advance(tmp_path: Path) -> None:

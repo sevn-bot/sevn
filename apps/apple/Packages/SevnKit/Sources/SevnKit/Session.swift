@@ -732,7 +732,11 @@ public final class Session: ObservableObject {
             onNotification?(notification)
         case "turn.started":
             if let agentID = data["agent_id"]?.stringValue {
-                await ensureAgentKnown(agentID: agentID)
+                _ = await ensureAgentKnown(agentID: agentID)
+                if let raw = data["status"]?.stringValue,
+                   let parsed = AgentStatus(rawValue: raw) {
+                    updateAgentStatus(id: agentID, status: parsed)
+                }
                 streaming[agentID] = ""
             }
         case "turn.finished":
@@ -793,6 +797,20 @@ public final class Session: ObservableObject {
             if let found = list.first(where: { $0.id == id }) { return found }
         }
         return nil
+    }
+
+    private func updateAgentStatus(id: String, status: AgentStatus) {
+        guard let botID = agentsByBot.first(where: { entry in
+                  entry.value.contains(where: { $0.id == id })
+              })?.key,
+              var list = agentsByBot[botID],
+              let index = list.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        guard list[index].status != status else { return }
+        list[index].status = status
+        agentsByBot[botID] = list
+        try? eventLog.upsertAgent(list[index])
     }
 
     private func insertAgent(_ agent: AgentRecord) {

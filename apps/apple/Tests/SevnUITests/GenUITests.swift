@@ -447,6 +447,57 @@ final class GenUITests: XCTestCase {
         XCTAssertEqual(actions.first?.data["assist_id"]?.stringValue, "second")
     }
 
+    func testApprovalCardRendersEditAndSubmitsAllProfileFields() throws {
+        let messages = windowMessages(
+            surfaceID: "review-1",
+            component: [
+                "id": .string("root"),
+                "component": .string("sevn.ApprovalCard"),
+                "title": .string("Review proposed bot"),
+                "profile": .object([
+                    "name": .string("Proposed"),
+                    "title": .string("Bot title"),
+                    "scope": .string("workspace"),
+                    "runtime": .string("pydantic_ai"),
+                    "model": .string("echo"),
+                    "skills": .array([.string("skill-a"), .string("skill-b")]),
+                ]),
+            ]
+        )
+        let engine = makeEngine(messages: messages)
+        let surface = try XCTUnwrap(engine.surfaceModels.first)
+        let node = try XCTUnwrap(surface.rootNode)
+        var actions: [GenUIAction] = []
+        engine.onAction = { actions.append($0) }
+        let context = GenUICatalogContext()
+        context.engine = engine
+        context.surfaceID = "review-1"
+        let card = SevnApprovalCardView(node: node, context: context)
+        XCTAssertNoThrow(try card.inspect().find(text: "Review proposed bot"))
+        for label in ["Name", "Title", "Scope", "Runtime", "Model", "Skills"] {
+            XCTAssertNoThrow(try card.inspect().find(text: label), label)
+        }
+        let fields = try card.inspect().findAll(ViewType.TextField.self)
+        XCTAssertEqual(
+            try fields.map { try $0.input() },
+            ["Proposed", "Bot title", "workspace", "pydantic_ai", "echo", "skill-a, skill-b"]
+        )
+        XCTAssertNoThrow(try card.inspect().find(button: "Approve").tap())
+        XCTAssertEqual(actions.count, 1)
+        let data = try XCTUnwrap(actions.first?.data)
+        XCTAssertEqual(actions.first?.surfaceID, "review-1")
+        XCTAssertEqual(actions.first?.action, "approve")
+        XCTAssertEqual(data["name"]?.stringValue, "Proposed")
+        XCTAssertEqual(data["title"]?.stringValue, "Bot title")
+        XCTAssertEqual(data["scope"]?.stringValue, "workspace")
+        XCTAssertEqual(data["runtime"]?.stringValue, "pydantic_ai")
+        XCTAssertEqual(data["model"]?.stringValue, "echo")
+        XCTAssertEqual(
+            data["skills"]?.arrayValue?.compactMap { $0.stringValue },
+            ["skill-a", "skill-b"]
+        )
+    }
+
     func testSignInCardShowsCode() throws {
         let messages = windowMessages(component: [
             "id": .string("root"),

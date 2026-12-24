@@ -1674,6 +1674,32 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testTurnStartedUpdatesAgentStatus() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent(status: .idle)
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot], agents: [agent]))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "turn.started",
+            data: [
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_1"),
+                "status": .string("running"),
+            ]
+        )
+        let updated = await waitUntil {
+            session.lastSeq == 1 && session.agents(forBot: "bot_1").first?.status == .running
+        }
+        XCTAssertTrue(updated)
+        let persisted = try log.agents(botID: "bot_1").first
+        XCTAssertEqual(persisted?.status, .running)
+        await session.stop()
+    }
+
     func testLiveAssistantMessageResolvesAuthorFromAgent() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -72,22 +72,27 @@ jobs:
           app=apps/apple/build/Build/Products/Release/Sevn.app
           feed="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist")"
           appcast="$RUNNER_TEMP/appcast.xml"
-          status=0
-          curl --fail --silent --show-error --location "$feed" -o "$appcast" || status=$?
-          if [ "$status" -eq 0 ]; then
-            python3 apps/apple/scripts/verify_release_version.py "$app" \
-              --appcast "$appcast" \
-              --expected-version "$APPLE_MARKETING_VERSION" \
-              --expected-build "$APPLE_BUILD_NUMBER"
-          elif [ "$status" -eq 22 ]; then
-            echo "no published appcast at $feed; verifying first release version"
-            python3 apps/apple/scripts/verify_release_version.py "$app" \
-              --expected-version "$APPLE_MARKETING_VERSION" \
-              --expected-build "$APPLE_BUILD_NUMBER"
-          else
-            echo "could not fetch appcast $feed (curl exit $status)" >&2
-            exit "$status"
-          fi
+          http_status=0
+          http_status="$(curl --silent --show-error --location \
+            --output "$appcast" --write-out "%{http_code}" "$feed")" || http_status=$?
+          case "$http_status" in
+            200)
+              python3 apps/apple/scripts/verify_release_version.py "$app" \
+                --appcast "$appcast" \
+                --expected-version "$APPLE_MARKETING_VERSION" \
+                --expected-build "$APPLE_BUILD_NUMBER"
+              ;;
+            404)
+              echo "no published appcast at $feed; verifying first release version"
+              python3 apps/apple/scripts/verify_release_version.py "$app" \
+                --expected-version "$APPLE_MARKETING_VERSION" \
+                --expected-build "$APPLE_BUILD_NUMBER"
+              ;;
+            *)
+              echo "could not fetch appcast $feed (status $http_status)" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Import the Developer ID certificate
         env:

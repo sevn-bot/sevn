@@ -192,6 +192,13 @@ final class HostManagerTests: XCTestCase {
         )
     }
 
+    func testBootstrapGateAllowsOnlyOneBootstrapPerAppLifetime() {
+        var gate = BootstrapGate()
+        XCTAssertTrue(gate.claim())
+        XCTAssertFalse(gate.claim(), "window reopen must not bootstrap the host twice")
+        XCTAssertFalse(gate.claim())
+    }
+
     func testLaunchAgentRegisterUnregister() async throws {
         let launcher = FakeLaunchAgent(plistName: "test.sevn.host.label")
         let checker = FakeHealthChecker([true])
@@ -381,6 +388,35 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(model.lastSentBotID, "bot_7")
         XCTAssertEqual(model.text, "")
         XCTAssertNil(model.errorMessage)
+    }
+
+    func testRequiresApprovalResolvingMovesToStartupFailurePath() async throws {
+        for resolved in [LaunchAgentStatus.enabled, .notRegistered] {
+            let launcher = FakeLaunchAgent()
+            launcher.statusAfterRegister = .requiresApproval
+            let checker = FakeHealthChecker([false])
+            let clock = TestClock()
+            let manager = makeManager(
+                launcher: launcher,
+                checker: checker,
+                defaults: defaults(),
+                clock: { clock.now() },
+                pollInterval: .seconds(3600)
+            )
+            await manager.start()
+            XCTAssertEqual(manager.status, .requiresApproval)
+            _ = await manager.refreshNow()
+            XCTAssertEqual(manager.status, .requiresApproval, "pending approval must keep polling")
+
+            launcher.statusValue = resolved
+            _ = await manager.refreshNow()
+            XCTAssertEqual(manager.status, .starting, "approval resolved/removed starts normal failure path")
+            _ = await manager.refreshNow()
+            _ = await manager.refreshNow()
+            XCTAssertEqual(manager.status, .unhealthy("Host is not answering"))
+            manager.keepRunningInBackground = true
+            manager.handleQuitSync()
+        }
     }
 
     func testRestartSurfacesRequiresApproval() async throws {
@@ -644,6 +680,27 @@ final class HostManagerTests: XCTestCase {
         XCTAssertFalse(stopped.cliHostRunning)
     }
 
+    func testStartUnlessCLIConflictReturnsFalseWhenBundledStartFails() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.failRegister = true
+        let runner = FakeServiceRunner([(0, "{\"state\":\"not-installed\"}")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([false]),
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let started = await manager.startUnlessCLIConflict()
+        XCTAssertFalse(started)
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not start host"), reason)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertFalse(manager.cliHostRunning)
+        XCTAssertEqual(launcher.registerCount, 1)
+    }
+
     func testStartUnlessCLIConflictRefusesBundledAgentWhenCLIRunning() async throws {
         let launcher = FakeLaunchAgent()
         let runner = FakeServiceRunner([(0, "{\"state\":\"running\"}")])
@@ -816,6 +873,26 @@ final class HostManagerTests: XCTestCase {
         let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
         XCTAssertEqual(written, bytes.count)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "ok")
+    }
+
+    func testUseAppHostReturnsFalseWhenBundledStartFails() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.failRegister = true
+        let runner = FakeServiceRunner([(0, "not-installed")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([false]),
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let usedAppHost = await manager.useAppHost()
+        XCTAssertFalse(usedAppHost)
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not start host"), reason)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertEqual(launcher.registerCount, 1)
     }
 
     func testUseAppHostFailsVisiblyWhenUninstallFails() async throws {
