@@ -588,10 +588,11 @@ final class HostManagerTests: XCTestCase {
 
     func testStartUnlessCLIConflictStartsBundledAgentWithoutCLIHost() async throws {
         let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([false, true])
         let runner = FakeServiceRunner([(0, "{\"state\":\"not-installed\"}")])
         let manager = makeManager(
             launcher: launcher,
-            checker: FakeHealthChecker([true]),
+            checker: checker,
             defaults: defaults(),
             serviceRunner: { arguments in await runner.run(arguments) }
         )
@@ -600,7 +601,31 @@ final class HostManagerTests: XCTestCase {
         let running = await waitUntil { manager.status == .running }
         XCTAssertTrue(running)
         XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertGreaterThanOrEqual(checker.checkCount, 2)
         await manager.stop()
+    }
+
+    func testStartUnlessCLIConflictProbesHealthWhenStatusFailsOrStops() async throws {
+        for runner in [
+            FakeServiceRunner([(127, "sevn: command not found")]),
+            FakeServiceRunner([(0, "{\"state\":\"stopped\"}")]),
+        ] {
+            let launcher = FakeLaunchAgent()
+            let checker = FakeHealthChecker([true])
+            let manager = makeManager(
+                launcher: launcher,
+                checker: checker,
+                defaults: defaults(),
+                serviceRunner: { arguments in await runner.run(arguments) }
+            )
+            let started = await manager.startUnlessCLIConflict()
+            XCTAssertFalse(started)
+            XCTAssertTrue(manager.cliHostRunning)
+            XCTAssertEqual(launcher.registerCount, 0)
+            XCTAssertEqual(manager.status, .stopped)
+            XCTAssertEqual(runner.calls, [["service", "status", "--json"]])
+            XCTAssertEqual(checker.checkCount, 1)
+        }
     }
 
     func testUseAppHostTimesOutIfCLIHostStillAnswersHealth() async throws {

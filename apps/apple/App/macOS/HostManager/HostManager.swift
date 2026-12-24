@@ -361,14 +361,31 @@ public final class HostManager: ObservableObject {
 
     public func detectCLIInstall() async {
         let result = await serviceRunner(["service", "status", "--json"])
-        guard result.0 == 0,
-              let data = result.1.data(using: .utf8),
-              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let state = body["state"] as? String else {
+        let state: String? = if result.0 == 0,
+            let data = result.1.data(using: .utf8),
+            let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            body["state"] as? String
+        } else {
+            nil
+        }
+        if state == "running" {
+            cliHostRunning = true
+            return
+        }
+        // Finder-launched apps can miss a CLI executable or see `service status` fail even
+        // while that launchd agent's host still serves the port. The app's own running agent
+        // is the only host that may answer /health without being a CLI conflict.
+        let ownsRunningHost: Bool = switch status {
+        case .starting, .running, .unhealthy, .stopping, .requiresApproval:
+            didStartAgent
+        default:
+            false
+        }
+        if ownsRunningHost {
             cliHostRunning = false
             return
         }
-        cliHostRunning = state == "running"
+        cliHostRunning = await healthChecker.check(port: port)
     }
 
     /// D12: register/start the bundled agent only when no CLI host is serving the port.
