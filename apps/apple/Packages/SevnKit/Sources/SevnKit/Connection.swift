@@ -184,6 +184,7 @@ public actor WebSocketConnection: Connection {
     private var nextID = 1
     private var lastSeq = 0
     private var lastCloseCode: Int?
+    private let profileError: HostProfileError?
 
     public init(
         url: URL,
@@ -195,7 +196,8 @@ public actor WebSocketConnection: Connection {
             WebSocketFrameTransport(url: url)
         },
         reconnectBaseMillis: UInt64 = 500,
-        reconnectMaxMillis: UInt64 = 10_000
+        reconnectMaxMillis: UInt64 = 10_000,
+        profileError: HostProfileError? = nil
     ) {
         self.url = url
         self.tokenProvider = tokenProvider
@@ -205,6 +207,7 @@ public actor WebSocketConnection: Connection {
         self.transportFactory = transportFactory
         self.reconnectBaseMillis = reconnectBaseMillis
         self.reconnectMaxMillis = reconnectMaxMillis
+        self.profileError = profileError
     }
 
     public init(
@@ -220,6 +223,7 @@ public actor WebSocketConnection: Connection {
     ) {
         let url = URL(string: profile.url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
         let source = profile.tokenSource
+        let validationError = HostProfile.validationError(for: profile)
         self.init(
             url: url,
             tokenProvider: {
@@ -230,7 +234,8 @@ public actor WebSocketConnection: Connection {
             caps: caps,
             transportFactory: transportFactory,
             reconnectBaseMillis: reconnectBaseMillis,
-            reconnectMaxMillis: reconnectMaxMillis
+            reconnectMaxMillis: reconnectMaxMillis,
+            profileError: validationError
         )
     }
 
@@ -286,6 +291,9 @@ public actor WebSocketConnection: Connection {
     }
 
     public func connect() async throws {
+        if let profileError {
+            throw profileError
+        }
         if currentStatus == .connected { return }
         if currentStatus == .unauthorized { throw ConnectionError.unauthorized }
         if currentStatus == .incompatible { throw ConnectionError.incompatible }

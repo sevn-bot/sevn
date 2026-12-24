@@ -157,11 +157,9 @@ public final class HostManager: ObservableObject {
             if Task.isCancelled { break }
             try? await Task.sleep(for: stopPollInterval)
         }
-        health = .down
-        status = .stopped
-        if lastError == nil {
-            lastError = "Host still answers /health after stop"
-        }
+        health = .running
+        status = .unhealthy("Host still answers /health after stop")
+        lastError = "Host still answers /health after stop"
     }
 
     /// D12: Restart button after a crash loop.

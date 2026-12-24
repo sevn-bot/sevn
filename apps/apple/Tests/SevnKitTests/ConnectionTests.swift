@@ -500,6 +500,118 @@ final class ConnectionTests: XCTestCase {
         await connection.close()
     }
 
+    func testHostProfilesRejectUnsafeEndpoints() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-profiles-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = directory.appendingPathComponent("profiles.json")
+        let service = "bot.sevn.tests.\(UUID().uuidString)"
+        let account = "acct"
+
+        XCTAssertThrowsError(
+            try HostProfiles.addLocal(
+                name: "Bad",
+                url: "ws://attacker.example/ws",
+                token: "secret-token",
+                hostID: account,
+                keychainService: service
+            )
+        ) { error in
+            XCTAssertEqual(error as? HostProfileError, .insecureURL("ws://attacker.example/ws"))
+        }
+        XCTAssertNil(KeychainStore.read(service: service, account: account))
+
+        XCTAssertThrowsError(
+            try HostProfiles.addLocal(
+                name: "Malformed",
+                url: "not a url",
+                token: "secret-token",
+                hostID: account,
+                keychainService: service
+            )
+        ) { error in
+            XCTAssertEqual(error as? HostProfileError, .invalidURL("not a url"))
+        }
+
+        let localRemote = HostProfile(
+            hostID: "h1",
+            name: "Remote as local",
+            url: "wss://example.test/ws",
+            tokenSource: .tokenFile(path: nil),
+            kind: .local
+        )
+        XCTAssertThrowsError(try HostProfiles.save([localRemote], to: store)) { error in
+            XCTAssertEqual(
+                error as? HostProfileError,
+                .kindMismatch("wss://example.test/ws")
+            )
+        }
+        let remoteLoopback = HostProfile(
+            hostID: "h2",
+            name: "Loopback as remote",
+            url: "wss://127.0.0.1:8787/ws",
+            tokenSource: .tokenFile(path: nil),
+            kind: .remote
+        )
+        XCTAssertThrowsError(try HostProfiles.save([remoteLoopback], to: store)) { error in
+            XCTAssertEqual(
+                error as? HostProfileError,
+                .kindMismatch("wss://127.0.0.1:8787/ws")
+            )
+        }
+        let insecureRemote = HostProfile(
+            hostID: "h3",
+            name: "Insecure remote",
+            url: "ws://example.test/ws",
+            tokenSource: .tokenFile(path: nil),
+            kind: .remote
+        )
+        XCTAssertThrowsError(try HostProfiles.save([insecureRemote], to: store)) { error in
+            XCTAssertEqual(
+                error as? HostProfileError,
+                .insecureURL("ws://example.test/ws")
+            )
+        }
+        try Data("[{\"hostID\":\"bad\"}]".utf8).write(to: store)
+        XCTAssertThrowsError(try HostProfiles.load(from: store))
+
+        let remote = HostProfile(
+            hostID: "h4",
+            name: "Remote",
+            url: "wss://example.test/ws",
+            tokenSource: .tokenFile(path: nil),
+            kind: .remote
+        )
+        let local = HostProfiles.localDefault()
+        try HostProfiles.save([local, remote], to: store)
+        XCTAssertEqual(try HostProfiles.load(from: store), [local, remote])
+    }
+
+    func testWebSocketConnectionRejectsInvalidProfileBeforeTransport() async throws {
+        let profile = HostProfile(
+            hostID: "h1",
+            name: "Insecure",
+            url: "ws://attacker.example/ws",
+            tokenSource: .tokenFile(path: nil),
+            kind: .remote
+        )
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            profile: profile,
+            transportFactory: server.make,
+            reconnectBaseMillis: 1,
+            reconnectMaxMillis: 5
+        )
+        do {
+            try await connection.connect()
+            XCTFail("expected invalid profile rejection")
+        } catch let error as HostProfileError {
+            XCTAssertEqual(error, .insecureURL("ws://attacker.example/ws"))
+        }
+        XCTAssertEqual(server.count, 0, "invalid profile must not open a transport")
+    }
+
     func testEventsPersistedInGRDBAndDeduped() async throws {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-events-\(UUID().uuidString).sqlite")

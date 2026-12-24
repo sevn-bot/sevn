@@ -198,6 +198,7 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(launcher.registerCount, 1)
         XCTAssertEqual(manager.localProfile.kind, .local)
         XCTAssertEqual(manager.localProfile.tokenSource, .tokenFile(path: nil))
+        checker.setScript([false])
         await manager.stop()
         XCTAssertEqual(launcher.unregisterCount, 1)
         XCTAssertEqual(manager.status, .stopped)
@@ -462,6 +463,20 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(launcher.registerCount, 1)
         XCTAssertEqual(launcher.unregisterCount, 1)
         XCTAssertEqual(manager.crashLogTail, tail)
+    }
+
+    func testStopTimeoutReportsHostStillAlive() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        await manager.stop()
+        XCTAssertEqual(manager.status, .unhealthy("Host still answers /health after stop"))
+        XCTAssertEqual(manager.health, .running)
+        XCTAssertEqual(manager.lastError, "Host still answers /health after stop")
+        XCTAssertEqual(launcher.unregisterCount, 1)
     }
 
     func testStopWaitsForHealthDown() async throws {

@@ -50,6 +50,23 @@ public enum TokenSource: Codable, Equatable, Sendable {
     }
 }
 
+public enum HostProfileError: Error, Equatable, Sendable, LocalizedError {
+    case invalidURL(String)
+    case insecureURL(String)
+    case kindMismatch(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL(let url):
+            return "invalid host profile URL: \(url)"
+        case .insecureURL(let url):
+            return "insecure remote host profile URL (wss required): \(url)"
+        case .kindMismatch(let url):
+            return "host profile kind does not match endpoint: \(url)"
+        }
+    }
+}
+
 /// D6 host profile: `{host_id, name, url, token_source, kind}`.
 public struct HostProfile: Codable, Equatable, Identifiable, Sendable {
     public var hostID: String
@@ -84,6 +101,51 @@ public struct HostProfile: Codable, Equatable, Identifiable, Sendable {
 
     public var websocketURL: URL {
         URL(string: url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
+    }
+
+    public static func validationError(for profile: HostProfile) -> HostProfileError? {
+        do {
+            try profile.validate()
+            return nil
+        } catch let error as HostProfileError {
+            return error
+        } catch {
+            return .invalidURL(profile.url)
+        }
+    }
+
+    public func validate() throws {
+        guard let components = URLComponents(string: url),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "ws" || scheme == "wss",
+              let host = components.host,
+              !host.isEmpty,
+              components.user == nil,
+              components.password == nil else {
+            throw HostProfileError.invalidURL(url)
+        }
+        let loopback = Self.isLoopbackHost(host)
+        if scheme == "ws" && !loopback {
+            throw HostProfileError.insecureURL(url)
+        }
+        switch kind {
+        case .local:
+            guard loopback else { throw HostProfileError.kindMismatch(url) }
+        case .remote:
+            guard !loopback else { throw HostProfileError.kindMismatch(url) }
+            guard scheme == "wss" else { throw HostProfileError.insecureURL(url) }
+        }
+    }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if normalized == "localhost" || normalized == "::1" { return true }
+        let parts = normalized.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, Int(parts[0]) == 127 else { return false }
+        return parts.allSatisfy { part in
+            guard let value = Int(part) else { return false }
+            return (0...255).contains(value)
+        }
     }
 }
 
@@ -205,10 +267,17 @@ public enum HostProfiles {
         let target = url ?? storeURL()
         guard FileManager.default.fileExists(atPath: target.path) else { return [] }
         let data = try Data(contentsOf: target)
-        return try JSONDecoder().decode([HostProfile].self, from: data)
+        let profiles = try JSONDecoder().decode([HostProfile].self, from: data)
+        for profile in profiles {
+            try profile.validate()
+        }
+        return profiles
     }
 
     public static func save(_ profiles: [HostProfile], to url: URL? = nil) throws {
+        for profile in profiles {
+            try profile.validate()
+        }
         let target = url ?? storeURL()
         try FileManager.default.createDirectory(
             at: target.deletingLastPathComponent(),
@@ -242,15 +311,17 @@ public enum HostProfiles {
         token: String,
         hostID: String = UUID().uuidString.lowercased(),
         keychainService: String = "bot.sevn.app"
-    ) -> HostProfile {
-        _ = KeychainStore.save(token, service: keychainService, account: hostID)
-        return HostProfile(
+    ) throws -> HostProfile {
+        let profile = HostProfile(
             hostID: hostID,
             name: name,
             url: url,
             tokenSource: .keychain(service: keychainService, account: hostID),
             kind: .local
         )
+        try profile.validate()
+        _ = KeychainStore.save(token, service: keychainService, account: hostID)
+        return profile
     }
 
     /// Profiles grouped by host: local hosts first, then remote hosts, sorted by name.
