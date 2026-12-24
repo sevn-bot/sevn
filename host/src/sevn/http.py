@@ -45,6 +45,7 @@ import sevn.api.messages as message_api
 import sevn.api.models as model_api
 import sevn.api.pairing as pairing_api
 import sevn.api.pending as pending_api
+import sevn.api.push as push_api
 import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
 import sevn.api.skills as skill_api
@@ -159,6 +160,7 @@ _REGISTERED = (
     device_api.devices_rename,
     device_api.devices_revoke,
     device_api.devices_self,
+    push_api.push_register,
     device_grant_api.device_grants_list,
     device_grant_api.device_grants_grant,
     device_grant_api.device_grants_revoke,
@@ -233,6 +235,8 @@ def create_app(settings: Settings) -> ASGIApp:
     app = FastAPI(lifespan=_lifespan)
     app.state.sevn = state
     app.add_middleware(OriginGuard, state=state)
+    if settings.public_mode:
+        app.add_middleware(PublicModeGuard)
     app.include_router(hooks_router(lambda: _require_hub(state)))
 
     @app.get("/health")
@@ -507,6 +511,33 @@ class OriginGuard:
             await _reject_websocket(send, message)
             return
         response = PlainTextResponse(message, status_code=403)
+        await response(scope, receive, send)
+
+
+class PublicModeGuard:
+    """D9 (plan 0080): on fly.io/public hosts only ``/health`` and ``/hooks/*`` exist.
+
+    Every other HTTP path is 404 at the app (no SPA, no ``/ws``); a websocket upgrade
+    is refused. Fail-closed: no origin/auth path is reachable through a public proxy.
+    """
+
+    def __init__(self, app: _Asgi) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in {"http", "websocket"}:
+            await self._app(scope, receive, send)
+            return
+        path = scope.get("path")
+        if isinstance(path, str) and (
+            path == "/health" or path == "/hooks" or path.startswith("/hooks/")
+        ):
+            await self._app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008, "reason": "not_found"})
+            return
+        response = JSONResponse({"error": "not_found"}, status_code=404)
         await response(scope, receive, send)
 
 

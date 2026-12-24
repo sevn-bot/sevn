@@ -18,6 +18,7 @@ All time reads go through this module's ``utcnow`` so tests can move the clock.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import secrets
@@ -27,6 +28,7 @@ from typing import Any, cast
 from urllib.parse import urlencode
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -95,6 +97,7 @@ async def start(
     scope: Scope = "member",
     name: str | None = None,
     direct_url: str | None = None,
+    edge_url: str | None = None,
 ) -> Ticket:
     """Mint a ticket. Who may mint which scope is the caller's check."""
     ticket = secrets.token_urlsafe(32)
@@ -123,14 +126,16 @@ async def start(
     return Ticket(
         ticket=ticket,
         short_code=code,
-        qr_uri=pair_uri(identity, ticket, direct),
+        qr_uri=pair_uri(identity, ticket, direct, edge_url),
         expires_at=expires_at,
         scope=scope,
     )
 
 
-def pair_uri(identity: HostIdentity, ticket: str, direct_url: str | None) -> str:
-    """``sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>[&d=<direct_url>]``."""
+def pair_uri(
+    identity: HostIdentity, ticket: str, direct_url: str | None, edge_url: str | None = None
+) -> str:
+    """``sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>[&d=<direct_url>][&e=<edge_url>]``."""
     query: list[tuple[str, str]] = [
         ("h", identity.host_id),
         ("k", identity.host_pubkey_fp),
@@ -138,6 +143,8 @@ def pair_uri(identity: HostIdentity, ticket: str, direct_url: str | None) -> str
     ]
     if direct_url:
         query.append(("d", direct_url))
+    if edge_url:
+        query.append(("e", edge_url.rstrip("/")))
     return "sevn://pair?" + urlencode(query)
 
 
@@ -166,6 +173,11 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
             logger.warning("pairing refused: host attempt limit reached")
             raise PairingError("rate_limited", _RATE_LIMITED)
         pubkey = _device_key(frame.device_pubkey_ed25519)
+        pubkey_x = (
+            _device_x25519(frame.device_pubkey_x25519)
+            if frame.device_pubkey_x25519 is not None
+            else None
+        )
         row = await _find(session, frame.ticket, identity.host_id, now)
         claimed = False
         if row is not None:
@@ -191,8 +203,8 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
             name=row.name or clean_name(frame.device_name) or "Device",
             platform=clean_name(frame.platform, limit=PLATFORM_LIMIT) or "unknown",
             pubkey_ed25519=b64u(pubkey),
-            # D2: stays NULL until plan 0080 uses it.
-            pubkey_x25519=None,
+            # Plan 0080 D2/D7: the device's independent X25519 push key for this host.
+            pubkey_x25519=b64u(pubkey_x) if pubkey_x is not None else None,
             scope=scope,
             created_at=now,
             last_seen=None,
@@ -202,13 +214,30 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
         session.add(PairingAttempt(id=new_id("pat_"), ok=True, created_at=now))
         await session.commit()
     logger.info("device {} paired with scope {}", device.id, scope)
+    push_pubkey = await asyncio.to_thread(_host_push_pubkey)
     return Paired(
         t="paired",
         device_id=device.id,
         host_id=identity.host_id,
         host_pubkey=b64u(identity.public_key),
         scope=scope,
+        host_push_pubkey=push_pubkey,
     )
+
+
+def _host_push_pubkey() -> str | None:
+    """The host X25519 push pubkey for the paired frame; None when unavailable."""
+    try:
+        from sevn.config import Settings
+        from sevn.identity import push_keys
+        from sevn.paths import Paths
+        from sevn.secrets.backends import open_backend
+
+        key = push_keys.load_or_create_push(open_backend(Settings.load(), Paths.from_env()))
+        return key.public_b64
+    except Exception:  # noqa: BLE001 — push is optional for direct-only hosts
+        logger.warning("could not load the host push key during pairing")
+        return None
 
 
 async def _find(
@@ -263,6 +292,17 @@ def _device_key(encoded: str) -> bytes:
         Ed25519PublicKey.from_public_bytes(raw)
     except ValueError as exc:
         raise PairingError("invalid_params", "invalid device key") from exc
+    return raw
+
+
+def _device_x25519(encoded: str) -> bytes:
+    try:
+        raw = unb64u(encoded)
+        if len(raw) != 32:
+            raise ValueError("invalid X25519 key length")
+        X25519PublicKey.from_public_bytes(raw)
+    except ValueError as exc:
+        raise PairingError("invalid_params", "invalid x25519 key") from exc
     return raw
 
 

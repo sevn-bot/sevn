@@ -78,6 +78,7 @@ public enum ProtocolMethods {
         "pairing.start": MethodSpec(name: "pairing.start", mutating: true, params: "PairingStartParams", result: "PairingStartResult"),
         "pending.answer": MethodSpec(name: "pending.answer", mutating: true, params: "PendingAnswerParams", result: "PendingAnswerResult"),
         "pending.list": MethodSpec(name: "pending.list", mutating: false, params: "PendingListParams", result: "PendingListResult"),
+        "push.register": MethodSpec(name: "push.register", mutating: true, params: "PushRegisterParams", result: "PushRegisterResult"),
         "routines.cancel": MethodSpec(name: "routines.cancel", mutating: true, params: "RoutineIdParams", result: "RoutineRecord"),
         "routines.create": MethodSpec(name: "routines.create", mutating: true, params: "RoutinesCreateParams", result: "RoutinesCreateResult"),
         "routines.list": MethodSpec(name: "routines.list", mutating: false, params: "RoutinesListParams", result: "RoutinesListResult"),

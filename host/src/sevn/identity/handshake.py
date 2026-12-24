@@ -11,10 +11,12 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import re
 import secrets
 from collections.abc import Callable
 
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from sevn.contracts.errors import ProtocolError
@@ -23,7 +25,15 @@ from sevn.identity.keys import fingerprint as _key_fingerprint
 NONCE_BYTES = 32
 _CHAL = b"sevn-v1|chal|ws|"
 _AUTH = b"sevn-v1|auth|ws|"
+_DTLS_CHAL = b"sevn-v1|chal|"
+_DTLS_AUTH = b"sevn-v1|auth|"
+_FP_HEX = re.compile(r"^[0-9a-f]{64}$")
 _SIG_BYTES = 64
+
+
+def raw_public(key: Ed25519PrivateKey) -> bytes:
+    """The raw 32-byte public key of an Ed25519 private key."""
+    return key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
 class BadSignature(ProtocolError):
@@ -99,3 +109,74 @@ def _checked(nonce: bytes) -> bytes:
 
 def _origin_digest(origin: str) -> bytes:
     return hashlib.sha256(origin.encode("utf-8")).digest()
+
+
+# --- D3 (plan 0080): the DTLS-bound handshake ------------------------------------------------
+
+
+def dtls_fingerprint(cert_der: bytes) -> str:
+    """Lowercase hex SHA-256 of a DTLS certificate's DER bytes (64 chars, no colons)."""
+    return hashlib.sha256(cert_der).hexdigest()
+
+
+def normalize_dtls_fp(value: str) -> str:
+    """Canonicalize a DTLS fingerprint: ``"sha-256 AB:CD:…"`` or hex -> lowercase hex."""
+    text = value.strip()
+    if text.lower().startswith("sha-256 "):
+        text = text[8:].strip()
+    text = text.replace(":", "").replace(" ", "").lower()
+    if _FP_HEX.fullmatch(text) is None:
+        raise ValueError("invalid DTLS fingerprint")
+    return text
+
+
+def dtls_challenge_message(nonce: bytes, client_fp: str, host_fp: str) -> bytes:
+    """``"sevn-v1|chal|" || nonce || client_fp || host_fp`` (fingerprints normalized)."""
+    return (
+        _DTLS_CHAL
+        + _checked(nonce)
+        + normalize_dtls_fp(client_fp).encode("ascii")
+        + normalize_dtls_fp(host_fp).encode("ascii")
+    )
+
+
+def dtls_auth_message(nonce: bytes, host_fp: str, client_fp: str) -> bytes:
+    """``"sevn-v1|auth|" || nonce || host_fp || client_fp`` (fingerprints normalized)."""
+    return (
+        _DTLS_AUTH
+        + _checked(nonce)
+        + normalize_dtls_fp(host_fp).encode("ascii")
+        + normalize_dtls_fp(client_fp).encode("ascii")
+    )
+
+
+def sign_dtls_challenge(
+    host_key: Ed25519PrivateKey, nonce: bytes, client_fp: str, host_fp: str
+) -> str:
+    return b64u(host_key.sign(dtls_challenge_message(nonce, client_fp, host_fp)))
+
+
+def sign_dtls_auth(
+    device_key: Ed25519PrivateKey, nonce: bytes, host_fp: str, client_fp: str
+) -> str:
+    return b64u(device_key.sign(dtls_auth_message(nonce, host_fp, client_fp)))
+
+
+def verify_dtls_challenge(
+    host_pubkey: bytes, nonce: bytes, client_fp: str, host_fp: str, host_sig: str
+) -> None:
+    _verify(
+        host_pubkey,
+        host_sig,
+        lambda: dtls_challenge_message(nonce, client_fp, host_fp),
+    )
+
+
+def verify_dtls_auth(
+    device_pubkey: bytes, nonce: bytes, host_fp: str, client_fp: str, device_sig: str
+) -> None:
+    _verify(
+        device_pubkey,
+        device_sig,
+        lambda: dtls_auth_message(nonce, host_fp, client_fp),
+    )

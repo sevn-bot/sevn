@@ -81,6 +81,8 @@ class Paired(_Frame):
     host_id: str
     host_pubkey: str
     scope: Literal["owner", "member", "read_only"]
+    # Plan 0080 D7: the host's X25519 push key for this host's envelope v1.
+    host_push_pubkey: str | None = None
 
 
 class Welcome(_Frame):

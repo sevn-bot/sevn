@@ -42,6 +42,24 @@ class LinkSettings(BaseModel):
     term_timeout: float = Field(default=5.0, gt=0)
 
 
+class EdgeSettings(BaseModel):
+    """Optional edge base URL (plan 0080 D2/D4): ``https://edge.example`` or ``http://...``."""
+
+    url: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _edge_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return None
+        if not cleaned.startswith(("https://", "http://")):
+            raise ValueError("edge.url must be an http:// or https:// URL")
+        return cleaned
+
+
 class SecretsSettings(BaseModel):
     backend: BackendName | None = None
 
@@ -312,7 +330,10 @@ class Settings(BaseSettings):
     protocol: ProtocolSettings = Field(default_factory=ProtocolSettings)
     link: LinkSettings = Field(default_factory=LinkSettings)
     secrets: SecretsSettings = Field(default_factory=SecretsSettings)
+    edge: EdgeSettings = Field(default_factory=EdgeSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
+    # Plan 0080 D9: fly.io/public hosts serve only /health and /hooks/* (no SPA, no /ws).
+    public_mode: bool = False
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     bots: BotsSettings = Field(default_factory=BotsSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
