@@ -388,6 +388,24 @@ final class GenUITests: XCTestCase {
         XCTAssertTrue(oauthCancelled)
     }
 
+    func testSameSizedSurfaceReplacementReloadsContent() throws {
+        let first = windowMessages(component: [
+            "id": .string("root"),
+            "component": .string("Text"),
+            "text": .string("First state"),
+        ])
+        let second = windowMessages(component: [
+            "id": .string("root"),
+            "component": .string("Text"),
+            "text": .string("Second state"),
+        ])
+        let engine = makeEngine(messages: first)
+        XCTAssertTrue(engine.snapshot().hierarchy.contains("First state"))
+        engine.load(messages: second)
+        XCTAssertFalse(engine.snapshot().hierarchy.contains("First state"))
+        XCTAssertTrue(engine.snapshot().hierarchy.contains("Second state"))
+    }
+
     func testSignInCardShowsCode() throws {
         let messages = windowMessages(component: [
             "id": .string("root"),

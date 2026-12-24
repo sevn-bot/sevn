@@ -59,7 +59,7 @@ public struct GenUISurfaceHost: View {
                 engine.onSecretMaintain = onSecretMaintain
                 engine.load(messages: messages)
             }
-            .onChange(of: messages.count) { _, _ in
+            .onChange(of: messages) { _, _ in
                 engine.reset()
                 engine.load(messages: messages)
             }
@@ -81,11 +81,11 @@ public struct SurfaceMessageView: View {
     public var body: some View {
         GenUIView(engine: engine)
             .onAppear { wireAndLoad() }
-            .onChange(of: messageCount) { _, _ in wireAndLoad() }
+            .onChange(of: surfaceState) { _, _ in wireAndLoad() }
     }
 
-    private var messageCount: Int {
-        session.surfaces[surfaceID]?.count ?? 0
+    private var surfaceState: [JSONObject] {
+        session.surfaces[surfaceID] ?? []
     }
 
     private func wireAndLoad() {
