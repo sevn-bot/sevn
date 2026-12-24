@@ -1,3 +1,4 @@
+# ruff: noqa: S101 - pytest assertions are the test contract
 """Plan 0080 W1.4 — self-hosted edge (FastAPI + coturn compose) parity with the Worker."""
 
 from __future__ import annotations
@@ -439,6 +440,33 @@ def test_kv_equivalent_stores_only_host_to_pubkey(tmp_path: Path) -> None:
         assert rows == [(HOST_ID, b64u(raw_public(key)))]
         host.close()
         peer.close()
+
+
+def test_host_socket_first_frame_has_auth_timeout(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    key = Ed25519PrivateKey.generate()
+    previous = selfhost_main.HOST_AUTH_TIMEOUT_S
+    selfhost_main.HOST_AUTH_TIMEOUT_S = 0.2
+    try:
+        with running_edge(tmp_path) as edge:
+            edge.register_host(HOST_ID, b64u(raw_public(key)))
+            started = time.monotonic()
+            ws = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+            assert close_code(ws) == 4001
+            assert time.monotonic() - started < 2.0
+    finally:
+        selfhost_main.HOST_AUTH_TIMEOUT_S = previous
+
+
+def test_replaced_host_socket_closes_the_old_host(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        old = hello_host(edge, HOST_ID, key)
+        replacement = hello_host(edge, HOST_ID, key)
+        assert close_code(old) == 1000
+        replacement.close()
 
 
 def test_smoke_script_covers_both_edges() -> None:

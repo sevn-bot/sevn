@@ -18,6 +18,8 @@ pub const KIND_CONN_BINARY: u8 = 0x03;
 pub const KIND_CONN_CLOSE: u8 = 0x04;
 pub const KIND_SIGNAL: u8 = 0x10;
 pub const KIND_METRICS: u8 = 0x20;
+pub const KIND_EDGE_REQUEST: u8 = 0x30;
+pub const KIND_EDGE_RESPONSE: u8 = 0x31;
 pub const KIND_HELLO: u8 = 0x7F;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -65,6 +67,16 @@ pub enum Frame {
     },
     Metrics {
         json: Value,
+    },
+    EdgeRequest {
+        id: String,
+        kind: String,
+        payload: Value,
+    },
+    EdgeResponse {
+        id: String,
+        kind: String,
+        payload: Value,
     },
     Hello {
         version: u32,
@@ -124,6 +136,8 @@ pub fn decode_body(kind: u8, payload: &[u8]) -> Result<Frame, ProtoError> {
             | KIND_CONN_CLOSE
             | KIND_SIGNAL
             | KIND_METRICS
+            | KIND_EDGE_REQUEST
+            | KIND_EDGE_RESPONSE
             | KIND_HELLO
     ) {
         return Err(ProtoError::InvalidKind(kind));
@@ -204,6 +218,22 @@ pub fn decode_body(kind: u8, payload: &[u8]) -> Result<Frame, ProtoError> {
                 .cloned()
                 .ok_or_else(|| ProtoError::InvalidPayload("missing json".into()))?,
         }),
+        KIND_EDGE_REQUEST => Ok(Frame::EdgeRequest {
+            id: string("id")?,
+            kind: string("kind")?,
+            payload: object
+                .get("payload")
+                .cloned()
+                .ok_or_else(|| ProtoError::InvalidPayload("missing payload".into()))?,
+        }),
+        KIND_EDGE_RESPONSE => Ok(Frame::EdgeResponse {
+            id: string("id")?,
+            kind: string("kind")?,
+            payload: object
+                .get("payload")
+                .cloned()
+                .ok_or_else(|| ProtoError::InvalidPayload("missing payload".into()))?,
+        }),
         KIND_HELLO => {
             let version = object
                 .get("version")
@@ -262,6 +292,14 @@ pub fn frame_body(frame: &Frame) -> Result<(u8, Vec<u8>), ProtoError> {
         ),
         Frame::Signal { conn_id, json } => (KIND_SIGNAL, json!({"conn_id": conn_id, "json": json})),
         Frame::Metrics { json } => (KIND_METRICS, json!({"json": json})),
+        Frame::EdgeRequest { id, kind, payload } => (
+            KIND_EDGE_REQUEST,
+            json!({"id": id, "kind": kind, "payload": payload}),
+        ),
+        Frame::EdgeResponse { id, kind, payload } => (
+            KIND_EDGE_RESPONSE,
+            json!({"id": id, "kind": kind, "payload": payload}),
+        ),
         Frame::Hello { version } => (KIND_HELLO, json!({"version": version})),
     };
     let payload =

@@ -1,0 +1,318 @@
+"""Plan 0080 edge runtime control: peer hello, webhooks, presence and host TURN (D4/D6)."""
+
+from __future__ import annotations
+
+import base64
+import time
+from contextlib import AsyncExitStack
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from sevn.identity import devices as device_service
+from sevn.identity import handshake
+from sevn.routines.webhooks import MAX_BODY, WebhookError
+from sevn.transports import edge
+from support.memory import memory_host
+from support.pairing import b64u, owner_client, pair_device
+
+
+async def _paired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AsyncExitStack, Any, Any]:
+    stack = AsyncExitStack()
+    host = await stack.enter_async_context(memory_host(tmp_path, monkeypatch))
+    owner = await owner_client(host)
+    device = await pair_device(host, owner)
+    return stack, host, device
+
+
+def _peer_hello(host_id: str, device: Any, ts: int) -> dict[str, object]:
+    return {
+        "device_id": device.id,
+        "ts": ts,
+        "sig": b64u(device.key.sign(handshake.peer_hello_message(host_id, device.id, ts))),
+    }
+
+
+async def test_peer_hello_accepts_only_live_signed_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        host_id = host.hub.identity.host_id
+        ts = int(time.time())
+        hello = _peer_hello(host_id, device, ts)
+        assert await edge.verify_peer_hello(host_id, hello) is True
+        assert await edge.verify_peer_hello(host_id, {**hello, "sig": ""}) is False
+        assert await edge.verify_peer_hello(host_id, {**hello, "sig": b64u(b"x" * 64)}) is False
+        assert await edge.verify_peer_hello(host_id, {**hello, "ts": ts - 61}) is False
+        assert await edge.verify_peer_hello(host_id, {**hello, "device_id": "dev_unknown"}) is False
+        await device_service.revoke(device.id, allow_last_owner=True)
+        assert await edge.verify_peer_hello(host_id, hello) is False
+    finally:
+        await stack.aclose()
+
+
+async def test_presence_accepts_only_live_signed_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        host_id = host.hub.identity.host_id
+        ts = int(time.time())
+        sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts)))
+        assert await edge.verify_presence(host_id, device.id, ts, sig) is True
+        assert await edge.verify_presence(host_id, device.id, ts, "AAAA") is False
+        assert await edge.verify_presence(host_id, device.id, ts - 61, sig) is False
+        assert await edge.verify_presence(host_id, "dev_other", ts, sig) is False
+        await device_service.revoke(device.id, allow_last_owner=True)
+        assert await edge.verify_presence(host_id, device.id, ts, sig) is False
+    finally:
+        await stack.aclose()
+
+
+async def test_edge_hook_uses_signed_acceptance_and_status_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, str, str, bytes]] = []
+
+    async def fake_accept(
+        _hub: object, route_id: str, digest: str, delivery: str, raw: bytes
+    ) -> str | None:
+        calls.append((route_id, digest, delivery, raw))
+        return "job_1"
+
+    monkeypatch.setattr(edge, "accept", fake_accept)
+    raw = b'{"event":"push"}'
+    body = base64.b64encode(raw).decode("ascii")
+    headers = {"x-sevn-delivery": "delivery-1", "X-Sevn-Signature": "sha256=" + "a" * 64}
+    result = await edge.accept_edge_hook(object(), "route_1", headers, body)  # type: ignore[arg-type]
+    assert result == {"status": 202, "body": '{"job_id":"job_1"}'}
+    assert calls == [
+        ("route_1", "a" * 64, "delivery-1", raw),
+    ]
+
+    async def duplicate(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(edge, "accept", duplicate)
+    assert await edge.accept_edge_hook(object(), "route_1", headers, body) == {  # type: ignore[arg-type]
+        "status": 200,
+        "body": '{"duplicate":true}',
+    }
+
+    async def refused(*_args: object) -> str:
+        raise WebhookError(401, "invalid_signature")
+
+    monkeypatch.setattr(edge, "accept", refused)
+    assert await edge.accept_edge_hook(object(), "route_1", headers, body) == {  # type: ignore[arg-type]
+        "status": 401,
+        "body": '{"error":"invalid_signature"}',
+    }
+    assert await edge.accept_edge_hook(object(), "", headers, body) == {  # type: ignore[arg-type]
+        "status": 404,
+        "body": '{"error":"not_found"}',
+    }
+    assert await edge.accept_edge_hook(object(), "r", headers, "!!!") == {  # type: ignore[arg-type]
+        "status": 400,
+        "body": '{"error":"invalid_params"}',
+    }
+    oversized = base64.b64encode(b"x" * (MAX_BODY + 1)).decode("ascii")
+    assert await edge.accept_edge_hook(object(), "r", headers, oversized) == {  # type: ignore[arg-type]
+        "status": 413,
+        "body": '{"error":"body_too_large"}',
+    }
+
+
+async def test_fetch_turn_credentials_signs_request_and_validates_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack, host, _device = await _paired(tmp_path, monkeypatch)
+    try:
+        identity = host.hub.identity
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "urls": ["turn:localhost:3478?transport=udp"],
+                    "username": "1893456000:host:host",
+                    "credential": "cred",
+                    "ttl": 3600,
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            creds = await edge.fetch_turn_credentials(
+                identity, "https://edge.example/", client=client
+            )
+        assert creds == {
+            "urls": ["turn:localhost:3478?transport=udp"],
+            "username": "1893456000:host:host",
+            "credential": "cred",
+            "ttl": 3600,
+        }
+        assert len(seen) == 1
+        request = seen[0]
+        assert str(request.url) == "https://edge.example/v1/turn"
+        assert request.headers["x-sevn-host"] == identity.host_id
+        ts = int(request.headers["x-sevn-ts"])
+        message = handshake_b_payload(identity.host_id, ts, request.content)
+        Ed25519PublicKey.from_public_bytes(identity.public_key).verify(
+            handshake.unb64u(request.headers["x-sevn-sig"]), message
+        )
+
+        def failing(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, json={"error": "turn_unavailable"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(failing)) as client:
+            assert (
+                await edge.fetch_turn_credentials(identity, "https://edge.example", client=client)
+                is None
+            )
+    finally:
+        await stack.aclose()
+
+
+def handshake_b_payload(host_id: str, ts: int, body: bytes) -> bytes:
+    """Host HTTP auth message as signed for `/v1/turn` and `/v1/push`."""
+    import hashlib
+
+    return (
+        b"sevn-v1|push|"
+        + host_id.encode("ascii")
+        + str(ts).encode("ascii")
+        + hashlib.sha256(body).hexdigest().encode("ascii")
+    )
+
+
+def test_parse_turn_credentials_rejects_bad_payloads() -> None:
+    good = {
+        "urls": ["turn:a:3478?transport=udp"],
+        "username": "1:host:host",
+        "credential": "cred",
+        "ttl": 3600,
+    }
+    assert edge.parse_turn_credentials(good) == good
+    for bad in (
+        None,
+        {},
+        {**good, "urls": []},
+        {**good, "urls": [""]},
+        {**good, "username": ""},
+        {**good, "credential": ""},
+        {**good, "ttl": 0},
+        {**good, "ttl": 3601},
+        {**good, "ttl": True},
+    ):
+        assert edge.parse_turn_credentials(bad) is None
+
+
+@pytest.mark.parametrize("kind", ["peer.hello", "presence.query"])
+async def test_link_supervisor_edge_request_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        host_id = host.hub.identity.host_id
+        ts = int(time.time())
+        if kind == "peer.hello":
+            payload = {
+                "peer": "peer_1",
+                "hello": _peer_hello(host_id, device, ts),
+            }
+        else:
+            sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts)))
+            payload = {"device_id": device.id, "ts": ts, "sig": sig}
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        supervisor._edge_url = "https://edge.example"
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+
+        async def fake_turn(*_args: object, **_kwargs: object) -> dict[str, object]:
+            return {
+                "urls": ["turn:localhost:3478?transport=udp"],
+                "username": "1:host:host",
+                "credential": "cred",
+                "ttl": 3600,
+            }
+
+        monkeypatch.setattr(link_transport, "fetch_turn_credentials", fake_turn)
+        await supervisor._on_edge_request({"id": "c1", "kind": kind, "payload": payload})
+        assert sent == [
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {
+                    "id": "c1",
+                    "kind": kind,
+                    "payload": (
+                        {
+                            "accept": True,
+                            "turn": {
+                                "urls": ["turn:localhost:3478?transport=udp"],
+                                "username": "1:host:host",
+                                "credential": "cred",
+                                "ttl": 3600,
+                            },
+                        }
+                        if kind == "peer.hello"
+                        else {"online": True}
+                    ),
+                },
+            )
+        ]
+    finally:
+        await stack.aclose()
+
+
+async def test_link_supervisor_rejects_unsigned_peer_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        await supervisor._on_edge_request(
+            {
+                "id": "c1",
+                "kind": "peer.hello",
+                "payload": {
+                    "peer": "peer_1",
+                    "hello": {"device_id": device.id, "ts": int(time.time()), "sig": ""},
+                },
+            }
+        )
+        assert sent == [
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {"id": "c1", "kind": "peer.hello", "payload": {"accept": False}},
+            )
+        ]
+    finally:
+        await stack.aclose()

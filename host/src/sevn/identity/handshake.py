@@ -27,6 +27,8 @@ _CHAL = b"sevn-v1|chal|ws|"
 _AUTH = b"sevn-v1|auth|ws|"
 _DTLS_CHAL = b"sevn-v1|chal|"
 _DTLS_AUTH = b"sevn-v1|auth|"
+_PEER = b"sevn-v1|peer|"
+_PRESENCE = b"sevn-v1|presence|"
 _FP_HEX = re.compile(r"^[0-9a-f]{64}$")
 _SIG_BYTES = 64
 
@@ -128,6 +130,30 @@ def normalize_dtls_fp(value: str) -> str:
     if _FP_HEX.fullmatch(text) is None:
         raise ValueError("invalid DTLS fingerprint")
     return text
+
+
+def peer_hello_message(host_id: str, device_id: str, ts: int) -> bytes:
+    """``"sevn-v1|peer|" || host_id || device_id || ts`` (plan 0080 D4)."""
+    return _PEER + host_id.encode("utf-8") + device_id.encode("utf-8") + str(ts).encode("ascii")
+
+
+def presence_message(host_id: str, device_id: str, ts: int) -> bytes:
+    """``"sevn-v1|presence|" || host_id || device_id || ts`` (plan 0080 D4)."""
+    return _PRESENCE + host_id.encode("utf-8") + device_id.encode("utf-8") + str(ts).encode("ascii")
+
+
+def verify_peer_hello(
+    device_pubkey: bytes, host_id: str, device_id: str, ts: int, signature: str
+) -> None:
+    """Verify the signed peer hello relayed by the edge (D4)."""
+    _verify(device_pubkey, signature, lambda: peer_hello_message(host_id, device_id, ts))
+
+
+def verify_presence(
+    device_pubkey: bytes, host_id: str, device_id: str, ts: int, signature: str
+) -> None:
+    """Verify a signed presence query relayed by the edge (D4)."""
+    _verify(device_pubkey, signature, lambda: presence_message(host_id, device_id, ts))
 
 
 def dtls_challenge_message(nonce: bytes, client_fp: str, host_fp: str) -> bytes:

@@ -52,6 +52,16 @@ fn frame_roundtrip_each_kind() {
         Frame::Metrics {
             json: json!({"connections": []}),
         },
+        Frame::EdgeRequest {
+            id: "ctl_1".into(),
+            kind: "peer.hello".into(),
+            payload: json!({"peer": "peer_1"}),
+        },
+        Frame::EdgeResponse {
+            id: "ctl_1".into(),
+            kind: "peer.hello".into(),
+            payload: json!({"accept": false}),
+        },
         Frame::Hello {
             version: HELLO_VERSION,
         },

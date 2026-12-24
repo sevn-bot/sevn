@@ -131,14 +131,26 @@ async function main(): Promise<void> {
   const publicKey = createPublicKey(privateKey)
     .export({ format: "der", type: "spki" })
     .subarray(-32);
-  const signB64 = (message: string | Uint8Array): string =>
+  const devicePrivateKey = createPrivateKey({
+    key: Buffer.concat([PREFIX, randomBytes(32)]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const signWith = (
+    key: ReturnType<typeof createPrivateKey>,
+    message: string | Uint8Array,
+  ): string =>
     b64u(
       sign(
         null,
         typeof message === "string" ? Buffer.from(message) : message,
-        privateKey,
+        key,
       ),
     );
+  const signB64 = (message: string | Uint8Array): string =>
+    signWith(privateKey, message);
+  const signDevice = (message: string | Uint8Array): string =>
+    signWith(devicePrivateKey, message);
   const wsBase = baseUrl.replace(/^https:/, "wss:").replace(/^http:/, "ws:");
   const now = (): number => Math.floor(Date.now() / 1000);
 
@@ -162,11 +174,12 @@ async function main(): Promise<void> {
 
   const peer = new WsClient(`${wsBase}/v1/peer/${hostId}`);
   await peer.open();
+  const peerTs = now();
   peer.send({
     t: "hello",
     device_id: "dev_smoke",
-    ts: now(),
-    sig: "edge-forwards",
+    ts: peerTs,
+    sig: signDevice(`sevn-v1|peer|${hostId}dev_smoke${peerTs}`),
   });
   const hello = await host.waitFor((frame) => frame.t === "peer.hello");
   const peerId = String(hello.peer);

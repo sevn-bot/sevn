@@ -39,6 +39,7 @@ MAX_SKEW_S = 60
 MAX_HOOK_BODY = 1024 * 1024
 HOOK_TIMEOUT_S = 10.0
 PRESENCE_TIMEOUT_S = 3.0
+HOST_AUTH_TIMEOUT_S = 5.0
 TURN_TTL_S = 3600
 DEFAULT_TURN_URLS = (
     "turn:turn.example:3478?transport=udp",
@@ -201,6 +202,7 @@ class Hub:
             old = self.hosts.get(host.host_id)
             self.hosts[host.host_id] = host
         if old is not None:
+            await _safe_close(old.ws, 1000, "replaced")
             for peer in old.peers.values():
                 await _safe_close(peer.ws, 1011, "host_replaced")
             for future in old.pending.values():
@@ -328,7 +330,12 @@ def create_app(
         await websocket.accept()
         host = Host(host_id=host_id, ws=websocket)
         try:
-            first_raw = await websocket.receive_text()
+            try:
+                async with asyncio.timeout(HOST_AUTH_TIMEOUT_S):
+                    first_raw = await websocket.receive_text()
+            except TimeoutError:
+                await _safe_close(websocket, 4001, "unauthorized")
+                return
             first = _parse_object(first_raw)
             if (
                 first is None

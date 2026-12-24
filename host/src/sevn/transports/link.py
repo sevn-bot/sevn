@@ -21,6 +21,12 @@ from sevn.paths import Paths
 from sevn.protocol.errors import Scope
 from sevn.protocol.session import Session
 from sevn.transports.base import ConnectionClosed
+from sevn.transports.edge import (
+    accept_edge_hook,
+    fetch_turn_credentials,
+    verify_peer_hello,
+    verify_presence,
+)
 
 if TYPE_CHECKING:
     from sevn.protocol.hub import Hub
@@ -33,6 +39,8 @@ KIND_CONN_BINARY = 0x03
 KIND_CONN_CLOSE = 0x04
 KIND_SIGNAL = 0x10
 KIND_METRICS = 0x20
+KIND_EDGE_REQUEST = 0x30
+KIND_EDGE_RESPONSE = 0x31
 KIND_HELLO = 0x7F
 
 RESTART_MIN_S = 0.5
@@ -253,6 +261,7 @@ class LinkSupervisor:
         self._session_conn: dict[int, str] = {}
         self._metrics: dict[str, dict[str, object]] = {}
         self._client_tasks: set[asyncio.Task[None]] = set()
+        self._edge_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def ready(self) -> bool:
@@ -345,6 +354,11 @@ class LinkSupervisor:
                 with suppress(asyncio.CancelledError, Exception):
                     await record.task
             await record.session.close(1000, "shutdown")
+        for task in list(self._edge_tasks):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self._edge_tasks.clear()
         self._connections.clear()
         for offer in list(self._offers.values()):
             if not offer.future.done():
@@ -527,6 +541,9 @@ class LinkSupervisor:
             for record in list(self._connections.values()):
                 record.connection.feed_close(1006, "link gone")
             self._metrics.clear()
+            for edge_task in list(self._edge_tasks):
+                edge_task.cancel()
+            self._edge_tasks.clear()
             if task is not None:
                 self._client_tasks.discard(task)
             writer.close()
@@ -700,6 +717,82 @@ class LinkSupervisor:
                             key = entry.get("conn_id")
                             if isinstance(key, str):
                                 self._metrics[key] = dict(entry)
+            return
+        if kind == KIND_EDGE_REQUEST:
+            task = asyncio.create_task(self._on_edge_request(payload))
+            self._edge_tasks.add(task)
+            task.add_done_callback(self._edge_tasks.discard)
+            return
+
+    async def _on_edge_request(self, payload: dict[str, object]) -> None:
+        """Validate/relay one edge control request and answer the sidecar."""
+        request_id = payload.get("id")
+        kind = payload.get("kind")
+        body = payload.get("payload")
+        if (
+            not isinstance(request_id, str)
+            or not isinstance(kind, str)
+            or not isinstance(body, dict)
+        ):
+            return
+        request = cast("dict[str, object]", body)
+        host_id = self.hub.identity.host_id
+        response: dict[str, object]
+        if kind == "peer.hello":
+            hello_value = request.get("hello")
+            peer = request.get("peer")
+            hello = (
+                cast("dict[str, object]", hello_value) if isinstance(hello_value, dict) else None
+            )
+            valid = (
+                isinstance(peer, str)
+                and bool(peer)
+                and hello is not None
+                and await verify_peer_hello(host_id, hello)
+            )
+            turn: dict[str, object] | None = None
+            if valid and self._edge_url is not None:
+                turn = await fetch_turn_credentials(self.hub.identity, self._edge_url)
+            response = (
+                {"accept": True, "turn": turn} if valid and turn is not None else {"accept": False}
+            )
+        elif kind == "hook":
+            route_id = request.get("route_id")
+            headers_value = request.get("headers")
+            raw_body = request.get("body")
+            headers = (
+                cast("dict[str, object]", headers_value) if isinstance(headers_value, dict) else {}
+            )
+            if not isinstance(route_id, str) or not isinstance(raw_body, str):
+                response = {
+                    "status": 400,
+                    "body": '{"error":"invalid_params"}',
+                }
+            else:
+                response = await accept_edge_hook(self.hub, route_id, headers, raw_body)
+        elif kind == "presence.query":
+            device_id = request.get("device_id")
+            ts = request.get("ts")
+            sig = request.get("sig")
+            online = (
+                await verify_presence(
+                    host_id,
+                    device_id,
+                    ts,
+                    sig,
+                )
+                if isinstance(device_id, str) and isinstance(sig, str)
+                else False
+            )
+            response = {"online": online}
+        else:
+            return
+        try:
+            await self._send_frame(
+                KIND_EDGE_RESPONSE,
+                {"id": request_id, "kind": kind, "payload": response},
+            )
+        except LinkUnavailable:
             return
 
     async def _on_conn_open(self, conn_id: str, payload: dict[str, object]) -> None:

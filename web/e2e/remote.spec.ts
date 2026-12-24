@@ -125,7 +125,8 @@ test.describe("remote access over the edge", () => {
       ),
     ).toBe(true);
     const turnStats = stack.turn.stats();
-    expect(turnStats.allocations).toBeGreaterThan(0);
+    // Browser relay allocation plus the host's edge/TURN relay allocation.
+    expect(turnStats.allocations).toBeGreaterThanOrEqual(2);
     expect(turnStats.relayedPackets).toBeGreaterThan(0);
   });
 

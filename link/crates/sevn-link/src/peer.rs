@@ -1,18 +1,25 @@
-//! One WebRTC peer on str0m (sans-IO) driven by a tokio UDP socket (plan 0065 D1).
+//! One WebRTC peer on str0m (sans-IO) driven by a tokio UDP socket (plan 0065 D1, 0080 D6).
+//!
+//! Local sessions bind host UDP sockets; remote edge sessions allocate a TURN relay with the
+//! host's edge credentials and advertise/use only relay candidates.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{Value, json};
+use str0m::Candidate;
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
+use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::channels::{channel_for_text, closed_stream_label};
 use crate::signal::{self, Outcome};
+use crate::turn::{self, TurnCredentials, TurnSide};
 
 pub(crate) struct TaskGuard(pub(crate) Vec<tokio::task::JoinHandle<()>>);
 
@@ -79,12 +86,44 @@ pub struct PeerEnvelope {
     pub event: PeerEvent,
 }
 
+struct LocalNet {
+    sockets: Vec<(SocketAddr, Arc<UdpSocket>)>,
+    packet_rx: mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>, SocketAddr)>,
+    _readers: TaskGuard,
+}
+
+struct RelayNet {
+    side: TurnSide,
+    sock: Arc<UdpSocket>,
+    net_rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    tls: bool,
+    relayed: SocketAddr,
+}
+
+enum PeerNet {
+    Local(LocalNet),
+    Relay(Box<RelayNet>),
+}
+
+enum NetInput {
+    Local {
+        destination: SocketAddr,
+        data: Vec<u8>,
+        source: SocketAddr,
+    },
+    Relay(Vec<u8>),
+    Closed,
+}
+
 /// Spawn a peer for one `conn_id`, starting from its initial offer signal.
+///
+/// `relay` is present for edge peers; otherwise the peer uses local host candidates.
 pub fn spawn(
     conn_id: String,
     offer: Value,
     mut cmd_rx: mpsc::Receiver<PeerCommand>,
     event_tx: mpsc::Sender<PeerEnvelope>,
+    relay: Option<TurnCredentials>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (inner_tx, mut inner_rx) = mpsc::channel::<PeerEvent>(256);
@@ -103,7 +142,7 @@ pub fn spawn(
                 }
             }
         });
-        if let Err(err) = run_peer(&offer, &mut cmd_rx, &inner_tx).await {
+        if let Err(err) = run_peer(&offer, &mut cmd_rx, &inner_tx, relay).await {
             warn!(conn_id = %conn_id, error = %err, "peer ended with error");
             let _ = inner_tx
                 .send(PeerEvent::Close {
@@ -121,19 +160,50 @@ async fn run_peer(
     initial: &Value,
     cmd_rx: &mut mpsc::Receiver<PeerCommand>,
     event_tx: &mpsc::Sender<PeerEvent>,
+    relay: Option<TurnCredentials>,
 ) -> Result<(), String> {
-    let sockets = signal::local::bind_udp_sockets()?;
-    let local_addrs: Vec<SocketAddr> = sockets.iter().map(|(addr, _)| *addr).collect();
-
     let mut rtc = Rtc::builder()
         .set_sctp_max_buffered_amount(SCTP_BUFFER)
         .clear_codecs()
         .build(Instant::now());
-    let candidates = signal::local::host_candidates(&mut rtc, &local_addrs);
 
-    let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<(SocketAddr, Vec<u8>, SocketAddr)>();
-    let readers = signal::local::spawn_packet_readers(&sockets, packet_tx);
-    let _readers = TaskGuard(readers);
+    let (mut net, candidates) = if let Some(credentials) = relay {
+        let bringup = turn::allocate(&credentials, None)
+            .await
+            .map_err(|err| err.to_string())?;
+        let relayed = bringup.side.relayed();
+        let local = bringup.side.local();
+        let candidate = Candidate::relayed(relayed, local, "udp")
+            .map_err(|err| format!("relay candidate: {err}"))?;
+        let Some(added) = rtc.add_local_candidate(candidate) else {
+            return Err("relay candidate rejected".into());
+        };
+        let candidates = vec![added.to_sdp_string()];
+        (
+            PeerNet::Relay(Box::new(RelayNet {
+                side: bringup.side,
+                sock: bringup.sock,
+                net_rx: bringup.net_rx,
+                tls: bringup.tls,
+                relayed,
+            })),
+            candidates,
+        )
+    } else {
+        let sockets = signal::local::bind_udp_sockets()?;
+        let local_addrs: Vec<SocketAddr> = sockets.iter().map(|(addr, _)| *addr).collect();
+        let candidates = signal::local::host_candidates(&mut rtc, &local_addrs);
+        let (packet_tx, packet_rx) = mpsc::unbounded_channel::<(SocketAddr, Vec<u8>, SocketAddr)>();
+        let readers = signal::local::spawn_packet_readers(&sockets, packet_tx);
+        (
+            PeerNet::Local(LocalNet {
+                sockets,
+                packet_rx,
+                _readers: TaskGuard(readers),
+            }),
+            candidates,
+        )
+    };
 
     let mut channels: Vec<ChannelState> = Vec::new();
     let mut outbound: VecDeque<Outbound> = VecDeque::new();
@@ -141,21 +211,32 @@ async fn run_peer(
     let mut local_close = false;
     let mut close_deadline: Option<Instant> = None;
 
-    handle_signal(&mut rtc, initial, &candidates, &mut channels, event_tx).await?;
+    handle_signal(
+        &mut rtc,
+        &mut net,
+        initial,
+        &candidates,
+        &mut channels,
+        event_tx,
+    )
+    .await?;
 
     loop {
+        if let PeerNet::Relay(relay) = &mut net {
+            relay.side.flush().await.map_err(|err| err.to_string())?;
+        }
         // Drain outputs and events.
         let next_timeout = loop {
             match rtc.poll_output().map_err(|err| err.to_string())? {
                 Output::Timeout(at) => break Some(at),
                 Output::Transmit(transmit) => {
-                    signal::local::send_transmit(
-                        &sockets,
+                    send_transmit(
+                        &mut net,
                         transmit.source,
                         transmit.destination,
                         &transmit.contents,
                     )
-                    .await;
+                    .await?;
                 }
                 Output::Event(event) => {
                     if let Some(reason) = on_event(
@@ -204,19 +285,24 @@ async fn run_peer(
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
-            packet = packet_rx.recv() => {
-                if let Some((destination, data, source)) = packet
-                    && let Ok(message) =
-                        Receive::new(Protocol::Udp, source, destination, &data)
-                {
-                    let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
+            input = next_input(&mut net) => {
+                match input {
+                    NetInput::Local { destination, data, source } => {
+                        if let Ok(message) = Receive::new(Protocol::Udp, source, destination, &data) {
+                            let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
+                        }
+                    }
+                    NetInput::Relay(data) => {
+                        take_relay(&mut net, &mut rtc, &data).await?;
+                    }
+                    NetInput::Closed => return Ok(()),
                 }
             }
             command = cmd_rx.recv() => {
                 match command {
                     None => return Ok(()),
                     Some(PeerCommand::Signal(value)) => {
-                        handle_signal(&mut rtc, &value, &candidates, &mut channels, event_tx).await?;
+                        handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, event_tx).await?;
                     }
                     Some(PeerCommand::Text { text }) => {
                         outbound.push_back(Outbound::Text {
@@ -253,13 +339,84 @@ async fn run_peer(
     }
 }
 
+async fn next_input(net: &mut PeerNet) -> NetInput {
+    match net {
+        PeerNet::Local(local) => match local.packet_rx.recv().await {
+            Some((destination, data, source)) => NetInput::Local {
+                destination,
+                data,
+                source,
+            },
+            None => NetInput::Closed,
+        },
+        PeerNet::Relay(relay) => {
+            if relay.tls {
+                match relay.net_rx.recv().await {
+                    Some(frame) => NetInput::Relay(frame),
+                    None => NetInput::Closed,
+                }
+            } else {
+                let mut buf = vec![0_u8; 16 * 1024];
+                match relay.sock.recv(&mut buf).await {
+                    Ok(size) => {
+                        buf.truncate(size);
+                        NetInput::Relay(buf)
+                    }
+                    Err(_) => NetInput::Closed,
+                }
+            }
+        }
+    }
+}
+
+async fn send_transmit(
+    net: &mut PeerNet,
+    source: SocketAddr,
+    destination: SocketAddr,
+    contents: &[u8],
+) -> Result<(), String> {
+    match net {
+        PeerNet::Local(local) => {
+            signal::local::send_transmit(&local.sockets, source, destination, contents).await;
+            Ok(())
+        }
+        PeerNet::Relay(relay) => {
+            relay
+                .side
+                .send_payload(destination, contents)
+                .map_err(|err| err.to_string())?;
+            relay.side.flush().await.map_err(|err| err.to_string())?;
+            Ok(())
+        }
+    }
+}
+
+async fn take_relay(net: &mut PeerNet, rtc: &mut Rtc, datagram: &[u8]) -> Result<(), String> {
+    let PeerNet::Relay(relay) = net else {
+        return Ok(());
+    };
+    let relayed = relay.relayed;
+    let inbound = relay.side.ingest(datagram).map_err(|err| err.to_string())?;
+    for (source, bytes) in inbound {
+        if let Ok(message) = Receive::new(Protocol::Udp, source, relayed, &bytes) {
+            let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
+        }
+    }
+    Ok(())
+}
+
 async fn handle_signal(
     rtc: &mut Rtc,
+    net: &mut PeerNet,
     value: &Value,
     candidates: &[String],
     channels: &mut Vec<ChannelState>,
     event_tx: &mpsc::Sender<PeerEvent>,
 ) -> Result<(), String> {
+    if let Ok(signal::PeerSignal::Candidate { candidate, .. }) = signal::parse_signal(value) {
+        add_remote_candidate(net, rtc, &candidate).await?;
+        return Ok(());
+    }
     let outcome = signal::dispatch(rtc, value, candidates, !channels.is_empty())
         .map_err(|err| err.to_string())?;
     match outcome {
@@ -294,6 +451,38 @@ async fn handle_signal(
         }
         Outcome::Applied | Outcome::Ignored => {}
     }
+    Ok(())
+}
+
+async fn add_remote_candidate(
+    net: &mut PeerNet,
+    rtc: &mut Rtc,
+    candidate_sdp: &str,
+) -> Result<(), String> {
+    let line = candidate_sdp.trim();
+    let line = line.strip_prefix("a=").unwrap_or(line).trim();
+    if line.is_empty() {
+        return Ok(());
+    }
+    let PeerNet::Relay(relay) = net else {
+        if let Err(err) = signal::local::add_candidate(rtc, line) {
+            warn!(error = %err, "ignoring malformed candidate");
+        }
+        return Ok(());
+    };
+    if !line.contains(" typ relay") {
+        return Ok(());
+    }
+    let Ok(candidate) = Candidate::from_sdp_string(line) else {
+        warn!("ignoring malformed relay candidate");
+        return Ok(());
+    };
+    relay
+        .side
+        .permit(candidate.addr())
+        .map_err(|err| err.to_string())?;
+    relay.side.flush().await.map_err(|err| err.to_string())?;
+    rtc.add_remote_candidate(candidate);
     Ok(())
 }
 
