@@ -26,6 +26,7 @@ from claude_agent_sdk import HookMatcher
 from claude_agent_sdk.types import HookContext, HookInput, HookJSONOutput
 from mcp import types
 
+from sevn.computer import control
 from sevn.computer.action_log import ActionStatus, begin, finish
 from sevn.computer.cua_daemon import CuaDaemon, driver_env
 from sevn.computer.errors import ComputerError
@@ -114,6 +115,8 @@ class ClaudeGate:
     async def admit(self, name: str, args: Args, call_id: str) -> None:
         """Last step before the call runs: switches, daemon, then the log row."""
         await self.start()
+        if control.is_paused(self._bot_id):
+            raise ComputerError("paused_by_user", control.PAUSED_MESSAGE)
         tool = name.removeprefix(CLAUDE_PREFIX)
         memory = memory_for(self._agent_id)
         action_id = await begin(self._bot_id, self._agent_id, tool, args, memory)

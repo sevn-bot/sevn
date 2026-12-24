@@ -6367,6 +6367,485 @@ public enum Scope: String, Codable, CaseIterable, Sendable {
     case readOnly = "read_only"
 }
 
+public struct ScreenCloseParams: Codable, Equatable, Sendable {
+    public var session_id: String
+
+    public init(session_id: String) {
+        self.session_id = session_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case session_id = "session_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.session_id = try container.decode(String.self, forKey: .session_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(session_id, forKey: .session_id)
+    }
+}
+
+public struct ScreenCloseResult: Codable, Equatable, Sendable {
+    public var closed: Bool
+
+    public init(closed: Bool) {
+        self.closed = closed
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case closed = "closed"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.closed = try container.decode(Bool.self, forKey: .closed)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(closed, forKey: .closed)
+    }
+}
+
+public struct ScreenControlParams: Codable, Equatable, Sendable {
+    public var on: Bool
+    public var session_id: String
+
+    public init(on: Bool, session_id: String) {
+        self.on = on
+        self.session_id = session_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case on = "on"
+        case session_id = "session_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.on = try container.decode(Bool.self, forKey: .on)
+        self.session_id = try container.decode(String.self, forKey: .session_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(on, forKey: .on)
+        try container.encode(session_id, forKey: .session_id)
+    }
+}
+
+public struct ScreenControlResult: Codable, Equatable, Sendable {
+    public var control: Bool
+    public var ok: Bool
+    public var paused: Bool
+
+    public init(control: Bool, ok: Bool, paused: Bool) {
+        self.control = control
+        self.ok = ok
+        self.paused = paused
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case control = "control"
+        case ok = "ok"
+        case paused = "paused"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.control = try container.decode(Bool.self, forKey: .control)
+        self.ok = try container.decode(Bool.self, forKey: .ok)
+        self.paused = try container.decode(Bool.self, forKey: .paused)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(control, forKey: .control)
+        try container.encode(ok, forKey: .ok)
+        try container.encode(paused, forKey: .paused)
+    }
+}
+
+public struct ScreenInputParams: Codable, Equatable, Sendable {
+    public var event: JsonObject
+    public var session_id: String
+
+    public init(event: JsonObject, session_id: String) {
+        self.event = event
+        self.session_id = session_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case event = "event"
+        case session_id = "session_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.event = try container.decode(JsonObject.self, forKey: .event)
+        self.session_id = try container.decode(String.self, forKey: .session_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(event, forKey: .event)
+        try container.encode(session_id, forKey: .session_id)
+    }
+}
+
+public struct ScreenInputResult: Codable, Equatable, Sendable {
+    public var ok: Bool
+
+    public init(ok: Bool) {
+        self.ok = ok
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok = "ok"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decode(Bool.self, forKey: .ok)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(ok, forKey: .ok)
+    }
+}
+
+public enum ScreenMode: String, Codable, CaseIterable, Sendable {
+    case view = "view"
+    case control = "control"
+}
+
+public struct ScreenOpenParams: Codable, Equatable, Sendable {
+    public var bot_id: String
+    public var mode: ScreenMode = ScreenMode(rawValue: "view")!
+    public var source: ScreenSourceName
+
+    public init(bot_id: String, mode: ScreenMode = ScreenMode(rawValue: "view")!, source: ScreenSourceName) {
+        self.bot_id = bot_id
+        self.mode = mode
+        self.source = source
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+        case mode = "mode"
+        case source = "source"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+        self.mode = try container.decodeIfPresent(ScreenMode.self, forKey: .mode) ?? ScreenMode(rawValue: "view")!
+        self.source = try container.decode(ScreenSourceName.self, forKey: .source)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(source, forKey: .source)
+    }
+}
+
+public struct ScreenOpenResult: Codable, Equatable, Sendable {
+    public var session_id: String
+    public var signal: ScreenSignal
+
+    public init(session_id: String, signal: ScreenSignal) {
+        self.session_id = session_id
+        self.signal = signal
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case session_id = "session_id"
+        case signal = "signal"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.session_id = try container.decode(String.self, forKey: .session_id)
+        self.signal = try container.decode(ScreenSignal.self, forKey: .signal)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(session_id, forKey: .session_id)
+        try container.encode(signal, forKey: .signal)
+    }
+}
+
+public struct ScreenSignal: Codable, Equatable, Sendable {
+    public var kind: String = "screen"
+    public var mode: ScreenMode
+    public var session_id: String
+    public var source: ScreenSourceName
+
+    public init(kind: String = "screen", mode: ScreenMode, session_id: String, source: ScreenSourceName) {
+        self.kind = kind
+        self.mode = mode
+        self.session_id = session_id
+        self.source = source
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind = "kind"
+        case mode = "mode"
+        case session_id = "session_id"
+        case source = "source"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "screen"
+        self.mode = try container.decode(ScreenMode.self, forKey: .mode)
+        self.session_id = try container.decode(String.self, forKey: .session_id)
+        self.source = try container.decode(ScreenSourceName.self, forKey: .source)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(session_id, forKey: .session_id)
+        try container.encode(source, forKey: .source)
+    }
+}
+
+public struct ScreenSnapshotParams: Codable, Equatable, Sendable {
+    public var bot_id: String
+    public var source: ScreenSourceName = ScreenSourceName(rawValue: "host")!
+
+    public init(bot_id: String, source: ScreenSourceName = ScreenSourceName(rawValue: "host")!) {
+        self.bot_id = bot_id
+        self.source = source
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+        case source = "source"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+        self.source = try container.decodeIfPresent(ScreenSourceName.self, forKey: .source) ?? ScreenSourceName(rawValue: "host")!
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+        try container.encode(source, forKey: .source)
+    }
+}
+
+public struct ScreenSnapshotResult: Codable, Equatable, Sendable {
+    public var data: String
+    public var height: Int
+    public var mime: String
+    public var width: Int
+
+    public init(data: String, height: Int, mime: String, width: Int) {
+        self.data = data
+        self.height = height
+        self.mime = mime
+        self.width = width
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case data = "data"
+        case height = "height"
+        case mime = "mime"
+        case width = "width"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.data = try container.decode(String.self, forKey: .data)
+        self.height = try container.decode(Int.self, forKey: .height)
+        self.mime = try container.decode(String.self, forKey: .mime)
+        self.width = try container.decode(Int.self, forKey: .width)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(data, forKey: .data)
+        try container.encode(height, forKey: .height)
+        try container.encode(mime, forKey: .mime)
+        try container.encode(width, forKey: .width)
+    }
+}
+
+public struct ScreenSourceInfo: Codable, Equatable, Sendable {
+    public var available: Bool
+    public var control: Bool
+    public var reason: String? = nil
+    public var source: ScreenSourceName
+    public var status: ScreenSourceStatus
+
+    public init(available: Bool, control: Bool, reason: String? = nil, source: ScreenSourceName, status: ScreenSourceStatus) {
+        self.available = available
+        self.control = control
+        self.reason = reason
+        self.source = source
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case available = "available"
+        case control = "control"
+        case reason = "reason"
+        case source = "source"
+        case status = "status"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.available = try container.decode(Bool.self, forKey: .available)
+        self.control = try container.decode(Bool.self, forKey: .control)
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        self.source = try container.decode(ScreenSourceName.self, forKey: .source)
+        self.status = try container.decode(ScreenSourceStatus.self, forKey: .status)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(available, forKey: .available)
+        try container.encode(control, forKey: .control)
+        try container.encodeIfPresent(reason, forKey: .reason)
+        try container.encode(source, forKey: .source)
+        try container.encode(status, forKey: .status)
+    }
+}
+
+public enum ScreenSourceName: String, Codable, CaseIterable, Sendable {
+    case host = "host"
+    case browser = "browser"
+    case desktop = "desktop"
+}
+
+public enum ScreenSourceStatus: String, Codable, CaseIterable, Sendable {
+    case available = "available"
+    case needsPermission = "needs_permission"
+    case unavailable = "unavailable"
+}
+
+public struct ScreenSourcesParams: Codable, Equatable, Sendable {
+    public var bot_id: String
+
+    public init(bot_id: String) {
+        self.bot_id = bot_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+    }
+}
+
+public struct ScreenSourcesResult: Codable, Equatable, Sendable {
+    public var sources: [ScreenSourceInfo]
+
+    public init(sources: [ScreenSourceInfo]) {
+        self.sources = sources
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sources = "sources"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.sources = try container.decode([ScreenSourceInfo].self, forKey: .sources)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sources, forKey: .sources)
+    }
+}
+
+public struct ScreenStopBotParams: Codable, Equatable, Sendable {
+    public var bot_id: String
+    public var op_id: String? = nil
+    public var session_id: String? = nil
+
+    public init(bot_id: String, op_id: String? = nil, session_id: String? = nil) {
+        self.bot_id = bot_id
+        self.op_id = op_id
+        self.session_id = session_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+        case op_id = "op_id"
+        case session_id = "session_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+        self.session_id = try container.decodeIfPresent(String.self, forKey: .session_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+        try container.encodeIfPresent(session_id, forKey: .session_id)
+    }
+}
+
+public struct ScreenStopBotResult: Codable, Equatable, Sendable {
+    public var cancelled: Bool
+    public var status: String
+    public var turn_id: String? = nil
+
+    public init(cancelled: Bool, status: String, turn_id: String? = nil) {
+        self.cancelled = cancelled
+        self.status = status
+        self.turn_id = turn_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case cancelled = "cancelled"
+        case status = "status"
+        case turn_id = "turn_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cancelled = try container.decode(Bool.self, forKey: .cancelled)
+        self.status = try container.decode(String.self, forKey: .status)
+        self.turn_id = try container.decodeIfPresent(String.self, forKey: .turn_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(cancelled, forKey: .cancelled)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(turn_id, forKey: .turn_id)
+    }
+}
+
 public struct SecretMetadata: Codable, Equatable, Sendable {
     public var kind: String
     public var last_used_at: String? = nil

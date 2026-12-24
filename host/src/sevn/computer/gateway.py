@@ -19,7 +19,7 @@ from typing import Final, cast
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
-from sevn.computer import caps
+from sevn.computer import caps, control
 from sevn.computer.action_log import begin, finish
 from sevn.computer.cua_daemon import CuaDaemon, driver_env, examine, run_driver
 from sevn.computer.cua_install import Driver, missing_message, resolve_driver
@@ -333,6 +333,8 @@ async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> Actio
     if in_case(agent_id):
         raise ComputerError("disabled", not_run(tool))
     _, settings = await require_enabled(bot_id)
+    if control.is_paused(bot_id):
+        raise ComputerError("paused_by_user", control.PAUSED_MESSAGE)
     offered = (await catalog(settings, agent_id)).get(tool)
     if offered is None:
         raise ComputerError("unknown_tool", f"{tool} is not an available computer tool")

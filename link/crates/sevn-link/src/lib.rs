@@ -5,6 +5,7 @@ pub mod channels;
 pub mod client;
 pub mod config;
 pub mod encode;
+pub mod input;
 pub mod metrics;
 pub mod peer;
 pub mod screen;

@@ -35,6 +35,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "encoder-pause" => encoder_pause(rest),
         "capture-once" => capture_once(rest),
         "measure-d9" => measure_d9(rest),
+        "input-map" => crate::input::selftest_map(rest),
+        "input-paste" => crate::input::selftest_paste(rest),
         other => Err(format!("unknown selftest: {other}")),
     }
 }

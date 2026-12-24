@@ -118,6 +118,13 @@ class ComputerSettings(BaseModel):
         return _short_duration(value)
 
 
+class ScreenSettings(BaseModel):
+    """Screen capture settings (plan 0075 D6). Default: on when the host may capture."""
+
+    enabled: bool | None = None
+    test_pattern: bool = False
+
+
 class VoiceSettings(BaseModel):
     enabled: bool = False
 
@@ -318,6 +325,7 @@ class Settings(BaseSettings):
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     computer_use: ComputerUseSettings = Field(default_factory=ComputerUseSettings)
+    screen: ScreenSettings = Field(default_factory=ScreenSettings)
     computer: ComputerSettings = Field(default_factory=ComputerSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     decisions: DecisionsSettings = Field(default_factory=DecisionsSettings)

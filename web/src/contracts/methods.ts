@@ -351,6 +351,41 @@ export const methods = {
     params: "RuntimeSigninStatusParams",
     result: "RuntimeSigninResult",
   },
+  "screen.close": {
+    mutating: false,
+    params: "ScreenCloseParams",
+    result: "ScreenCloseResult",
+  },
+  "screen.control": {
+    mutating: false,
+    params: "ScreenControlParams",
+    result: "ScreenControlResult",
+  },
+  "screen.input": {
+    mutating: false,
+    params: "ScreenInputParams",
+    result: "ScreenInputResult",
+  },
+  "screen.open": {
+    mutating: false,
+    params: "ScreenOpenParams",
+    result: "ScreenOpenResult",
+  },
+  "screen.snapshot": {
+    mutating: false,
+    params: "ScreenSnapshotParams",
+    result: "ScreenSnapshotResult",
+  },
+  "screen.sources": {
+    mutating: false,
+    params: "ScreenSourcesParams",
+    result: "ScreenSourcesResult",
+  },
+  "screen.stop_bot": {
+    mutating: false,
+    params: "ScreenStopBotParams",
+    result: "ScreenStopBotResult",
+  },
   "secret.submit": {
     mutating: true,
     params: "SecretSubmitParams",
