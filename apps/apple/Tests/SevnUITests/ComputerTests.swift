@@ -4,7 +4,36 @@ import SevnUI
 import ViewInspector
 import XCTest
 
-/// Plan 0075 W5: the macOS Computer panel contracts (green after W5).
+final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
+    private let lock = NSLock()
+    private var startCount = 0
+    private var stopCount = 0
+
+    var started: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return startCount > 0
+    }
+
+    var stopped: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stopCount > 0
+    }
+
+    func start(onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
+        _ = onFrame
+        lock.lock()
+        startCount += 1
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopCount += 1
+        lock.unlock()
+    }
+}
+
+/// Plan 0075 W5: the macOS Computer panel contracts.
 @MainActor
 final class ComputerTests: XCTestCase {
     private func makeSession(
@@ -28,8 +57,73 @@ final class ComputerTests: XCTestCase {
         return (session, connection, directory)
     }
 
+    private func sourcesHandler(hostStatus: ScreenSourceStatus = .available) -> FakeConnection.Handler {
+        { method, params in
+            switch method {
+            case "screen.sources":
+                return encodedObject(
+                    ScreenSourcesResult(sources: [
+                        ScreenSourceInfo(
+                            available: hostStatus == .available,
+                            control: hostStatus == .available,
+                            reason: hostStatus == .needsPermission
+                                ? "Screen Recording permission is needed."
+                                : nil,
+                            source: .host,
+                            status: hostStatus
+                        ),
+                        ScreenSourceInfo(
+                            available: true,
+                            control: true,
+                            reason: nil,
+                            source: .browser,
+                            status: .available
+                        ),
+                    ])
+                )
+            case "screen.snapshot":
+                return [
+                    "mime": .string("image/jpeg"),
+                    "data": .string(Data([0xff, 0xd8, 0xff]).base64EncodedString()),
+                    "width": .int(64),
+                    "height": .int(36),
+                ]
+            case "screen.open":
+                XCTAssertEqual(params["bot_id"]?.stringValue, "bot_1")
+                XCTAssertEqual(params["source"]?.stringValue, "host")
+                return encodedObject(
+                    ScreenOpenResult(
+                        session_id: "scr_1",
+                        signal: ScreenSignal(
+                            mode: .view,
+                            session_id: "scr_1",
+                            source: .host
+                        )
+                    )
+                )
+            case "screen.close":
+                return encodedObject(ScreenCloseResult(closed: true))
+            case "screen.control":
+                return encodedObject(
+                    ScreenControlResult(
+                        control: params["on"]?.boolValue ?? false,
+                        ok: true,
+                        paused: params["on"]?.boolValue ?? false
+                    )
+                )
+            case "screen.input":
+                return encodedObject(ScreenInputResult(ok: true))
+            case "screen.stop_bot":
+                return encodedObject(
+                    ScreenStopBotResult(cancelled: true, status: "cancelled", turn_id: "turn_1")
+                )
+            default:
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        }
+    }
+
     func testInspectorComputerTab() async throws {
-        try redGate("W5")
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(bots: [bot])
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -39,102 +133,94 @@ final class ComputerTests: XCTestCase {
     }
 
     func testExpandOpensWindow() async throws {
-        try redGate("W5")
         let bot = sampleBot()
-        let (session, _, directory) = try await makeSession(bots: [bot])
+        let (session, _, directory) = try await makeSession(bots: [bot], override: { method, params in
+            if method == "screen.sources" {
+                return encodedObject(
+                    ScreenSourcesResult(sources: [
+                        ScreenSourceInfo(
+                            available: true,
+                            control: true,
+                            reason: nil,
+                            source: .host,
+                            status: .available
+                        )
+                    ])
+                )
+            }
+            if method == "screen.open" {
+                return encodedObject(
+                    ScreenOpenResult(
+                        session_id: "scr_1",
+                        signal: ScreenSignal(mode: .view, session_id: "scr_1", source: .host)
+                    )
+                )
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        })
         defer { try? FileManager.default.removeItem(at: directory) }
-        let view = SettingsView(session: session, bot: bot)
-        XCTAssertNoThrow(try view.inspect().find(button: "Expand"))
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        XCTAssertEqual(model.selectedSource, .host)
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(button: "Expand"))
+        await model.expand()
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        XCTAssertTrue(media.started)
+        let expanded = ComputerExpandedView(model: model)
+        XCTAssertNoThrow(try expanded.inspect().find(text: "Take control"))
         await session.stop()
     }
 
     func testControlToggleSendsInput() async throws {
-        try redGate("W5")
         let bot = sampleBot()
         let (session, connection, directory) = try await makeSession(
             bots: [bot],
-            override: { method, params in
-                switch method {
-                case "screen.sources":
-                    return [
-                        "sources": .array([
-                            .object([
-                                "source": .string("host"),
-                                "available": .bool(true),
-                                "status": .string("available"),
-                                "control": .bool(true),
-                            ])
-                        ])
-                    ]
-                case "screen.open":
-                    return [
-                        "session_id": .string("scr_1"),
-                        "signal": .object(["kind": .string("screen")]),
-                    ]
-                case "screen.control":
-                    return ["ok": .bool(true), "control": .bool(true), "paused": .bool(true)]
-                case "screen.input":
-                    return ["ok": .bool(true)]
-                default:
-                    throw ProtocolRPCError(code: "method_not_found", message: method)
-                }
-            }
+            override: sourcesHandler()
         )
         defer { try? FileManager.default.removeItem(at: directory) }
-        let opened = try await connection.request(
-            method: "screen.open",
-            params: ["bot_id": .string(bot.id), "source": .string("host"), "mode": .string("control")],
-            opId: nil
-        )
-        XCTAssertEqual(opened["session_id"]?.stringValue, "scr_1")
-        let controlled = try await connection.request(
-            method: "screen.control",
-            params: ["session_id": .string("scr_1"), "on": .bool(true)],
-            opId: nil
-        )
-        XCTAssertEqual(controlled["control"]?.boolValue, true)
-        let sent = try await connection.request(
-            method: "screen.input",
-            params: [
-                "session_id": .string("scr_1"),
-                "event": .object(["t": .string("move"), "x": .double(0.5), "y": .double(0.25)]),
-            ],
-            opId: nil
-        )
-        XCTAssertEqual(sent["ok"]?.boolValue, true)
-        let requests = await connection.requests.filter { $0.method == "screen.input" }
-        XCTAssertEqual(requests.count, 1)
-        let event = requests.first?.params["event"]?.objectValue
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        await model.toggleControl()
+        XCTAssertTrue(model.controlOn)
+        await model.sendInput([
+            "t": .string("move"),
+            "x": .double(0.5),
+            "y": .double(0.25),
+        ])
+        let control = await connection.requests.filter { $0.method == "screen.control" }
+        XCTAssertEqual(control.count, 1)
+        XCTAssertEqual(control.first?.params["on"]?.boolValue, true)
+        let inputs = await connection.requests.filter { $0.method == "screen.input" }
+        XCTAssertEqual(inputs.count, 1)
+        let event = inputs.first?.params["event"]?.objectValue
         XCTAssertEqual(event?["x"]?.doubleValue, 0.5)
         XCTAssertEqual(event?["y"]?.doubleValue, 0.25)
+        await model.collapse()
+        XCTAssertFalse(model.expanded)
+        XCTAssertTrue(media.stopped)
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.count, 1)
         await session.stop()
     }
 
     func testPermissionsFallback() async throws {
-        try redGate("W5")
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(
             bots: [bot],
-            override: { method, _ in
-                if method == "screen.sources" {
-                    return [
-                        "sources": .array([
-                            .object([
-                                "source": .string("host"),
-                                "available": .bool(false),
-                                "status": .string("needs_permission"),
-                                "control": .bool(false),
-                                "reason": .string("Screen Recording permission is needed"),
-                            ])
-                        ])
-                    ]
-                }
-                throw ProtocolRPCError(code: "method_not_found", message: method)
-            }
+            override: sourcesHandler(hostStatus: .needsPermission)
         )
         defer { try? FileManager.default.removeItem(at: directory) }
-        let view = SettingsView(session: session, bot: bot)
-        XCTAssertNoThrow(try view.inspect().find(text: "Computer"))
+        let model = ComputerModel(session: session, botID: bot.id)
+        await model.loadSources()
+        let message = try XCTUnwrap(model.permissionMessage)
+        XCTAssertTrue(message.contains("Screen Recording permission"), message)
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(text: message))
         await session.stop()
     }
 }
