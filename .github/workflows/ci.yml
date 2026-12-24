@@ -324,6 +324,7 @@ jobs:
   # macOS runner; the iOS target is compiled only (shipped in 0090).
   apple-macos:
     runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

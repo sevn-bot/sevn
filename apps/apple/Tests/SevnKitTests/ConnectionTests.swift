@@ -100,6 +100,8 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             let outcome: Result<String, Error>? = withLock {
                 if let failure { return .failure(failure) }
+                // Like URLSession: a receive that starts after close fails instead of waiting.
+                if closed { return .failure(TransportClosed(code: 1000, reason: "closed")) }
                 if !incoming.isEmpty { return .success(incoming.removeFirst()) }
                 waiters.append(continuation)
                 return nil
@@ -111,12 +113,14 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     }
 
     func push(_ text: String) {
-        let waiter = withLock { waiters.isEmpty ? nil : waiters.removeFirst() }
-        if let waiter {
-            waiter.resume(returning: text)
-        } else {
-            withLock { incoming.append(text) }
+        let waiter: CheckedContinuation<String, Error>? = withLock {
+            if waiters.isEmpty {
+                incoming.append(text)
+                return nil
+            }
+            return waiters.removeFirst()
         }
+        waiter?.resume(returning: text)
     }
 
     func push(_ frame: ProtocolFrame) throws {
@@ -1144,6 +1148,23 @@ final class ConnectionTests: XCTestCase {
         let status = await connection.status()
         XCTAssertEqual(status, .connected)
         await connection.close()
+    }
+
+    func testFakeTransportReceiveAfterCloseFails() async {
+        let transport = FakeTransport()
+        await transport.close(code: 1000, reason: "closed")
+        let failed = expectation(description: "receive after close fails")
+        let receiver = Task {
+            do {
+                _ = try await transport.receive()
+            } catch is TransportClosed {
+                failed.fulfill()
+            } catch {
+                XCTFail("expected TransportClosed, got \(error)")
+            }
+        }
+        await fulfillment(of: [failed], timeout: 2)
+        receiver.cancel()
     }
 
     func testTokenProviderFailureIsTerminalConfigurationError() async throws {
