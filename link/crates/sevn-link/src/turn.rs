@@ -334,40 +334,46 @@ impl TurnSide {
     }
 }
 
-/// Allocate one relay using the edge credentials (UDP or TLS:443 selection).
+/// Allocate one relay using the edge credentials, trying each URL in order until one works.
 pub async fn allocate(
     credentials: &TurnCredentials,
     prefer: Option<TurnEndpoint>,
 ) -> Result<RelayBringup, CredentialsError> {
-    let endpoint = match prefer {
-        Some(value) => value,
-        None => credentials
-            .endpoints()
-            .into_iter()
-            .find(|item| item.tls())
-            .or_else(|| credentials.endpoints().into_iter().next())
-            .ok_or_else(|| CredentialsError::Invalid("no usable urls".into()))?,
+    let endpoints = match prefer {
+        Some(value) => vec![value],
+        None => credentials.endpoints(),
     };
-    let target = Target {
-        secure: endpoint.secure,
-        host: endpoint.host.clone(),
-        port: endpoint.port,
-    };
-    if target.secure {
-        allocate_tls(
-            &target,
-            credentials.username.clone(),
-            credentials.credential.clone(),
-        )
-        .await
-    } else {
-        allocate_udp(
-            &target,
-            credentials.username.clone(),
-            credentials.credential.clone(),
-        )
-        .await
+    if endpoints.is_empty() {
+        return Err(CredentialsError::Invalid("no usable urls".into()));
     }
+    let mut last_error = CredentialsError::Failed("relay allocation failed".into());
+    for endpoint in endpoints {
+        let target = Target {
+            secure: endpoint.secure,
+            host: endpoint.host.clone(),
+            port: endpoint.port,
+        };
+        let result = if target.secure {
+            allocate_tls(
+                &target,
+                credentials.username.clone(),
+                credentials.credential.clone(),
+            )
+            .await
+        } else {
+            allocate_udp(
+                &target,
+                credentials.username.clone(),
+                credentials.credential.clone(),
+            )
+            .await
+        };
+        match result {
+            Ok(bringup) => return Ok(bringup),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
 }
 
 async fn allocate_udp(

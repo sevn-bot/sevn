@@ -16,11 +16,15 @@ fn frame_roundtrip_each_kind() {
             conn_id: "c1".into(),
             transport: "webrtc".into(),
             device: Some("dev_1".into()),
+            client_fp: None,
+            host_fp: None,
         },
         Frame::ConnOpen {
             conn_id: "c2".into(),
             transport: "webrtc".into(),
             device: None,
+            client_fp: None,
+            host_fp: None,
         },
         Frame::ConnText {
             conn_id: "c1".into(),

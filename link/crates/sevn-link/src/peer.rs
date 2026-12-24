@@ -38,7 +38,10 @@ pub enum PeerCommand {
 #[derive(Debug)]
 pub enum PeerEvent {
     Signal(Value),
-    Open,
+    Open {
+        client_fp: Option<String>,
+        host_fp: Option<String>,
+    },
     Text {
         text: String,
     },
@@ -155,8 +158,15 @@ async fn run_peer(
                     .await;
                 }
                 Output::Event(event) => {
-                    if let Some(reason) =
-                        on_event(event, &mut channels, &mut opened, event_tx, local_close).await
+                    if let Some(reason) = on_event(
+                        &mut rtc,
+                        event,
+                        &mut channels,
+                        &mut opened,
+                        event_tx,
+                        local_close,
+                    )
+                    .await
                     {
                         let _ = event_tx
                             .send(PeerEvent::Close {
@@ -288,6 +298,7 @@ async fn handle_signal(
 }
 
 async fn on_event(
+    rtc: &mut Rtc,
     event: Event,
     channels: &mut Vec<ChannelState>,
     opened: &mut bool,
@@ -324,7 +335,11 @@ async fn on_event(
             });
             if !*opened && has_all && fixed_open {
                 *opened = true;
-                let _ = event_tx.send(PeerEvent::Open).await;
+                let (client_fp, host_fp) = match crate::handshake::fingerprints_from_rtc(rtc) {
+                    Ok(fps) => (Some(fps.remote), Some(fps.local)),
+                    Err(_) => (None, None),
+                };
+                let _ = event_tx.send(PeerEvent::Open { client_fp, host_fp }).await;
             }
         }
         Event::ChannelData(data) => {

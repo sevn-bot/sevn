@@ -723,6 +723,7 @@ async def _serve_socket(websocket: WebSocket, state: AppState) -> None:
         cookie=cookie,
         loopback=_loopback_request(websocket.scope, websocket.headers, state.runtime.port),
         allowed_hosts=sorted(_allowed_hosts(state.runtime.port, state.settings.http)),
+        allowed_origins=sorted(state.settings.http.allowed_origins),
         mcp_callback_url=f"http://127.0.0.1:{state.runtime.port}/oauth/mcp/callback",
     )
     await session.run()

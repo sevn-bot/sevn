@@ -44,6 +44,16 @@ class HostIdentity:
             raise RuntimeError("host identity has no signing key")
         return self._key.sign(message)
 
+    def signing_seed_hex(self) -> str:
+        """The raw 32-byte Ed25519 seed as hex, for the supervised sevn-link edge client."""
+        if self._key is None:
+            raise RuntimeError("host identity has no signing key")
+        return self._key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        ).hex()
+
 
 def load_or_create(backend: SecretStore) -> HostIdentity:
     try:

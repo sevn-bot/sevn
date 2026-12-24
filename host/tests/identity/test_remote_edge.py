@@ -6,8 +6,8 @@ import asyncio
 import importlib.util
 import json
 import secrets
+import shutil
 import sqlite3
-import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -49,9 +49,16 @@ async def _host(
         yield host
 
 
+_TABLE_SQL = {
+    "devices": "SELECT * FROM devices",
+    "pairing_tickets": "SELECT * FROM pairing_tickets",
+    "push_registrations": "SELECT * FROM push_registrations",
+}
+
+
 def _rows(db: Path, table: str) -> list[tuple[object, ...]]:
     with sqlite3.connect(db) as connection:
-        return connection.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
+        return connection.execute(_TABLE_SQL[table]).fetchall()
 
 
 def _columns(db: Path, table: str) -> list[str]:
@@ -373,17 +380,20 @@ async def test_replayed_nonce_rejected(tmp_path: Path, monkeypatch: pytest.Monke
 # --- K-MIG -----------------------------------------------------------------------------------
 
 
-def test_migrations_single_head() -> None:
-    completed = subprocess.run(
-        ["make", "db-heads"],  # noqa: S607 — the repo Makefile target CI runs
+async def test_migrations_single_head() -> None:
+    make = shutil.which("make")
+    assert make is not None, "make must be on PATH"
+    process = await asyncio.create_subprocess_exec(
+        make,
+        "db-heads",
         cwd=repo_root(),
-        check=False,
-        capture_output=True,
-        text=True,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
-    assert completed.returncode == 0, completed.stderr
+    stdout, stderr = await process.communicate()
+    assert process.returncode == 0, stderr.decode()
     head = script_head()
-    assert head in completed.stdout, completed.stdout
+    assert head in stdout.decode(), stdout.decode()
 
 
 def test_push_registrations_migration_upgrade(tmp_path: Path) -> None:
@@ -426,3 +436,85 @@ def test_push_registrations_migration_upgrade(tmp_path: Path) -> None:
     assert version == [(script_head(),)]
     assert "push_registrations" in tables
     assert devices == [("dev_fixture", "Fixture phone")]
+
+
+async def test_dtls_session_handshake_uses_both_fingerprints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import handshake
+    from sevn.protocol.session import Session
+    from sevn.transports.memory import pair
+    from support.pairing import raw_public
+
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        pubkey_x, _raw_x = _x25519()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = pubkey_x
+        paired = await complete(host, frame)
+        device.id = paired.device_id
+        client_fp = handshake.dtls_fingerprint(b"client-dtls-cert")
+        host_fp = handshake.dtls_fingerprint(b"host-dtls-cert")
+        client, server = pair()
+        session = Session(
+            server,
+            host.hub,
+            token=host.token,
+            queue_limit=host.queue_limit,
+            loopback=False,
+            allowed_hosts=(),
+            dtls_fingerprints=(client_fp, host_fp),
+        )
+        task = asyncio.create_task(session.run())
+        try:
+            await send_frame(
+                client,
+                {
+                    "t": "hello",
+                    "proto": [1, 1],
+                    "client": "web",
+                    "device": device.id,
+                    "last_seq": 0,
+                    "caps": [],
+                },
+            )
+            challenge = await recv_frame(client)
+            assert challenge["t"] == "challenge"
+            nonce = handshake.unb64u(challenge["nonce"])
+            handshake.verify_dtls_challenge(
+                raw_public_from_identity(host.hub.identity),
+                nonce,
+                client_fp,
+                host_fp,
+                challenge["host_sig"],
+            )
+            # The origin-era signature does not verify in the DTLS-bound handshake.
+            with pytest.raises(handshake.BadSignature):
+                handshake.verify_dtls_challenge(
+                    raw_public_from_identity(host.hub.identity),
+                    nonce,
+                    "0" * 64,
+                    host_fp,
+                    challenge["host_sig"],
+                )
+            auth = handshake.sign_dtls_auth(device.key, nonce, host_fp, client_fp)
+            await send_frame(client, {"t": "auth", "device_sig": auth})
+            welcome = await recv_frame(client)
+            assert welcome["t"] == "welcome"
+            assert session.scope == "member"
+            assert device.id == device.id
+            assert raw_public(device.key)
+        finally:
+            await session.close(1000, "test done")
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+
+def raw_public_from_identity(identity: Any) -> bytes:
+    from sevn.identity.keys import HostIdentity
+
+    assert isinstance(identity, HostIdentity)
+    return identity.public_key

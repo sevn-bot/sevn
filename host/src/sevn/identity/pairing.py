@@ -42,6 +42,7 @@ from sevn.identity.handshake import b64u, unb64u
 from sevn.identity.keys import HostIdentity
 from sevn.log import logger
 from sevn.protocol.errors import Scope
+from sevn.secrets.errors import SecretBackendReadOnly, SecretNotFound, SecretsBackendError
 from sevn.store.db import utcnow
 from sevn.store.models import Device, PairingAttempt, PairingTicket
 
@@ -235,7 +236,7 @@ def _host_push_pubkey() -> str | None:
 
         key = push_keys.load_or_create_push(open_backend(Settings.load(), Paths.from_env()))
         return key.public_b64
-    except Exception:  # noqa: BLE001 — push is optional for direct-only hosts
+    except (OSError, ValueError, SecretsBackendError, SecretNotFound, SecretBackendReadOnly):
         logger.warning("could not load the host push key during pairing")
         return None
 

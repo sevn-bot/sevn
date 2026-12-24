@@ -42,6 +42,8 @@ pub enum Frame {
         conn_id: String,
         transport: String,
         device: Option<String>,
+        client_fp: Option<String>,
+        host_fp: Option<String>,
     },
     ConnText {
         conn_id: String,
@@ -146,6 +148,14 @@ pub fn decode_body(kind: u8, payload: &[u8]) -> Result<Frame, ProtoError> {
                 .get("device")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            client_fp: object
+                .get("client_fp")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            host_fp: object
+                .get("host_fp")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         }),
         KIND_CONN_TEXT => Ok(Frame::ConnText {
             conn_id: string("conn_id")?,
@@ -213,10 +223,18 @@ pub fn frame_body(frame: &Frame) -> Result<(u8, Vec<u8>), ProtoError> {
             conn_id,
             transport,
             device,
+            client_fp,
+            host_fp,
         } => {
             let mut object = json!({"conn_id": conn_id, "transport": transport});
             if let Some(device) = device {
                 object["device"] = Value::String(device.clone());
+            }
+            if let Some(client_fp) = client_fp {
+                object["client_fp"] = Value::String(client_fp.clone());
+            }
+            if let Some(host_fp) = host_fp {
+                object["host_fp"] = Value::String(host_fp.clone());
             }
             (KIND_CONN_OPEN, object)
         }

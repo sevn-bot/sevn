@@ -110,3 +110,72 @@ async fn edge_client_reconnects_and_signs_hello() {
     task.abort();
     server.abort();
 }
+
+#[tokio::test]
+async fn edge_host_runtime_reconnects_and_signs_hello() {
+    use sevn_link::config::EdgeConfig;
+    use sevn_link::edge_host::{EdgeEvent, run_edge_socket};
+
+    let seed = [31_u8; 32];
+    let verifying = VerifyingKey::from(&SigningKey::from_bytes(&seed));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (hello_tx, mut hello_rx) = mpsc::unbounded_channel::<Value>();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = accept_async(stream).await.expect("ws accept");
+            let first = ws.next().await.expect("hello").expect("text");
+            let Message::Text(text) = first else {
+                panic!("expected text hello");
+            };
+            let hello: Value = serde_json::from_str(&text).expect("hello json");
+            hello_tx.send(hello).expect("hello channel");
+            ws.send(Message::Text(json!({"t": "hello.ok"}).to_string().into()))
+                .await
+                .expect("ack");
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            ws.close(None).await.expect("close");
+        }
+    });
+    let (event_tx, mut event_rx) = mpsc::channel::<EdgeEvent>(16);
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<Value>();
+    let _keep_out = out_tx;
+    let task = tokio::spawn(run_edge_socket(
+        EdgeConfig {
+            url: format!("ws://{addr}"),
+            host_id: "host_edge".into(),
+            host_seed: seed,
+        },
+        event_tx,
+        out_rx,
+    ));
+    for expected_ts in 0..2 {
+        let hello = tokio::time::timeout(std::time::Duration::from_secs(3), hello_rx.recv())
+            .await
+            .expect("hello timeout")
+            .expect("hello");
+        assert_eq!(hello["t"], "hello");
+        assert_eq!(hello["host_id"], "host_edge");
+        let ts = hello["ts"].as_i64().expect("ts");
+        if expected_ts == 1 {
+            assert!(ts >= 0);
+        }
+        let sig_bytes = b64u_decode(hello["sig"].as_str().expect("sig"));
+        let sig = Signature::from_slice(&sig_bytes).expect("sig bytes");
+        verifying
+            .verify(&host_hello_message("host_edge", ts), &sig)
+            .expect("hello verifies with host key");
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), event_rx.recv())
+            .await
+            .expect("event timeout")
+            .expect("event");
+        eprintln!("EDGE EVENT: {event:?}");
+        assert!(matches!(
+            event,
+            EdgeEvent::Frame(_) | EdgeEvent::Disconnected
+        ));
+    }
+    task.abort();
+    server.abort();
+}
