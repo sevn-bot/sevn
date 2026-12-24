@@ -33,7 +33,9 @@ export function hex(bytes: Uint8Array): string {
 }
 
 export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return new Uint8Array(
+    await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes)),
+  );
 }
 
 export async function newEd25519(): Promise<KeyPair> {
@@ -86,6 +88,10 @@ export function signalMessage(
   return text(`sevn-v1|${type}|${parts.join("")}`);
 }
 
+type StdioStream = {
+  on(event: "data", listener: (chunk: { toString(): string }) => void): void;
+};
+
 export type EdgeEnv = {
   mf: Miniflare;
   kv: KVNamespace;
@@ -109,7 +115,7 @@ export async function createEdgeEnv(
   const mf = new Miniflare({
     modules: true,
     script,
-    compatibilityDate: "2026-12-01",
+    compatibilityDate: "2026-08-06",
     kvNamespaces: ["SEVN_HOSTS"],
     durableObjects: {
       HOST_DO: { className: "HostDO", useSQLite: true },
@@ -121,11 +127,11 @@ export async function createEdgeEnv(
       APNS_BASE_URL: "https://api.push.apple.com",
       ...bindings,
     },
-    handleRuntimeStdio(stdout, stderr) {
-      stdout.on("data", (chunk: Buffer) => {
+    handleRuntimeStdio(stdout: StdioStream, stderr: StdioStream) {
+      stdout.on("data", (chunk) => {
         logs += chunk.toString();
       });
-      stderr.on("data", (chunk: Buffer) => {
+      stderr.on("data", (chunk) => {
         logs += chunk.toString();
       });
     },
@@ -140,8 +146,22 @@ export async function createEdgeEnv(
   };
 }
 
+type RawSocket = {
+  accept(): void;
+  addEventListener(
+    type: string,
+    listener: (event: {
+      data?: unknown;
+      code?: number;
+      reason?: string;
+    }) => void,
+  ): void;
+  send(data: unknown): void;
+  close(code?: number, reason?: string): void;
+};
+
 export type Socket = {
-  ws: WebSocket;
+  ws: unknown;
   messages: Record<string, unknown>[];
   send: (value: Record<string, unknown> | string) => void;
   waitFor: (
@@ -162,14 +182,15 @@ export async function openSocket(env: EdgeEnv, path: string): Promise<Socket> {
       `websocket upgrade failed: ${response.status} ${await response.text()}`,
     );
   }
-  const ws = response.webSocket;
-  if (ws === null || ws === undefined) {
+  const rawWs = response.webSocket;
+  if (rawWs === null || rawWs === undefined) {
     throw new Error("no webSocket on upgrade response");
   }
+  const ws = rawWs as unknown as RawSocket;
   ws.accept();
   const messages: Record<string, unknown>[] = [];
   let closed: { code: number; reason: string } | null = null;
-  ws.addEventListener("message", (event: MessageEvent) => {
+  ws.addEventListener("message", (event) => {
     const raw =
       typeof event.data === "string" ? event.data : String(event.data);
     try {
@@ -181,8 +202,11 @@ export async function openSocket(env: EdgeEnv, path: string): Promise<Socket> {
       // non-JSON control text is ignored by the harness
     }
   });
-  ws.addEventListener("close", (event: CloseEvent) => {
-    closed = { code: event.code, reason: event.reason };
+  ws.addEventListener("close", (event) => {
+    closed = {
+      code: typeof event.code === "number" ? event.code : 1006,
+      reason: typeof event.reason === "string" ? event.reason : "",
+    };
   });
   const waitFor = async (
     predicate: (message: Record<string, unknown>) => boolean,
