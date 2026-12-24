@@ -7,7 +7,6 @@ import {
   stubSockets,
   unb64u,
 } from "../support/direct.ts";
-import { red } from "../support/red.ts";
 
 /**
  * Plan 0080 W3.2/W6: identity keys (Ed25519 + X25519 per host), edge profiles and
@@ -22,8 +21,6 @@ import { red } from "../support/red.ts";
  *   `device_pubkey_x25519`, stores `transport: edgeUrl ? "edge" : "direct"` and
  *   `edge_url` / `device_key_x25519`; a duplicate `host_id` asks `confirmReplace` first.
  */
-const W6 = red("W6");
-
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -43,20 +40,17 @@ async function loadIdentity(): Promise<{
   };
 }
 
-W6(
-  "identity generates non-extractable Ed25519 and X25519 keys per host",
-  async () => {
-    const { generateDeviceIdentity } = await loadIdentity();
-    const first = await generateDeviceIdentity();
-    const second = await generateDeviceIdentity();
-    expect(unb64u(first.ed25519Pubkey).length).toBe(32);
-    expect(unb64u(first.x25519Pubkey).length).toBe(32);
-    expect(first.ed25519.privateKey.extractable).toBe(false);
-    expect(first.x25519.privateKey.extractable).toBe(false);
-    expect(first.x25519Pubkey).not.toBe(second.x25519Pubkey);
-    expect(first.ed25519Pubkey).not.toBe(second.ed25519Pubkey);
-  },
-);
+test("identity generates non-extractable Ed25519 and X25519 keys per host", async () => {
+  const { generateDeviceIdentity } = await loadIdentity();
+  const first = await generateDeviceIdentity();
+  const second = await generateDeviceIdentity();
+  expect(unb64u(first.ed25519Pubkey).length).toBe(32);
+  expect(unb64u(first.x25519Pubkey).length).toBe(32);
+  expect(first.ed25519.privateKey.extractable).toBe(false);
+  expect(first.x25519.privateKey.extractable).toBe(false);
+  expect(first.x25519Pubkey).not.toBe(second.x25519Pubkey);
+  expect(first.ed25519Pubkey).not.toBe(second.ed25519Pubkey);
+});
 
 type PairLink = {
   host_id: string;
@@ -154,53 +148,50 @@ async function pairingHost(
   return { stop: () => server.stop() };
 }
 
-W6(
-  "pairing accepts short code and stores profile with two key types",
-  async () => {
-    const { pairDevice, parsePairUri } = await loadPairing();
-    const profiles = await loadProfiles();
-    const key = await newHostKey();
-    const seen: Frame[] = [];
-    const host = await pairingHost(
-      "wss://mac.tailnet.ts.net/ws",
-      "host_mac",
-      key,
-      seen,
-    );
-    try {
-      expect(
-        parsePairUri(
-          "sevn://pair?h=host_mac&k=fp&t=abc&e=https%3A%2F%2Fedge.example",
-        ).edge_url,
-      ).toBe("https://edge.example");
-      const store = profiles.memoryProfileStore();
-      const profile = await pairDevice({
-        url: "wss://mac.tailnet.ts.net/ws",
-        ticket: "ABCD2345",
-        deviceName: "Phone",
-        platform: "web",
-        store,
-        edgeUrl: "https://edge.example",
-        expectedFp: key.fp,
-        expectedHostId: "host_mac",
-      });
-      const complete = seen.find((frame) => frame.t === "pair.complete");
-      expect(complete).toBeDefined();
-      expect(unb64u(String(complete?.device_pubkey_ed25519)).length).toBe(32);
-      expect(unb64u(String(complete?.device_pubkey_x25519)).length).toBe(32);
-      expect(profile.transport).toBe("edge");
-      expect(profile.edge_url).toBe("https://edge.example");
-      expect(profile.device_key).toBeInstanceOf(CryptoKey);
-      expect(profile.device_key.extractable).toBe(false);
-      expect(profile.device_key_x25519).toBeInstanceOf(CryptoKey);
-      expect(profile.device_key_x25519?.extractable).toBe(false);
-    } finally {
-      host.stop();
-    }
-  },
-);
+test("pairing accepts short code and stores profile with two key types", async () => {
+  const { pairDevice, parsePairUri } = await loadPairing();
+  const profiles = await loadProfiles();
+  const key = await newHostKey();
+  const seen: Frame[] = [];
+  const host = await pairingHost(
+    "wss://mac.tailnet.ts.net/ws",
+    "host_mac",
+    key,
+    seen,
+  );
+  try {
+    expect(
+      parsePairUri(
+        "sevn://pair?h=host_mac&k=fp&t=abc&e=https%3A%2F%2Fedge.example",
+      ).edge_url,
+    ).toBe("https://edge.example");
+    const store = profiles.memoryProfileStore();
+    const profile = await pairDevice({
+      url: "wss://mac.tailnet.ts.net/ws",
+      ticket: "ABCD2345",
+      deviceName: "Phone",
+      platform: "web",
+      store,
+      edgeUrl: "https://edge.example",
+      expectedFp: key.fp,
+      expectedHostId: "host_mac",
+    });
+    const complete = seen.find((frame) => frame.t === "pair.complete");
+    expect(complete).toBeDefined();
+    expect(unb64u(String(complete?.device_pubkey_ed25519)).length).toBe(32);
+    expect(unb64u(String(complete?.device_pubkey_x25519)).length).toBe(32);
+    expect(profile.transport).toBe("edge");
+    expect(profile.edge_url).toBe("https://edge.example");
+    expect(profile.device_key).toBeInstanceOf(CryptoKey);
+    expect(profile.device_key.extractable).toBe(false);
+    expect(profile.device_key_x25519).toBeInstanceOf(CryptoKey);
+    expect(profile.device_key_x25519?.extractable).toBe(false);
+  } finally {
+    host.stop();
+  }
+});
 
-W6("device key differs per host", async () => {
+test("device key differs per host", async () => {
   const { pairDevice } = await loadPairing();
   const profiles = await loadProfiles();
   const store = profiles.memoryProfileStore();
@@ -261,7 +252,7 @@ W6("device key differs per host", async () => {
   }
 });
 
-W6("duplicate pairing asks before replacing", async () => {
+test("duplicate pairing asks before replacing", async () => {
   const { pairDevice } = await loadPairing();
   const profiles = await loadProfiles();
   const store = profiles.memoryProfileStore();
