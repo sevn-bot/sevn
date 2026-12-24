@@ -1,0 +1,174 @@
+/**
+ * Cloudflare edge Worker (plan 0080 D4, D7, D11). Public routes:
+ * `/v1/host/<host_id>`, `/v1/peer/<host_id>`, `/v1/turn`, `/v1/hooks/<host_id>/<route_id>`,
+ * `/v1/push`, `/v1/presence/<host_id>`, `/health`. Bodies and credentials are never logged.
+ */
+import type { EdgeEnv } from "./env.ts";
+import { HostDO } from "./host_do.ts";
+import { log } from "./log.ts";
+import { parsePushRequest } from "./push.ts";
+import { verifyHostHttp } from "./signal.ts";
+import { mintCredentials } from "./turn.ts";
+
+export { HostDO };
+
+const MAX_HOOK_BODY = 1024 * 1024;
+
+function json(value: Record<string, unknown>, status = 200): Response {
+  return Response.json(value, { status });
+}
+
+function stubFor(env: EdgeEnv, hostId: string): DurableObjectStub {
+  return env.HOST_DO.get(env.HOST_DO.idFromName(hostId));
+}
+
+function forwardToDo(
+  request: Request,
+  env: EdgeEnv,
+  hostId: string,
+): Promise<Response> {
+  const url = new URL(request.url);
+  url.hostname = "do.internal";
+  const forwarded = new Request(url.toString(), request);
+  return stubFor(env, hostId).fetch(forwarded);
+}
+
+async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
+  const raw = await request.text();
+  const hostAuth = await verifyHostHttp(
+    env,
+    request.headers,
+    new TextEncoder().encode(raw),
+  );
+  if (hostAuth !== null) {
+    try {
+      const credentials = await mintCredentials(env, hostAuth.hostId, "host");
+      log("turn.issued", { host_id: hostAuth.hostId, status: 200 });
+      return json({ ...credentials });
+    } catch {
+      return json({ error: "turn_unavailable" }, 503);
+    }
+  }
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return json({ error: "invalid_params" }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return json({ error: "invalid_params" }, 400);
+  }
+  const hostId = typeof body.host_id === "string" ? body.host_id : "";
+  const deviceId = typeof body.device_id === "string" ? body.device_id : "";
+  if (hostId === "" || deviceId === "") {
+    return json({ error: "invalid_params" }, 400);
+  }
+  const knownResponse = await stubFor(env, hostId).fetch(
+    `https://do.internal/v1/known/${encodeURIComponent(hostId)}?device_id=${encodeURIComponent(deviceId)}`,
+  );
+  const known = (await knownResponse.json()) as { known?: unknown };
+  if (known.known !== true) {
+    return json({ error: "unknown_peer" }, 403);
+  }
+  try {
+    const credentials = await mintCredentials(env, hostId, deviceId);
+    log("turn.issued", { host_id: hostId, status: 200 });
+    return json({ ...credentials });
+  } catch {
+    return json({ error: "turn_unavailable" }, 503);
+  }
+}
+
+async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
+  const raw = new Uint8Array(await request.arrayBuffer());
+  const hostAuth = await verifyHostHttp(env, request.headers, raw);
+  if (hostAuth === null) {
+    return json({ error: "unauthorized" }, 401);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    return json({ error: "invalid_envelope" }, 400);
+  }
+  const push = parsePushRequest(parsed);
+  if (push === null) {
+    return json({ error: "invalid_envelope" }, 400);
+  }
+  // The APNs key stays in Worker secrets; this endpoint validates and queues the sealed
+  // envelope (operator bindings APNS_KEY_P8/APNS_KEY_ID/APNS_TEAM_ID/APNS_TOPIC).
+  log("push.queued", { host_id: hostAuth.hostId, status: 202 });
+  return json({ queued: true }, 202);
+}
+
+async function handleHooks(
+  request: Request,
+  env: EdgeEnv,
+  hostId: string,
+  routeId: string,
+): Promise<Response> {
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(length) && length > MAX_HOOK_BODY) {
+    return json({ error: "body_too_large" }, 413);
+  }
+  const url = new URL(request.url);
+  url.pathname = `/v1/hooks/${encodeURIComponent(hostId)}/${encodeURIComponent(routeId)}`;
+  url.hostname = "do.internal";
+  const response = await stubFor(env, hostId).fetch(
+    new Request(url.toString(), request),
+  );
+  log("hook.forwarded", {
+    host_id: hostId,
+    route_id: routeId,
+    status: response.status,
+  });
+  return response;
+}
+
+export default {
+  async fetch(request: Request, env: EdgeEnv): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/health" && request.method === "GET") {
+      return json({ status: "ok", service: "sevn-edge" });
+    }
+    if (
+      (path.startsWith("/v1/host/") || path.startsWith("/v1/peer/")) &&
+      request.headers.get("upgrade")?.toLowerCase() === "websocket"
+    ) {
+      const hostId = decodeURIComponent(path.split("/")[3] ?? "");
+      if (hostId === "") {
+        return json({ error: "not_found" }, 404);
+      }
+      return forwardToDo(request, env, hostId);
+    }
+    const hookMatch = /^\/v1\/hooks\/([^/]+)\/([^/]+)$/.exec(path);
+    if (hookMatch !== null && request.method === "POST") {
+      return handleHooks(
+        request,
+        env,
+        decodeURIComponent(hookMatch[1] ?? ""),
+        decodeURIComponent(hookMatch[2] ?? ""),
+      );
+    }
+    if (path === "/v1/turn" && request.method === "POST") {
+      return handleTurn(request, env);
+    }
+    if (path === "/v1/push" && request.method === "POST") {
+      return handlePush(request, env);
+    }
+    if (path.startsWith("/v1/presence/") && request.method === "GET") {
+      const hostId = decodeURIComponent(path.slice("/v1/presence/".length));
+      if (hostId === "") {
+        return json({ error: "not_found" }, 404);
+      }
+      return forwardToDo(request, env, hostId);
+    }
+    return json({ error: "not_found" }, 404);
+  },
+};

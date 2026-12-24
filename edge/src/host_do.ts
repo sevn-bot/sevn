@@ -1,0 +1,387 @@
+/**
+ * One Durable Object per host (plan 0080 D4): host socket auth, peer routing, webhook
+ * forwarding and presence. It stores routing only; bodies, tokens and push data are never
+ * persisted or logged.
+ */
+import type { EdgeEnv } from "./env.ts";
+import {
+  encodeHookBody,
+  filteredHookHeaders,
+  HOOK_TIMEOUT_MS,
+  MAX_HOOK_BODY,
+} from "./hooks.ts";
+import { log } from "./log.ts";
+import { parsePresenceQuery } from "./presence.ts";
+import { verifyHostHello } from "./signal.ts";
+
+type Pending = {
+  resolve: (frame: Record<string, unknown>) => void;
+};
+
+type Peer = {
+  id: string;
+  ws: WebSocket;
+  deviceId: string;
+  accepted: boolean;
+  pending: Record<string, unknown>[];
+};
+
+type Host = {
+  ws: WebSocket;
+  hostId: string;
+  authed: boolean;
+  peers: Map<string, Peer>;
+  pending: Map<string, Pending>;
+};
+
+const PRESENCE_TIMEOUT_MS = 3_000;
+
+function randomId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID()}`;
+}
+
+function textOf(data: unknown): string {
+  if (typeof data === "string") {
+    return data;
+  }
+  if (data instanceof ArrayBuffer) {
+    return new TextDecoder().decode(data);
+  }
+  if (ArrayBuffer.isView(data)) {
+    return new TextDecoder().decode(
+      new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+    );
+  }
+  return String(data);
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore malformed frames
+  }
+  return null;
+}
+
+function acceptSocket(ws: WebSocket): void {
+  (ws as unknown as { accept(): void }).accept();
+}
+
+function sendJson(ws: WebSocket, value: Record<string, unknown>): void {
+  try {
+    ws.send(JSON.stringify(value));
+  } catch {
+    // socket already closed
+  }
+}
+
+function closeSocket(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // socket already closed
+  }
+}
+
+function wsResponse(client: WebSocket): Response {
+  return new Response(null, {
+    status: 101,
+    webSocket: client,
+  } as unknown as ResponseInit);
+}
+
+export class HostDO {
+  private readonly env: EdgeEnv;
+  private host: Host | null = null;
+
+  constructor(_ctx: DurableObjectState, env: EdgeEnv) {
+    this.env = env;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path.startsWith("/v1/hooks/")) {
+      return this.handleHook(request, path);
+    }
+    if (path.startsWith("/v1/presence/")) {
+      return this.handlePresence(request, url);
+    }
+    if (path.startsWith("/v1/known/")) {
+      const deviceId = url.searchParams.get("device_id") ?? "";
+      const known =
+        this.host !== null &&
+        [...this.host.peers.values()].some(
+          (peer) => peer.accepted && peer.deviceId === deviceId,
+        );
+      return Response.json({ known });
+    }
+    if (path.startsWith("/v1/host/")) {
+      const hostId = decodeURIComponent(path.slice("/v1/host/".length));
+      return this.openHost(hostId);
+    }
+    if (path.startsWith("/v1/peer/")) {
+      return this.openPeer();
+    }
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+
+  private openHost(hostId: string): Response {
+    if (this.host !== null) {
+      closeSocket(this.host.ws, 1000, "replaced");
+      this.host = null;
+    }
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    acceptSocket(server);
+    const host: Host = {
+      ws: server,
+      hostId,
+      authed: false,
+      peers: new Map(),
+      pending: new Map(),
+    };
+    this.host = host;
+    server.addEventListener("message", (event: MessageEvent) => {
+      void this.onHostMessage(host, textOf(event.data));
+    });
+    server.addEventListener("close", () => {
+      if (this.host === host) {
+        this.host = null;
+      }
+      for (const peer of host.peers.values()) {
+        closeSocket(peer.ws, 1011, "host_closed");
+      }
+      host.peers.clear();
+      for (const pending of host.pending.values()) {
+        pending.resolve({ t: "error" });
+      }
+      host.pending.clear();
+    });
+    return wsResponse(client);
+  }
+
+  private openPeer(): Response {
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    acceptSocket(server);
+    let peer: Peer | null = null;
+    server.addEventListener("message", (event: MessageEvent) => {
+      const frame = parseObject(textOf(event.data));
+      if (frame === null) {
+        return;
+      }
+      const host = this.host;
+      if (host === null) {
+        closeSocket(server, 1011, "host_offline");
+        return;
+      }
+      if (peer === null) {
+        if (
+          frame.t !== "hello" ||
+          typeof frame.device_id !== "string" ||
+          frame.device_id === ""
+        ) {
+          closeSocket(server, 4001, "unauthorized");
+          return;
+        }
+        const created: Peer = {
+          id: randomId("peer"),
+          ws: server,
+          deviceId: frame.device_id,
+          accepted: false,
+          pending: [],
+        };
+        peer = created;
+        host.peers.set(created.id, created);
+        sendJson(host.ws, {
+          t: "peer.hello",
+          peer: created.id,
+          hello: frame,
+        });
+        return;
+      }
+      if (!peer.accepted) {
+        peer.pending.push(frame);
+        return;
+      }
+      sendJson(host.ws, { t: "signal", peer: peer.id, signal: frame });
+    });
+    server.addEventListener("close", () => {
+      const host = this.host;
+      if (host !== null && peer !== null) {
+        host.peers.delete(peer.id);
+        sendJson(host.ws, { t: "peer.gone", peer: peer.id });
+      }
+    });
+    return wsResponse(client);
+  }
+
+  private async onHostMessage(host: Host, text: string): Promise<void> {
+    const frame = parseObject(text);
+    if (frame === null) {
+      return;
+    }
+    if (!host.authed) {
+      if (frame.t !== "hello") {
+        closeSocket(host.ws, 4001, "unauthorized");
+        return;
+      }
+      const ts = frame.ts;
+      if (
+        frame.host_id !== host.hostId ||
+        typeof ts !== "number" ||
+        !Number.isInteger(ts) ||
+        typeof frame.sig !== "string"
+      ) {
+        closeSocket(host.ws, 4001, "unauthorized");
+        return;
+      }
+      const ok = await verifyHostHello(this.env, host.hostId, ts, frame.sig);
+      if (!ok) {
+        closeSocket(host.ws, 4001, "unauthorized");
+        return;
+      }
+      host.authed = true;
+      log("host.authenticated", { host_id: host.hostId });
+      sendJson(host.ws, { t: "hello.ok" });
+      return;
+    }
+    if (frame.t === "peer.accept" || frame.t === "peer.reject") {
+      const peerId = typeof frame.peer === "string" ? frame.peer : "";
+      const peer = host.peers.get(peerId);
+      if (peer === undefined) {
+        return;
+      }
+      if (frame.t === "peer.accept") {
+        peer.accepted = true;
+        const queued = peer.pending.splice(0);
+        for (const signal of queued) {
+          sendJson(host.ws, { t: "signal", peer: peer.id, signal });
+        }
+      } else {
+        host.peers.delete(peerId);
+        closeSocket(peer.ws, 4001, "unauthorized");
+      }
+      return;
+    }
+    if (frame.t === "signal") {
+      const peerId = typeof frame.peer === "string" ? frame.peer : "";
+      const peer = host.peers.get(peerId);
+      if (peer === undefined || !peer.accepted) {
+        return;
+      }
+      const signal = frame.signal;
+      if (typeof signal === "object" && signal !== null) {
+        sendJson(peer.ws, signal as Record<string, unknown>);
+      }
+      return;
+    }
+    if (frame.t === "hook.response" || frame.t === "presence.result") {
+      const id = typeof frame.id === "string" ? frame.id : "";
+      const pending = host.pending.get(id);
+      if (pending !== undefined) {
+        host.pending.delete(id);
+        pending.resolve(frame);
+      }
+    }
+  }
+
+  private waitFor(
+    host: Host,
+    id: string,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown>> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        host.pending.delete(id);
+        resolve({ t: "timeout" });
+      }, timeoutMs);
+      host.pending.set(id, {
+        resolve: (frame) => {
+          clearTimeout(timer);
+          resolve(frame);
+        },
+      });
+    });
+  }
+
+  private async handleHook(request: Request, path: string): Promise<Response> {
+    const parts = path.split("/").filter((item) => item !== "");
+    // /v1/hooks/<host_id>/<route_id>
+    const routeId = parts[3] ?? "";
+    if (routeId === "") {
+      return Response.json({ error: "not_found" }, { status: 404 });
+    }
+    const raw = new Uint8Array(await request.arrayBuffer());
+    if (raw.length > MAX_HOOK_BODY) {
+      return Response.json({ error: "body_too_large" }, { status: 413 });
+    }
+    const host = this.host;
+    if (host === null || !host.authed) {
+      return Response.json({ error: "host_offline" }, { status: 503 });
+    }
+    const id = randomId("req");
+    const waiting = this.waitFor(host, id, HOOK_TIMEOUT_MS);
+    sendJson(host.ws, {
+      t: "hook",
+      id,
+      route_id: routeId,
+      headers: filteredHookHeaders(request.headers),
+      body: encodeHookBody(raw),
+    });
+    const frame = await waiting;
+    if (frame.t === "timeout") {
+      return Response.json({ error: "host_timeout" }, { status: 504 });
+    }
+    const status =
+      typeof frame.status === "number" &&
+      frame.status >= 100 &&
+      frame.status <= 599
+        ? frame.status
+        : 502;
+    const body = typeof frame.body === "string" ? frame.body : "";
+    return new Response(body, { status });
+  }
+
+  private async handlePresence(_request: Request, url: URL): Promise<Response> {
+    const query = parsePresenceQuery(url);
+    if (query === null) {
+      return Response.json({ error: "invalid_signature" }, { status: 401 });
+    }
+    const host = this.host;
+    const hostId = decodeURIComponent(
+      url.pathname.slice("/v1/presence/".length),
+    );
+    if (host === null || !host.authed) {
+      return Response.json({ error: "host_offline" }, { status: 503 });
+    }
+    const id = randomId("pres");
+    const waiting = this.waitFor(host, id, PRESENCE_TIMEOUT_MS);
+    sendJson(host.ws, {
+      t: "presence.query",
+      id,
+      device_id: query.deviceId,
+      ts: query.ts,
+      sig: query.sig,
+    });
+    const frame = await waiting;
+    if (frame.t === "timeout") {
+      return Response.json({ error: "host_timeout" }, { status: 504 });
+    }
+    return Response.json({
+      online: frame.online === true,
+      host_id: hostId,
+    });
+  }
+}
