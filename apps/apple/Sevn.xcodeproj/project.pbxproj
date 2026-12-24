@@ -78,6 +78,7 @@
 		F2333DC0A6742D1E9A8E9D55 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
 		F3527CAF6697625A42F42FC2 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
 		F7F458BE3488B35663E2A4E6 /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = C83BE70958CDB8F47D852918 /* SevnContracts */; };
+		FD9555C6A7C934DCA9E28F97 /* ComputerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C6C4934120C45686F018FF2 /* ComputerTests.swift */; };
 		FE627D0AE56CCA6F79FE9858 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = C7A5D9E829B4B86B831D6E60 /* SevnKit */; };
 		FEDAEFBC774F6D13FD6E063D /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = 3FEA12F7A0ABB28D835EB182 /* SevnContracts */; };
 /* End PBXBuildFile section */
@@ -108,6 +109,7 @@
 		8061A9555916361826A17FA9 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		88E135CEC752AC3296E2FA72 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		90DEC20C94325D125F36EF42 /* Red.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Red.swift; sourceTree = "<group>"; };
+		9C6C4934120C45686F018FF2 /* ComputerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerTests.swift; sourceTree = "<group>"; };
 		AF74494F4F3BB2D410EE286D /* pattern-1280x720.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pattern-1280x720.json"; sourceTree = "<group>"; };
 		BCE04B1BEC0841F397690750 /* SevnLinkTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SevnLinkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BE781808C986AAC593B13CAF /* SevnUI */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SevnUI; path = Packages/SevnUI; sourceTree = SOURCE_ROOT; };
@@ -305,6 +307,7 @@
 			isa = PBXGroup;
 			children = (
 				DD6A52784ED45B4304F1CDE7 /* ChatTests.swift */,
+				9C6C4934120C45686F018FF2 /* ComputerTests.swift */,
 				26B1193D9BD96421DC2AC31B /* GenUITests.swift */,
 			);
 			path = SevnUITests;
@@ -622,6 +625,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				198E585107B5B2C9CEF8316E /* ChatTests.swift in Sources */,
+				FD9555C6A7C934DCA9E28F97 /* ComputerTests.swift in Sources */,
 				5ED56FE92C70DCA31C58AF76 /* ConnectionConformance.swift in Sources */,
 				2F971160CD2F1386C0FB5390 /* GenUITests.swift in Sources */,
 				259BB7760BC851309650E0DC /* Red.swift in Sources */,

@@ -38,3 +38,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [dev-dependencies]
 sha2 = "0.10"
+
+[[test]]
+name = "video"
+path = "../../tests/video.rs"
+
+[[test]]
+name = "screen"
+path = "../../tests/screen.rs"
+
+[[test]]
+name = "input"
+path = "../../tests/input.rs"

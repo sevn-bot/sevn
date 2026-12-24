@@ -1,0 +1,388 @@
+/**
+ * Plan 0075 W4: the Computer panel (green after W4).
+ *
+ * Tabs Details · Library · Computer; while collapsed a thumbnail polls
+ * `screen.snapshot`, expanding starts the video track via `screen.open`.
+ * Take control sends normalized input; bot activity shows Stop bot; missing
+ * Screen Recording permission shows the permissions guide.
+ */
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { red } from "../support/red.ts";
+
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockReturnValue({
+    left: 0,
+    top: 0,
+    right: 640,
+    bottom: 400,
+    width: 640,
+    height: 400,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+type EventHandler = (event: {
+  s: number;
+  k: string;
+  d: Record<string, unknown>;
+}) => void;
+
+type HostShape = {
+  call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  onEvent: (handler: EventHandler) => () => void;
+  onScreencast: (handler: (frame: unknown) => void) => () => void;
+  onStatus: (handler: (status: string) => void) => () => void;
+  onTick: (
+    kind: string,
+    handler: (data: Record<string, unknown>) => void,
+  ) => () => void;
+  transcribe: () => Promise<unknown>;
+  speak: () => Promise<unknown>;
+};
+
+const SOURCES = {
+  sources: [
+    {
+      source: "host",
+      available: true,
+      status: "available",
+      control: true,
+    },
+    {
+      source: "browser",
+      available: true,
+      status: "available",
+      control: true,
+    },
+  ],
+};
+
+function fakeHost(
+  overrides: Record<string, Record<string, unknown> | (() => unknown)> = {},
+): {
+  host: HostShape;
+  calls: Array<{ method: string; params: Record<string, unknown> }>;
+  emit: (event: { s: number; k: string; d: Record<string, unknown> }) => void;
+} {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let eventHandler: EventHandler | undefined;
+  const replies: Record<string, unknown> = {
+    "screen.sources": SOURCES,
+    "screen.snapshot": {
+      mime: "image/jpeg",
+      data: "/9j/4AAQSkZJRg==",
+      width: 64,
+      height: 36,
+    },
+    "screen.open": {
+      session_id: "scr_1",
+      signal: {
+        kind: "screen",
+        session_id: "scr_1",
+        source: "host",
+        mode: "view",
+      },
+    },
+    "screen.control": { ok: true, control: true, paused: true },
+    "screen.input": { ok: true },
+    "screen.close": { closed: true },
+    "screen.stop_bot": {
+      cancelled: true,
+      status: "cancelled",
+      turn_id: "turn_1",
+    },
+    ...overrides,
+  };
+  const host: HostShape = {
+    call: vi.fn(async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      const reply = replies[method];
+      return typeof reply === "function"
+        ? await (reply as () => unknown)()
+        : (reply ?? {});
+    }),
+    onEvent: vi.fn((handler: EventHandler) => {
+      eventHandler = handler;
+      return () => undefined;
+    }),
+    onScreencast: vi.fn(() => () => undefined),
+    onStatus: vi.fn((handler: (status: string) => void) => {
+      handler("connected");
+      return () => undefined;
+    }),
+    onTick: vi.fn(() => () => undefined),
+    transcribe: vi.fn(async () => ({})),
+    speak: vi.fn(async () => ({})),
+  };
+  return {
+    host,
+    calls,
+    emit: (event) => {
+      eventHandler?.(event);
+    },
+  };
+}
+
+async function mountPanel(
+  host: HostShape,
+  props: Record<string, unknown> = {},
+): Promise<{ unmount: () => void }> {
+  const componentPath = "../../src/app/computer/ComputerPanel.tsx";
+  const { ComputerPanel } = await import(componentPath);
+  const { HostClientContext } = await import("../../src/client/hooks.ts");
+  const view = render(
+    <HostClientContext.Provider value={host as never}>
+      <ComputerPanel botId="bot_a" pollMs={40} {...props} />
+    </HostClientContext.Provider>,
+  );
+  return { unmount: () => view.unmount() };
+}
+
+red("W4")("panel tabs Details Library Computer", async () => {
+  const { startHarness } = await import("../chat/host.ts");
+  const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
+  const { Shell } = await import("../../src/app/shell/Shell.tsx");
+  const harness = await startHarness({
+    "history.read": { actions: [] },
+    "system.info": { caps: { panel_methods: [] } },
+    "bots.get": {
+      id: "bot_a",
+      name: "Alpha",
+      browser_enabled: true,
+      computer_use: true,
+    },
+    "screen.sources": SOURCES,
+  });
+  try {
+    render(
+      <Shell
+        path="/bots/bot_a"
+        sidebar={<nav aria-label="Fleet">Navigation</nav>}
+        panel={<RightPanel botId="bot_a" agentId={null} />}
+      >
+        <p>Conversation</p>
+      </Shell>,
+    );
+    for (const name of ["Details", "Library", "Computer"]) {
+      await vi.waitFor(() =>
+        expect(screen.getByRole("tab", { name })).toBeTruthy(),
+      );
+    }
+  } finally {
+    harness.stop();
+  }
+});
+
+red("W4")("thumbnail polls snapshot when collapsed", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.filter((call) => call.method === "screen.snapshot").length,
+    ).toBeGreaterThan(0),
+  );
+  expect(
+    fake.calls.filter((call) => call.method === "screen.open"),
+  ).toHaveLength(0);
+  expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
+});
+
+red("W4")("expand starts video", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.open" &&
+          call.params.bot_id === "bot_a" &&
+          call.params.source === "host" &&
+          call.params.mode === "view",
+      ),
+    ).toBe(true),
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByLabelText("Live screen")).toBeTruthy(),
+  );
+});
+
+red("W4")("take control sends normalized input", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.control" &&
+          call.params.session_id === "scr_1" &&
+          call.params.on === true,
+      ),
+    ).toBe(true),
+  );
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.mouseMove(layer, { clientX: 320, clientY: 100 });
+  fireEvent.mouseDown(layer, { clientX: 320, clientY: 100, button: 0 });
+  fireEvent.mouseUp(layer, { clientX: 320, clientY: 100, button: 0 });
+  await vi.waitFor(() => {
+    const inputs = fake.calls.filter((call) => call.method === "screen.input");
+    expect(inputs.length).toBeGreaterThanOrEqual(2);
+    const event = inputs[0]?.params.event as Record<string, unknown>;
+    expect(event.x).toBeCloseTo(0.5, 2);
+    expect(event.y).toBeCloseTo(0.25, 2);
+    expect(["move", "down", "up"]).toContain(event.t);
+  });
+});
+
+red("W4")("bot activity overlay and Stop bot", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  await act(async () => {
+    fake.emit({
+      s: 1,
+      k: "computer.action",
+      d: {
+        action_id: "act_1",
+        bot_id: "bot_a",
+        agent_id: "agent_1",
+        tool: "click",
+        target_app: "Finder",
+        target_window: "Desktop",
+        result_status: "ok",
+      },
+    });
+  });
+  await vi.waitFor(() => expect(screen.getByText("Bot activity")).toBeTruthy());
+  expect(screen.getByText(/Finder/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Stop bot" }));
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.stop_bot" && call.params.bot_id === "bot_a",
+      ),
+    ).toBe(true),
+  );
+});
+
+red("W4")("assist card opens panel on browser source", async () => {
+  const { startHarness, requestParams } = await import("../chat/host.ts");
+  const { A2UISurface } = await import("../../src/app/genui/A2UISurface.tsx");
+  const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
+  const { Shell } = await import("../../src/app/shell/Shell.tsx");
+  const harness = await startHarness({
+    "history.read": { actions: [] },
+    "system.info": { caps: { panel_methods: [] } },
+    "bots.get": { id: "bot_a", name: "Alpha", browser_enabled: true },
+    "screen.sources": SOURCES,
+    "browser.view.open": { view_id: null, assist: null },
+    "ui.action": { status: "accepted" },
+  });
+  try {
+    const messages = [
+      {
+        version: "v0.9",
+        createSurface: {
+          surfaceId: "browser-assist-asst_1",
+          catalogId: "https://sevn.bot/a2ui/catalog.json",
+        },
+      },
+      {
+        version: "v0.9",
+        updateComponents: {
+          surfaceId: "browser-assist-asst_1",
+          components: [
+            {
+              id: "root",
+              component: "sevn.AssistCard",
+              prompt: "Log in to the fixture",
+            },
+          ],
+        },
+      },
+    ];
+    render(
+      <Shell
+        path="/bots/bot_a"
+        sidebar={<nav aria-label="Fleet">Navigation</nav>}
+        panel={<RightPanel botId="bot_a" agentId={null} />}
+      >
+        <A2UISurface surfaceId="browser-assist-asst_1" messages={messages} />
+      </Shell>,
+    );
+    const button = await screen.findByRole("button", {
+      name: "Open browser view",
+    });
+    fireEvent.click(button);
+    await vi.waitFor(() =>
+      expect(
+        screen
+          .getByRole("tab", { name: "Computer" })
+          .getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+    await vi.waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Browser" })
+          .getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    expect(requestParams(harness.requests, "ui.action")).toEqual([]);
+  } finally {
+    harness.stop();
+  }
+});
+
+red("W4")("permissions fallback shown", async () => {
+  const fake = fakeHost({
+    "screen.sources": {
+      sources: [
+        {
+          source: "host",
+          available: false,
+          status: "needs_permission",
+          control: false,
+          reason: "Screen Recording permission is needed",
+        },
+        {
+          source: "browser",
+          available: true,
+          status: "available",
+          control: true,
+        },
+      ],
+    },
+  });
+  await mountPanel(fake.host);
+  await vi.waitFor(() =>
+    expect(screen.getByText(/Screen Recording permission/i)).toBeTruthy(),
+  );
+  expect(screen.queryByLabelText("Live screen")).toBeNull();
+});
