@@ -6,4 +6,5 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "BLE", "RUF"]
 
 [lint.per-file-ignores]
 "host/tests/**" = ["S101"]
-"edge/selfhost/tests/**" = ["S101", "S603", "S607"]
+# Pytest files use bare assert statements (same convention as host/tests/**).
+"edge/selfhost/tests/test_edge.py" = ["S101"]
