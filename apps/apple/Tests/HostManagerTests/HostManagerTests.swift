@@ -72,6 +72,52 @@ final class FakeHealthChecker: HealthChecking, @unchecked Sendable {
     }
 }
 
+final class DelayedPollHealthChecker: HealthChecking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private var started = false
+    private var released = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    var pollStarted: Bool { withLock { started } }
+
+    func release() {
+        let continuation = withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            let waiter = waiter
+            self.waiter = nil
+            return waiter
+        }
+        continuation?.resume()
+    }
+
+    func check(port: Int) async -> Bool {
+        let call = withLock { () -> Int in
+            calls += 1
+            return calls
+        }
+        if call == 1 {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resumeNow = withLock { () -> Bool in
+                    started = true
+                    if released { return true }
+                    waiter = continuation
+                    return false
+                }
+                if resumeNow { continuation.resume() }
+            }
+            return true
+        }
+        return false
+    }
+}
+
 final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var current: Date
@@ -167,7 +213,7 @@ final class HostManagerTests: XCTestCase {
 
     private func makeManager(
         launcher: FakeLaunchAgent,
-        checker: FakeHealthChecker,
+        checker: any HealthChecking,
         defaults: UserDefaults,
         version: @escaping () -> String = { "1.0 (1)" },
         clock: @escaping () -> Date = Date.init,
@@ -1142,6 +1188,28 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(launcher.unregisterCount, 0)
         XCTAssertEqual(launcher.registerCount, 0)
         XCTAssertNotNil(manager.lastError)
+    }
+
+    func testStalePollAfterStopDoesNotOverwriteStoppedStatus() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = DelayedPollHealthChecker()
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            pollInterval: .seconds(3600)
+        )
+        await manager.start()
+        let polling = await waitUntil(timeout: 1) { checker.pollStarted }
+        XCTAssertTrue(polling)
+        let stopped = await manager.stop()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(manager.status, .stopped)
+        XCTAssertEqual(manager.health, .down)
+        checker.release()
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(manager.status, .stopped, "stale poll must not resurrect a stopped host")
+        XCTAssertEqual(manager.health, .down)
     }
 
     func testStartAfterConnectToRunningHostWhenCLIStopsRegistersBundledAgent() async throws {

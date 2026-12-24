@@ -84,6 +84,7 @@ public final class HostManager: ObservableObject {
 
     private var pollTask: Task<Void, Never>?
     private var running = false
+    private var pollGeneration = 0
     private var startingChecks = 0
     private var attemptStartedAt: Date?
     private var nextFailureAt: Date?
@@ -214,9 +215,7 @@ public final class HostManager: ObservableObject {
             lastError = "This host was started by the CLI"
             return false
         }
-        running = false
-        pollTask?.cancel()
-        pollTask = nil
+        stopPolling()
         do {
             try launcher.unregister()
         } catch {
@@ -297,16 +296,14 @@ public final class HostManager: ObservableObject {
         if !keepRunningInBackground {
             await stop()
         } else {
-            pollTask?.cancel()
-            pollTask = nil
+            stopPolling()
         }
     }
 
     /// Synchronous quit hook for applicationWillTerminate.
     public func handleQuitSync() {
         guard managesAgent else { return }
-        pollTask?.cancel()
-        pollTask = nil
+        stopPolling()
         if !keepRunningInBackground {
             try? launcher.unregister()
         }
@@ -314,11 +311,13 @@ public final class HostManager: ObservableObject {
 
     private func startPolling() {
         running = true
+        pollGeneration += 1
+        let generation = pollGeneration
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             guard let self else { return }
-            while await self.shouldKeepPolling() {
-                let keep = await self.pollOnce()
+            while await self.shouldKeepPolling(generation: generation) {
+                let keep = await self.pollOnce(generation: generation)
                 if !keep { break }
                 try? await Task.sleep(for: self.pollInterval)
                 if Task.isCancelled { break }
@@ -326,12 +325,22 @@ public final class HostManager: ObservableObject {
         }
     }
 
-    private func shouldKeepPolling() -> Bool {
-        running && !Task.isCancelled
+    private func stopPolling() {
+        running = false
+        pollGeneration += 1
+        pollTask?.cancel()
+        pollTask = nil
     }
 
-    private func pollOnce() async -> Bool {
+    private func shouldKeepPolling(generation: Int) -> Bool {
+        running && pollGeneration == generation && !Task.isCancelled
+    }
+
+    private func pollOnce(generation: Int? = nil) async -> Bool {
         let alive = await healthChecker.check(port: port)
+        if let generation {
+            guard !Task.isCancelled, running, pollGeneration == generation else { return false }
+        }
         if alive {
             if launcher.status() == .requiresApproval {
                 status = .requiresApproval
@@ -422,16 +431,12 @@ public final class HostManager: ObservableObject {
                     "Could not stop crash-looping host: \(error.localizedDescription)"
                 )
                 health = .down
-                running = false
-                pollTask?.cancel()
-                pollTask = nil
+                stopPolling()
                 return
             }
             status = .crashLoop
             health = .down
-            running = false
-            pollTask?.cancel()
-            pollTask = nil
+            stopPolling()
         }
     }
 

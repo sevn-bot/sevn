@@ -948,6 +948,44 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSessionRecoversAfterTransientInitialSyncFailure() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let failOnce = ResyncOnce()
+        let base = snapshotHandler(bots: [bot])
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list", await failOnce.takeFirst() {
+                throw ConnectionError.transport("temporary snapshot failure")
+            }
+            return try await base(method, params)
+        }
+        do {
+            try await session.start()
+            XCTFail("expected initial sync failure")
+        } catch {
+            XCTAssertTrue(
+                String(describing: error).contains("temporary snapshot failure"),
+                String(describing: error)
+            )
+        }
+        let reset = await MainActor.run {
+            session.status == .closed
+                && session.lastError?.contains("temporary snapshot failure") == true
+        }
+        XCTAssertTrue(reset, "failed initial sync must reset the session for retry and surface the error")
+        try await session.start()
+        let recovered = await waitUntil {
+            session.status == .connected
+                && session.bots.map(\.id) == [bot.id]
+                && session.lastError == nil
+        }
+        XCTAssertTrue(recovered, "Start host must be able to retry after a transient initial sync failure")
+        await session.stop()
+    }
+
     func testSessionSurfacesTerminalReconnectStatusAndRecovers() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2443,8 +2481,10 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(seqAfterFailure, 7)
         let firstSync = await connection.requests.filter { $0.method == "sync.since" }
         XCTAssertEqual(firstSync.map { $0.params["seq"]?.intValue }, [7])
+        let failedStatus = await MainActor.run { session.status }
+        XCTAssertEqual(failedStatus, .closed, "failed initial sync must reset the session for retry")
 
-        try await session.refreshAndSync()
+        try await session.start()
         let recovered = await waitUntil { session.lastSeq == 100 }
         XCTAssertTrue(recovered)
         XCTAssertEqual(try log.events().map(\.seq), [7] + Array(8...100))

@@ -152,7 +152,19 @@ public final class Session: ObservableObject {
             await stop()
             throw error
         }
-        try await refreshAndSync()
+        do {
+            try await refreshAndSync()
+        } catch let error as SyncAbortedError {
+            // Reconnect, new-welcome and stop aborts keep the live update task in charge
+            // of the next refresh; only non-abort initial sync failures tear down.
+            throw error
+        } catch is CancellationError {
+            // Caller cancellation keeps the live connection usable for a manual refresh.
+            throw CancellationError()
+        } catch {
+            await stop()
+            throw error
+        }
     }
 
     private func waitForFirstWelcome() async throws {
