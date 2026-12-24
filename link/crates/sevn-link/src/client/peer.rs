@@ -1,7 +1,7 @@
 //! Offerer peer loop for the sevn-link client (plan 0068 W2.1, D2–D6).
 
 use std::collections::{HashSet, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,17 +10,16 @@ use str0m::channel::ChannelId;
 use str0m::media::{Direction, MediaKind};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
-use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::channels::{CHANNEL_SPECS, closed_stream_label};
+use crate::channels::{CHANNEL_LABELS, CHANNEL_SPECS, closed_stream_label, stream_label};
 use crate::client::video_rx::VideoReceiver;
 use crate::client::{
     Channel, ClientCommand, HandshakeSigner, LinkConfig, LinkError, LinkState, Shared, Signaling,
     StreamHandle,
 };
-use crate::peer::dynamic_channel_config;
+use crate::peer::{TaskGuard, dynamic_channel_config};
 use crate::signal;
 
 const SCTP_BUFFER: usize = 4 * 1024 * 1024;
@@ -30,16 +29,6 @@ const H264_RTX_PT: u8 = 109;
 const H264_PROFILE_LEVEL_ID: u32 = 0x0042_e01f;
 
 type Reply = std::sync::mpsc::Sender<Result<(), LinkError>>;
-
-struct TaskGuard(Vec<tokio::task::JoinHandle<()>>);
-
-impl Drop for TaskGuard {
-    fn drop(&mut self) {
-        for task in &self.0 {
-            task.abort();
-        }
-    }
-}
 
 struct ChannelState {
     label: String,
@@ -113,44 +102,13 @@ async fn run_client(
     let _keep_signaling = signaling.clone();
     let _keep_signer = signer.clone();
 
-    let mut sockets: Vec<(SocketAddr, Arc<UdpSocket>)> = Vec::new();
-    for ip in signal::local::local_ipv4s() {
-        let bind_addr = SocketAddr::new(IpAddr::V4(ip), 0);
-        let std_sock = match std::net::UdpSocket::bind(bind_addr) {
-            Ok(sock) => sock,
-            Err(err) => {
-                let _ = reply.send(Err(LinkError::ConnectFailed(format!(
-                    "bind {bind_addr}: {err}"
-                ))));
-                return;
-            }
-        };
-        if let Err(err) = std_sock.set_nonblocking(true) {
-            let _ = reply.send(Err(LinkError::ConnectFailed(err.to_string())));
+    let sockets = match signal::local::bind_udp_sockets() {
+        Ok(sockets) => sockets,
+        Err(err) => {
+            let _ = reply.send(Err(LinkError::ConnectFailed(err)));
             return;
         }
-        let addr = match std_sock.local_addr() {
-            Ok(addr) => addr,
-            Err(err) => {
-                let _ = reply.send(Err(LinkError::ConnectFailed(err.to_string())));
-                return;
-            }
-        };
-        let sock = match UdpSocket::from_std(std_sock) {
-            Ok(sock) => Arc::new(sock),
-            Err(err) => {
-                let _ = reply.send(Err(LinkError::ConnectFailed(err.to_string())));
-                return;
-            }
-        };
-        sockets.push((addr, sock));
-    }
-    if sockets.is_empty() {
-        let _ = reply.send(Err(LinkError::ConnectFailed(
-            "no local UDP address".to_owned(),
-        )));
-        return;
-    }
+    };
     let local_addrs: Vec<SocketAddr> = sockets.iter().map(|(addr, _)| *addr).collect();
 
     let mut builder = Rtc::builder()
@@ -209,20 +167,7 @@ async fn run_client(
     }
 
     let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<(SocketAddr, Vec<u8>, SocketAddr)>();
-    let mut readers = Vec::new();
-    for (addr, sock) in &sockets {
-        let sock = Arc::clone(sock);
-        let tx = packet_tx.clone();
-        let local = *addr;
-        readers.push(tokio::spawn(async move {
-            let mut buf = vec![0_u8; 16 * 1024];
-            while let Ok((size, source)) = sock.recv_from(&mut buf).await {
-                if tx.send((local, buf[..size].to_vec(), source)).is_err() {
-                    break;
-                }
-            }
-        }));
-    }
+    let readers = signal::local::spawn_packet_readers(&sockets, packet_tx);
     let _readers = TaskGuard(readers);
 
     let mut outbound: VecDeque<Outbound> = VecDeque::new();
@@ -242,18 +187,13 @@ async fn run_client(
             match rtc.poll_output() {
                 Ok(Output::Timeout(at)) => break Some(at),
                 Ok(Output::Transmit(transmit)) => {
-                    let sock = sockets
-                        .iter()
-                        .find(|(addr, _)| *addr == transmit.source)
-                        .or_else(|| {
-                            sockets
-                                .iter()
-                                .find(|(addr, _)| addr.ip() == transmit.source.ip())
-                        })
-                        .map(|(_, sock)| Arc::clone(sock));
-                    if let Some(sock) = sock {
-                        let _ = sock.send_to(&transmit.contents, transmit.destination).await;
-                    }
+                    signal::local::send_transmit(
+                        &sockets,
+                        transmit.source,
+                        transmit.destination,
+                        &transmit.contents,
+                    )
+                    .await;
                 }
                 Ok(Output::Event(event)) => {
                     if let Some((code, reason)) = handle_event(
@@ -415,11 +355,11 @@ fn add_remote_candidate(rtc: &mut Rtc, candidate: &str) {
 }
 
 fn is_fixed_label(label: &str) -> bool {
-    matches!(label, "rpc" | "events" | "files")
+    CHANNEL_LABELS.contains(&label)
 }
 
 fn fixed_channels_open(channels: &[ChannelState]) -> bool {
-    ["rpc", "events", "files"].iter().all(|label| {
+    CHANNEL_LABELS.iter().all(|label| {
         channels
             .iter()
             .any(|channel| channel.label == *label && channel.open)
@@ -432,7 +372,7 @@ fn ensure_stream_channel(
     closed_streams: &mut HashSet<String>,
     id: &str,
 ) {
-    let label = format!("stream:{id}");
+    let label = stream_label(id);
     closed_streams.remove(&label);
     if channels.iter().any(|channel| channel.label == label) {
         return;

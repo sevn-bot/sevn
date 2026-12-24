@@ -5,7 +5,7 @@
 //! reports everything through callback interfaces that [`sevn-link-ffi`]
 //! exports to Swift.
 
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc as std_mpsc};
 use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
@@ -137,19 +137,17 @@ pub(crate) struct Shared {
     cmd_tx: mpsc::UnboundedSender<ClientCommand>,
 }
 
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 impl Shared {
     pub(crate) fn listener(&self) -> Option<Arc<dyn LinkListener>> {
-        self.listener
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        lock_or_recover(&self.listener).clone()
     }
 
     pub(crate) fn video(&self) -> Option<Arc<dyn VideoListener>> {
-        self.video
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+        lock_or_recover(&self.video).clone()
     }
 }
 
@@ -223,11 +221,7 @@ impl LinkClient {
     }
 
     pub fn set_listener(&self, listener: Arc<dyn LinkListener>) {
-        *self
-            .shared
-            .listener
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some(listener);
+        *lock_or_recover(&self.shared.listener) = Some(listener);
     }
 
     pub fn open_stream(&self, id: String) -> StreamHandle {
@@ -239,11 +233,7 @@ impl LinkClient {
     }
 
     pub fn start_video(&self, listener: Arc<dyn VideoListener>) {
-        *self
-            .shared
-            .video
-            .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some(listener);
+        *lock_or_recover(&self.shared.video) = Some(listener);
     }
 
     pub fn close(&self) {
@@ -254,12 +244,7 @@ impl LinkClient {
 impl Drop for LinkClient {
     fn drop(&mut self) {
         let _ = self.shared.cmd_tx.send(ClientCommand::Close);
-        if let Some(worker) = self
-            .worker
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take()
-        {
+        if let Some(worker) = lock_or_recover(&self.worker).take() {
             let _ = worker.join();
         }
     }

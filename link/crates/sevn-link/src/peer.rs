@@ -1,20 +1,28 @@
 //! One WebRTC peer on str0m (sans-IO) driven by a tokio UDP socket (plan 0065 D1).
 
 use std::collections::VecDeque;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::net::SocketAddr;
 use std::time::Instant;
 
 use serde_json::{Value, json};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
-use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::channels::{channel_for_text, closed_stream_label};
 use crate::signal::{self, Outcome};
+
+pub(crate) struct TaskGuard(pub(crate) Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
 
 const SCTP_BUFFER: usize = 4 * 1024 * 1024;
 const CLOSE_GRACE_MS: u64 = 200;
@@ -106,35 +114,12 @@ pub fn spawn(
     })
 }
 
-struct TaskGuard(Vec<tokio::task::JoinHandle<()>>);
-
-impl Drop for TaskGuard {
-    fn drop(&mut self) {
-        for task in &self.0 {
-            task.abort();
-        }
-    }
-}
-
 async fn run_peer(
     initial: &Value,
     cmd_rx: &mut mpsc::Receiver<PeerCommand>,
     event_tx: &mpsc::Sender<PeerEvent>,
 ) -> Result<(), String> {
-    let mut sockets: Vec<(SocketAddr, Arc<UdpSocket>)> = Vec::new();
-    for ip in signal::local::local_ipv4s() {
-        let bind_addr = SocketAddr::new(IpAddr::V4(ip), 0);
-        let std_sock = std::net::UdpSocket::bind(bind_addr).map_err(|err| err.to_string())?;
-        std_sock
-            .set_nonblocking(true)
-            .map_err(|err| err.to_string())?;
-        let addr = std_sock.local_addr().map_err(|err| err.to_string())?;
-        let sock = Arc::new(UdpSocket::from_std(std_sock).map_err(|err| err.to_string())?);
-        sockets.push((addr, sock));
-    }
-    if sockets.is_empty() {
-        return Err("no local UDP address".into());
-    }
+    let sockets = signal::local::bind_udp_sockets()?;
     let local_addrs: Vec<SocketAddr> = sockets.iter().map(|(addr, _)| *addr).collect();
 
     let mut rtc = Rtc::builder()
@@ -144,20 +129,7 @@ async fn run_peer(
     let candidates = signal::local::host_candidates(&mut rtc, &local_addrs);
 
     let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<(SocketAddr, Vec<u8>, SocketAddr)>();
-    let mut readers = Vec::new();
-    for (addr, sock) in &sockets {
-        let sock = Arc::clone(sock);
-        let tx = packet_tx.clone();
-        let local = *addr;
-        readers.push(tokio::spawn(async move {
-            let mut buf = vec![0_u8; 16 * 1024];
-            while let Ok((size, source)) = sock.recv_from(&mut buf).await {
-                if tx.send((local, buf[..size].to_vec(), source)).is_err() {
-                    break;
-                }
-            }
-        }));
-    }
+    let readers = signal::local::spawn_packet_readers(&sockets, packet_tx);
     let _readers = TaskGuard(readers);
 
     let mut channels: Vec<ChannelState> = Vec::new();
@@ -174,18 +146,13 @@ async fn run_peer(
             match rtc.poll_output().map_err(|err| err.to_string())? {
                 Output::Timeout(at) => break Some(at),
                 Output::Transmit(transmit) => {
-                    let sock = sockets
-                        .iter()
-                        .find(|(addr, _)| *addr == transmit.source)
-                        .or_else(|| {
-                            sockets
-                                .iter()
-                                .find(|(addr, _)| addr.ip() == transmit.source.ip())
-                        })
-                        .map(|(_, sock)| Arc::clone(sock));
-                    if let Some(sock) = sock {
-                        let _ = sock.send_to(&transmit.contents, transmit.destination).await;
-                    }
+                    signal::local::send_transmit(
+                        &sockets,
+                        transmit.source,
+                        transmit.destination,
+                        &transmit.contents,
+                    )
+                    .await;
                 }
                 Output::Event(event) => {
                     if let Some(reason) =
