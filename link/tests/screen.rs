@@ -109,3 +109,97 @@ fn measure_script_outputs_all_d9_fields() {
     );
     assert!(report.get("passed").map(Value::is_boolean).unwrap_or(false));
 }
+
+#[derive(Default)]
+struct FakeStream {
+    started: usize,
+    stopped: usize,
+    latest: Option<sevn_link::screen::Frame>,
+    changed: bool,
+    asleep: bool,
+}
+
+impl sevn_link::screen::live::CaptureStream for FakeStream {
+    fn start(&mut self) -> Result<(), sevn_link::screen::ScreenError> {
+        self.started += 1;
+        self.changed = false;
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.stopped += 1;
+        self.latest = None;
+    }
+
+    fn take_latest(&mut self) -> Option<sevn_link::screen::Frame> {
+        self.latest.take()
+    }
+
+    fn display_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+}
+
+fn test_frame(marker: u8) -> sevn_link::screen::Frame {
+    sevn_link::screen::Frame::new(2, 2, 1, vec![marker; 2 * 2 * 3])
+}
+
+#[test]
+fn live_capture_is_viewer_gated_newest_wins_and_stops_cleanly() {
+    use sevn_link::screen::live::LiveCapture;
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    assert!(live.capture(10).is_err(), "no capture without a viewer");
+    assert_eq!(live.stream().started, 0);
+    assert_eq!(live.stream().stopped, 0);
+
+    live.viewer_attached().expect("viewer starts stream");
+    assert!(live.is_running());
+    assert_eq!(live.stream().started, 1);
+    live.stream_mut().latest = Some(test_frame(1));
+    live.stream_mut().latest = Some(test_frame(2));
+    live.stream_mut().latest = Some(test_frame(3));
+    let newest = live.capture(20).expect("newest frame");
+    assert_eq!(
+        newest.rgb,
+        vec![3; 12],
+        "only the newest queued frame is kept"
+    );
+
+    live.viewer_detached();
+    assert!(!live.is_running());
+    assert_eq!(live.stream().stopped, 1);
+    assert!(live.capture(30).is_err());
+    assert_eq!(live.stream().started, 1, "no restart after detach");
+
+    live.viewer_attached().expect("reattach starts stream");
+    live.stream_mut().latest = Some(test_frame(4));
+    live.stream_mut().changed = true;
+    live.display_changed().expect("display change restarts");
+    assert_eq!(live.stream().started, 3);
+    assert_eq!(live.stream().stopped, 2);
+    assert!(live.is_running());
+
+    live.stream_mut().latest = Some(test_frame(5));
+    live.sleep();
+    assert!(!live.is_running());
+    assert!(live.capture(40).is_err(), "sleep captures nothing");
+    live.wake().expect("wake restarts while viewer attached");
+    assert!(live.is_running());
+    live.stream_mut().latest = Some(test_frame(6));
+    assert_eq!(live.capture(50).expect("wake frame").rgb, vec![6; 12]);
+
+    live.sleep();
+    live.stream_mut().asleep = true;
+    live.wake().expect("wake engine state");
+    assert!(live.capture(60).is_err(), "asleep display captures nothing");
+    assert!(!live.is_running());
+
+    live.stop();
+    assert!(!live.is_viewer_attached());
+    assert!(!live.is_running());
+}

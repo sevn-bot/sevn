@@ -60,11 +60,13 @@ impl VideoTrack {
         self.attached = true;
         self.started = Some(now);
         self.next_due = Some(now);
+        let _ = self.source.viewer_attached();
     }
 
     pub fn detach_viewer(&mut self) {
         self.attached = false;
         self.next_due = None;
+        self.source.viewer_detached();
     }
 
     /// Produce the next encoded frame when a viewer is attached and the 30 fps
@@ -122,5 +124,11 @@ impl VideoTrack {
         }
         self.next_due = Some(now);
         self.advance(now)
+    }
+}
+
+impl Drop for VideoTrack {
+    fn drop(&mut self) {
+        self.source.stop();
     }
 }

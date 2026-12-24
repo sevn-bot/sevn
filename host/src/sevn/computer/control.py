@@ -20,6 +20,8 @@ from sevn.log import logger
 PASTE_LIMIT: Final[int] = 64 * 1024
 TEXT_LIMIT: Final[int] = 64 * 1024
 KEY_LIMIT: Final[int] = 64
+WHEEL_LIMIT: Final[float] = 10_000.0
+MAC_UNICODE_CHUNK: Final[int] = 20
 PAUSED_MESSAGE: Final = (
     "the user has taken control of the screen; wait or ask them to hand back control"
 )
@@ -302,7 +304,7 @@ def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
             if kind == "wheel":
                 for name in ("dx", "dy"):
                     value = _finite_number(event, name, required=False)
-                    if value is not None and abs(value) > 100:
+                    if value is not None and abs(value) > WHEEL_LIMIT:
                         raise ComputerError("invalid_params", f"input {name} is out of range")
                     clean[name] = value or 0.0
         case "key":
@@ -459,6 +461,27 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
     await dispatch_input(session, mapped)
 
 
+def _utf16_chunks(text: str, max_units: int = MAC_UNICODE_CHUNK) -> list[list[int]]:
+    """Split text into UTF-16 code-unit chunks without splitting surrogate pairs."""
+    chunks: list[list[int]] = []
+    current: list[int] = []
+    for char in text:
+        units = [
+            int.from_bytes(pair, "little")
+            for pair in (
+                char.encode("utf-16-le")[i : i + 2]
+                for i in range(0, len(char.encode("utf-16-le")), 2)
+            )
+        ]
+        if current and len(current) + len(units) > max_units:
+            chunks.append(current)
+            current = []
+        current.extend(units)
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def _inject_macos(event: dict[str, object], x: float, y: float, width: int, height: int) -> None:
     """CGEvent post (D4) on macOS; requires Accessibility permission."""
     try:
@@ -500,24 +523,22 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             cg.CFRelease(cg_event)
 
     def post_unicode(text: str, event_flags: int) -> None:
-        encoded = text.encode("utf-16-le")
-        length = len(encoded) // 2
-        if length == 0:
-            return
-        units = ctypes.create_string_buffer(encoded)
-        down = cg.CGEventCreateKeyboardEvent(None, 0, True)
-        up = cg.CGEventCreateKeyboardEvent(None, 0, False)
-        if down and up:
-            pointer = ctypes.cast(units, ctypes.POINTER(ctypes.c_uint16))
-            cg.CGEventKeyboardSetUnicodeString(down, length, pointer)
-            cg.CGEventKeyboardSetUnicodeString(up, length, pointer)
-            if event_flags:
-                cg.CGEventSetFlags(down, event_flags)
-                cg.CGEventSetFlags(up, event_flags)
-            cg.CGEventPost(0, down)
-            cg.CGEventPost(0, up)
-            cg.CFRelease(down)
-            cg.CFRelease(up)
+        for chunk in _utf16_chunks(text):
+            if not chunk:
+                continue
+            units = (ctypes.c_uint16 * len(chunk))(*chunk)
+            down = cg.CGEventCreateKeyboardEvent(None, 0, True)
+            up = cg.CGEventCreateKeyboardEvent(None, 0, False)
+            if down and up:
+                cg.CGEventKeyboardSetUnicodeString(down, len(chunk), units)
+                cg.CGEventKeyboardSetUnicodeString(up, len(chunk), units)
+                if event_flags:
+                    cg.CGEventSetFlags(down, event_flags)
+                    cg.CGEventSetFlags(up, event_flags)
+                cg.CGEventPost(0, down)
+                cg.CGEventPost(0, up)
+                cg.CFRelease(down)
+                cg.CFRelease(up)
 
     if kind == "move":
         post_mouse(5, 0)
@@ -525,15 +546,34 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
         button, down_phase, up_phase = _mac_button(event.get("button"))
         post_mouse(down_phase if kind == "down" else up_phase, button)
     elif kind == "wheel":
-        cg.CGEventCreateScrollWheelEvent.restype = ctypes.c_void_p
-        cg.CGEventCreateScrollWheelEvent.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-            ctypes.c_int32,
-        ]
-        dy = int(cast("float", event.get("dy", 0.0)) * 10)
-        scroll = cg.CGEventCreateScrollWheelEvent(None, 0, 1, dy)
+        dx = round(cast("float", event.get("dx", 0.0)))
+        dy = round(cast("float", event.get("dy", 0.0)))
+        scroll = None
+        try:
+            scroll2 = cg.CGEventCreateScrollWheelEvent2
+        except AttributeError:
+            scroll2 = None
+        if scroll2 is not None:
+            scroll2.restype = ctypes.c_void_p
+            scroll2.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.c_uint32,
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.c_int32,
+            ]
+            # kCGScrollEventUnitPixel = 0; dx/dy are pixels in the input contract.
+            scroll = scroll2(None, 0, 2, dy, dx, 0)
+        else:
+            cg.CGEventCreateScrollWheelEvent.restype = ctypes.c_void_p
+            cg.CGEventCreateScrollWheelEvent.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_uint32,
+                ctypes.c_uint32,
+                ctypes.c_int32,
+            ]
+            scroll = cg.CGEventCreateScrollWheelEvent(None, 0, 1, dy)
         if scroll:
             cg.CGEventPost(0, scroll)
             cg.CFRelease(scroll)
@@ -668,15 +708,17 @@ def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height
             key_sym = 0
             shift = False
             name = _X11_KEY_NAMES.get(key.lower())
-            if name is not None:
-                key_sym = int(x11.XStringToKeysym(name.encode("utf-8")))
-            elif len(key) == 1:
-                key_sym, shift = _x11_char_keysym(x11, key)
-            else:
-                key_sym = int(x11.XStringToKeysym(key.encode("utf-8")))
-            _x11_send_key(display, x11, xtst, key_sym, shift and "shift" not in mods)
-            for code in reversed(mod_codes):
-                xtst.XTestFakeKeyEvent(display, code, 0, 0)
+            try:
+                if name is not None:
+                    key_sym = int(x11.XStringToKeysym(name.encode("utf-8")))
+                elif len(key) == 1:
+                    key_sym, shift = _x11_char_keysym(x11, key)
+                else:
+                    key_sym = int(x11.XStringToKeysym(key.encode("utf-8")))
+                _x11_send_key(display, x11, xtst, key_sym, shift and "shift" not in mods)
+            finally:
+                for code in reversed(mod_codes):
+                    xtst.XTestFakeKeyEvent(display, code, 0, 0)
         elif kind in {"text", "paste"}:
             text = cast("str", event.get("text", ""))
             for char in text:

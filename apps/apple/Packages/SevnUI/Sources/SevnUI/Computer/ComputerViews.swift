@@ -216,8 +216,8 @@ public final class ScreenControlView: NSView {
         let (x, y) = normalized(event)
         onInput?([
             "t": .string("wheel"), "x": .double(x), "y": .double(y),
-            "dx": .double(Double(event.scrollingDeltaX) / 100),
-            "dy": .double(Double(event.scrollingDeltaY) / 100),
+            "dx": .double(Double(event.scrollingDeltaX)),
+            "dy": .double(Double(event.scrollingDeltaY)),
         ])
     }
 
@@ -233,8 +233,52 @@ public final class ScreenControlView: NSView {
             }
             return
         }
-        if let text = event.characters, !text.isEmpty {
-            onInput?(["t": .string("text"), "text": .string(text)])
+        guard let key = keyName(for: event) else { return }
+        var mods: [JSONValue] = []
+        if event.modifierFlags.contains(.command) { mods.append(.string("meta")) }
+        if event.modifierFlags.contains(.control) { mods.append(.string("ctrl")) }
+        if event.modifierFlags.contains(.option) { mods.append(.string("alt")) }
+        if event.modifierFlags.contains(.shift) { mods.append(.string("shift")) }
+        onInput?([
+            "t": .string("key"),
+            "key": .string(key),
+            "mods": .array(mods),
+        ])
+    }
+
+    private func keyName(for event: NSEvent) -> String? {
+        switch event.keyCode {
+        case 36, 76: return "Enter"
+        case 48: return "Tab"
+        case 49: return "Space"
+        case 51: return "Backspace"
+        case 53: return "Escape"
+        case 115: return "Home"
+        case 116: return "PageUp"
+        case 117: return "Delete"
+        case 119: return "End"
+        case 121: return "PageDown"
+        case 123: return "ArrowLeft"
+        case 124: return "ArrowRight"
+        case 125: return "ArrowDown"
+        case 126: return "ArrowUp"
+        case 122: return "F1"
+        case 120: return "F2"
+        case 99: return "F3"
+        case 118: return "F4"
+        case 96: return "F5"
+        case 97: return "F6"
+        case 98: return "F7"
+        case 100: return "F8"
+        case 101: return "F9"
+        case 109: return "F10"
+        case 103: return "F11"
+        case 111: return "F12"
+        default:
+            guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else {
+                return nil
+            }
+            return chars.count == 1 ? chars.lowercased() : chars
         }
     }
 }

@@ -121,8 +121,8 @@ export function ControlLayer({
           t: "wheel",
           x,
           y,
-          dx: event.deltaX / 1000,
-          dy: event.deltaY / 1000,
+          dx: event.deltaX,
+          dy: event.deltaY,
         });
       }}
       onKeyDown={key}

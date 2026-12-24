@@ -74,7 +74,9 @@ fn encoder_pause(args: &[String]) -> Result<(), String> {
 fn capture_once(args: &[String]) -> Result<(), String> {
     let source = source_from_args(args, "test-pattern")?;
     let mut source = source;
+    source.viewer_attached().map_err(|err| err.to_string())?;
     let frame = source.capture(1_000).map_err(|err| err.to_string())?;
+    source.viewer_detached();
     let report = json!({
         "width": frame.width,
         "height": frame.height,
@@ -90,9 +92,11 @@ fn capture_jpeg(args: &[String]) -> Result<(), String> {
     use jpeg_encoder::{ColorType, Encoder};
 
     let mut source = source_from_args(args, "test-pattern")?;
+    source.viewer_attached().map_err(|err| err.to_string())?;
     let frame = source
         .capture(crate::screen::now_us().max(1))
         .map_err(|err| err.to_string())?;
+    source.viewer_detached();
     let width = u16::try_from(frame.width).map_err(|_| "frame width too large".to_owned())?;
     let height = u16::try_from(frame.height).map_err(|_| "frame height too large".to_owned())?;
     let mut bytes = Vec::new();

@@ -14,7 +14,6 @@ import contextlib
 import ctypes
 import os
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Protocol, cast
@@ -423,16 +422,25 @@ async def _browser_viewport(bot_id: str) -> tuple[int, int] | None:
 
 
 def _mac_display_size() -> tuple[int, int] | None:
+    """Logical display bounds in points (what CGEvent mouse coordinates use)."""
     try:
         cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+
+        class CGPoint(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        class CGSize(ctypes.Structure):
+            _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+        class CGRect(ctypes.Structure):
+            _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
         cg.CGMainDisplayID.restype = ctypes.c_uint32
-        cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
-        cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
-        cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
-        cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
-        display = cg.CGMainDisplayID()
-        width = int(cg.CGDisplayPixelsWide(display))
-        height = int(cg.CGDisplayPixelsHigh(display))
+        cg.CGDisplayBounds.restype = CGRect
+        cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+        rect = cg.CGDisplayBounds(cg.CGMainDisplayID())
+        width = round(rect.size.width)
+        height = round(rect.size.height)
         if width > 0 and height > 0:
             return width, height
     except (OSError, AttributeError):
@@ -481,15 +489,6 @@ async def _source_dimensions(
     if platform.startswith("linux"):
         return _x11_display_size()
     return None
-
-
-def _set_live_size(bot_id: str, source: SourceName, width: int, height: int) -> None:
-    if width <= 0 or height <= 0:
-        return
-    for live in _sessions.values():
-        if live.bot_id == bot_id and live.source == source:
-            live.width = width
-            live.height = height
 
 
 async def open_screen(
@@ -692,50 +691,6 @@ async def _capture_sidecar_jpeg(source: str, settings: Settings) -> dict[str, ob
     return found[0] if found else None
 
 
-async def _capture_macos_jpeg() -> dict[str, object] | None:
-    if host_platform() != "darwin" or not screen_recording_allowed():
-        return None
-    handle, raw_path = tempfile.mkstemp(prefix="sevn-screen-", suffix=".jpg")
-    os.close(handle)
-    path = Path(raw_path)
-    found: list[dict[str, object]] = []
-    try:
-        process = await asyncio.create_subprocess_exec(
-            "/usr/sbin/screencapture",
-            "-x",
-            "-t",
-            "jpg",
-            str(path),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        try:
-            await asyncio.wait_for(process.wait(), timeout=10.0)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            return None
-        if process.returncode == 0 and await asyncio.to_thread(path.is_file):
-            data = await asyncio.to_thread(path.read_bytes)
-            dims = _jpeg_dimensions(data)
-            if dims is not None:
-                found.append(
-                    {
-                        "mime": "image/jpeg",
-                        "data": base64.b64encode(data).decode("ascii"),
-                        "width": dims[0],
-                        "height": dims[1],
-                    }
-                )
-    except (OSError, TimeoutError):
-        return None
-    finally:
-        with contextlib.suppress(OSError):
-            await asyncio.to_thread(path.unlink)
-    return found[0] if found else None
-
-
 async def _capture_browser_jpeg(bot_id: str) -> dict[str, object] | None:
     found: list[dict[str, object]] = []
     with contextlib.suppress(Exception):
@@ -769,12 +724,7 @@ async def _capture_source_jpeg(
     if source == "browser":
         return await _capture_browser_jpeg(bot_id)
     sidecar_source = "test-pattern" if settings.screen.test_pattern else source
-    captured = await _capture_sidecar_jpeg(sidecar_source, settings)
-    if captured is not None:
-        return captured
-    if source == "host" and not settings.screen.test_pattern:
-        return await _capture_macos_jpeg()
-    return None
+    return await _capture_sidecar_jpeg(sidecar_source, settings)
 
 
 async def snapshot(bot_id: str, source: SourceName) -> dict[str, object]:
@@ -782,9 +732,6 @@ async def snapshot(bot_id: str, source: SourceName) -> dict[str, object]:
     settings = await asyncio.to_thread(Settings.load)
     captured = await _capture_source_jpeg(bot_id, source, settings)
     if captured is not None:
-        width = int(cast("int", captured["width"]))
-        height = int(cast("int", captured["height"]))
-        _set_live_size(bot_id, source, width, height)
         return captured
     fallback_dims = _jpeg_dimensions(_FALLBACK_JPEG) or (1, 1)
     return {
@@ -867,7 +814,8 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
             await indicator.update(live.hub, live.session_id, control=False)
         if session_id is not None and live.session_id == session_id:
             await _finish(live.session_id, reason="stopped")
-    control.set_paused(bot_id, False)
+    still_controlled = any(item.control_on and item.bot_id == bot_id for item in _sessions.values())
+    control.set_paused(bot_id, still_controlled)
     return {
         "turn_id": turn_id,
         "status": status,

@@ -47,6 +47,8 @@ type HostShape = {
   call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
   onEvent: (handler: EventHandler) => () => void;
   onScreencast: (handler: (frame: unknown) => void) => () => void;
+  onScreenVideo?: (handler: (stream: MediaStream | null) => void) => () => void;
+  enableScreenVideo?: () => Promise<void>;
   onStatus: (handler: (status: string) => void) => () => void;
   onTick: (
     kind: string,
@@ -79,9 +81,11 @@ function fakeHost(
   host: HostShape;
   calls: Array<{ method: string; params: Record<string, unknown> }>;
   emit: (event: { s: number; k: string; d: Record<string, unknown> }) => void;
+  emitVideo: (stream: MediaStream | null) => void;
 } {
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   let eventHandler: EventHandler | undefined;
+  const videoHandlers: Array<(stream: MediaStream | null) => void> = [];
   const replies: Record<string, unknown> = {
     "screen.sources": SOURCES,
     "screen.snapshot": {
@@ -122,6 +126,14 @@ function fakeHost(
       return () => undefined;
     }),
     onScreencast: vi.fn(() => () => undefined),
+    onScreenVideo: vi.fn((handler: (stream: MediaStream | null) => void) => {
+      videoHandlers.push(handler);
+      return () => {
+        const index = videoHandlers.indexOf(handler);
+        if (index >= 0) videoHandlers.splice(index, 1);
+      };
+    }),
+    enableScreenVideo: vi.fn(async () => undefined),
     onStatus: vi.fn((handler: (status: string) => void) => {
       handler("connected");
       return () => undefined;
@@ -135,6 +147,9 @@ function fakeHost(
     calls,
     emit: (event) => {
       eventHandler?.(event);
+    },
+    emitVideo: (stream: MediaStream | null) => {
+      for (const handler of [...videoHandlers]) handler(stream);
     },
   };
 }
@@ -258,6 +273,57 @@ test("take control sends normalized input", async () => {
     expect(event.y).toBeCloseTo(0.25, 2);
     expect(["move", "down", "up"]).toContain(event.t);
   });
+});
+
+test("control sends wheel deltas in pixels", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  const take = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(take);
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.wheel(layer, {
+    clientX: 320,
+    clientY: 100,
+    deltaX: 120,
+    deltaY: -240,
+  });
+  await vi.waitFor(() => {
+    const wheel = fake.calls.find(
+      (call) =>
+        call.method === "screen.input" &&
+        (call.params.event as Record<string, unknown>).t === "wheel",
+    );
+    expect(wheel).toBeTruthy();
+    const event = wheel?.params.event as Record<string, unknown>;
+    expect(event.dx).toBe(120);
+    expect(event.dy).toBe(-240);
+  });
+});
+
+test("paired host client video subscription reaches the panel", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByLabelText("Live screen")).toBeTruthy(),
+  );
+  expect(fake.host.onScreenVideo).toBeDefined();
+  expect(fake.host.enableScreenVideo).toBeDefined();
+  const stream = { id: "paired-video" } as unknown as MediaStream;
+  await act(async () => {
+    fake.emitVideo(stream);
+  });
+  expect(
+    (screen.getByLabelText("Live screen") as HTMLVideoElement).srcObject,
+  ).toBe(stream);
 });
 
 test("mouse release outside the control surface still sends up", async () => {

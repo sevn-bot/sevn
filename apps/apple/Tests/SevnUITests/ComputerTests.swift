@@ -212,6 +212,52 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testControlKeyDownMapsNamesAndModifiers() throws {
+        let view = ScreenControlView()
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        let chord = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command, .shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "C",
+                charactersIgnoringModifiers: "c",
+                isARepeat: false,
+                keyCode: 8
+            )
+        )
+        view.keyDown(with: chord)
+        let enter = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+            )
+        )
+        view.keyDown(with: enter)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0]["t"]?.stringValue, "key")
+        XCTAssertEqual(events[0]["key"]?.stringValue, "c")
+        XCTAssertEqual(
+            events[0]["mods"]?.arrayValue?.compactMap(\.stringValue).sorted(),
+            ["meta", "shift"]
+        )
+        XCTAssertEqual(events[1]["t"]?.stringValue, "key")
+        XCTAssertEqual(events[1]["key"]?.stringValue, "Enter")
+    }
+
     func testClosingComputerWindowCollapsesScreenSession() async throws {
         let bot = sampleBot()
         let (session, connection, directory) = try await makeSession(

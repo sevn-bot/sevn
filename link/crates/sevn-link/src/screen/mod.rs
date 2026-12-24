@@ -6,6 +6,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod live;
 pub mod macos;
 pub mod x11;
 
@@ -143,6 +144,45 @@ impl CaptureSource {
         }
     }
 
+    pub fn viewer_attached(&mut self) -> Result<(), ScreenError> {
+        match self {
+            Self::Host => macos::viewer_attached(),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn viewer_detached(&mut self) {
+        if matches!(self, Self::Host) {
+            macos::viewer_detached();
+        }
+    }
+
+    pub fn display_changed(&mut self) -> Result<(), ScreenError> {
+        match self {
+            Self::Host => macos::display_changed(),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn sleep(&mut self) {
+        if matches!(self, Self::Host) {
+            macos::sleep_display();
+        }
+    }
+
+    pub fn wake(&mut self) -> Result<(), ScreenError> {
+        match self {
+            Self::Host => macos::wake_display(),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if matches!(self, Self::Host) {
+            macos::stop_display();
+        }
+    }
+
     pub fn capture(&mut self, timestamp_us: u64) -> Result<Frame, ScreenError> {
         match self {
             Self::TestPattern(pattern) => Ok(pattern.capture(timestamp_us)),
@@ -162,7 +202,7 @@ pub fn now_us() -> u64 {
         .unwrap_or(0)
 }
 
-/// Decode a Windows BMP written by `screencapture -t bmp` into packed RGB8.
+/// Decode a BMP frame into packed RGB8.
 pub fn decode_bmp(bytes: &[u8], timestamp_us: u64) -> Result<Frame, ScreenError> {
     if bytes.len() < 54 || &bytes[0..2] != b"BM" {
         return Err(ScreenError::Capture("invalid BMP frame".to_owned()));
