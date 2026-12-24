@@ -436,7 +436,7 @@ public actor WebSocketConnection: Connection {
                 do {
                     try await transport.send(text)
                 } catch {
-                    await self?.failRequest(id, error: Self.mappedConnectionError(error))
+                    await self?.failRequest(id, error: Self.preservedTransportError(error))
                 }
             }
         }
@@ -739,6 +739,11 @@ public actor WebSocketConnection: Connection {
         }
         if let rpc = error as? ProtocolRPCError { return .transport(rpc.message) }
         return .transport(error.localizedDescription)
+    }
+
+    private static func preservedTransportError(_ error: Error) -> Error {
+        if error is TransportClosed || error is ConnectionError { return error }
+        return TransportClosed(code: nil, reason: error.localizedDescription)
     }
 
     private static func mappedConnectionError(_ error: Error) -> ConnectionError {

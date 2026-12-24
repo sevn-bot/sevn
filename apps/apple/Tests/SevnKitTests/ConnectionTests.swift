@@ -958,7 +958,7 @@ final class ConnectionTests: XCTestCase {
         let session = await MainActor.run { Session(connection: connection, eventLog: log) }
         await connection.setHandler { method, params in
             if method == "bots.list", await failOnce.takeFirst() {
-                throw ConnectionError.transport("temporary snapshot failure")
+                throw ProtocolRPCError(code: "unavailable", message: "temporary snapshot failure")
             }
             return try await base(method, params)
         }
@@ -1541,11 +1541,13 @@ final class ConnectionTests: XCTestCase {
     }
 
     func testTransportFailureDuringInitialSnapshotReconnectKeepsLiveSession() async throws {
-        let failures: [Error] = [
-            TransportClosed(code: nil, reason: "socket dropped"),
-            ConnectionError.notConnected,
+        let cases: [(failure: Error, transitions: Bool)] = [
+            (TransportClosed(code: nil, reason: "socket dropped"), false),
+            (ConnectionError.notConnected, true),
+            (ConnectionError.transport("send failed"), false),
         ]
-        for failure in failures {
+        for testCase in cases {
+            let failure = testCase.failure
             let (log, directory) = try temporaryEventLog()
             defer { try? FileManager.default.removeItem(at: directory) }
             let bot = sampleBot()
@@ -1555,14 +1557,16 @@ final class ConnectionTests: XCTestCase {
             let session = await MainActor.run { Session(connection: connection, eventLog: log) }
             await connection.setHandler { method, params in
                 if method == "bots.list", await failOnce.takeFirst() {
-                    await connection.emitStatus(.reconnecting)
-                    let deadline = Date().addingTimeInterval(1)
-                    while Date() < deadline {
-                        let reconnecting = await MainActor.run {
-                            session.status == .reconnecting
+                    if testCase.transitions {
+                        await connection.emitStatus(.reconnecting)
+                        let deadline = Date().addingTimeInterval(1)
+                        while Date() < deadline {
+                            let reconnecting = await MainActor.run {
+                                session.status == .reconnecting
+                            }
+                            if reconnecting { break }
+                            try? await Task.sleep(nanoseconds: 5_000_000)
                         }
-                        if reconnecting { break }
-                        try? await Task.sleep(nanoseconds: 5_000_000)
                     }
                     throw failure
                 }
@@ -1581,10 +1585,12 @@ final class ConnectionTests: XCTestCase {
             let statusAfterFailure = await MainActor.run { session.status }
             XCTAssertEqual(
                 statusAfterFailure,
-                .reconnecting,
+                testCase.transitions ? .reconnecting : .connected,
                 "live reconnect loop must survive \(failure)"
             )
-            await connection.emitStatus(.connected)
+            if testCase.transitions {
+                await connection.emitStatus(.connected)
+            }
             await connection.emit(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
             let recovered = await waitUntil {
                 session.status == .connected && session.bots.map(\.id) == [bot.id]

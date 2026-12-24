@@ -315,7 +315,7 @@ public final class Session: ObservableObject {
             try await syncSinceLoop(startingAt: baselineCursor, epoch: epoch)
             try ensureSyncActive(epoch)
         } catch {
-            let normalized = await normalizedSyncError(error)
+            let normalized = normalizedSyncError(error)
             if epoch == syncEpoch {
                 endEventBufferingAndDiscard(epoch: epoch)
                 if !(normalized is SyncAbortedError) && !(normalized is CancellationError) {
@@ -356,21 +356,13 @@ public final class Session: ObservableObject {
         }
     }
 
-    /// A socket failure delivered while a reconnect/abort is in flight must keep the live
-    /// update task in charge instead of tearing down the reconnect loop from `start()`.
-    private func normalizedSyncError(_ error: Error) async -> Error {
+    /// A socket failure during sync must keep the live update task in charge instead of
+    /// tearing down the reconnect loop from `start()`, even if the status update has not
+    /// reached this session yet.
+    private func normalizedSyncError(_ error: Error) -> Error {
         if error is SyncAbortedError || error is CancellationError { return error }
         guard Self.isTransportError(error) else { return error }
-        let connectionStatus = await connection.status()
-        if error is TransportClosed
-            || syncAbortReason != nil
-            || status != .connected
-            || connectionStatus != .connected
-        {
-            let reason = syncAbortReason ?? "connection \(connectionStatus.rawValue)"
-            return SyncAbortedError(reason: reason)
-        }
-        return error
+        return SyncAbortedError(reason: syncAbortReason ?? "transport error")
     }
 
     private static func isTransportError(_ error: Error) -> Bool {
