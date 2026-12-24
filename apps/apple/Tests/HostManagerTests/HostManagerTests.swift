@@ -8,6 +8,7 @@ import XCTest
 final class FakeLaunchAgent: LaunchAgentControlling {
     let plistName: String
     var statusValue: LaunchAgentStatus = .notRegistered
+    var statusAfterRegister: LaunchAgentStatus?
     var registerCount = 0
     var unregisterCount = 0
     var failRegister = false
@@ -22,7 +23,7 @@ final class FakeLaunchAgent: LaunchAgentControlling {
     func register() throws {
         registerCount += 1
         if failRegister { throw NSError(domain: "test", code: 1) }
-        statusValue = .enabled
+        statusValue = statusAfterRegister ?? .enabled
     }
 
     func unregister() throws {
@@ -327,6 +328,25 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(model.lastSentBotID, "bot_7")
         XCTAssertEqual(model.text, "")
         XCTAssertNil(model.errorMessage)
+    }
+
+    func testRestartSurfacesRequiresApproval() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusAfterRegister = .requiresApproval
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults()
+        )
+        await manager.restart()
+        XCTAssertEqual(manager.status, .requiresApproval)
+        XCTAssertEqual(manager.health, .unknown)
+        XCTAssertEqual(launcher.registerCount, 1)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(manager.status, .requiresApproval)
+        manager.keepRunningInBackground = true
+        manager.handleQuitSync()
     }
 
     func testCrashLoopStopsAfterFiveAndShowsLogs() async throws {

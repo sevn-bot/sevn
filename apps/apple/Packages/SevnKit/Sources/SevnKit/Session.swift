@@ -18,6 +18,10 @@ public struct SevnNotification: Equatable, Sendable {
     }
 }
 
+private struct SyncAbortedError: Error, Equatable {
+    let reason: String
+}
+
 /// The app's one host session: durable event log + live protocol connection (D5).
 @MainActor
 public final class Session: ObservableObject {
@@ -50,6 +54,9 @@ public final class Session: ObservableObject {
     private var updateTask: Task<Void, Never>?
     private var started = false
     private var syncing = false
+    private var syncEpoch = 0
+    private var syncAbortReason: String?
+    private var pendingRefresh = false
     private var welcomeCount = 0
     private var firstWelcomeProcessed = false
     private var welcomeWaiters: [CheckedContinuation<Void, Never>] = []
@@ -143,6 +150,17 @@ public final class Session: ObservableObject {
         firstWelcomeProcessed = false
         welcomeCount = 0
         welcomeWaiters.removeAll()
+        syncEpoch += 1
+        syncing = false
+        pendingRefresh = false
+        syncAbortReason = "stopped"
+        eventBufferDepth = 0
+        bufferedEvents.removeAll()
+        bufferedSeqs.removeAll()
+        if let barrier = replayBarrier {
+            replayBarrier = nil
+            barrier.continuation.resume()
+        }
         await connection.close()
     }
 
@@ -152,6 +170,8 @@ public final class Session: ObservableObject {
             status = next
             if next == .connected {
                 lastError = nil
+            } else if syncing {
+                abortActiveSync(reason: "connection \(next.rawValue)")
             }
         case .frame(let frame):
             await handle(frame: frame)
@@ -162,6 +182,10 @@ public final class Session: ObservableObject {
         switch frame {
         case .welcome(let welcome):
             let isFirst = !firstWelcomeProcessed
+            if syncing {
+                abortActiveSync(reason: "new welcome")
+                pendingRefresh = true
+            }
             if isFirst {
                 firstWelcomeProcessed = true
                 // First welcome on a fresh local log: snapshots already hold current state,
@@ -196,21 +220,68 @@ public final class Session: ObservableObject {
     public func refreshAndSync() async throws {
         if syncing { return }
         syncing = true
-        defer { syncing = false }
+        syncEpoch += 1
+        let epoch = syncEpoch
+        syncAbortReason = nil
         let baselineCursor = lastSeq
-        beginEventBuffering()
+        beginEventBuffering(epoch: epoch)
+        defer { finishSync(epoch: epoch) }
         do {
-            try await loadSnapshots()
-            try await syncSinceLoop(startingAt: baselineCursor)
+            try ensureSyncActive(epoch)
+            try await loadSnapshots(epoch: epoch)
+            try await syncSinceLoop(startingAt: baselineCursor, epoch: epoch)
+            try ensureSyncActive(epoch)
         } catch {
-            endEventBufferingAndDiscard()
-            lastError = String(describing: error)
+            if epoch == syncEpoch {
+                endEventBufferingAndDiscard(epoch: epoch)
+                if !(error is SyncAbortedError) && !(error is CancellationError) {
+                    lastError = String(describing: error)
+                }
+            }
             throw error
         }
-        await endEventBufferingAndFlush()
+        if epoch == syncEpoch {
+            await endEventBufferingAndFlush(epoch: epoch)
+        }
     }
 
-    private func beginEventBuffering() {
+    private func finishSync(epoch: Int) {
+        guard epoch == syncEpoch else { return }
+        syncing = false
+        let shouldRefresh = pendingRefresh && started && status == .connected
+        pendingRefresh = false
+        if shouldRefresh {
+            Task { @MainActor [weak self] in
+                try? await self?.refreshAndSync()
+            }
+        }
+    }
+
+    private func ensureSyncActive(_ epoch: Int) throws {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        guard epoch == syncEpoch else {
+            throw SyncAbortedError(reason: "canceled")
+        }
+        if let reason = syncAbortReason {
+            throw SyncAbortedError(reason: reason)
+        }
+    }
+
+    private func abortActiveSync(reason: String) {
+        guard syncing else { return }
+        if syncAbortReason == nil {
+            syncAbortReason = reason
+        }
+        if let barrier = replayBarrier {
+            replayBarrier = nil
+            barrier.continuation.resume()
+        }
+    }
+
+    private func beginEventBuffering(epoch: Int) {
+        guard epoch == syncEpoch else { return }
         if eventBufferDepth == 0 {
             bufferedEvents.removeAll()
             bufferedSeqs.removeAll()
@@ -218,18 +289,29 @@ public final class Session: ObservableObject {
         eventBufferDepth += 1
     }
 
-    private func endEventBufferingAndFlush() async {
+    private func endEventBufferingAndFlush(epoch: Int) async {
+        guard epoch == syncEpoch else { return }
         eventBufferDepth = max(0, eventBufferDepth - 1)
         guard eventBufferDepth == 0 else { return }
-        let events = bufferedEvents.sorted { $0.seq < $1.seq }
-        bufferedEvents = []
-        bufferedSeqs.removeAll()
-        for event in events {
-            await ingest(seq: event.seq, kind: event.kind, data: event.data)
+        // Keep the gate closed while projections await RPCs: live events arriving during
+        // the drain must queue behind older buffered events and apply strictly in seq order.
+        eventBufferDepth = 1
+        while epoch == syncEpoch {
+            let events = bufferedEvents.sorted { $0.seq < $1.seq }
+            bufferedEvents = []
+            bufferedSeqs.removeAll()
+            if events.isEmpty { break }
+            for event in events {
+                guard epoch == syncEpoch else { return }
+                await persistAndProject(seq: event.seq, kind: event.kind, data: event.data)
+            }
         }
+        guard epoch == syncEpoch else { return }
+        eventBufferDepth = 0
     }
 
-    private func endEventBufferingAndDiscard() {
+    private func endEventBufferingAndDiscard(epoch: Int) {
+        guard epoch == syncEpoch else { return }
         eventBufferDepth = max(0, eventBufferDepth - 1)
         guard eventBufferDepth == 0 else { return }
         bufferedEvents.removeAll()
@@ -240,21 +322,24 @@ public final class Session: ObservableObject {
         }
     }
 
-    private func loadSnapshots() async throws {
-        beginEventBuffering()
+    private func loadSnapshots(epoch: Int) async throws {
+        beginEventBuffering(epoch: epoch)
         do {
             let listed = try await calls.botsList()
+            try ensureSyncActive(epoch)
             bots = listed
             try? eventLog.saveBots(listed)
             var nextAgents: [String: [AgentRecord]] = [:]
             var allMessages: [String: MessageRecord] = [:]
             for bot in listed {
                 let botAgents = try await calls.agentsList(botID: bot.id)
+                try ensureSyncActive(epoch)
                 nextAgents[bot.id] = botAgents.sorted { $0.created_at < $1.created_at }
                 var cursor: String?
                 var seenCursors = Set<String>()
                 while true {
                     let page = try await calls.messagesList(botID: bot.id, cursor: cursor)
+                    try ensureSyncActive(epoch)
                     for message in page.messages {
                         allMessages[message.id] = message
                     }
@@ -298,16 +383,19 @@ public final class Session: ObservableObject {
             surfaceVersions = nextVersions
             try? eventLog.replaceSurfaces(nextSurfaces)
             pending = try await calls.pendingList()
+            try ensureSyncActive(epoch)
             try? eventLog.savePending(pending)
             await refreshQuestions()
+            try ensureSyncActive(epoch)
             if let info = try? await calls.systemInfo() {
+                try ensureSyncActive(epoch)
                 hostInfo = info
             }
         } catch {
-            await endEventBufferingAndFlush()
+            await endEventBufferingAndFlush(epoch: epoch)
             throw error
         }
-        await endEventBufferingAndFlush()
+        await endEventBufferingAndFlush(epoch: epoch)
     }
 
     /// Re-read `user.ask` questions from `fleet.overview` (pending.list returns only approvals).
@@ -324,12 +412,14 @@ public final class Session: ObservableObject {
         return array.compactMap { $0.objectValue }
     }
 
-    private func syncSinceLoop(startingAt startCursor: Int) async throws {
+    private func syncSinceLoop(startingAt startCursor: Int, epoch: Int) async throws {
         var cursor = startCursor
         while true {
+            try ensureSyncActive(epoch)
             do {
                 let requestCursor = cursor
                 let page = try await calls.syncSince(seq: cursor, limit: 200)
+                try ensureSyncActive(epoch)
                 if page.host_seq < requestCursor {
                     // The host database was reset/recreated while our cache kept the old seq.
                     try? eventLog.clearAll()
@@ -346,12 +436,17 @@ public final class Session: ObservableObject {
                     lastSeq = 0
                     await connection.resetLastSeq(to: 0)
                     cursor = 0
-                    try await loadSnapshots()
+                    try await loadSnapshots(epoch: epoch)
                     continue
                 }
                 if page.next_seq > cursor {
-                    await waitForReplayFrames(from: cursor + 1, through: page.next_seq)
+                    try await waitForReplayFrames(
+                        from: cursor + 1,
+                        through: page.next_seq,
+                        epoch: epoch
+                    )
                 }
+                try ensureSyncActive(epoch)
                 if page.more && page.next_seq > cursor {
                     cursor = page.next_seq
                     continue
@@ -359,9 +454,10 @@ public final class Session: ObservableObject {
                 await connection.setLastSeq(lastSeq)
                 return
             } catch let rpc as ProtocolRPCError where rpc.code == "resync_required" {
+                try ensureSyncActive(epoch)
                 let minSeq = rpc.data?["min_seq"]?.intValue ?? 1
                 let reset = max(0, minSeq - 1)
-                beginEventBuffering()
+                beginEventBuffering(epoch: epoch)
                 try? eventLog.clearAll()
                 bots = []
                 agentsByBot = [:]
@@ -377,12 +473,13 @@ public final class Session: ObservableObject {
                 await connection.resetLastSeq(to: reset)
                 cursor = reset
                 do {
-                    try await loadSnapshots()
+                    try await loadSnapshots(epoch: epoch)
                 } catch {
-                    await endEventBufferingAndFlush()
+                    await endEventBufferingAndFlush(epoch: epoch)
                     throw error
                 }
-                await endEventBufferingAndFlush()
+                await endEventBufferingAndFlush(epoch: epoch)
+                try ensureSyncActive(epoch)
             }
         }
     }
@@ -396,6 +493,10 @@ public final class Session: ObservableObject {
             checkReplayBarrier()
             return
         }
+        await persistAndProject(seq: seq, kind: kind, data: data)
+    }
+
+    private func persistAndProject(seq: Int, kind: String, data: JSONObject) async {
         let inserted = (try? eventLog.append(seq: seq, kind: kind, data: data)) ?? false
         guard inserted else { return }
         if seq > lastSeq {
@@ -417,15 +518,27 @@ public final class Session: ObservableObject {
         return true
     }
 
-    private func waitForReplayFrames(from: Int, through: Int) async {
+    private func waitForReplayFrames(from: Int, through: Int, epoch: Int) async throws {
+        try ensureSyncActive(epoch)
         guard !Self.hasSeqRange(bufferedSeqs, from: from, through: through) else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            replayBarrier = (from, through, continuation)
-            if Self.hasSeqRange(bufferedSeqs, from: from, through: through) {
-                replayBarrier = nil
-                continuation.resume()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                guard epoch == syncEpoch, !Task.isCancelled, syncAbortReason == nil else {
+                    continuation.resume()
+                    return
+                }
+                replayBarrier = (from, through, continuation)
+                if Self.hasSeqRange(bufferedSeqs, from: from, through: through) {
+                    replayBarrier = nil
+                    continuation.resume()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.abortActiveSync(reason: "canceled")
             }
         }
+        try ensureSyncActive(epoch)
     }
 
     private func checkReplayBarrier() {
@@ -495,12 +608,22 @@ public final class Session: ObservableObject {
                 messagesByThread[threadID]?.first(where: { $0.id == id })
             }
             let fallbackCreatedAt = existing?.created_at ?? liveMessageTimestamp()
-            guard let message = Self.messageRecord(
+            guard var message = Self.messageRecord(
                 from: data,
-                bots: bots,
                 fallbackCreatedAt: fallbackCreatedAt
             ) else { return }
-            await ensureAgentKnown(agentID: message.agent_id)
+            let knownAgent = await ensureAgentKnown(agentID: message.agent_id)
+            if message.author.isEmpty && message.role != "user" {
+                if let botID = knownAgent?.bot_id {
+                    message.author = botID
+                } else if let botID = agentsByBot.first(where: { entry in
+                    entry.value.contains(where: { $0.id == message.agent_id })
+                })?.key {
+                    message.author = botID
+                } else if let existing, !existing.author.isEmpty {
+                    message.author = existing.author
+                }
+            }
             var list = messagesByThread[message.thread_id] ?? []
             if let index = list.firstIndex(where: { $0.id == message.id }) {
                 list[index] = message
@@ -703,7 +826,6 @@ public final class Session: ObservableObject {
 
     private static func messageRecord(
         from data: JSONObject,
-        bots: [BotRecord],
         fallbackCreatedAt: String
     ) -> MessageRecord? {
         let messageID = data["message_id"]?.stringValue ?? data["id"]?.stringValue
@@ -725,10 +847,7 @@ public final class Session: ObservableObject {
             }
         }
         let agentID = data["agent_id"]?.stringValue ?? ""
-        let author = data["author"]?.stringValue
-            ?? (role == "user" ? "user" : bots.first(where: { bot in
-                bot.id == agentID
-            })?.id ?? "")
+        let author = data["author"]?.stringValue ?? (role == "user" ? "user" : "")
         return MessageRecord(
             agent_id: agentID,
             author: author,

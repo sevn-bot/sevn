@@ -153,6 +153,20 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
 }
 
 final class ConnectionTests: XCTestCase {
+    private func waitForSyncRequest(
+        _ connection: FakeConnection,
+        timeout: TimeInterval = 3
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await connection.requests.contains(where: { $0.method == "sync.since" }) {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return await connection.requests.contains(where: { $0.method == "sync.since" })
+    }
+
     private func connected(
         server: FakeServer,
         token: String = "loopback-token"
@@ -919,6 +933,270 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testTransportLossMidReplayAbortsBarrierAndResyncsOnReconnect() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let replayGate = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                if await replayGate.takeFirst() {
+                    await connection.emitEvent(seq: 1, kind: "system.ping", data: [:])
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+                }
+                for seq in 1...3 {
+                    await connection.emitEvent(seq: seq, kind: "system.ping", data: [:])
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        let startTask = Task { () -> Bool in
+            do {
+                try await session.start()
+                return true
+            } catch {
+                return false
+            }
+        }
+        let syncing = await waitForSyncRequest(connection)
+        XCTAssertTrue(syncing)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        await connection.emitStatus(.reconnecting)
+        let started = await startTask.value
+        XCTAssertFalse(started, "transport loss must abort the pending replay barrier")
+        let abortedSeq = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(abortedSeq, 0)
+
+        await connection.emitStatus(.connected)
+        await connection.emit(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 3, proto: 1)))
+        let recovered = await waitUntil {
+            session.lastSeq == 3 && session.status == .connected
+        }
+        XCTAssertTrue(recovered, "reconnected welcome must trigger a fresh refresh and sync")
+        XCTAssertEqual(try log.events().map(\.seq), [1, 2, 3])
+        let syncStarts = await connection.requests
+            .filter { $0.method == "sync.since" }
+            .compactMap { $0.params["seq"]?.intValue }
+        XCTAssertEqual(syncStarts, [0, 0])
+        await session.stop()
+    }
+
+    func testStopDuringReplayBarrierUnwindsAndRestartSyncs() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let replayGate = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                if await replayGate.takeFirst() {
+                    await connection.emitEvent(seq: 1, kind: "system.ping", data: [:])
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+                }
+                for seq in 1...3 {
+                    await connection.emitEvent(seq: seq, kind: "system.ping", data: [:])
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        let startTask = Task { () -> Bool in
+            do {
+                try await session.start()
+                return true
+            } catch {
+                return false
+            }
+        }
+        let syncing = await waitForSyncRequest(connection)
+        XCTAssertTrue(syncing)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        await session.stop()
+        let started = await startTask.value
+        XCTAssertFalse(started, "stop must abort the replay barrier")
+
+        try await session.start()
+        let restarted = await waitUntil { session.lastSeq == 3 }
+        XCTAssertTrue(restarted)
+        XCTAssertEqual(try log.events().map(\.seq), [1, 2, 3])
+        await session.stop()
+    }
+
+    func testNewWelcomeDuringReplayAbortsBarrierAndRefreshes() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let replayGate = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                if await replayGate.takeFirst() {
+                    await connection.emitEvent(seq: 1, kind: "system.ping", data: [:])
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+                }
+                for seq in 1...3 {
+                    await connection.emitEvent(seq: seq, kind: "system.ping", data: [:])
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        let startTask = Task { () -> Bool in
+            do {
+                try await session.start()
+                return true
+            } catch {
+                return false
+            }
+        }
+        let syncing = await waitForSyncRequest(connection)
+        XCTAssertTrue(syncing)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        await connection.emit(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 3, proto: 1)))
+        let started = await startTask.value
+        XCTAssertFalse(started, "new welcome must abort the in-flight replay barrier")
+        let recovered = await waitUntil { session.lastSeq == 3 }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(try log.events().map(\.seq), [1, 2, 3])
+        await session.stop()
+    }
+
+    func testCancelledSyncAbortsReplayBarrierAndAllowsManualRefresh() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let replayGate = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                if await replayGate.takeFirst() {
+                    await connection.emitEvent(seq: 1, kind: "system.ping", data: [:])
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+                }
+                for seq in 1...3 {
+                    await connection.emitEvent(seq: seq, kind: "system.ping", data: [:])
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 3, more: false, next_seq: 3))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        let startTask = Task { () -> Bool in
+            do {
+                try await session.start()
+                return true
+            } catch {
+                return false
+            }
+        }
+        let syncing = await waitForSyncRequest(connection)
+        XCTAssertTrue(syncing)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        startTask.cancel()
+        let started = await startTask.value
+        XCTAssertFalse(started, "task cancellation must abort the replay barrier")
+        try await session.refreshAndSync()
+        let refreshed = await waitUntil { session.lastSeq == 3 }
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(try log.events().map(\.seq), [1, 2, 3])
+        await session.stop()
+    }
+
+    func testEndEventBufferingKeepsLiveEventsOrderedDuringAsyncFlush() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let oldPending = samplePending(id: "pending_old", name: "old")
+        let newPending = samplePending(id: "pending_new", name: "new")
+        let pendingCalls = CallCounter()
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" {
+                switch await pendingCalls.next() {
+                case 1:
+                    return encodedObject(PendingListResult(pending: []))
+                case 2:
+                    await connection.emitEvent(
+                        seq: 2,
+                        kind: "pending.created",
+                        data: ["pending_id": .string(newPending.id)]
+                    )
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                    return encodedObject(PendingListResult(pending: [oldPending]))
+                default:
+                    return encodedObject(PendingListResult(pending: [newPending]))
+                }
+            }
+            if method == "sync.since" {
+                await connection.emitEvent(
+                    seq: 1,
+                    kind: "pending.created",
+                    data: ["pending_id": .string(oldPending.id)]
+                )
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        let converged = await waitUntil {
+            session.pending.map(\.id) == [newPending.id] && session.lastSeq == 2
+        }
+        XCTAssertTrue(converged, "live event during async flush must apply after older buffered event")
+        let finalPending = await MainActor.run { session.pending.map(\.id) }
+        XCTAssertEqual(finalPending, [newPending.id])
+        XCTAssertEqual(try log.events().map(\.seq), [1, 2])
+        await session.stop()
+    }
+
     func testReplayFramesAfterSyncResponseApplyInOrder() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1108,6 +1386,35 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(ids, ["msg_new"])
         let resetSeq = await connection.lastSeqValue
         XCTAssertEqual(resetSeq, 1)
+        await session.stop()
+    }
+
+    func testLiveAssistantMessageResolvesAuthorFromAgent() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent(id: "agent_1", botID: "bot_1")
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot], agents: [agent]))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_live_author"),
+                "thread_id": .string("thread_1"),
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_1"),
+                "role": .string("assistant"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("hello")])]),
+            ]
+        )
+        let updated = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(updated)
+        let messages = await MainActor.run { session.messages(forBot: "bot_1") }
+        XCTAssertEqual(messages.map(\.id), ["msg_live_author"])
+        XCTAssertEqual(messages.first?.author, "bot_1")
+        XCTAssertEqual(try log.messages().first?.author, "bot_1")
         await session.stop()
     }
 
@@ -1534,6 +1841,15 @@ actor ResyncOnce {
         if used { return false }
         used = true
         return true
+    }
+}
+
+actor CallCounter {
+    private var value = 0
+
+    func next() -> Int {
+        value += 1
+        return value
     }
 }
 

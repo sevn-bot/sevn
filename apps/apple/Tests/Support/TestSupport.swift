@@ -89,6 +89,10 @@ actor FakeConnection: Connection {
         emit(.frame(frame))
     }
 
+    func emitStatus(_ status: ConnectionStatus) {
+        emit(.status(status))
+    }
+
     func emitEvent(seq: Int, kind: String, data: JSONObject) {
         emit(.frame(.evt(Evt(d: data, k: kind, s: seq))))
     }

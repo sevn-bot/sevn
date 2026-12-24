@@ -177,6 +177,14 @@ public final class HostManager: ObservableObject {
         nextFailureAt = nil
         do {
             try launcher.register()
+            didStartAgent = true
+            lastError = nil
+            if launcher.status() == .requiresApproval {
+                status = .requiresApproval
+                health = .unknown
+                startPolling()
+                return
+            }
             status = .starting
             health = .starting
             startPolling()
