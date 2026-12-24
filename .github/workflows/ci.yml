@@ -352,8 +352,20 @@ jobs:
       - name: Setup
         run: make setup
 
+      - name: Install Rust 1.98.1 and Apple targets
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+
+      - name: Build the SevnLink XCFramework
+        run: make build-xcframework
+
       - name: Test the macOS app (SWIFT + bundle)
         run: make test-apple
+
+      - name: Test the SevnLink client on the iOS Simulator
+        run: make test-link-ios
 
       - name: Build Sevn-macOS (unsigned)
         run: |
