@@ -2,17 +2,21 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::format::Codec;
+use str0m::media::{MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::channels::{channel_for_text, closed_stream_label};
+use crate::screen::CaptureSource;
 use crate::signal::{self, Outcome};
+use crate::video_track::VideoTrack;
 
 pub(crate) struct TaskGuard(pub(crate) Vec<tokio::task::JoinHandle<()>>);
 
@@ -65,6 +69,30 @@ struct ChannelState {
     open: bool,
 }
 
+struct PeerVideo {
+    track: Option<VideoTrack>,
+    mid: Option<Mid>,
+}
+
+impl PeerVideo {
+    fn new(source: Option<CaptureSource>) -> Self {
+        Self {
+            track: source.and_then(|source| match VideoTrack::new(source) {
+                Ok(track) => Some(track),
+                Err(err) => {
+                    warn!(error = %err, "video encoder unavailable");
+                    None
+                }
+            }),
+            mid: None,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.mid.is_some() && self.track.as_ref().is_some_and(VideoTrack::is_attached)
+    }
+}
+
 enum Outbound {
     Text { channel: String, text: String },
     Binary { channel: String, bytes: Vec<u8> },
@@ -82,6 +110,7 @@ pub fn spawn(
     offer: Value,
     mut cmd_rx: mpsc::Receiver<PeerCommand>,
     event_tx: mpsc::Sender<PeerEnvelope>,
+    screen_source: Option<CaptureSource>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (inner_tx, mut inner_rx) = mpsc::channel::<PeerEvent>(256);
@@ -100,7 +129,7 @@ pub fn spawn(
                 }
             }
         });
-        if let Err(err) = run_peer(&offer, &mut cmd_rx, &inner_tx).await {
+        if let Err(err) = run_peer(&offer, &mut cmd_rx, &inner_tx, screen_source).await {
             warn!(conn_id = %conn_id, error = %err, "peer ended with error");
             let _ = inner_tx
                 .send(PeerEvent::Close {
@@ -118,15 +147,16 @@ async fn run_peer(
     initial: &Value,
     cmd_rx: &mut mpsc::Receiver<PeerCommand>,
     event_tx: &mpsc::Sender<PeerEvent>,
+    screen_source: Option<CaptureSource>,
 ) -> Result<(), String> {
     let sockets = signal::local::bind_udp_sockets()?;
     let local_addrs: Vec<SocketAddr> = sockets.iter().map(|(addr, _)| *addr).collect();
 
-    let mut rtc = Rtc::builder()
-        .set_sctp_max_buffered_amount(SCTP_BUFFER)
-        .clear_codecs()
-        .build(Instant::now());
+    let mut rtc =
+        signal::media::configure(Rtc::builder().set_sctp_max_buffered_amount(SCTP_BUFFER))
+            .build(Instant::now());
     let candidates = signal::local::host_candidates(&mut rtc, &local_addrs);
+    let mut video = PeerVideo::new(screen_source);
 
     let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<(SocketAddr, Vec<u8>, SocketAddr)>();
     let readers = signal::local::spawn_packet_readers(&sockets, packet_tx);
@@ -155,8 +185,15 @@ async fn run_peer(
                     .await;
                 }
                 Output::Event(event) => {
-                    if let Some(reason) =
-                        on_event(event, &mut channels, &mut opened, event_tx, local_close).await
+                    if let Some(reason) = on_event(
+                        event,
+                        &mut channels,
+                        &mut opened,
+                        event_tx,
+                        local_close,
+                        &mut video,
+                    )
+                    .await
                     {
                         let _ = event_tx
                             .send(PeerEvent::Close {
@@ -171,6 +208,7 @@ async fn run_peer(
         };
 
         let _ = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
+        pump_video(&mut rtc, &mut video);
 
         if let Some(deadline) = close_deadline
             && Instant::now() >= deadline
@@ -179,7 +217,10 @@ async fn run_peer(
         }
 
         let now = Instant::now();
-        let cap = close_deadline.unwrap_or(now + std::time::Duration::from_millis(200));
+        let mut cap = close_deadline.unwrap_or(now + Duration::from_millis(200));
+        if video.active() {
+            cap = cap.min(now + Duration::from_millis(10));
+        }
         let wake = if outbound.is_empty() {
             next_timeout.map_or(cap, |at| at.min(cap))
         } else {
@@ -293,6 +334,7 @@ async fn on_event(
     opened: &mut bool,
     event_tx: &mpsc::Sender<PeerEvent>,
     local_close: bool,
+    video: &mut PeerVideo,
 ) -> Option<(u16, String)> {
     match event {
         Event::ChannelOpen(id, label) => {
@@ -360,6 +402,12 @@ async fn on_event(
                 return Some((1000, "closed".into()));
             }
         }
+        Event::MediaAdded(added) if added.kind == MediaKind::Video => {
+            video.mid = Some(added.mid);
+            if let Some(track) = video.track.as_mut() {
+                track.attach_viewer(Instant::now());
+            }
+        }
         Event::IceConnectionStateChange(state) => {
             debug!(?state, "ice state");
         }
@@ -381,6 +429,52 @@ async fn on_event(
         _ => {}
     }
     None
+}
+
+fn h264_payload_type(rtc: &mut Rtc, mid: Mid) -> Option<Pt> {
+    let writer = rtc.writer(mid)?;
+    writer
+        .payload_params()
+        .find(|params| {
+            let spec = params.spec();
+            spec.codec == Codec::H264
+                && spec.format.profile_level_id == Some(signal::media::H264_PROFILE_LEVEL_ID)
+                && spec.format.packetization_mode == Some(1)
+        })
+        .map(|params| params.pt())
+}
+
+fn pump_video(rtc: &mut Rtc, video: &mut PeerVideo) {
+    if !rtc.is_connected() {
+        return;
+    }
+    let Some(mid) = video.mid else {
+        return;
+    };
+    let Some(track) = video.track.as_mut() else {
+        return;
+    };
+    let now = Instant::now();
+    let Some(result) = track.advance(now) else {
+        return;
+    };
+    let frame = match result {
+        Ok(frame) => frame,
+        Err(err) => {
+            debug!(error = %err, "screen frame skipped");
+            return;
+        }
+    };
+    let Some(pt) = h264_payload_type(rtc, mid) else {
+        return;
+    };
+    let timestamp = MediaTime::from_90khz(frame.timestamp_us * 90 / 1_000);
+    let Some(writer) = rtc.writer(mid) else {
+        return;
+    };
+    if let Err(err) = writer.write(pt, now, timestamp, frame.data) {
+        debug!(error = %err, "video write failed");
+    }
 }
 
 async fn pump_outbound(
