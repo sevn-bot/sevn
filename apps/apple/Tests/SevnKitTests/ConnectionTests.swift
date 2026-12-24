@@ -1851,6 +1851,50 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSnapshotPersistenceFailureSurfacesAndRecovers() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-snapshot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directory.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let log = try EventLog(directory: directory, hostID: "test")
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot], agents: [agent]))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: directory.path
+        )
+        do {
+            try await session.start()
+            XCTFail("expected snapshot persistence failure")
+        } catch {}
+        let failed = await MainActor.run {
+            session.status == .closed && session.lastError != nil
+        }
+        XCTAssertTrue(failed, "snapshot write failure must surface an error and reset for retry")
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: directory.path
+        )
+        try await session.start()
+        let recovered = await waitUntil {
+            session.status == .connected && session.lastError == nil
+        }
+        XCTAssertTrue(recovered, "retry must succeed after storage recovers")
+        let reloaded = try EventLog(directory: directory, hostID: "test")
+        XCTAssertEqual(try reloaded.bots().map(\.id), [bot.id])
+        XCTAssertEqual(try reloaded.agents(botID: bot.id).map(\.id), [agent.id])
+        await session.stop()
+    }
+
     func testPersistenceFailurePreservesCursorAndRecoversByReplay() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-persist-\(UUID().uuidString)", isDirectory: true)

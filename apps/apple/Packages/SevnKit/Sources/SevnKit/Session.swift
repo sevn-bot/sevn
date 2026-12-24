@@ -462,7 +462,7 @@ public final class Session: ObservableObject {
             let listed = try await calls.botsList()
             try ensureSyncActive(epoch)
             bots = listed
-            try? eventLog.saveBots(listed)
+            try eventLog.saveBots(listed)
             var nextAgents: [String: [AgentRecord]] = [:]
             var allMessages: [String: MessageRecord] = [:]
             for bot in listed {
@@ -496,8 +496,8 @@ public final class Session: ObservableObject {
             }
             agentsByBot = nextAgents
             messagesByThread = nextMessages
-            try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
-            try? eventLog.saveMessages(Array(allMessages.values))
+            try eventLog.saveAgents(nextAgents.values.flatMap { $0 })
+            try eventLog.saveMessages(Array(allMessages.values))
             var nextSurfaces: [String: [JSONObject]] = [:]
             var nextVersions: [String: Int] = [:]
             for message in allMessages.values {
@@ -515,10 +515,10 @@ public final class Session: ObservableObject {
             }
             surfaces = nextSurfaces
             surfaceVersions = nextVersions
-            try? eventLog.replaceSurfaces(nextSurfaces)
+            try eventLog.replaceSurfaces(nextSurfaces)
             pending = try await calls.pendingList()
             try ensureSyncActive(epoch)
-            try? eventLog.savePending(pending)
+            try eventLog.savePending(pending)
             await refreshQuestions()
             try ensureSyncActive(epoch)
             if let info = try? await calls.systemInfo() {
