@@ -1830,7 +1830,9 @@ name = "sevn-link-proto"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "hex",
  "serde_json",
+ "sha2",
  "thiserror",
 ]
 
@@ -2221,8 +2223,12 @@ checksum = "d25a406cddcc431a75d3d9afc6a7c0f7428d4891dd973e4d54c56b46127bf857"
 dependencies = [
  "futures-util",
  "log",
+ "rustls",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
  "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -2349,6 +2355,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
+ "rustls",
+ "rustls-pki-types",
  "sha1 0.10.7",
  "thiserror",
  "utf-8",
