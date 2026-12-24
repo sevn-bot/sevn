@@ -51,9 +51,19 @@ class UnitConflictError(ServiceError):
 class ServiceStatus:
     state: ServiceState
     exit_code: int | None = None
+    home: Path | None = None
+    port: int | None = None
 
     def to_json(self) -> dict[str, str | int | None]:
-        return {"state": self.state, "exit_code": self.exit_code}
+        body: dict[str, str | int | None] = {
+            "state": self.state,
+            "exit_code": self.exit_code,
+        }
+        if self.home is not None:
+            body["home"] = str(self.home)
+        if self.port is not None:
+            body["port"] = self.port
+        return body
 
 
 @dataclass(frozen=True, slots=True)

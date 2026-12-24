@@ -1,0 +1,188 @@
+import Foundation
+import SevnContracts
+import SevnKit
+
+struct RecordedRequest: Equatable, Sendable {
+    let method: String
+    let params: JSONObject
+    let opId: String?
+}
+
+/// In-memory `Connection` for unit and view tests.
+actor FakeConnection: Connection {
+    typealias Handler = @Sendable (String, JSONObject) async throws -> JSONObject
+
+    private var handler: Handler
+    private var recorded: [RecordedRequest] = []
+    private var continuations: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
+    private var currentStatus: ConnectionStatus = .idle
+    private var seq: Int = 0
+    private var connects = 0
+    private var connectErrors: [Error] = []
+    private var terminalErrorValue: ConnectionError?
+    private let welcomeHostSeq: Int
+    private let welcomeOnConnect: Bool
+
+    init(
+        welcomeHostSeq: Int = 0,
+        welcomeOnConnect: Bool = true,
+        handler: @escaping Handler = { method, _ in
+            throw ProtocolRPCError(code: "method_not_found", message: "method not found: \(method)")
+        }
+    ) {
+        self.welcomeHostSeq = welcomeHostSeq
+        self.welcomeOnConnect = welcomeOnConnect
+        self.handler = handler
+    }
+
+    func setHandler(_ handler: @escaping Handler) {
+        self.handler = handler
+    }
+
+    var requests: [RecordedRequest] { recorded }
+    var lastSeqValue: Int { seq }
+    var connectCount: Int { connects }
+
+    func failNextConnect(_ error: Error) {
+        connectErrors.append(error)
+    }
+
+    func setTerminalError(_ error: ConnectionError?) {
+        terminalErrorValue = error
+    }
+
+    func connect() async throws {
+        connects += 1
+        if !connectErrors.isEmpty {
+            throw connectErrors.removeFirst()
+        }
+        currentStatus = .connected
+        emit(.status(.connected))
+        if welcomeOnConnect {
+            let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
+            emit(.frame(.welcome(welcome)))
+        }
+    }
+
+    func close() async {
+        currentStatus = .closed
+        emit(.status(.closed))
+        for continuation in continuations.values {
+            continuation.finish()
+        }
+        continuations = [:]
+    }
+
+    func request(method: String, params: JSONObject, opId: String?) async throws -> JSONObject {
+        recorded.append(RecordedRequest(method: method, params: params, opId: opId))
+        return try await handler(method, params)
+    }
+
+    func send(_ frame: ProtocolFrame) async throws {
+        if case .req(let req) = frame {
+            recorded.append(RecordedRequest(method: req.m, params: req.p, opId: req.p["op_id"]?.stringValue))
+        }
+    }
+
+    func status() async -> ConnectionStatus {
+        currentStatus
+    }
+
+    func lastTerminalError() async -> ConnectionError? {
+        terminalErrorValue
+    }
+
+    func updates() async -> AsyncStream<ConnectionUpdate> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            continuations[id] = continuation
+            continuation.yield(.status(currentStatus))
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeContinuation(id) }
+            }
+        }
+    }
+
+    private func removeContinuation(_ id: UUID) {
+        continuations.removeValue(forKey: id)
+    }
+
+    func emit(_ frame: ProtocolFrame) {
+        emit(.frame(frame))
+    }
+
+    func emitStatus(_ status: ConnectionStatus) {
+        emit(.status(status))
+    }
+
+    func emitEvent(seq: Int, kind: String, data: JSONObject) {
+        emit(.frame(.evt(Evt(d: data, k: kind, s: seq))))
+    }
+
+    func emitTick(kind: String, data: JSONObject) {
+        emit(.frame(.tick(Tick(d: data, k: kind))))
+    }
+
+    private func emit(_ update: ConnectionUpdate) {
+        for continuation in continuations.values {
+            continuation.yield(update)
+        }
+    }
+
+    func setLastSeq(_ seq: Int) async {
+        self.seq = seq
+    }
+
+    func resetLastSeq(to seq: Int) async {
+        self.seq = seq
+    }
+}
+
+/// Handler helper: answers the snapshot calls Session makes during start.
+@Sendable
+func snapshotHandler(
+    bots: [BotRecord] = [],
+    agents: [AgentRecord] = [],
+    messages: [MessageRecord] = [],
+    pending: [PendingRecord] = [],
+    hostSeq: Int = 0
+) -> FakeConnection.Handler {
+    { method, params in
+        switch method {
+        case "bots.list":
+            return encodedObject(BotsListResult(bots: bots))
+        case "agents.list":
+            let botID = params["bot_id"]?.stringValue ?? ""
+            return encodedObject(AgentsListResult(agents: agents.filter { $0.bot_id == botID }))
+        case "messages.list":
+            return encodedObject(MessagesListResult(messages: messages, next_cursor: nil))
+        case "pending.list":
+            return encodedObject(PendingListResult(pending: pending))
+        case "sync.since":
+            return encodedObject(
+                SyncSinceResult(host_seq: hostSeq, more: false, next_seq: hostSeq)
+            )
+        case "system.info":
+            throw ProtocolRPCError(code: "forbidden", message: "skipped in unit test")
+        default:
+            throw ProtocolRPCError(code: "method_not_found", message: "unexpected method \(method)")
+        }
+    }
+}
+
+@MainActor
+func makeTestSession(
+    log: EventLog,
+    handler: @escaping FakeConnection.Handler
+) -> (Session, FakeConnection) {
+    let connection = FakeConnection(handler: handler)
+    let session = Session(connection: connection, eventLog: log)
+    return (session, connection)
+}
+
+func temporaryEventLog() throws -> (EventLog, URL) {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sevn-log-\(UUID().uuidString)", isDirectory: true)
+    let log = try EventLog(directory: directory, hostID: "test")
+    return (log, directory)
+}

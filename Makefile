@@ -1,11 +1,13 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
+.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple build-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
 LIVE ?=
+APPLE_MARKETING_VERSION ?= 0.1.0
+APPLE_BUILD_NUMBER ?= 1
 
 PYTEST_FLAGS :=
 ifeq ($(RUN_MARKED),1)
@@ -33,7 +35,7 @@ lint:
 	@if [ -f web/biome.json ]; then pnpm --dir web exec biome check .; else echo "skip: web not present"; fi
 	@if [ -f link/Cargo.toml ]; then cargo fmt --check --all --manifest-path link/Cargo.toml && cargo clippy --manifest-path link/Cargo.toml --all-targets -- -D warnings; else echo "skip: link not present"; fi
 	@if [ -d edge ]; then pnpm --dir edge exec biome check .; else echo "skip: edge not present"; fi
-	@if [ -d apps/apple ]; then swiftlint lint --strict --quiet apps/apple; else echo "skip: apple not present"; fi
+	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple lint needs macOS"; else swiftlint lint --strict --quiet apps/apple; fi
 
 typecheck:
 	uv run pyright
@@ -64,7 +66,16 @@ test-edge:
 
 test-apple:
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
-	xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS'
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
+	SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_LIVE="$(LIVE)" xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple build needs macOS"; else $(MAKE) --no-print-directory build-apple; fi
+	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple bundle test needs macOS"; else apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app; fi
+
+build-apple:
+	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
+	xcodebuild -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -configuration Release -destination 'platform=macOS' -derivedDataPath apps/apple/build -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= MARKETING_VERSION="$(APPLE_MARKETING_VERSION)" CURRENT_PROJECT_VERSION="$(APPLE_BUILD_NUMBER)" SEVN_UPDATE_PUBLIC_KEY="$(APPLE_UPDATE_PUBLIC_KEY)" build
+	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple bundle needs macOS"; else apps/apple/scripts/bundle_host.sh apps/apple/build/Build/Products/Release/Sevn.app; fi
 
 db-heads:
 	@heads=$$(uv run alembic -c host/alembic.ini heads); \
