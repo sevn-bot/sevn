@@ -8,6 +8,7 @@ import re
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from sevn.service import (
     InstallResult,
@@ -140,7 +141,9 @@ class LaunchdService:
             loaded: object = plistlib.loads(self.plist.read_bytes())
         except (OSError, ValueError, plistlib.InvalidFileException):
             return None
-        return loaded if isinstance(loaded, dict) else None
+        if not isinstance(loaded, dict):
+            return None
+        return cast("dict[str, object]", loaded)
 
     def _configured_home(self) -> Path | None:
         loaded = self._configured_plist()
@@ -149,7 +152,7 @@ class LaunchdService:
         env = loaded.get("EnvironmentVariables")
         if not isinstance(env, dict):
             return None
-        value = env.get("SEVN_HOME")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        value = cast("dict[str, object]", env).get("SEVN_HOME")
         if isinstance(value, str) and value:
             return Path(value)
         return None
@@ -161,7 +164,7 @@ class LaunchdService:
         raw = loaded.get("ProgramArguments")
         if not isinstance(raw, list):
             return None
-        args = [str(item) for item in raw]  # pyright: ignore[reportUnknownVariableType]
+        args = [str(item) for item in cast("list[object]", raw)]
         try:
             index = args.index("--port")
         except ValueError:
