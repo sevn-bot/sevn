@@ -43,6 +43,7 @@ export function PairingPage({
 }) {
   const [url, setUrl] = useState("");
   const [code, setCode] = useState("");
+  const [edgeUrl, setEdgeUrl] = useState("");
   // A scanned QR stays the credential for a retry (say, after the plain ws:// opt-in).
   const [scanned, setScanned] = useState<PairLink | null>(null);
   const [allowPlainWs, setAllowPlainWs] = useState(false);
@@ -63,6 +64,7 @@ export function PairingPage({
       setPaired(await pair(input));
       setUrl("");
       setCode("");
+      setEdgeUrl("");
       setScanned(null);
       setAllowPlainWs(false);
       setNetworks("");
@@ -122,7 +124,9 @@ export function PairingPage({
             allowPlainWs,
             ...privateNetworks(networks),
             ...(scanned === null
-              ? {}
+              ? {
+                  ...(edgeUrl.trim() === "" ? {} : { edgeUrl: edgeUrl.trim() }),
+                }
               : {
                   expectedFp: scanned.host_pubkey_fp,
                   expectedHostId: scanned.host_id,
@@ -155,6 +159,18 @@ export function PairingPage({
             onChange={(event) => {
               setScanned(null);
               setCode(event.target.value);
+            }}
+          />
+        </label>
+        <label className="block text-sm">
+          Edge URL (optional)
+          <input
+            className="mt-1 block w-full rounded bg-zinc-900 px-2 py-1 font-mono"
+            placeholder="https://edge.example"
+            autoComplete="off"
+            value={edgeUrl}
+            onChange={(event) => {
+              setEdgeUrl(event.target.value);
             }}
           />
         </label>

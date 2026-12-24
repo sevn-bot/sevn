@@ -141,13 +141,16 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
   const edgeUrl = cleanEdgeUrl(options.edgeUrl);
   const device = platform();
   const { key, pubkey: devicePubkey } = await device.keys.create();
-  const x25519 = await generateX25519Key();
-  const x25519Pubkey = await exportRawPublicKey(x25519.publicKey);
+  // Platforms without push support (the Linux app) pair with Ed25519 only; they do not
+  // generate or claim an X25519 push key (MC-5a715a).
+  const x25519 = device.push ? await generateX25519Key() : null;
+  const x25519Pubkey =
+    x25519 === null ? null : await exportRawPublicKey(x25519.publicKey);
   try {
     const paired = await exchange(url, {
       ticket: options.ticket,
       device_pubkey_ed25519: devicePubkey,
-      device_pubkey_x25519: x25519Pubkey,
+      ...(x25519Pubkey === null ? {} : { device_pubkey_x25519: x25519Pubkey }),
       device_name: options.deviceName,
       platform: options.platform ?? "web",
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -195,9 +198,11 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
       allow_plain_ws: options.allowPlainWs === true,
       device_id: paired.device_id,
       device_key: key,
-      device_key_x25519: x25519.privateKey,
       scope: paired.scope,
     };
+    if (x25519 !== null) {
+      profile.device_key_x25519 = x25519.privateKey;
+    }
     if (edgeUrl !== undefined) {
       profile.edge_url = edgeUrl;
     }
@@ -219,7 +224,7 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
 type Complete = {
   ticket: string;
   device_pubkey_ed25519: string;
-  device_pubkey_x25519: string;
+  device_pubkey_x25519?: string;
   device_name: string;
   platform: string;
   timeoutMs: number;
@@ -301,7 +306,9 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
           t: "pair.complete",
           ticket: complete.ticket,
           device_pubkey_ed25519: complete.device_pubkey_ed25519,
-          device_pubkey_x25519: complete.device_pubkey_x25519,
+          ...(complete.device_pubkey_x25519 === undefined
+            ? {}
+            : { device_pubkey_x25519: complete.device_pubkey_x25519 }),
           device_name: complete.device_name,
           platform: complete.platform,
         }),

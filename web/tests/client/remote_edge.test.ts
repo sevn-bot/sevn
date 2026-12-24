@@ -326,3 +326,53 @@ test("existing profile store still rejects a changed host key", async () => {
   await store.put(one.profile);
   await expect(store.put(two.profile)).rejects.toThrow(/identity/i);
 });
+
+test("Linux app does not claim push support and never sends an X25519 key", async () => {
+  const platformModule = await import("../../src/client/platform.ts");
+  const { platform } = platformModule as {
+    platform: () => { kind: string; push: boolean };
+  };
+  const { nativeBackend } = await import("../support/native.ts");
+  const backend = nativeBackend();
+  const tauri = platformModule.tauriPlatform(
+    backend.invoke as never,
+    backend.listen as never,
+  );
+  expect(tauri.push).toBe(false);
+  expect(platform().push).toBe(true);
+  const key = await tauri.keys.create();
+  const existing = {
+    host_id: "host_mac",
+    name: "Mac",
+    host_pubkey: "pk",
+    host_pubkey_fp: "fp",
+    transport: "direct" as const,
+    direct_url: "wss://mac.tailnet.ts.net/ws",
+    allow_plain_ws: false,
+    device_id: "dev_1",
+    device_key: key.key,
+    scope: "member" as const,
+  };
+  await expect(
+    tauri.profiles.put({
+      ...existing,
+      device_key_x25519: key.key,
+    }),
+  ).rejects.toThrow(/X25519 push keys/);
+});
+
+test("unsupported browser X25519 reports a clear error", async () => {
+  const { generateX25519Key } = (await import(
+    "../../src/client/identity.ts"
+  )) as { generateX25519Key: () => Promise<CryptoKeyPair> };
+  const spy = vi
+    .spyOn(crypto.subtle, "generateKey")
+    .mockRejectedValueOnce(new Error("unsupported"));
+  try {
+    await expect(generateX25519Key()).rejects.toThrow(
+      /does not support WebCrypto X25519/,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+});

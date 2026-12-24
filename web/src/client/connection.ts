@@ -19,7 +19,7 @@ import {
 } from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
 import { ScreencastFrames, type ScreencastHandler } from "./screencast.ts";
-import { WebRtcTransport } from "./transports/webrtc.ts";
+import { EdgeWebRtcTransport, WebRtcTransport } from "./transports/webrtc.ts";
 import { closeCode, messageText } from "./transports/ws.ts";
 import { uploadVoice, VoiceFrames } from "./voice.ts";
 
@@ -1006,11 +1006,19 @@ export type DeviceAuth = {
   hostFp: string;
 };
 
+export type EdgeConnectOptions = {
+  /** The edge base URL (`http(s)://` or `ws(s)://`) for a remote host profile (0080 D4). */
+  edgeUrl: string;
+  hostId: string;
+};
+
 export type ConnectOptions = {
   url: string;
   token?: string;
   lastSeq?: number;
   device?: DeviceAuth;
+  /** Plan 0080 D4/D6: connect through the edge WebRTC transport instead of a direct socket. */
+  edge?: EdgeConnectOptions;
   /** `auto` upgrades to local WebRTC when the host advertises `link` (0065 D7). */
   transport?: "auto" | "ws";
   /** Test override for the 5 s ICE fallback (0065 D7). */
@@ -1154,6 +1162,98 @@ export function openConnection(options: ConnectOptions): {
   return start(options, false);
 }
 
+type SocketListener = (event: Record<string, unknown>) => void;
+
+/** A WebSocket-shaped adapter over EdgeWebRtcTransport for the shared connection loop. */
+function edgeSocket(
+  edge: EdgeConnectOptions,
+  device: DeviceAuth,
+  lastSeq: number,
+): WebSocket {
+  const listeners = new Map<string, SocketListener[]>();
+  const emit = (type: string, event: Record<string, unknown>): void => {
+    for (const listener of [...(listeners.get(type) ?? [])]) {
+      listener(event);
+    }
+  };
+  let readyState = 0;
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: edge.edgeUrl,
+    hostId: edge.hostId,
+    deviceId: device.id,
+    deviceKey: device.key,
+    hostPubkey: device.hostPubkey,
+    hostPubkeyFp: device.hostFp,
+    lastSeq,
+    caps: async () => [
+      "agui_events",
+      ...(await advertisedCaps().catch(() => [])),
+    ],
+    onFrame: (channel, text) => {
+      if (channel === "rpc" || channel === "events") {
+        emit("message", { data: text });
+      }
+    },
+    onBinary: (data) => {
+      emit("message", { data });
+    },
+    onOpen: () => {
+      if (readyState === 0) {
+        readyState = 1;
+        emit("open", {});
+      }
+    },
+    onFallback: (reason) => {
+      readyState = 3;
+      if (reason === "identity_changed") {
+        emit("close", { code: 4001, reason });
+      } else if (reason === "unauthorized") {
+        emit("close", { code: 4001, reason });
+      } else {
+        emit("close", { code: 1011, reason });
+      }
+    },
+  });
+  const adapter = {
+    get readyState(): number {
+      return readyState;
+    },
+    get bufferedAmount(): number {
+      return transport.bufferedAmount;
+    },
+    set binaryType(_value: string) {},
+    addEventListener(type: string, listener: SocketListener): void {
+      const list = listeners.get(type) ?? [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    removeEventListener(type: string, listener: SocketListener): void {
+      const list = listeners.get(type);
+      if (list === undefined) return;
+      const index = list.indexOf(listener);
+      if (index >= 0) list.splice(index, 1);
+    },
+    send(data: string | ArrayBuffer): void {
+      if (readyState !== 1) {
+        return;
+      }
+      if (typeof data === "string") {
+        transport.sendRpc(data);
+      } else {
+        transport.sendBinary(data);
+      }
+    },
+    close(): void {
+      readyState = 3;
+      transport.close();
+    },
+  };
+  queueMicrotask(() => {
+    void transport.start();
+  });
+  return adapter as unknown as WebSocket;
+}
+
 function start(
   options: ConnectOptions,
   global: boolean,
@@ -1161,6 +1261,7 @@ function start(
   const url = options.url;
   const token = options.token;
   const device = options.device;
+  const edge = options.edge;
   let lastSeq = options.lastSeq ?? 0;
   let nextSeq = lastSeq + 1;
   // Only the first welcome may skip ahead to the host's seq. After a
@@ -1195,7 +1296,8 @@ function start(
     options.onStatus === undefined ? [] : [options.onStatus];
   // D6: a paired device trusts a socket only once its challenge verified against the pinned
   // key. A loopback dial reaches this machine's own host, which skips the challenge (D4).
-  const challengeRequired = device !== undefined && !dialsLoopback(url);
+  const challengeRequired =
+    edge === undefined && device !== undefined && !dialsLoopback(url);
   let verified: WebSocket | null = null;
   const tickHandlers = new Map<
     string,
@@ -1382,6 +1484,9 @@ function start(
 
   function dial(): WebSocket | null {
     try {
+      if (edge !== undefined && device !== undefined) {
+        return edgeSocket(edge, device, lastSeq);
+      }
       return new WebSocket(url);
     } catch (error) {
       // A connect-src violation surfaces as a SecurityError from the constructor.
@@ -1478,10 +1583,14 @@ function start(
       if (socket !== next) {
         return;
       }
+      if (edge !== undefined) {
+        // The edge transport already completed the DTLS-bound hello/challenge/auth.
+        return;
+      }
       // D2: hello carries the device capabilities this browser offers right now.
       void advertisedCaps()
         .catch(() => [])
-        .then((deviceCaps) => {
+        .then(async (deviceCaps) => {
           if (socket === next && next.readyState === WebSocket.OPEN) {
             sendHello(next, ["agui_events", ...deviceCaps]);
           }
@@ -1502,8 +1611,11 @@ function start(
       if (socket !== next) {
         return;
       }
-      if (socket === next) {
-        socket = null;
+      socket = null;
+      const reason = (event as { reason?: unknown }).reason;
+      if (edge !== undefined && reason === "identity_changed") {
+        halt(new HostIdentityChanged(), "identity_changed");
+        return;
       }
       onClose(closeCode(event));
     });
@@ -1609,7 +1721,11 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
-      if (Array.isArray(frame.caps) && frame.caps.includes("link")) {
+      if (
+        edge === undefined &&
+        Array.isArray(frame.caps) &&
+        frame.caps.includes("link")
+      ) {
         linkAllowed = true;
       }
       maybeStartLink();
@@ -1826,6 +1942,7 @@ function start(
 
   function maybeStartLink(): void {
     if (
+      edge !== undefined ||
       linkAttempted ||
       stopped ||
       !linkAllowed ||

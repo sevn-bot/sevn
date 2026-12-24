@@ -1,4 +1,11 @@
 /** Local WebRTC transport upgrade through sevn-link (plan 0065 D7). */
+import {
+  answerDtlsChallenge,
+  HandshakeRejected,
+  readDtlsFingerprints,
+} from "../handshake.ts";
+import { type DeviceKey, fingerprint } from "../keys.ts";
+import { platform } from "../platform.ts";
 
 export type LinkMethod = "link.offer" | "link.candidate" | "link.close";
 
@@ -299,23 +306,24 @@ export class WebRtcTransport {
 
 // --- plan 0080 D3/D4: the edge path -------------------------------------------------------
 
-import { answerDtlsChallenge, readDtlsFingerprints } from "../handshake.ts";
-import type { DeviceKey } from "../keys.ts";
-import { platform } from "../platform.ts";
-
 const PEER_HELLO_PREFIX = "sevn-v1|peer|";
 
-function edgeSocketUrl(edgeUrl: string, hostId: string): string {
+function edgeBase(edgeUrl: string): { ws: string; http: string } {
   const trimmed = edgeUrl.trim().replace(/\/+$/, "");
-  const base = trimmed.startsWith("https://")
-    ? `wss://${trimmed.slice("https://".length)}`
-    : trimmed.startsWith("http://")
-      ? `ws://${trimmed.slice("http://".length)}`
-      : trimmed;
-  if (!base.startsWith("ws://") && !base.startsWith("wss://")) {
+  let http: string;
+  if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+    http = trimmed;
+  } else if (trimmed.startsWith("wss://")) {
+    http = `https://${trimmed.slice("wss://".length)}`;
+  } else if (trimmed.startsWith("ws://")) {
+    http = `http://${trimmed.slice("ws://".length)}`;
+  } else {
     throw new Error("invalid edge url");
   }
-  return `${base}/v1/peer/${hostId}`;
+  const ws = http.startsWith("https://")
+    ? `wss://${http.slice("https://".length)}`
+    : `ws://${http.slice("http://".length)}`;
+  return { ws, http };
 }
 
 /** Sign the peer hello: Ed25519 over `"sevn-v1|peer|" || host_id || device_id || ts`. */
@@ -336,39 +344,56 @@ export type EdgeTransportOptions = {
   hostId: string;
   deviceId: string;
   hostPubkey: string;
+  hostPubkeyFp?: string;
   deviceKey: DeviceKey;
   lastSeq?: number;
   iceServers?: RTCIceServer[];
+  iceTransportPolicy?: RTCIceTransportPolicy;
+  caps?: () => Promise<string[]>;
   onFrame: (channel: "rpc" | "events", text: string) => void;
   onBinary?: (data: ArrayBuffer) => void;
   onOpen: () => void;
   onFallback: (reason: string) => void;
   PeerConnection?: typeof RTCPeerConnection;
   WebSocketImpl?: typeof WebSocket;
+  fetchImpl?: typeof fetch;
   iceTimeoutMs?: number;
 };
 
+const EDGE_ICE_TIMEOUT_MS = 15_000;
+
 /**
- * Edge WebRTC client (D4): dials the edge peer socket, signs the peer hello, negotiates
- * WebRTC through the edge relay, then performs the DTLS-bound protocol handshake on the
- * `rpc` channel before reporting open. A fingerprint mismatch closes with 4001 and reports
- * `unauthorized` (never retried silently).
+ * Edge WebRTC client (D4/D6): dials the edge peer socket, signs the peer hello, waits until
+ * the host accepts it, fetches relay-only TURN credentials, negotiates WebRTC through the
+ * edge, then performs the DTLS-bound protocol handshake on the `rpc` channel before
+ * reporting open. Host-key pinning failures are a hard `identity_changed` refusal.
  */
 export class EdgeWebRtcTransport {
   private readonly options: EdgeTransportOptions;
   private readonly pc: RTCPeerConnection;
   private readonly channels: Map<string, RTCDataChannel>;
   private readonly openChannels = new Set<string>();
+  private readonly pendingLocalCandidates: PendingCandidate[] = [];
+  private readonly pendingRemoteCandidates: RTCIceCandidateInit[] = [];
   private ws: WebSocket | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private opened = false;
   private closed = false;
+  private offerSent = false;
+  private startedOffer = false;
+  private remoteDescriptionSet = false;
+  private signalChain: Promise<void> = Promise.resolve();
+  private accepted = false;
 
   constructor(options: EdgeTransportOptions) {
     this.options = options;
     const PeerConnection =
       options.PeerConnection ?? globalThis.RTCPeerConnection;
-    this.pc = new PeerConnection({ iceServers: options.iceServers ?? [] });
+    this.pc = new PeerConnection({
+      iceServers: options.iceServers ?? [],
+      // D6: remote edge connections are relay-only; never leak host/srflx candidates.
+      iceTransportPolicy: options.iceTransportPolicy ?? "relay",
+    });
     this.channels = new Map();
     for (const label of ["rpc", "events", "files"] as const) {
       const id = label === "rpc" ? 0 : label === "events" ? 1 : 2;
@@ -393,43 +418,59 @@ export class EdgeWebRtcTransport {
           options.onFrame("events", text);
         }
       };
+      channel.onclose = () => {
+        if (this.opened && !this.closed) {
+          this.fail("connection_lost");
+        }
+      };
       this.channels.set(label, channel);
     }
     this.pc.onicecandidate = (event: RTCPeerConnectionIceEvent) => {
-      if (event.candidate === null || this.ws === null) {
+      if (event.candidate === null || event.candidate.candidate === "") {
         return;
       }
-      this.sendSignal({
-        type: "candidate",
-        candidate: {
-          candidate: event.candidate.candidate,
-          sdp_mid: event.candidate.sdpMid ?? null,
-          sdp_mline_index: event.candidate.sdpMLineIndex ?? null,
-        },
-      });
+      const candidate: PendingCandidate = {
+        candidate: event.candidate.candidate,
+        sdpMid: event.candidate.sdpMid ?? null,
+        sdpMLineIndex: event.candidate.sdpMLineIndex ?? null,
+      };
+      if (this.offerSent) {
+        this.sendSignal({
+          type: "candidate",
+          candidate: {
+            candidate: candidate.candidate,
+            sdp_mid: candidate.sdpMid,
+            sdp_mline_index: candidate.sdpMLineIndex,
+          },
+        });
+      } else {
+        this.pendingLocalCandidates.push(candidate);
+      }
     };
     this.pc.onconnectionstatechange = () => {
       if (
-        !this.opened &&
-        !this.closed &&
-        ["failed", "disconnected", "closed"].includes(this.pc.connectionState)
+        this.closed ||
+        !["failed", "disconnected", "closed"].includes(this.pc.connectionState)
       ) {
-        this.fail("ice_failed");
+        return;
       }
+      this.fail(this.opened ? "connection_lost" : "ice_failed");
     };
     this.timer = setTimeout(() => {
       if (!this.opened && !this.closed) {
         this.fail("ice_timeout");
       }
-    }, options.iceTimeoutMs ?? DEFAULT_ICE_TIMEOUT_MS);
+    }, options.iceTimeoutMs ?? EDGE_ICE_TIMEOUT_MS);
   }
 
   async start(): Promise<void> {
+    if (this.closed) {
+      return;
+    }
     try {
+      const { ws: base } = edgeBase(this.options.edgeUrl);
       const Socket = this.options.WebSocketImpl ?? globalThis.WebSocket;
-      const socket = new Socket(
-        edgeSocketUrl(this.options.edgeUrl, this.options.hostId),
-      );
+      const socket = new Socket(`${base}/v1/peer/${this.options.hostId}`);
       this.ws = socket;
       socket.addEventListener("open", () => {
         void this.onSocketOpen();
@@ -449,10 +490,12 @@ export class EdgeWebRtcTransport {
           return;
         }
         const frame = parsed as Record<string, unknown>;
-        void this.onSignal(frame);
+        this.signalChain = this.signalChain
+          .then(() => this.onSignal(frame))
+          .catch(() => undefined);
       });
       socket.addEventListener("close", () => {
-        if (!this.closed) {
+        if (!this.closed && !this.opened) {
           this.fail("edge_closed");
         }
       });
@@ -481,12 +524,6 @@ export class EdgeWebRtcTransport {
           ts,
         ),
       });
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      this.sendSignal({
-        type: "offer",
-        sdp: this.pc.localDescription?.sdp ?? offer.sdp ?? "",
-      });
     } catch {
       this.fail("signalling_failed");
     }
@@ -496,59 +533,179 @@ export class EdgeWebRtcTransport {
     if (this.closed) {
       return;
     }
-    if (frame.t === "hello.ok" || frame.t === "peer.accept") {
+    if (frame.t === "hello.ok") {
+      return;
+    }
+    if (frame.t === "peer.accepted" || frame.t === "peer.accept") {
+      this.accepted = true;
+      await this.startOffer();
+      return;
+    }
+    if (frame.t === "peer.rejected") {
+      this.fail("unauthorized");
       return;
     }
     if (frame.type === "answer" && typeof frame.sdp === "string") {
       try {
         await this.pc.setRemoteDescription({ type: "answer", sdp: frame.sdp });
+        this.remoteDescriptionSet = true;
+        const queued = this.pendingRemoteCandidates.splice(0);
+        for (const candidate of queued) {
+          await this.addRemoteCandidate(candidate);
+        }
       } catch {
         this.fail("signalling_failed");
       }
       return;
     }
     if (frame.type === "candidate") {
-      const candidate = frame.candidate as
+      const raw = frame.candidate as
         | { candidate?: unknown; sdp_mid?: unknown; sdp_mline_index?: unknown }
+        | string
         | undefined;
-      const line =
-        typeof candidate?.candidate === "string" ? candidate.candidate : "";
-      if (line) {
-        try {
-          await this.pc.addIceCandidate({
-            candidate: line,
-            sdpMid:
-              typeof candidate?.sdp_mid === "string" ? candidate.sdp_mid : null,
-            sdpMLineIndex:
-              typeof candidate?.sdp_mline_index === "number"
-                ? candidate.sdp_mline_index
-                : null,
-          });
-        } catch {
-          // ignore malformed candidates
-        }
+      let line = "";
+      let mid: string | null = null;
+      let index: number | null = null;
+      if (typeof raw === "string") {
+        line = raw;
+      } else if (raw !== undefined && typeof raw.candidate === "string") {
+        line = raw.candidate;
+        mid = typeof raw.sdp_mid === "string" ? raw.sdp_mid : null;
+        index =
+          typeof raw.sdp_mline_index === "number" ? raw.sdp_mline_index : null;
       }
+      if (!line) {
+        return;
+      }
+      const candidate: RTCIceCandidateInit = {
+        candidate: line,
+        sdpMid: mid,
+        sdpMLineIndex: index,
+      };
+      if (!this.remoteDescriptionSet) {
+        this.pendingRemoteCandidates.push(candidate);
+      } else {
+        await this.addRemoteCandidate(candidate);
+      }
+    }
+  }
+
+  private async addRemoteCandidate(
+    candidate: RTCIceCandidateInit,
+  ): Promise<void> {
+    try {
+      await this.pc.addIceCandidate(candidate);
+    } catch {
+      // ignore malformed candidates
+    }
+  }
+
+  private async startOffer(): Promise<void> {
+    if (this.startedOffer || this.closed || !this.accepted) {
+      return;
+    }
+    this.startedOffer = true;
+    try {
+      const { http } = edgeBase(this.options.edgeUrl);
+      const fetchImpl = this.options.fetchImpl ?? globalThis.fetch;
+      const response = await fetchImpl(`${http}/v1/turn`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          host_id: this.options.hostId,
+          device_id: this.options.deviceId,
+        }),
+      });
+      if (this.closed) {
+        return;
+      }
+      let iceServers: RTCIceServer[] = this.options.iceServers ?? [];
+      if (response.ok) {
+        const body = (await response.json()) as {
+          urls?: string[];
+          username?: string;
+          credential?: string;
+        };
+        if (
+          Array.isArray(body.urls) &&
+          body.urls.length > 0 &&
+          typeof body.username === "string" &&
+          typeof body.credential === "string"
+        ) {
+          iceServers = [
+            {
+              urls: body.urls,
+              username: body.username,
+              credential: body.credential,
+            },
+          ];
+        }
+      } else {
+        this.fail(response.status === 403 ? "unauthorized" : "turn_failed");
+        return;
+      }
+      this.pc.setConfiguration({
+        iceServers,
+        iceTransportPolicy: this.options.iceTransportPolicy ?? "relay",
+      });
+      const offer = await this.pc.createOffer();
+      await this.pc.setLocalDescription(offer);
+      if (this.closed) {
+        return;
+      }
+      this.sendSignal({
+        type: "offer",
+        sdp: this.pc.localDescription?.sdp ?? offer.sdp ?? "",
+      });
+      this.offerSent = true;
+      const queued = this.pendingLocalCandidates.splice(0);
+      for (const candidate of queued) {
+        this.sendSignal({
+          type: "candidate",
+          candidate: {
+            candidate: candidate.candidate,
+            sdp_mid: candidate.sdpMid,
+            sdp_mline_index: candidate.sdpMLineIndex,
+          },
+        });
+      }
+    } catch {
+      this.fail("signalling_failed");
     }
   }
 
   private onChannelOpen(label: string): void {
     this.openChannels.add(label);
-    if (this.openChannels.size < 3) {
+    if (this.openChannels.size < 3 || this.closed) {
       return;
     }
+    void this.sendProtocolHello();
+  }
+
+  private async sendProtocolHello(): Promise<void> {
     const rpc = this.channels.get("rpc");
-    if (rpc !== undefined && rpc.readyState === "open") {
-      rpc.send(
-        JSON.stringify({
-          t: "hello",
-          proto: [1, 1],
-          client: "web",
-          device: this.options.deviceId,
-          last_seq: this.options.lastSeq ?? 0,
-          caps: [],
-        }),
-      );
+    if (rpc === undefined || rpc.readyState !== "open") {
+      return;
     }
+    let caps: string[] = [];
+    try {
+      caps = (await this.options.caps?.()) ?? [];
+    } catch {
+      caps = [];
+    }
+    if (this.closed) {
+      return;
+    }
+    rpc.send(
+      JSON.stringify({
+        t: "hello",
+        proto: [1, 1],
+        client: "web",
+        device: this.options.deviceId,
+        last_seq: this.options.lastSeq ?? 0,
+        caps,
+      }),
+    );
   }
 
   private onRpc(text: string): void {
@@ -567,24 +724,42 @@ export class EdgeWebRtcTransport {
       return;
     }
     if (frame.t === "challenge") {
-      void this.answer(frame);
+      void this.answerChallenge(frame);
       return;
     }
     if (frame.t === "welcome") {
-      this.finishOpen();
+      if (this.opened || this.closed) {
+        return;
+      }
+      this.opened = true;
+      if (this.timer !== undefined) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+      this.options.onOpen();
+      this.options.onFrame("rpc", text);
     }
   }
 
-  private async answer(challenge: Record<string, unknown>): Promise<void> {
+  private async answerChallenge(
+    challenge: Record<string, unknown>,
+  ): Promise<void> {
     if (
       typeof challenge.host !== "string" ||
       typeof challenge.nonce !== "string" ||
       typeof challenge.host_sig !== "string"
     ) {
-      this.fail("unauthorized");
+      this.fail("identity_changed");
       return;
     }
     try {
+      if (this.options.hostPubkeyFp !== undefined) {
+        const pinned = await fingerprint(this.options.hostPubkey);
+        if (pinned !== this.options.hostPubkeyFp) {
+          this.fail("identity_changed");
+          return;
+        }
+      }
       const prints = await readDtlsFingerprints(this.pc);
       const auth = await answerDtlsChallenge({
         challenge: {
@@ -603,24 +778,12 @@ export class EdgeWebRtcTransport {
       }
       this.channels.get("rpc")?.send(JSON.stringify(auth));
     } catch (error) {
-      const code =
-        typeof error === "object" && error !== null && "closeCode" in error
-          ? (error as { closeCode?: unknown }).closeCode
-          : undefined;
-      this.fail(code === 4001 ? "unauthorized" : "handshake_failed");
+      if (error instanceof HandshakeRejected) {
+        this.fail("identity_changed");
+      } else {
+        this.fail("handshake_failed");
+      }
     }
-  }
-
-  private finishOpen(): void {
-    if (this.opened || this.closed) {
-      return;
-    }
-    this.opened = true;
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
-    this.options.onOpen();
   }
 
   private deliverBinary(data: unknown): void {
@@ -673,6 +836,22 @@ export class EdgeWebRtcTransport {
     }
     events.send(text);
     return true;
+  }
+
+  sendBinary(data: ArrayBuffer): boolean {
+    if (!this.opened || this.closed) {
+      return false;
+    }
+    const files = this.channels.get("files");
+    if (files === undefined || files.readyState !== "open") {
+      return false;
+    }
+    files.send(data);
+    return true;
+  }
+
+  get bufferedAmount(): number {
+    return this.channels.get("files")?.bufferedAmount ?? 0;
   }
 
   private teardown(): void {
