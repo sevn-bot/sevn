@@ -58,7 +58,10 @@ notarizes, staples, and uploads a DMG artifact using the repository secrets `MAC
 host manager registers the bundled agent (`com.sevn.host.plist` → `Contents/MacOS/sevn-host`)
 and starts the host on `ws://127.0.0.1:8787`. If a CLI-installed host (`sevn service install`)
 is already serving the port, the app offers **Use the app's host** or **Connect to the running
-host**; two hosts never bind the same port. The menu-bar item shows host status, the running
+host**; two hosts never bind the same port. `sevn service status --json` reports the service's
+configured `SEVN_HOME`, and the app uses that home's token file when connecting to a CLI host.
+App-owned storage uses private `0700` home/clients directories and `0600` token, database, and
+profile files. The menu-bar item shows host status, the running
 agent count, a quick prompt (⌥⌘7, configurable) that sends to the last bot, and Open. Quit with
 "Keep host running in background" off stops the host; on leaves it running. Five crashes within
 five minutes stop the agent and show the last 50 log lines with **Restart** and **Reveal logs**.

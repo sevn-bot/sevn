@@ -210,6 +210,26 @@ final class HostManagerTests: XCTestCase {
         await manager.stop()
     }
 
+    func testStartFailureWhenEnabledAgentRestartFailsSurfacesError() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusValue = .enabled
+        launcher.failUnregister = true
+        let checker = FakeHealthChecker([false])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults()
+        )
+        await manager.start()
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not start host"), reason)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertEqual(launcher.registerCount, 0)
+        XCTAssertEqual(launcher.unregisterCount, 1)
+    }
+
     func testStartLeavesHealthyEnabledAgentRunning() async throws {
         let launcher = FakeLaunchAgent()
         launcher.statusValue = .enabled
