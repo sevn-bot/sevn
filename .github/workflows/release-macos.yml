@@ -44,18 +44,49 @@ jobs:
         env:
           SEVN_SKIP_SIGN: "1"
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          APPLE_MARKETING_VERSION: "0.1.${{ github.run_number }}"
+          APPLE_BUILD_NUMBER: "${{ github.run_number }}"
         run: |
           set -euo pipefail
           if [ -z "$SPARKLE_PUBLIC_ED_KEY" ]; then
             echo "SPARKLE_PUBLIC_ED_KEY repository variable is required for releases" >&2
             exit 1
           fi
-          make build-apple APPLE_UPDATE_PUBLIC_KEY="$SPARKLE_PUBLIC_ED_KEY"
+          make build-apple \
+            APPLE_MARKETING_VERSION="$APPLE_MARKETING_VERSION" \
+            APPLE_BUILD_NUMBER="$APPLE_BUILD_NUMBER" \
+            APPLE_UPDATE_PUBLIC_KEY="$SPARKLE_PUBLIC_ED_KEY"
           app=apps/apple/build/Build/Products/Release/Sevn.app
           actual="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist")"
           if [ "$actual" != "$SPARKLE_PUBLIC_ED_KEY" ]; then
             echo "release Info.plist SUPublicEDKey does not match SPARKLE_PUBLIC_ED_KEY" >&2
             exit 1
+          fi
+
+      - name: Assert release version advances the appcast
+        env:
+          APPLE_MARKETING_VERSION: "0.1.${{ github.run_number }}"
+          APPLE_BUILD_NUMBER: "${{ github.run_number }}"
+        run: |
+          set -euo pipefail
+          app=apps/apple/build/Build/Products/Release/Sevn.app
+          feed="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist")"
+          appcast="$RUNNER_TEMP/appcast.xml"
+          status=0
+          curl --fail --silent --show-error --location "$feed" -o "$appcast" || status=$?
+          if [ "$status" -eq 0 ]; then
+            python3 apps/apple/scripts/verify_release_version.py "$app" \
+              --appcast "$appcast" \
+              --expected-version "$APPLE_MARKETING_VERSION" \
+              --expected-build "$APPLE_BUILD_NUMBER"
+          elif [ "$status" -eq 22 ]; then
+            echo "no published appcast at $feed; verifying first release version"
+            python3 apps/apple/scripts/verify_release_version.py "$app" \
+              --expected-version "$APPLE_MARKETING_VERSION" \
+              --expected-build "$APPLE_BUILD_NUMBER"
+          else
+            echo "could not fetch appcast $feed (curl exit $status)" >&2
+            exit "$status"
           fi
 
       - name: Import the Developer ID certificate
