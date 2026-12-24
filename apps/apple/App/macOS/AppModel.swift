@@ -294,10 +294,12 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func connectToRunningHost() {
-        sessionIsResetting = true
-        hostManager.connectToRunningHost()
         showCLIChoice = false
-        let profile = hostManager.cliProfile ?? hostManager.localProfile
+        guard let profile = hostManager.connectToRunningHost() else {
+            errorMessage = hostManager.lastError
+            return
+        }
+        sessionIsResetting = true
         Task {
             await resetSession(profile: profile)
             await startSessionIfNeeded()
@@ -382,13 +384,15 @@ struct MacRootView: View {
         }
         .alert("A sevn host is already running", isPresented: $model.showCLIChoice) {
             Button("Use the app's host") { Task { await model.useAppHost() } }
-            Button("Connect to the running host") { model.connectToRunningHost() }
+            if model.hostManager.cliProfile != nil {
+                Button("Connect to the running host") { model.connectToRunningHost() }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             if case .failed(let reason) = model.hostManager.status {
                 Text(reason)
             } else {
-                Text("A CLI-installed sevn host is serving the port. Choose which host the app manages.")
+                Text(model.hostManager.cliConflictMessage)
             }
         }
     }

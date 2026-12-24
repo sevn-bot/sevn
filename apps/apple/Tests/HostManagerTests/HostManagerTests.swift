@@ -1175,12 +1175,15 @@ final class HostManagerTests: XCTestCase {
 
     func testConnectToRunningHostManagesNothing() async throws {
         let launcher = FakeLaunchAgent()
+        let runner = FakeServiceRunner([(0, "{\"state\":\"running\",\"home\":\"/tmp/custom-cli-home\"}")])
         let manager = makeManager(
             launcher: launcher,
             checker: FakeHealthChecker([true]),
-            defaults: defaults()
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
         )
-        manager.connectToRunningHost()
+        await manager.detectCLIInstall()
+        XCTAssertEqual(manager.connectToRunningHost()?.tokenSource, .tokenHome("/tmp/custom-cli-home"))
         XCTAssertEqual(manager.status, .running)
         XCTAssertFalse(manager.managesAgent)
         let stopped = await manager.stop()
@@ -1188,6 +1191,30 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(launcher.unregisterCount, 0)
         XCTAssertEqual(launcher.registerCount, 0)
         XCTAssertNotNil(manager.lastError)
+    }
+
+    func testConnectToRunningHostRefusesWhenHomeWasNotReported() async throws {
+        for status in [
+            "{\"state\":\"running\",\"exit_code\":null}",
+            "{\"state\":\"running\",\"home\":\"relative/home\"}",
+        ] {
+            let launcher = FakeLaunchAgent()
+            let runner = FakeServiceRunner([(0, status)])
+            let manager = makeManager(
+                launcher: launcher,
+                checker: FakeHealthChecker([true]),
+                defaults: defaults(),
+                serviceRunner: { arguments in await runner.run(arguments) }
+            )
+            await manager.detectCLIInstall()
+            XCTAssertTrue(manager.cliHostRunning)
+            XCTAssertNil(manager.connectToRunningHost(), "the app's own token would be rejected")
+            XCTAssertTrue(manager.cliHostRunning, "the choice must still be available")
+            XCTAssertEqual(manager.status, .stopped)
+            XCTAssertEqual(manager.lastError, manager.cliConflictMessage)
+            XCTAssertTrue(manager.cliConflictMessage.contains("Upgrade that install"))
+            XCTAssertEqual(launcher.registerCount, 0)
+        }
     }
 
     func testStalePollAfterStopDoesNotOverwriteStoppedStatus() async throws {
@@ -1214,15 +1241,19 @@ final class HostManagerTests: XCTestCase {
 
     func testStartAfterConnectToRunningHostWhenCLIStopsRegistersBundledAgent() async throws {
         let launcher = FakeLaunchAgent()
-        let checker = FakeHealthChecker([false, true])
-        let runner = FakeServiceRunner([(0, "{\"state\":\"stopped\"}")])
+        let checker = FakeHealthChecker([true, false, true])
+        let runner = FakeServiceRunner([
+            (0, "{\"state\":\"running\",\"home\":\"/tmp/custom-cli-home\"}"),
+            (0, "{\"state\":\"stopped\"}"),
+        ])
         let manager = makeManager(
             launcher: launcher,
             checker: checker,
             defaults: defaults(),
             serviceRunner: { arguments in await runner.run(arguments) }
         )
-        manager.connectToRunningHost()
+        await manager.detectCLIInstall()
+        XCTAssertEqual(manager.connectToRunningHost()?.tokenSource, .tokenHome("/tmp/custom-cli-home"))
         XCTAssertEqual(manager.status, .running)
         XCTAssertFalse(manager.managesAgent)
         let started = await manager.startUnlessCLIConflict()
@@ -1237,15 +1268,19 @@ final class HostManagerTests: XCTestCase {
 
     func testUseAppHostAfterConnectToRunningHostRegistersBundledAgent() async throws {
         let launcher = FakeLaunchAgent()
-        let checker = FakeHealthChecker([false, true])
-        let runner = FakeServiceRunner([(0, "not-installed")])
+        let checker = FakeHealthChecker([true, false, true])
+        let runner = FakeServiceRunner([
+            (0, "{\"state\":\"running\",\"home\":\"/tmp/custom-cli-home\"}"),
+            (0, "not-installed"),
+        ])
         let manager = makeManager(
             launcher: launcher,
             checker: checker,
             defaults: defaults(),
             serviceRunner: { arguments in await runner.run(arguments) }
         )
-        manager.connectToRunningHost()
+        await manager.detectCLIInstall()
+        XCTAssertEqual(manager.connectToRunningHost()?.tokenSource, .tokenHome("/tmp/custom-cli-home"))
         let used = await manager.useAppHost()
         XCTAssertTrue(used)
         let running = await waitUntil { manager.status == .running }
