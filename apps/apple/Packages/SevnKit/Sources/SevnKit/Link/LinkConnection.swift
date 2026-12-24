@@ -103,7 +103,7 @@ public actor LinkConnection: Connection {
     private var pendingMeta: [String: PendingRequestMeta] = [:]
     private var pendingSync: [String: PendingSyncResponse] = [:]
     private var requestTimeoutTasks: [String: Task<Void, Never>] = [:]
-    private var handshakeWaiters: [CheckedContinuation<Void, Error>] = []
+    private var handshakeWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var terminalError: ConnectionError?
     private var runTask: Task<Void, Never>?
     private var runGeneration = 0
@@ -204,12 +204,25 @@ public actor LinkConnection: Connection {
                 await self?.runLoop(generation: generation)
             }
         }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            if currentStatus == .connected {
-                continuation.resume()
-            } else {
-                handshakeWaiters.append(continuation)
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if currentStatus == .connected {
+                    continuation.resume()
+                } else if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    handshakeWaiters[waiterID] = continuation
+                }
             }
+        } onCancel: {
+            Task { await self.cancelHandshakeWaiter(waiterID) }
+        }
+    }
+
+    private func cancelHandshakeWaiter(_ id: UUID) {
+        if let waiter = handshakeWaiters.removeValue(forKey: id) {
+            waiter.resume(throwing: CancellationError())
         }
     }
 
@@ -302,7 +315,14 @@ public actor LinkConnection: Connection {
     }
 
     private func runLoop(generation: Int) async {
+        let initialDeadline: Date? = everConnected
+            ? nil
+            : Date().addingTimeInterval(Self.seconds(handshakeTimeout))
         while shouldRun && runGeneration == generation {
+            if let initialDeadline, !everConnected, Date() >= initialDeadline {
+                finishInitialHandshakeTimeout()
+                break
+            }
             let signalingStatus = await signaling.status()
             if signalingStatus != .connected {
                 do {
@@ -319,11 +339,11 @@ public actor LinkConnection: Connection {
                         break
                     }
                     if mapped == .timeout, !everConnected {
-                        finishHandshake(.timeout)
-                        terminalError = .timeout
-                        setStatus(.closed)
-                        shouldRun = false
-                        runTask = nil
+                        finishInitialHandshakeTimeout()
+                        break
+                    }
+                    if !everConnected, let initialDeadline, Date() >= initialDeadline {
+                        finishInitialHandshakeTimeout()
                         break
                     }
                     reconnectAttempt += 1
@@ -334,7 +354,16 @@ public actor LinkConnection: Connection {
             }
             if !shouldRun || runGeneration != generation { break }
             setStatus(everConnected || reconnectAttempt > 0 ? .reconnecting : .connecting)
-            let error = await runAttempt()
+            var attemptTimeout = handshakeTimeout
+            if let initialDeadline, !everConnected {
+                let remaining = initialDeadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    finishInitialHandshakeTimeout()
+                    break
+                }
+                attemptTimeout = .milliseconds(max(1, Int(remaining * 1000)))
+            }
+            let error = await runAttempt(timeout: attemptTimeout)
             if !shouldRun || runGeneration != generation { break }
             if error.isTerminal {
                 terminalError = error
@@ -345,17 +374,30 @@ public actor LinkConnection: Connection {
                 break
             }
             if error == .timeout, !everConnected {
-                finishHandshake(.timeout)
-                terminalError = .timeout
-                setStatus(.closed)
-                shouldRun = false
-                runTask = nil
+                finishInitialHandshakeTimeout()
+                break
+            }
+            if !everConnected, let initialDeadline, Date() >= initialDeadline {
+                finishInitialHandshakeTimeout()
                 break
             }
             reconnectAttempt += 1
             setStatus(.reconnecting)
             await sleepBackoff()
         }
+    }
+
+    private func finishInitialHandshakeTimeout() {
+        finishHandshake(.timeout)
+        terminalError = .timeout
+        setStatus(.closed)
+        shouldRun = false
+        runTask = nil
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
     private func sleepBackoff() async {
@@ -368,7 +410,7 @@ public actor LinkConnection: Connection {
         }
     }
 
-    private func runAttempt() async -> ConnectionError {
+    private func runAttempt(timeout attemptTimeout: Duration) async -> ConnectionError {
         welcomed = false
         let client = LinkClient(config: LinkConfig(clientName: clientName))
         let (stream, continuation) = AsyncStream.makeStream(of: LinkEvent.self)
@@ -409,7 +451,7 @@ public actor LinkConnection: Connection {
                     await self?.handle(event, token: token)
                 }
             }
-            let timeout = handshakeTimeout
+            let timeout = attemptTimeout
             attempt.timeoutTask = Task { [weak self] in
                 do {
                     try await Task.sleep(for: timeout)
@@ -590,8 +632,8 @@ public actor LinkConnection: Connection {
 
     private func finishHandshake(_ error: ConnectionError?) {
         let waiters = handshakeWaiters
-        handshakeWaiters = []
-        for waiter in waiters {
+        handshakeWaiters = [:]
+        for waiter in waiters.values {
             if let error {
                 waiter.resume(throwing: error)
             } else {
