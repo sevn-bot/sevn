@@ -85,10 +85,22 @@ def test_push_envelope_v1_fields_and_exp() -> None:
     # Independent X25519 key: a different device cannot open it.
     other_sk, _other_pk = _x25519_keypair()
     with pytest.raises(push_keys.EnvelopeError):
-        push_keys.open_envelope(other_sk, envelope, kid="dev_phone", now=1_800_000_001)
+        push_keys.open_envelope(
+            other_sk,
+            envelope,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=1_800_000_001,
+        )
     # Wrong kid is refused before/after opening.
     with pytest.raises(push_keys.EnvelopeError):
-        push_keys.open_envelope(device_sk, envelope, kid="dev_other", now=1_800_000_001)
+        push_keys.open_envelope(
+            device_sk,
+            envelope,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_other",
+            now=1_800_000_001,
+        )
 
 
 @W7
@@ -193,6 +205,7 @@ async def test_push_plaintext_absent_from_edge_request(
         opened, _ts = push_keys.open_envelope(
             device_sk,
             body["envelope"],
+            host_pubkey_x25519=host_key.public_key,
             kid="dev_phone",
             now=1_800_000_001,
         )
