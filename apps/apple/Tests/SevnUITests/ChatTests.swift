@@ -156,6 +156,7 @@ final class ChatTests: XCTestCase {
         let result = await model.reroute(messageID: "msg_1", agentID: "agent_2")
         XCTAssertEqual(result?.agent_id, "agent_2")
         XCTAssertEqual(model.selectedAgentID, "agent_2")
+        XCTAssertEqual(model.messages.map(\.id), ["msg_1"])
         let requests = await connection.requests.filter { $0.method == "messages.reroute" }
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(requests.first?.params["message_id"]?.stringValue, "msg_1")

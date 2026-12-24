@@ -49,6 +49,8 @@ public final class Session: ObservableObject {
     private var started = false
     private var syncing = false
     private var welcomeCount = 0
+    private var firstWelcomeProcessed = false
+    private var welcomeWaiters: [CheckedContinuation<Void, Never>] = []
     private var eventBufferDepth = 0
     private var bufferedEvents: [(seq: Int, kind: String, data: JSONObject)] = []
 
@@ -121,7 +123,15 @@ public final class Session: ObservableObject {
             }
         }
         try await connection.connect()
+        await waitForFirstWelcome()
         try await refreshAndSync()
+    }
+
+    private func waitForFirstWelcome() async {
+        if firstWelcomeProcessed { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            welcomeWaiters.append(continuation)
+        }
     }
 
     public func stop() async {
@@ -144,10 +154,22 @@ public final class Session: ObservableObject {
 
     private func handle(frame: ProtocolFrame) async {
         switch frame {
-        case .welcome:
+        case .welcome(let welcome):
+            let isFirst = !firstWelcomeProcessed
+            if isFirst {
+                firstWelcomeProcessed = true
+                // First welcome on a fresh local log: snapshots already hold current state,
+                // so start catch-up at the host head instead of replaying retained history.
+                if lastSeq == 0 && welcome.host_seq > 0 {
+                    lastSeq = welcome.host_seq
+                }
+                let waiters = welcomeWaiters
+                welcomeWaiters = []
+                for waiter in waiters { waiter.resume() }
+            }
             welcomeCount += 1
             status = .connected
-            if welcomeCount > 1 && !syncing {
+            if !isFirst && !syncing {
                 Task { @MainActor [weak self] in
                     try? await self?.refreshAndSync()
                 }
@@ -155,7 +177,7 @@ public final class Session: ObservableObject {
         case .evt(let event):
             await ingest(seq: event.s, kind: event.k, data: event.d)
         case .tick(let tick):
-            applyTick(kind: tick.k, data: tick.d)
+            await applyTick(kind: tick.k, data: tick.d)
         case .res:
             break
         default:
@@ -395,8 +417,7 @@ public final class Session: ObservableObject {
                     try? eventLog.upsertAgent(agent)
                 }
             } else if let fetched = try? await calls.agentsGet(agentID: agentID) {
-                agentsByBot[fetched.bot_id, default: []].append(fetched)
-                try? eventLog.upsertAgent(fetched)
+                insertAgent(fetched)
             }
         case "message.created":
             let messageID = data["message_id"]?.stringValue ?? data["id"]?.stringValue
@@ -410,6 +431,7 @@ public final class Session: ObservableObject {
                 bots: bots,
                 fallbackCreatedAt: fallbackCreatedAt
             ) else { return }
+            await ensureAgentKnown(agentID: message.agent_id)
             var list = messagesByThread[message.thread_id] ?? []
             if let index = list.firstIndex(where: { $0.id == message.id }) {
                 list[index] = message
@@ -427,6 +449,12 @@ public final class Session: ObservableObject {
                     let version = Int(part["version"] ?? "") ?? 1
                     await applySurfaceSnapshot(surfaceID: surfaceID, version: version, rawMessages: raw)
                 }
+            }
+        case "route.corrected":
+            guard let messageID = data["message_id"]?.stringValue,
+                  let agentID = data["agent_id"]?.stringValue else { return }
+            if let target = await ensureAgentKnown(agentID: agentID) {
+                moveMessage(messageID, to: target)
             }
         case "pending.created":
             let listed = (try? await calls.pendingList()) ?? pending
@@ -472,6 +500,7 @@ public final class Session: ObservableObject {
             onNotification?(notification)
         case "turn.started":
             if let agentID = data["agent_id"]?.stringValue {
+                await ensureAgentKnown(agentID: agentID)
                 streaming[agentID] = ""
             }
         case "turn.finished":
@@ -507,11 +536,12 @@ public final class Session: ObservableObject {
         try? eventLog.upsertSurface(surfaceID: surfaceID, state: messages)
     }
 
-    private func applyTick(kind: String, data: JSONObject) {
+    private func applyTick(kind: String, data: JSONObject) async {
         switch kind {
         case "turn.delta":
             if let agentID = data["agent_id"]?.stringValue,
                let text = data["text"]?.stringValue {
+                await ensureAgentKnown(agentID: agentID)
                 streaming[agentID, default: ""] += text
             } else if let turnID = data["turn_id"]?.stringValue,
                       let text = data["text"]?.stringValue {
@@ -524,6 +554,67 @@ public final class Session: ObservableObject {
         default:
             break
         }
+    }
+
+    private func existingAgent(id: String) -> AgentRecord? {
+        for list in agentsByBot.values {
+            if let found = list.first(where: { $0.id == id }) { return found }
+        }
+        return nil
+    }
+
+    private func insertAgent(_ agent: AgentRecord) {
+        var list = agentsByBot[agent.bot_id] ?? []
+        if let index = list.firstIndex(where: { $0.id == agent.id }) {
+            list[index] = agent
+        } else {
+            list.append(agent)
+        }
+        list.sort { $0.created_at < $1.created_at }
+        agentsByBot[agent.bot_id] = list
+        try? eventLog.upsertAgent(agent)
+    }
+
+    @discardableResult
+    private func ensureAgentKnown(agentID: String) async -> AgentRecord? {
+        guard !agentID.isEmpty else { return nil }
+        if let existing = existingAgent(id: agentID) { return existing }
+        guard let fetched = try? await calls.agentsGet(agentID: agentID) else { return nil }
+        insertAgent(fetched)
+        return fetched
+    }
+
+    private func moveMessage(_ messageID: String, to target: AgentRecord) {
+        var moved: MessageRecord?
+        for threadID in Array(messagesByThread.keys) {
+            guard var list = messagesByThread[threadID],
+                  let index = list.firstIndex(where: { $0.id == messageID }) else { continue }
+            moved = list.remove(at: index)
+            if list.isEmpty {
+                messagesByThread.removeValue(forKey: threadID)
+            } else {
+                messagesByThread[threadID] = list
+            }
+            break
+        }
+        guard var message = moved else { return }
+        message.agent_id = target.id
+        message.thread_id = target.thread_id
+        for index in message.parts.indices where message.parts[index]["type"] == "routing" {
+            message.parts[index]["title"] = target.title
+        }
+        var list = messagesByThread[target.thread_id] ?? []
+        if let existing = list.firstIndex(where: { $0.id == message.id }) {
+            list[existing] = message
+        } else {
+            list.append(message)
+        }
+        list.sort { left, right in
+            if left.created_at != right.created_at { return left.created_at < right.created_at }
+            return left.id < right.id
+        }
+        messagesByThread[target.thread_id] = list
+        try? eventLog.upsertMessage(message)
     }
 
     private func liveMessageTimestamp() -> String {
@@ -675,7 +766,15 @@ public final class Session: ObservableObject {
         agentID: String? = nil,
         new: Bool = false
     ) async throws -> MessagesRerouteResult {
-        try await calls.messagesReroute(messageID: messageID, agentID: agentID, new: new)
+        let result = try await calls.messagesReroute(
+            messageID: messageID,
+            agentID: agentID,
+            new: new
+        )
+        if let target = await ensureAgentKnown(agentID: result.agent_id) {
+            moveMessage(messageID, to: target)
+        }
+        return result
     }
 
     @discardableResult

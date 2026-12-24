@@ -489,6 +489,39 @@ final class HostManagerTests: XCTestCase {
         XCTAssertFalse(stopped.cliHostRunning)
     }
 
+    func testStartUnlessCLIConflictRefusesBundledAgentWhenCLIRunning() async throws {
+        let launcher = FakeLaunchAgent()
+        let runner = FakeServiceRunner([(0, "{\"state\":\"running\"}")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([true]),
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let started = await manager.startUnlessCLIConflict()
+        XCTAssertFalse(started)
+        XCTAssertTrue(manager.cliHostRunning)
+        XCTAssertEqual(launcher.registerCount, 0)
+        XCTAssertEqual(manager.status, .stopped)
+    }
+
+    func testStartUnlessCLIConflictStartsBundledAgentWithoutCLIHost() async throws {
+        let launcher = FakeLaunchAgent()
+        let runner = FakeServiceRunner([(0, "{\"state\":\"not-installed\"}")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([true]),
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let started = await manager.startUnlessCLIConflict()
+        XCTAssertTrue(started)
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.registerCount, 1)
+        await manager.stop()
+    }
+
     func testConnectToRunningHostManagesNothing() async throws {
         let launcher = FakeLaunchAgent()
         let manager = makeManager(

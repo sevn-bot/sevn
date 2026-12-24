@@ -365,6 +365,16 @@ public final class HostManager: ObservableObject {
         cliHostRunning = state == "running"
     }
 
+    /// D12: register/start the bundled agent only when no CLI host is serving the port.
+    /// Returns false when the CLI host is running so the caller can present the choice.
+    @discardableResult
+    public func startUnlessCLIConflict() async -> Bool {
+        await detectCLIInstall()
+        guard !cliHostRunning else { return false }
+        await start()
+        return true
+    }
+
     /// "Use the app's host": uninstall the CLI agent and register the bundled one.
     public func useAppHost() async {
         let result = await serviceRunner(["service", "uninstall"])

@@ -198,6 +198,136 @@ final class ConnectionTests: XCTestCase {
         await connection.close()
     }
 
+    func testFreshLogAdoptsFirstWelcomeHostSeq() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let base = snapshotHandler(bots: [bot], agents: [agent], hostSeq: 10)
+        let connection = FakeConnection(welcomeHostSeq: 10, handler: base)
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        let syncCalls = await connection.requests.filter { $0.method == "sync.since" }
+        XCTAssertEqual(
+            syncCalls.map { $0.params["seq"]?.intValue },
+            [10],
+            "first welcome host_seq is the baseline for a fresh local log"
+        )
+        let seq = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(seq, 10)
+        let events = try log.events()
+        XCTAssertTrue(events.isEmpty)
+        await session.stop()
+    }
+
+    func testLiveMessageAndTickFetchUnknownLaneAgent() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let newAgent = sampleAgent(
+            id: "agent_new",
+            botID: "bot_1",
+            threadID: "thread_new",
+            title: "New lane"
+        )
+        let base = snapshotHandler(bots: [bot], agents: [])
+        let connection = FakeConnection { method, params in
+            if method == "agents.get" {
+                XCTAssertEqual(params["agent_id"]?.stringValue, "agent_new")
+                return encodedObject(newAgent)
+            }
+            return try await base(method, params)
+        }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_new"), "text": .string("Hel")]
+        )
+        await connection.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_new"), "text": .string("lo")]
+        )
+        await connection.emitEvent(
+            seq: 1,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_new"),
+                "thread_id": .string("thread_new"),
+                "turn_id": .string("turn_new"),
+                "agent_id": .string("agent_new"),
+                "role": .string("user"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("first")])]),
+            ]
+        )
+        let updated = await waitUntil {
+            session.streaming["agent_new"] == "Hello"
+                && session.messages(forBot: "bot_1").map(\.id) == ["msg_new"]
+        }
+        XCTAssertTrue(updated, "new lane agent is fetched for live ticks and messages")
+        let agentIDs = await MainActor.run { session.agents(forBot: "bot_1").map(\.id) }
+        XCTAssertEqual(agentIDs, ["agent_new"])
+        let gets = await connection.requests.filter { $0.method == "agents.get" }
+        XCTAssertEqual(gets.count, 1)
+        await session.stop()
+    }
+
+    func testRouteCorrectedMovesMessageAndFetchesTargetAgent() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let oldAgent = sampleAgent(
+            id: "agent_old",
+            botID: "bot_1",
+            threadID: "thread_old",
+            title: "Old lane"
+        )
+        let newAgent = sampleAgent(
+            id: "agent_new",
+            botID: "bot_1",
+            threadID: "thread_new",
+            title: "New lane"
+        )
+        let message = sampleMessage(
+            id: "msg_move",
+            threadID: "thread_old",
+            agentID: "agent_old",
+            text: "move me"
+        )
+        let base = snapshotHandler(bots: [bot], agents: [oldAgent], messages: [message])
+        let connection = FakeConnection { method, params in
+            if method == "agents.get" {
+                XCTAssertEqual(params["agent_id"]?.stringValue, "agent_new")
+                return encodedObject(newAgent)
+            }
+            return try await base(method, params)
+        }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "route.corrected",
+            data: [
+                "message_id": .string("msg_move"),
+                "job_id": .string("job_1"),
+                "agent_id": .string("agent_new"),
+            ]
+        )
+        let moved = await waitUntil {
+            session.messages(forAgent: "agent_new").map(\.id) == ["msg_move"]
+                && session.messages(forThread: "thread_old").isEmpty
+        }
+        XCTAssertTrue(moved, "route.corrected moves the message to the fetched target lane")
+        let known = await MainActor.run {
+            session.agents(forBot: "bot_1").contains { $0.id == "agent_new" }
+        }
+        XCTAssertTrue(known)
+        let stored = try log.messages().first { $0.id == "msg_move" }
+        XCTAssertEqual(stored?.agent_id, "agent_new")
+        XCTAssertEqual(stored?.thread_id, "thread_new")
+        await session.stop()
+    }
+
     func testHelloDoesNotAdvertiseAguiEventsCap() async throws {
         let server = FakeServer()
         let connection = WebSocketConnection(

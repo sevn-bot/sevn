@@ -129,14 +129,12 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         if updatesConfigured {
             updates.start()
         }
-        await hostManager.detectCLIInstall()
         requestNotificationPermission()
-        if hostManager.cliHostRunning {
+        if await hostManager.startUnlessCLIConflict() {
+            await startSessionIfNeeded()
+        } else {
             showCLIChoice = true
-            return
         }
-        await hostManager.start()
-        await startSessionIfNeeded()
     }
 
     private func startSessionIfNeeded() async {
@@ -176,8 +174,11 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func startHost() async {
-        await hostManager.start()
-        await startSessionIfNeeded()
+        if await hostManager.startUnlessCLIConflict() {
+            await startSessionIfNeeded()
+        } else {
+            showCLIChoice = true
+        }
     }
 
     func connectToRunningHost() {

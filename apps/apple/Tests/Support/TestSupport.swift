@@ -18,10 +18,15 @@ actor FakeConnection: Connection {
     private var currentStatus: ConnectionStatus = .idle
     private var seq: Int = 0
     private var connects = 0
+    private let welcomeHostSeq: Int
 
-    init(handler: @escaping Handler = { method, _ in
-        throw ProtocolRPCError(code: "method_not_found", message: "method not found: \(method)")
-    }) {
+    init(
+        welcomeHostSeq: Int = 0,
+        handler: @escaping Handler = { method, _ in
+            throw ProtocolRPCError(code: "method_not_found", message: "method not found: \(method)")
+        }
+    ) {
+        self.welcomeHostSeq = welcomeHostSeq
         self.handler = handler
     }
 
@@ -37,7 +42,7 @@ actor FakeConnection: Connection {
         connects += 1
         currentStatus = .connected
         emit(.status(.connected))
-        let welcome = Welcome(caps: [], host_seq: 0, proto: 1)
+        let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
         emit(.frame(.welcome(welcome)))
     }
 
