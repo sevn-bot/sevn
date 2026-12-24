@@ -53,7 +53,7 @@ public final class Session: ObservableObject {
     private var surfaceVersions: [String: Int] = [:]
     @Published public private(set) var lastSeq: Int = 0
     private var bufferedSeqs: Set<Int> = []
-    private var replayBarrier: (from: Int, through: Int, continuation: CheckedContinuation<Void, Never>)?
+    private var replayBarrier: (from: Int, through: Int, continuation: CheckedContinuation<Void, Error>)?
     @Published public private(set) var lastError: String?
     @Published public private(set) var hostInfo: SystemInfoResult?
     @Published public private(set) var secretReceipts: [String: String] = [:]
@@ -62,6 +62,7 @@ public final class Session: ObservableObject {
     public var onNotification: ((SevnNotification) -> Void)?
 
     private let clock: () -> Date
+    private let replayTimeout: Duration
     private var lastLiveMicroseconds: Int64 = 0
 
     private var updateTask: Task<Void, Never>?
@@ -83,13 +84,15 @@ public final class Session: ObservableObject {
         connection: any Connection,
         eventLog: EventLog,
         hostName: String = "This Mac",
-        clock: @escaping () -> Date = Date.init
+        clock: @escaping () -> Date = Date.init,
+        replayTimeout: Duration = .seconds(30)
     ) {
         self.connection = connection
         self.eventLog = eventLog
         self.calls = Calls(connection: connection)
         self.hostName = hostName
         self.clock = clock
+        self.replayTimeout = replayTimeout
         reloadFromLog()
     }
 
@@ -233,7 +236,7 @@ public final class Session: ObservableObject {
         bufferedSeqs.removeAll()
         if let barrier = replayBarrier {
             replayBarrier = nil
-            barrier.continuation.resume()
+            barrier.continuation.resume(throwing: SyncAbortedError(reason: "stopped"))
         }
         await connection.close()
         status = .closed
@@ -396,7 +399,7 @@ public final class Session: ObservableObject {
         }
         if let barrier = replayBarrier {
             replayBarrier = nil
-            barrier.continuation.resume()
+            barrier.continuation.resume(throwing: SyncAbortedError(reason: reason))
         }
     }
 
@@ -452,7 +455,9 @@ public final class Session: ObservableObject {
         bufferedSeqs.removeAll()
         if let barrier = replayBarrier {
             replayBarrier = nil
-            barrier.continuation.resume()
+            barrier.continuation.resume(
+                throwing: SyncAbortedError(reason: syncAbortReason ?? "discarded")
+            )
         }
     }
 
@@ -693,8 +698,19 @@ public final class Session: ObservableObject {
     private func waitForReplayFrames(from: Int, through: Int, epoch: Int) async throws {
         try ensureSyncActive(epoch)
         guard !Self.hasSeqRange(bufferedSeqs, from: from, through: through) else { return }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let timeout = replayTimeout
+        let timeoutTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.timeoutReplayBarrier(from: from, through: through)
+        }
+        defer { timeoutTask.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 guard epoch == syncEpoch, !Task.isCancelled, syncAbortReason == nil else {
                     continuation.resume()
                     return
@@ -711,6 +727,14 @@ public final class Session: ObservableObject {
             }
         }
         try ensureSyncActive(epoch)
+    }
+
+    private func timeoutReplayBarrier(from: Int, through: Int) {
+        guard let barrier = replayBarrier,
+              barrier.from == from,
+              barrier.through == through else { return }
+        replayBarrier = nil
+        barrier.continuation.resume(throwing: ConnectionError.timeout)
     }
 
     private func checkReplayBarrier() {

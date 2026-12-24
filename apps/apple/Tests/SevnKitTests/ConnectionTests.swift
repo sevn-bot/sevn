@@ -2015,6 +2015,51 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testReplayWaitTimesOutAndSessionCanStartAgain() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let base = snapshotHandler(bots: [bot])
+        let once = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run {
+            Session(
+                connection: connection,
+                eventLog: log,
+                replayTimeout: .milliseconds(120)
+            )
+        }
+        await connection.setHandler { method, params in
+            if method == "sync.since" {
+                if await once.takeFirst() {
+                    return encodedObject(
+                        SyncSinceResult(host_seq: 1, more: false, next_seq: 1)
+                    )
+                }
+                await connection.emitEvent(seq: 1, kind: "system.ping", data: ["seq": .int(1)])
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            return try await base(method, params)
+        }
+        let started = Date()
+        do {
+            try await session.start()
+            XCTFail("missing replay frame must time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started),
+            2,
+            "replay timeout must bound start()"
+        )
+        try await session.start()
+        let replayed = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(replayed, "a later start must sync again after the timeout")
+        XCTAssertEqual(try log.events().map(\.seq), [1])
+        await session.stop()
+    }
+
     func testReplayFramesAfterSyncResponseApplyInOrder() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
