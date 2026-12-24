@@ -379,6 +379,7 @@ struct MacRootView: View {
                 Divider()
                 if let session = model.session, let bot = model.chat?.selectedBot {
                     SettingsView(session: session, bot: bot)
+                        .id(bot.id)
                 } else {
                     Text("Select a bot first")
                         .foregroundStyle(SevnBrand.mutedText)
