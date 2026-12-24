@@ -18,8 +18,21 @@ public struct SevnNotification: Equatable, Sendable {
     }
 }
 
-private struct SyncAbortedError: Error, Equatable {
-    let reason: String
+/// A sync that ended because the connection is reconnecting or the session stopped;
+/// callers must keep the live reconnect loop instead of treating it as a fatal error.
+public struct SyncAbortedError: Error, Equatable, Sendable {
+    public let reason: String
+
+    public init(reason: String) {
+        self.reason = reason
+    }
+
+    /// The banner message for a failed `Session.start()`: recoverable reconnect aborts
+    /// return nil so the chat view does not keep a stale sync-abort error after recovery.
+    public static func startErrorMessage(for error: Error) -> String? {
+        if error is SyncAbortedError { return nil }
+        return String(describing: error)
+    }
 }
 
 /// The app's one host session: durable event log + live protocol connection (D5).

@@ -213,7 +213,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
                 quickPrompt.rememberBot(first.id)
             }
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = SyncAbortedError.startErrorMessage(for: error)
         }
     }
 

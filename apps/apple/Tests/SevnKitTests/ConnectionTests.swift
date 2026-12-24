@@ -1540,6 +1540,16 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSyncAbortStartErrorIsRecoverable() {
+        let aborted = SyncAbortedError(reason: "transport error")
+        XCTAssertNil(
+            SyncAbortedError.startErrorMessage(for: aborted),
+            "recoverable reconnect aborts must not leave a raw error banner"
+        )
+        let fatal = ProtocolRPCError(code: "unavailable", message: "host unavailable")
+        XCTAssertEqual(SyncAbortedError.startErrorMessage(for: fatal), String(describing: fatal))
+    }
+
     func testTransportFailureDuringInitialSnapshotReconnectKeepsLiveSession() async throws {
         let cases: [(failure: Error, transitions: Bool)] = [
             (TransportClosed(code: nil, reason: "socket dropped"), false),
@@ -1572,16 +1582,19 @@ final class ConnectionTests: XCTestCase {
                 }
                 return try await base(method, params)
             }
-            let startTask = Task { () -> Bool in
+            let startTask = Task { () -> Error? in
                 do {
                     try await session.start()
-                    return true
+                    return nil
                 } catch {
-                    return false
+                    return error
                 }
             }
-            let started = await startTask.value
-            XCTAssertFalse(started, "reconnect transport failure must abort the initial sync")
+            let thrown = await startTask.value
+            XCTAssertTrue(
+                thrown is SyncAbortedError,
+                "reconnect transport failure must be a recoverable sync abort: \(String(describing: thrown))"
+            )
             let statusAfterFailure = await MainActor.run { session.status }
             XCTAssertEqual(
                 statusAfterFailure,
