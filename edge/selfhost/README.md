@@ -24,6 +24,7 @@ to back up; register a host's public key with:
 
 ```python
 from app.store import HostStore
+
 HostStore("/data/edge.sqlite").put(host_id, host_pubkey_b64url)
 ```
 
