@@ -44,9 +44,9 @@ def _steps_text(job: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _make_dry_run(target: str) -> str:
+def _make_dry_run(target: str, *extra: str) -> str:
     completed = subprocess.run(  # noqa: S603 — make -n on a fixed Makefile target, no shell
-        ["make", "-n", target],  # noqa: S607 — the repo Makefile target CI runs
+        ["make", "-n", target, *extra],  # noqa: S607 — the repo Makefile target CI runs
         cwd=_ROOT,
         capture_output=True,
         text=True,
@@ -127,6 +127,22 @@ def test_release_workflow_publishes_wheel_and_sums_on_tags() -> None:
                 assert step.get("with", {}).get("package-manager-cache") is False, step
 
 
+def test_release_workflows_disable_dependency_caches() -> None:
+    paths = sorted((_ROOT / ".github" / "workflows").glob("release*.yml"))
+    assert paths
+    for path in paths:
+        workflow = _yaml(path)
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                uses = str(step.get("uses", ""))
+                inputs = step.get("with", {})
+                if uses.startswith("astral-sh/setup-uv@"):
+                    assert inputs.get("enable-cache") is False, (path.name, step)
+                if uses.startswith("actions/setup-node@"):
+                    assert inputs.get("package-manager-cache") is False, (path.name, step)
+                    assert "cache" not in inputs, (path.name, step)
+
+
 # --- CI jobs (D12) -----------------------------------------------------------
 
 
@@ -145,6 +161,7 @@ def test_ci_runs_core_jobs_on_test_and_every_job_on_main() -> None:
         "ci": None,
         "host-arch": None,
         "images": None,
+        "apple-macos": None,
         "install-sh": main_only,
         "linux-app": main_only,
         "linux-app-smoke": main_only,
@@ -193,3 +210,13 @@ def test_new_ci_jobs_use_no_secrets() -> None:
     jobs = _ci()["jobs"]
     for name in ("host-arch", "install-sh", "images"):
         assert "${{ secrets" not in str(jobs[name]), name
+
+
+def test_make_build_apple_forwards_release_version_settings() -> None:
+    plan = _make_dry_run(
+        "build-apple",
+        "APPLE_MARKETING_VERSION=1.2.3",
+        "APPLE_BUILD_NUMBER=456",
+    )
+    assert 'MARKETING_VERSION="1.2.3"' in plan
+    assert 'CURRENT_PROJECT_VERSION="456"' in plan

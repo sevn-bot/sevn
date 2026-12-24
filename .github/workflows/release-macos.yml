@@ -1,0 +1,159 @@
+name: release-macos
+
+# Plan 0070 D11: manual dispatch only. Signs, notarizes, staples and packages Sevn.app
+# using repository secrets held by the operator; uploads the DMG as a workflow artifact
+# (not a public release until the operator decides).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-macos:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: false
+          python-version: "3.13"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          # A release build never restores a cache another workflow could have written.
+          package-manager-cache: false
+
+      - name: Setup
+        run: make setup
+
+      - name: Build the app bundle (unsigned)
+        env:
+          SEVN_SKIP_SIGN: "1"
+          SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+          APPLE_MARKETING_VERSION: "0.1.${{ github.run_number }}"
+          APPLE_BUILD_NUMBER: "${{ github.run_number }}"
+        run: |
+          set -euo pipefail
+          if [ -z "$SPARKLE_PUBLIC_ED_KEY" ]; then
+            echo "SPARKLE_PUBLIC_ED_KEY repository variable is required for releases" >&2
+            exit 1
+          fi
+          make build-apple \
+            APPLE_MARKETING_VERSION="$APPLE_MARKETING_VERSION" \
+            APPLE_BUILD_NUMBER="$APPLE_BUILD_NUMBER" \
+            APPLE_UPDATE_PUBLIC_KEY="$SPARKLE_PUBLIC_ED_KEY"
+          app=apps/apple/build/Build/Products/Release/Sevn.app
+          actual="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist")"
+          if [ "$actual" != "$SPARKLE_PUBLIC_ED_KEY" ]; then
+            echo "release Info.plist SUPublicEDKey does not match SPARKLE_PUBLIC_ED_KEY" >&2
+            exit 1
+          fi
+
+      - name: Assert release version advances the appcast
+        env:
+          APPLE_MARKETING_VERSION: "0.1.${{ github.run_number }}"
+          APPLE_BUILD_NUMBER: "${{ github.run_number }}"
+        run: |
+          set -euo pipefail
+          app=apps/apple/build/Build/Products/Release/Sevn.app
+          feed="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist")"
+          appcast="$RUNNER_TEMP/appcast.xml"
+          http_status=0
+          http_status="$(curl --silent --show-error --location \
+            --output "$appcast" --write-out "%{http_code}" "$feed")" || http_status=$?
+          case "$http_status" in
+            200)
+              python3 apps/apple/scripts/verify_release_version.py "$app" \
+                --appcast "$appcast" \
+                --expected-version "$APPLE_MARKETING_VERSION" \
+                --expected-build "$APPLE_BUILD_NUMBER"
+              ;;
+            404)
+              echo "no published appcast at $feed; verifying first release version"
+              python3 apps/apple/scripts/verify_release_version.py "$app" \
+                --expected-version "$APPLE_MARKETING_VERSION" \
+                --expected-build "$APPLE_BUILD_NUMBER"
+              ;;
+            *)
+              echo "could not fetch appcast $feed (status $http_status)" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Import the Developer ID certificate
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MACOS_CERT_P12" ] || [ -z "$MACOS_CERT_PASSWORD" ]; then
+            echo "MACOS_CERT_P12 and MACOS_CERT_PASSWORD are required" >&2
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$MACOS_CERT_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$MACOS_CERT_PASSWORD" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$MACOS_CERT_PASSWORD" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then
+            echo "no Developer ID Application identity in the imported certificate" >&2
+            exit 1
+          fi
+          printf 'SEVN_SIGN_IDENTITY=%s\n' "$identity" >> "$GITHUB_ENV"
+
+      - name: Sign and notarize
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ] || [ -z "$NOTARY_KEY_P8" ]; then
+            echo "NOTARY_KEY_ID, NOTARY_ISSUER and NOTARY_KEY_P8 are required" >&2
+            exit 1
+          fi
+          app=apps/apple/build/Build/Products/Release/Sevn.app
+          apps/apple/scripts/sign.sh "$app"
+          printf '%s' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          chmod 600 "$RUNNER_TEMP/notary.p8"
+          SEVN_NOTARY_KEY_ID="$NOTARY_KEY_ID" \
+          SEVN_NOTARY_ISSUER="$NOTARY_ISSUER" \
+          SEVN_NOTARY_KEY_P8="$RUNNER_TEMP/notary.p8" \
+            apps/apple/scripts/notarize.sh --submit "$app" "$RUNNER_TEMP/Sevn.zip"
+
+      - name: Package DMG
+        run: |
+          set -euo pipefail
+          app=apps/apple/build/Build/Products/Release/Sevn.app
+          apps/apple/scripts/make_dmg.sh "$app" "$RUNNER_TEMP/Sevn.dmg"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Sevn-macos-dmg
+          path: ${{ runner.temp }}/Sevn.dmg
+          if-no-files-found: error
+
+      - name: Clean up the temporary keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/notary.p8"

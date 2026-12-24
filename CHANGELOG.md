@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the macOS app (`apps/apple/`): chat, task lanes, agent UI, secret forms, host manager, persistent GRDB event log, menu-bar extra and permissions guide, Swift contracts codegen, and the ad-hoc bundle plus signed/notarized release workflow.
 - Add the `sevn-link` sidecar with local WebRTC transport: the host supervises it over a 0600 Unix socket, web clients upgrade from WebSocket to DataChannels signalling on their authenticated session, and fall back to WebSocket when local ICE fails.
 - Fix `make lint` for the `sevn-link` workspace: `cargo fmt` needs `--all` when the root manifest has no package of its own.
 - Fix three tests that failed on correct code: the evals help test under GitHub Actions colours, the shell cancel test under bubblewrap's process numbering, and the Apple packaging verdict test without signing credentials.
