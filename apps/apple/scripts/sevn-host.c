@@ -48,8 +48,10 @@ int main(int argc, char **argv) {
 
     char python[PATH_MAX];
     char site[PATH_MAX];
+    char link_binary[PATH_MAX];
     if (resolve_under(macos, "../Resources/python/bin/python3.13", python, sizeof python) != 0 ||
-        resolve_under(macos, "../Resources/site", site, sizeof site) != 0) {
+        resolve_under(macos, "../Resources/site", site, sizeof site) != 0 ||
+        resolve_under(macos, "sevn-link", link_binary, sizeof link_binary) != 0) {
         return 1;
     }
 
@@ -91,7 +93,8 @@ int main(int argc, char **argv) {
         perror("sevn-host");
         return 1;
     }
-    if (setenv("SEVN_HOME", home, 1) != 0) {
+    if (setenv("SEVN_HOME", home, 1) != 0 ||
+        setenv("SEVN_LINK__BINARY", link_binary, 1) != 0) {
         perror("sevn-host");
         return 1;
     }

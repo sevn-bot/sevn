@@ -170,7 +170,21 @@ public final class EventLog: @unchecked Sendable {
 
     public func deleteBot(_ id: String) throws {
         try queue.write { db in
+            let agentIDs = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM agents WHERE bot_id = ?",
+                arguments: [id]
+            )
             try db.execute(sql: "DELETE FROM bots WHERE id = ?", arguments: [id])
+            try db.execute(sql: "DELETE FROM agents WHERE bot_id = ?", arguments: [id])
+            if !agentIDs.isEmpty {
+                let placeholders = Array(repeating: "?", count: agentIDs.count)
+                    .joined(separator: ", ")
+                try db.execute(
+                    sql: "DELETE FROM messages WHERE agent_id IN (\(placeholders))",
+                    arguments: StatementArguments(agentIDs)
+                )
+            }
         }
     }
 

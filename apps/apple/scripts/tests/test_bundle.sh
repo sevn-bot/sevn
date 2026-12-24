@@ -55,4 +55,9 @@ if [ "$ready" != "1" ]; then
     cat "$scratch/host.log" >&2 || true
     exit 1
 fi
+if [ ! -S "$scratch/home/run/link.sock" ]; then
+    echo "embedded host did not resolve the bundled sevn-link binary" >&2
+    cat "$scratch/host.log" >&2 || true
+    exit 1
+fi
 echo "bundle ok: $app"

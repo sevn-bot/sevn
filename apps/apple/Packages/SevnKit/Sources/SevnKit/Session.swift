@@ -689,8 +689,20 @@ public final class Session: ObservableObject {
             }
         case "bot.deleted":
             if let botID = data["bot_id"]?.stringValue ?? data["id"]?.stringValue {
+                let deletedAgentIDs = Set((agentsByBot[botID] ?? []).map(\.id))
                 bots.removeAll { $0.id == botID }
                 agentsByBot.removeValue(forKey: botID)
+                if !deletedAgentIDs.isEmpty {
+                    for threadID in Array(messagesByThread.keys) {
+                        guard var list = messagesByThread[threadID] else { continue }
+                        list.removeAll { deletedAgentIDs.contains($0.agent_id) }
+                        if list.isEmpty {
+                            messagesByThread.removeValue(forKey: threadID)
+                        } else {
+                            messagesByThread[threadID] = list
+                        }
+                    }
+                }
                 try? eventLog.deleteBot(botID)
             }
         case "agent.updated":

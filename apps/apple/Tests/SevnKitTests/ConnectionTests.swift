@@ -505,6 +505,45 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testBotDeletedRemovesPersistedAgentsAndMessagesAcrossReload() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let message = sampleMessage(id: "msg_orphan", agentID: "agent_1", text: "remove me")
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [bot],
+            agents: [agent],
+            messages: [message]
+        ))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        let initialIDs = await MainActor.run {
+            session.messages(forThread: message.thread_id).map(\.id)
+        }
+        XCTAssertEqual(initialIDs, ["msg_orphan"])
+        await connection.emitEvent(
+            seq: 1,
+            kind: "bot.deleted",
+            data: ["bot_id": .string("bot_1")]
+        )
+        let deleted = await waitUntil {
+            session.lastSeq == 1 && session.bots.isEmpty
+                && session.agents(forBot: "bot_1").isEmpty
+                && session.messages(forThread: message.thread_id).isEmpty
+        }
+        XCTAssertTrue(deleted)
+        XCTAssertTrue(try log.bots().isEmpty)
+        XCTAssertTrue(try log.agents().isEmpty)
+        XCTAssertTrue(try log.messages().isEmpty)
+        let reloaded = await MainActor.run { Session(connection: FakeConnection(), eventLog: log) }
+        let reloadedAgents = await MainActor.run { reloaded.agents(forBot: "bot_1") }
+        let reloadedMessages = await MainActor.run { reloaded.messages(forThread: message.thread_id) }
+        XCTAssertTrue(reloadedAgents.isEmpty)
+        XCTAssertTrue(reloadedMessages.isEmpty)
+        await session.stop()
+    }
+
     func testRouteCorrectedMovesMessageAndFetchesTargetAgent() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
