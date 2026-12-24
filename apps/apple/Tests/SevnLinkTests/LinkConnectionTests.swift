@@ -172,17 +172,14 @@ final class LinkConnectionTests: XCTestCase {
     }
 
     func testConnectsAndPingsOverDataChannel() async throws {
-        try redGate("W4")
         try await exerciseConnectPingAndReplay()
     }
 
     func testSameOnIOSSimulator() async throws {
-        try redGate("W4")
         try await exerciseConnectPingAndReplay()
     }
 
     func testConnectionProtocolConformance() async throws {
-        try redGate("W4")
         let host = try await LinkTestHost.start()
         let (signaling, link) = try await openLink(host)
         defer {
@@ -199,7 +196,6 @@ final class LinkConnectionTests: XCTestCase {
     }
 
     func testVideoFramesDecodeWithVideoToolbox() async throws {
-        try redGate("W4")
         let fixture = try videoFixture()
         let decoded = expectation(description: "decoded fixture frames")
         let frames = TestBox<[LinkVideoFrame]>([])
@@ -236,7 +232,6 @@ final class LinkConnectionTests: XCTestCase {
     }
 
     func testVideoDecodesThirtySecondsAt25FPS() async throws {
-        try redGate("W4")
         let fixture = try videoFixture()
         let totalFrames = fixture.fps * 30
         let decoded = expectation(description: "decoded 30 seconds of video")
@@ -277,7 +272,6 @@ final class LinkConnectionTests: XCTestCase {
     }
 
     func testCallbacksHopToActor() async throws {
-        try redGate("W4")
         let fixture = try videoFixture()
         let firstFrame = try XCTUnwrap(fixture.frames.first)
         let data = try XCTUnwrap(Data(base64Encoded: firstFrame.nal_units))
@@ -350,7 +344,6 @@ final class LinkConnectionTests: XCTestCase {
     }
 
     func testSessionStartsAndStopsRepeatedly() async throws {
-        try redGate("W4")
         let host = try await LinkTestHost.start()
         let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
         try await signaling.connect()
@@ -381,7 +374,6 @@ final class LinkConnectionTests: XCTestCase {
     }
 
     func testTerminalAndHandshakeTimeoutErrors() async throws {
-        try redGate("W4")
         let unauthorizedSignaling = FakeConnection()
         await unauthorizedSignaling.failNextConnect(ConnectionError.unauthorized)
         let unauthorizedLink = LinkConnection(signaling: unauthorizedSignaling)
