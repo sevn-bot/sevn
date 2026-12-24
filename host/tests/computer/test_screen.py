@@ -208,6 +208,39 @@ async def test_stop_bot_cancels_driving_turn(
         driver.cleanup()
 
 
+async def test_screen_errors_use_declared_protocol_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typing import get_args
+
+    from sevn.contracts.errors import ErrorCode
+
+    load_modules("sevn.http")
+    declared = set(get_args(ErrorCode.__value__))
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "darwin")
+        monkeypatch.setattr("sevn.computer.screen.screen_recording_allowed", lambda: False)
+        denied, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "view"},
+        )
+        body = error_body(denied)
+        assert body["code"] == "needs_permission"
+        assert body["code"] in declared
+        missing, _ = await request(
+            client,
+            "screen.input",
+            {
+                "session_id": "scr_missing",
+                "event": {"t": "move", "x": 0.5, "y": 0.5},
+            },
+        )
+        assert error_body(missing)["code"] == "not_found"
+        assert error_body(missing)["code"] in declared
+
+
 async def test_snapshot_fallback_jpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     load_modules("sevn.http")
     async with connected(tmp_path, monkeypatch) as (_, client):

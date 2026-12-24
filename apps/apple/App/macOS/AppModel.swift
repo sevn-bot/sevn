@@ -125,7 +125,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             let video = LinkVideo()
             let media = LinkScreenMedia(video: video)
             screenMedia = media
-            let connection = LinkConnection(profile: local, video: video)
+            let connection = FallbackConnection(profile: local, video: video)
             let session = Session(connection: connection, eventLog: eventLog, hostName: local.name)
             session.onNotification = { [weak self] notification in
                 self?.postNotification(notification)

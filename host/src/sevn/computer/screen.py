@@ -265,8 +265,33 @@ def _find(sources_list: list[Source], source: SourceName) -> Source | None:
     return None
 
 
-def _protocol_error(code: str, message: str) -> ProtocolError:
-    return ProtocolError(cast("ErrorCode", code), message)
+def error_code(code: str) -> ErrorCode:
+    """Map a screen/control failure onto the protocol's declared error codes."""
+    match code:
+        case "forbidden":
+            return "forbidden"
+        case "not_found":
+            return "not_found"
+        case "invalid_params":
+            return "invalid_params"
+        case "not_interactive":
+            return "not_interactive"
+        case "needs_permission":
+            return "needs_permission"
+        case "not_available":
+            return "not_available"
+        case "control_unavailable":
+            return "control_unavailable"
+        case "unsupported_platform":
+            return "unsupported_platform"
+        case "input_failed":
+            return "input_failed"
+        case _:
+            return "internal"
+
+
+def _protocol_error(code: ErrorCode, message: str) -> ProtocolError:
+    return ProtocolError(code, message)
 
 
 async def _owner_hook(owner: object) -> None:
@@ -597,12 +622,12 @@ async def send_input(
     try:
         clean = control.validate_event(event)
     except ComputerError as exc:
-        raise _protocol_error(exc.code, exc.message) from None
+        raise _protocol_error(error_code(exc.code), exc.message) from None
     control.remember_held(session_id, clean)
     try:
         await control.inject_input(live.bot_id, live.source, clean, live.width, live.height)
     except ComputerError as exc:
-        raise _protocol_error(exc.code, exc.message) from None
+        raise _protocol_error(error_code(exc.code), exc.message) from None
     except Exception:  # noqa: BLE001 — never return raw driver errors to clients
         logger.warning("screen input injection failed")
         raise _protocol_error("input_failed", "could not send input to the screen") from None
@@ -840,6 +865,7 @@ __all__ = [
     "accessibility_allowed",
     "close_session",
     "control_session",
+    "error_code",
     "host_platform",
     "is_paused",
     "open_screen",

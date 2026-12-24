@@ -9,7 +9,16 @@ mod xlib {
 
     pub type Display = c_void;
     pub type Drawable = c_ulong;
-    pub type Visual = c_void;
+
+    #[repr(C)]
+    pub struct XImageFuncs {
+        pub create_image: *mut c_void,
+        pub destroy_image: Option<unsafe extern "C" fn(*mut XImage) -> c_int>,
+        pub get_pixel: *mut c_void,
+        pub put_pixel: *mut c_void,
+        pub sub_image: *mut c_void,
+        pub add_pixel: *mut c_void,
+    }
 
     #[repr(C)]
     pub struct XImage {
@@ -29,7 +38,7 @@ mod xlib {
         pub green_mask: c_ulong,
         pub blue_mask: c_ulong,
         pub obdata: *mut c_void,
-        pub funcs: *mut c_void,
+        pub funcs: XImageFuncs,
     }
 
     #[link(name = "X11")]
@@ -59,7 +68,6 @@ mod xlib {
             format: c_int,
         ) -> *mut XImage;
         pub fn XGetPixel(image: *mut XImage, x: c_int, y: c_int) -> c_ulong;
-        pub fn XDestroyImage(image: *mut XImage) -> c_int;
     }
 }
 
@@ -130,7 +138,10 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
                 rgb[index + 2] = (pixel & 0xff) as u8;
             }
         }
-        xlib::XDestroyImage(image);
+        // XDestroyImage is an Xlib C macro that invokes the image's destroy_image callback.
+        if let Some(destroy) = (*image).funcs.destroy_image {
+            destroy(image);
+        }
         xlib::XCloseDisplay(display);
         Ok(Frame::new(width, height, timestamp_us, rgb))
     }

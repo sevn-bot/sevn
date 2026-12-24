@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 from sevn.api.errors import raise_protocol
 from sevn.computer import screen as screen_service
 from sevn.computer.errors import ComputerError
-from sevn.contracts.errors import ErrorCode, ProtocolError
+from sevn.contracts.errors import ProtocolError
 from sevn.contracts.methods import (
     ScreenCloseParams,
     ScreenCloseResult,
@@ -31,7 +29,7 @@ from sevn.protocol.registry import Ctx, method
 
 
 def _server_error(exc: ComputerError) -> ProtocolError:
-    return ProtocolError(cast("ErrorCode", exc.code), exc.message)
+    return ProtocolError(screen_service.error_code(exc.code), exc.message)
 
 
 @method(

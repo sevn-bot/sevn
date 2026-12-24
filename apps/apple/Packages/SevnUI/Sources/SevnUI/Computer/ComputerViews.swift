@@ -57,8 +57,13 @@ public struct ComputerExpandedView: View {
                 .accessibilityIdentifier("computer-collapse")
             }
             if model.expanded {
-                ScreenControlSurface(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack {
+                    ScreenVideoSurface(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ScreenControlSurface(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("Not viewing")
                     .foregroundStyle(SevnBrand.mutedText)

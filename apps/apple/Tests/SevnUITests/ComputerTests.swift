@@ -171,6 +171,9 @@ final class ComputerTests: XCTestCase {
         XCTAssertTrue(media.started)
         let expanded = ComputerExpandedView(model: model)
         XCTAssertNoThrow(try expanded.inspect().find(text: "Take control"))
+        XCTAssertNoThrow(
+            try expanded.inspect().find(text: "Waiting for the screen video…")
+        )
         await session.stop()
     }
 
