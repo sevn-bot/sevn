@@ -348,12 +348,16 @@ public actor WebSocketConnection: Connection {
     public func close() async {
         shouldRun = false
         runGeneration += 1
-        runTask?.cancel()
+        let activeRun = runTask
+        activeRun?.cancel()
         runTask = nil
         if let transport = currentTransport {
             await transport.close(code: 1000, reason: "closed")
         }
         currentTransport = nil
+        if let activeRun {
+            await activeRun.value
+        }
         finishHandshake(.closed)
         failPending(ConnectionError.closed)
         receiveFailure = nil
