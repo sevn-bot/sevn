@@ -13,8 +13,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, vi } from "vitest";
-import { red } from "../support/red.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -152,10 +151,13 @@ async function mountPanel(
       <ComputerPanel botId="bot_a" pollMs={40} {...props} />
     </HostClientContext.Provider>,
   );
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Host" })).toBeTruthy(),
+  );
   return { unmount: () => view.unmount() };
 }
 
-red("W4")("panel tabs Details Library Computer", async () => {
+test("panel tabs Details Library Computer", async () => {
   const { startHarness } = await import("../chat/host.ts");
   const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
   const { Shell } = await import("../../src/app/shell/Shell.tsx");
@@ -190,7 +192,7 @@ red("W4")("panel tabs Details Library Computer", async () => {
   }
 });
 
-red("W4")("thumbnail polls snapshot when collapsed", async () => {
+test("thumbnail polls snapshot when collapsed", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);
   await vi.waitFor(() =>
@@ -204,7 +206,7 @@ red("W4")("thumbnail polls snapshot when collapsed", async () => {
   expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
 });
 
-red("W4")("expand starts video", async () => {
+test("expand starts video", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);
   fireEvent.click(screen.getByRole("button", { name: "Expand" }));
@@ -224,14 +226,15 @@ red("W4")("expand starts video", async () => {
   );
 });
 
-red("W4")("take control sends normalized input", async () => {
+test("take control sends normalized input", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);
   fireEvent.click(screen.getByRole("button", { name: "Expand" }));
   await vi.waitFor(() =>
     expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  const take = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(take);
   await vi.waitFor(() =>
     expect(
       fake.calls.some(
@@ -242,6 +245,7 @@ red("W4")("take control sends normalized input", async () => {
       ),
     ).toBe(true),
   );
+  await screen.findByRole("button", { name: "Release control" });
   const layer = screen.getByLabelText("Screen control");
   fireEvent.mouseMove(layer, { clientX: 320, clientY: 100 });
   fireEvent.mouseDown(layer, { clientX: 320, clientY: 100, button: 0 });
@@ -256,7 +260,7 @@ red("W4")("take control sends normalized input", async () => {
   });
 });
 
-red("W4")("bot activity overlay and Stop bot", async () => {
+test("bot activity overlay and Stop bot", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);
   fireEvent.click(screen.getByRole("button", { name: "Expand" }));
@@ -291,7 +295,7 @@ red("W4")("bot activity overlay and Stop bot", async () => {
   );
 });
 
-red("W4")("assist card opens panel on browser source", async () => {
+test("assist card opens panel on browser source", async () => {
   const { startHarness, requestParams } = await import("../chat/host.ts");
   const { A2UISurface } = await import("../../src/app/genui/A2UISurface.tsx");
   const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
@@ -360,7 +364,7 @@ red("W4")("assist card opens panel on browser source", async () => {
   }
 });
 
-red("W4")("permissions fallback shown", async () => {
+test("permissions fallback shown", async () => {
   const fake = fakeHost({
     "screen.sources": {
       sources: [

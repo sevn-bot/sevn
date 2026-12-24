@@ -5,7 +5,6 @@ import { statePath } from "./global-setup.ts";
 // Plan 0075 W4.1: on a dev host with the test-pattern screen source, Chromium
 // renders video frames from the WebRTC video track.
 test("computer panel shows test-pattern video frames", async ({ page }) => {
-  test.skip(process.env.SEVN_RUN_MARKED !== "1", "green after W4");
   const { baseURL, token } = JSON.parse(readFileSync(statePath, "utf8")) as {
     baseURL: string;
     token: string;
