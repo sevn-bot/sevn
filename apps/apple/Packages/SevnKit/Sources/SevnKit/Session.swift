@@ -60,6 +60,7 @@ public final class Session: ObservableObject {
     private var welcomeCount = 0
     private var firstWelcomeProcessed = false
     private var welcomeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var welcomeAborted = false
     private var eventBufferDepth = 0
     private var bufferedEvents: [(seq: Int, kind: String, data: JSONObject)] = []
 
@@ -124,6 +125,7 @@ public final class Session: ObservableObject {
     public func start() async throws {
         if !started {
             started = true
+            welcomeAborted = false
             let stream = await connection.updates()
             updateTask = Task { @MainActor [weak self] in
                 for await update in stream {
@@ -140,15 +142,17 @@ public final class Session: ObservableObject {
             }
             throw error
         }
-        await waitForFirstWelcome()
+        try await waitForFirstWelcome()
         try await refreshAndSync()
     }
 
-    private func waitForFirstWelcome() async {
+    private func waitForFirstWelcome() async throws {
         if firstWelcomeProcessed { return }
+        if welcomeAborted { throw ConnectionError.closed }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             welcomeWaiters.append(continuation)
         }
+        if welcomeAborted || !started { throw ConnectionError.closed }
     }
 
     public func stop() async {
@@ -157,7 +161,10 @@ public final class Session: ObservableObject {
         started = false
         firstWelcomeProcessed = false
         welcomeCount = 0
-        welcomeWaiters.removeAll()
+        welcomeAborted = true
+        let waiters = welcomeWaiters
+        welcomeWaiters = []
+        for waiter in waiters { waiter.resume() }
         syncEpoch += 1
         syncing = false
         pendingRefresh = false

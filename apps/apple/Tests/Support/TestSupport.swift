@@ -20,14 +20,17 @@ actor FakeConnection: Connection {
     private var connects = 0
     private var connectErrors: [Error] = []
     private let welcomeHostSeq: Int
+    private let welcomeOnConnect: Bool
 
     init(
         welcomeHostSeq: Int = 0,
+        welcomeOnConnect: Bool = true,
         handler: @escaping Handler = { method, _ in
             throw ProtocolRPCError(code: "method_not_found", message: "method not found: \(method)")
         }
     ) {
         self.welcomeHostSeq = welcomeHostSeq
+        self.welcomeOnConnect = welcomeOnConnect
         self.handler = handler
     }
 
@@ -50,8 +53,10 @@ actor FakeConnection: Connection {
         }
         currentStatus = .connected
         emit(.status(.connected))
-        let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
-        emit(.frame(.welcome(welcome)))
+        if welcomeOnConnect {
+            let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
+            emit(.frame(.welcome(welcome)))
+        }
     }
 
     func close() async {

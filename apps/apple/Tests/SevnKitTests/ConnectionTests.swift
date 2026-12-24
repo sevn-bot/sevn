@@ -192,6 +192,62 @@ final class ConnectionTests: XCTestCase {
         return connection
     }
 
+    func testEventLogAndProfilesUsePrivatePermissionsAndRepairExisting() throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-private-\(UUID().uuidString)", isDirectory: true)
+        let home = parent.appendingPathComponent("home", isDirectory: true)
+        let clients = home.appendingPathComponent("clients", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try FileManager.default.createDirectory(
+            at: clients,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: home.path
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: clients.path
+        )
+        let profilesURL = clients.appendingPathComponent("profiles.json")
+        try Data("[]".utf8).write(to: profilesURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: profilesURL.path
+        )
+        let profile = HostProfiles.localDefault()
+        try HostProfiles.save([profile], to: profilesURL)
+        func permissions(_ url: URL) throws -> Int {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
+        }
+        XCTAssertEqual(try permissions(home), 0o700)
+        XCTAssertEqual(try permissions(clients), 0o700)
+        XCTAssertEqual(try permissions(profilesURL), 0o600)
+        XCTAssertEqual(try HostProfiles.load(from: profilesURL), [profile])
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: profilesURL.path
+        )
+        _ = try HostProfiles.load(from: profilesURL)
+        XCTAssertEqual(try permissions(profilesURL), 0o600)
+
+        let logURL = clients.appendingPathComponent("local.sqlite")
+        let created = FileManager.default.createFile(
+            atPath: logURL.path,
+            contents: nil,
+            attributes: [.posixPermissions: 0o644]
+        )
+        XCTAssertTrue(created)
+        let log = try EventLog(path: logURL)
+        XCTAssertEqual(try log.lastSeq(), 0)
+        XCTAssertEqual(try permissions(home), 0o700)
+        XCTAssertEqual(try permissions(clients), 0o700)
+        XCTAssertEqual(try permissions(logURL), 0o600)
+    }
+
     func testTokenFileWriteUsesPrivatePermissionsAndRepairsExisting() throws {
         let parent = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-token-perm-\(UUID().uuidString)", isDirectory: true)
@@ -1276,6 +1332,36 @@ final class ConnectionTests: XCTestCase {
             .compactMap { $0.params["seq"]?.intValue }
         XCTAssertEqual(syncStarts, [0, 0])
         await session.stop()
+    }
+
+    func testStopResumesPendingFirstWelcomeWaiter() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let connection = FakeConnection(
+            welcomeHostSeq: 0,
+            welcomeOnConnect: false,
+            handler: snapshotHandler()
+        )
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let startTask = Task { try await session.start() }
+        let deadline = Date().addingTimeInterval(2)
+        var connected = false
+        while Date() < deadline {
+            if await connection.connectCount >= 1 {
+                connected = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(connected)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        await session.stop()
+        do {
+            try await startTask.value
+            XCTFail("stopped session must not stay awaiting first welcome")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .closed)
+        }
     }
 
     func testStopDuringReplayBarrierUnwindsAndRestartSyncs() async throws {

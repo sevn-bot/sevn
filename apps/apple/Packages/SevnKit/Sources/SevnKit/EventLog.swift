@@ -19,15 +19,30 @@ public final class EventLog: @unchecked Sendable {
     private let queue: DatabaseQueue
 
     public init(path: URL) throws {
-        try FileManager.default.createDirectory(
-            at: path.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        try PrivateStorage.prepareDirectory(forFile: path)
+        if !FileManager.default.fileExists(atPath: path.path) {
+            let created = FileManager.default.createFile(
+                atPath: path.path,
+                contents: nil,
+                attributes: [.posixPermissions: PrivateStorage.fileMode]
+            )
+            guard created else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        try PrivateStorage.restrictFile(path)
         queue = try DatabaseQueue(path: path.path)
         try migrate()
+        try PrivateStorage.restrictFile(path)
     }
 
     public convenience init(directory: URL, hostID: String) throws {
+        if directory.lastPathComponent == "clients" {
+            try PrivateStorage.ensurePrivateDirectory(
+                directory.deletingLastPathComponent()
+            )
+        }
+        try PrivateStorage.ensurePrivateDirectory(directory)
         let safe = hostID.replacingOccurrences(
             of: "[^A-Za-z0-9._-]",
             with: "_",

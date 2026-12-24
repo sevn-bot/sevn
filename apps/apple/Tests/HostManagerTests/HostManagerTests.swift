@@ -812,7 +812,7 @@ final class HostManagerTests: XCTestCase {
     func testRelaunchWithOwnEnabledAgentDoesNotReportCLIConflict() async throws {
         let launcher = FakeLaunchAgent()
         launcher.statusValue = .enabled
-        let checker = FakeHealthChecker([true, false])
+        let checker = FakeHealthChecker([true])
         let runner = FakeServiceRunner([(0, "{\"state\":\"not-installed\"}")])
         let manager = makeManager(
             launcher: launcher,
@@ -826,6 +826,7 @@ final class HostManagerTests: XCTestCase {
         let running = await waitUntil { manager.status == .running }
         XCTAssertTrue(running)
         XCTAssertEqual(launcher.registerCount, 1)
+        checker.setScript([false])
         await manager.stop()
     }
 

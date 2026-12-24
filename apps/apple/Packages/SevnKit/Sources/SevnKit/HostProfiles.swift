@@ -152,6 +152,69 @@ public struct HostProfile: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+enum PrivateStorage {
+    static let directoryMode = 0o700
+    static let fileMode = 0o600
+
+    static func ensurePrivateDirectory(_ directory: URL) throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fileManager.setAttributes(
+            [.posixPermissions: directoryMode],
+            ofItemAtPath: directory.path
+        )
+    }
+
+    static func prepareDirectory(forFile url: URL) throws {
+        let parent = url.deletingLastPathComponent()
+        if parent.lastPathComponent == "clients" {
+            try ensurePrivateDirectory(parent.deletingLastPathComponent())
+            try ensurePrivateDirectory(parent)
+        } else {
+            try FileManager.default.createDirectory(
+                at: parent,
+                withIntermediateDirectories: true
+            )
+        }
+    }
+
+    static func restrictFile(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try FileManager.default.setAttributes(
+            [.posixPermissions: fileMode],
+            ofItemAtPath: url.path
+        )
+    }
+
+    static func writePrivateData(_ data: Data, to url: URL) throws {
+        let fileManager = FileManager.default
+        try prepareDirectory(forFile: url)
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(
+            ".\(url.lastPathComponent).\(UUID().uuidString).tmp"
+        )
+        let created = fileManager.createFile(
+            atPath: temporary.path,
+            contents: data,
+            attributes: [.posixPermissions: fileMode]
+        )
+        guard created else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            try restrictFile(temporary)
+            if fileManager.fileExists(atPath: url.path) {
+                _ = try fileManager.replaceItemAt(url, withItemAt: temporary)
+            } else {
+                try fileManager.moveItem(at: temporary, to: url)
+            }
+            try restrictFile(url)
+        } catch {
+            try? fileManager.removeItem(at: temporary)
+            throw error
+        }
+    }
+}
+
 public enum TokenFile {
     public struct MissingToken: Error, Equatable, Sendable {
         public let path: String
@@ -186,47 +249,9 @@ public enum TokenFile {
     public static func write(_ token: String, home: URL) throws {
         let url = tokenURL(home: home)
         let runDirectory = url.deletingLastPathComponent()
-        let fileManager = FileManager.default
-        for directory in [home.standardizedFileURL, runDirectory] {
-            try fileManager.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try fileManager.setAttributes(
-                [.posixPermissions: 0o700],
-                ofItemAtPath: directory.path
-            )
-        }
-        let temporary = runDirectory.appendingPathComponent(
-            ".token-\(UUID().uuidString).tmp"
-        )
-        let created = fileManager.createFile(
-            atPath: temporary.path,
-            contents: Data(token.utf8),
-            attributes: [.posixPermissions: 0o600]
-        )
-        guard created else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        do {
-            try fileManager.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: temporary.path
-            )
-            if fileManager.fileExists(atPath: url.path) {
-                _ = try fileManager.replaceItemAt(url, withItemAt: temporary)
-            } else {
-                try fileManager.moveItem(at: temporary, to: url)
-            }
-            try fileManager.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: url.path
-            )
-        } catch {
-            try? fileManager.removeItem(at: temporary)
-            throw error
-        }
+        try PrivateStorage.ensurePrivateDirectory(home.standardizedFileURL)
+        try PrivateStorage.ensurePrivateDirectory(runDirectory)
+        try PrivateStorage.writePrivateData(Data(token.utf8), to: url)
     }
 }
 
@@ -306,6 +331,12 @@ public enum HostProfiles {
     public static func load(from url: URL? = nil) throws -> [HostProfile] {
         let target = url ?? storeURL()
         guard FileManager.default.fileExists(atPath: target.path) else { return [] }
+        let parent = target.deletingLastPathComponent()
+        if parent.lastPathComponent == "clients" {
+            try PrivateStorage.ensurePrivateDirectory(parent.deletingLastPathComponent())
+            try PrivateStorage.ensurePrivateDirectory(parent)
+        }
+        try PrivateStorage.restrictFile(target)
         let data = try Data(contentsOf: target)
         let profiles = try JSONDecoder().decode([HostProfile].self, from: data)
         for profile in profiles {
@@ -319,14 +350,10 @@ public enum HostProfiles {
             try profile.validate()
         }
         let target = url ?? storeURL()
-        try FileManager.default.createDirectory(
-            at: target.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(profiles)
-        try data.write(to: target, options: .atomic)
+        try PrivateStorage.writePrivateData(data, to: target)
     }
 
     /// D6: the local profile the host manager creates automatically.
