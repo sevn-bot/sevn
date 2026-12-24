@@ -415,5 +415,41 @@ final class LinkConnectionTests: XCTestCase {
         let timeoutStatus = await timedLink.status()
         XCTAssertEqual(timeoutStatus, .closed)
         await timedLink.close()
+
+        let failingSignaling = FakeConnection(handler: { method, _ in
+            if method == "link.offer" {
+                throw ProtocolRPCError(code: "link_unavailable", message: "sevn-link is not running")
+            }
+            return [:]
+        })
+        let failingLink = LinkConnection(
+            signaling: failingSignaling,
+            handshakeTimeout: .milliseconds(120),
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10
+        )
+        let failingStarted = Date()
+        do {
+            try await failingLink.connect()
+            XCTFail("expected quick link.offer failures to end in a handshake timeout")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(failingStarted), 2)
+        let failingStatus = await failingLink.status()
+        XCTAssertEqual(failingStatus, .closed)
+        await failingLink.close()
+
+        let cancellingLink = LinkConnection(signaling: hangingSignaling, handshakeTimeout: .seconds(10))
+        let connectTask = Task { try await cancellingLink.connect() }
+        try await Task.sleep(for: .milliseconds(60))
+        connectTask.cancel()
+        do {
+            try await connectTask.value
+            XCTFail("expected cancelled connect")
+        } catch is CancellationError {
+            // cancelled waiter unwinds without leaving the handshake wedged
+        }
+        await cancellingLink.close()
     }
 }
