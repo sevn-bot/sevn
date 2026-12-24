@@ -22,12 +22,29 @@ static int resolve_under(const char *macos_dir, const char *relative, char *out,
     return 0;
 }
 
-static int make_dir(const char *path) {
-    if (mkdir(path, 0700) == 0 || errno == EEXIST) {
-        return 0;
+static int make_dirs(const char *path) {
+    char buffer[PATH_MAX];
+    int wrote = snprintf(buffer, sizeof buffer, "%s", path);
+    if (wrote < 0 || (size_t)wrote >= sizeof buffer) {
+        fprintf(stderr, "sevn-host: log path too long: %s\n", path);
+        return -1;
     }
-    perror(path);
-    return -1;
+    for (char *cursor = buffer + 1; *cursor != '\0'; cursor++) {
+        if (*cursor != '/') {
+            continue;
+        }
+        *cursor = '\0';
+        if (mkdir(buffer, 0700) != 0 && errno != EEXIST) {
+            perror(buffer);
+            return -1;
+        }
+        *cursor = '/';
+    }
+    if (mkdir(buffer, 0700) != 0 && errno != EEXIST) {
+        perror(buffer);
+        return -1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -70,23 +87,30 @@ int main(int argc, char **argv) {
     /* D12: host stdout/stderr go to ~/Library/Logs/sevn (or $SEVN_HOME/logs in tests). */
     char log_dir[PATH_MAX];
     if (home_env != NULL && home_env[0] != '\0') {
-        make_dir(home);
+        if (make_dirs(home) != 0) {
+            return 1;
+        }
         snprintf(log_dir, sizeof log_dir, "%s/logs", home);
     } else if (user_home != NULL) {
-        char logs_parent[PATH_MAX];
-        snprintf(logs_parent, sizeof logs_parent, "%s/Library/Logs", user_home);
-        make_dir(logs_parent);
         snprintf(log_dir, sizeof log_dir, "%s/Library/Logs/sevn", user_home);
     } else {
         snprintf(log_dir, sizeof log_dir, "/tmp/sevn-logs");
     }
-    make_dir(log_dir);
+    if (make_dirs(log_dir) != 0) {
+        return 1;
+    }
     char out_path[PATH_MAX];
     char err_path[PATH_MAX];
     snprintf(out_path, sizeof out_path, "%s/host.out.log", log_dir);
     snprintf(err_path, sizeof err_path, "%s/host.err.log", log_dir);
-    freopen(out_path, "a", stdout);
-    freopen(err_path, "a", stderr);
+    if (freopen(out_path, "a", stdout) == NULL) {
+        perror(out_path);
+        return 1;
+    }
+    if (freopen(err_path, "a", stderr) == NULL) {
+        perror(err_path);
+        return 1;
+    }
 
     if (setenv("PYTHONPATH", site, 1) != 0 || setenv("PYTHONNOUSERSITE", "1", 1) != 0 ||
         setenv("PYTHONDONTWRITEBYTECODE", "1", 1) != 0) {

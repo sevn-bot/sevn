@@ -30,6 +30,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     @Published var session: Session?
     @Published var chat: ChatModel?
     @Published var quickPrompt: QuickPromptModel
+    let hotKeySettings: HotKeySettingsModel
     @Published var profiles: [HostProfile] = []
     @Published var selectedSection: MacSection = .chat
     @Published var errorMessage: String?
@@ -51,9 +52,17 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         self.hostManager = manager
         self.permissions = PermissionsModel()
         self.quickPrompt = QuickPromptModel(sender: QuickPromptProxy())
+        let hotKeySettings = HotKeySettingsModel()
+        self.hotKeySettings = hotKeySettings
         self.updatesConfigured = updates.isConfigured
         (quickPrompt.sender as? QuickPromptProxy)?.model = self
-        registerHotKey(quickPrompt.hotKey)
+        hotKeySettings.onUpdate = { [weak self] config in
+            self?.updateHotKey(config)
+        }
+        registerHotKey(hotKeySettings.config)
+        if let warning = hotKeySettings.errorMessage, quickPrompt.hotKeyError == nil {
+            quickPrompt.hotKeyError = warning
+        }
         hostManager.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
@@ -191,8 +200,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         quickPromptWindow?.makeKeyAndOrderFront(nil)
     }
 
-    func updateHotKey(_ config: HotKeyConfig) {
+    @discardableResult
+    func updateHotKey(_ config: HotKeyConfig) -> String? {
         registerHotKey(config)
+        return quickPrompt.hotKeyError
     }
 
     private func registerHotKey(_ requested: HotKeyConfig) {
@@ -360,11 +371,16 @@ struct MacRootView: View {
                     .foregroundStyle(SevnBrand.mutedText)
             }
         case .settings:
-            if let session = model.session, let bot = model.chat?.selectedBot {
-                SettingsView(session: session, bot: bot)
-            } else {
-                Text("Select a bot first")
-                    .foregroundStyle(SevnBrand.mutedText)
+            VStack(spacing: 0) {
+                HotKeySettingsView(model: model.hotKeySettings)
+                Divider()
+                if let session = model.session, let bot = model.chat?.selectedBot {
+                    SettingsView(session: session, bot: bot)
+                } else {
+                    Text("Select a bot first")
+                        .foregroundStyle(SevnBrand.mutedText)
+                        .padding()
+                }
             }
         case .permissions:
             PermissionsGuideView(model: model.permissions)

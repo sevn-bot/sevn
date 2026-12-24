@@ -1082,6 +1082,50 @@ final class HostManagerTests: XCTestCase {
         XCTAssertFalse(config.menuModifiers.contains(.option))
     }
 
+    func testHotKeySettingsPersistValidateAndFallback() {
+        let store = defaults()
+        let model = HotKeySettingsModel(defaults: store)
+        XCTAssertEqual(model.config, .quickPrompt)
+        XCTAssertNil(model.errorMessage)
+        var updates: [HotKeyConfig] = []
+        var returnedError: String?
+        model.onUpdate = { config in
+            updates.append(config)
+            return returnedError
+        }
+        model.key = "8"
+        model.command = true
+        model.option = true
+        model.save()
+        XCTAssertEqual(updates.count, 1)
+        XCTAssertEqual(updates.first?.key, "8")
+        XCTAssertNil(model.errorMessage)
+        let loaded = HotKeyConfig.load(from: store)
+        XCTAssertEqual(loaded.key, "8")
+        XCTAssertEqual(loaded.label, "⌥⌘8")
+
+        model.command = false
+        model.option = false
+        model.save()
+        XCTAssertEqual(updates.count, 1, "invalid shortcut must not be persisted/updated")
+        XCTAssertNotNil(model.errorMessage)
+
+        model.option = true
+        returnedError = "Shortcut unavailable; using fallback."
+        model.save()
+        XCTAssertEqual(model.errorMessage, "Shortcut unavailable; using fallback.")
+
+        returnedError = nil
+        model.resetToDefault()
+        XCTAssertEqual(HotKeyConfig.load(from: store), .quickPrompt)
+        XCTAssertNil(model.errorMessage)
+
+        store.set(Data("not-json".utf8), forKey: HotKeyConfig.defaultsKey)
+        let corrupted = HotKeySettingsModel(defaults: store)
+        XCTAssertEqual(corrupted.config, .quickPrompt)
+        XCTAssertNotNil(corrupted.errorMessage)
+    }
+
     func testQuickPromptFallbackCandidatesAreDistinct() {
         let labels = HotKeyConfig.quickPromptFallbacks.map(\.label)
         XCTAssertEqual(labels, ["⌥⌘7", "⌥⌘8", "⌥⌘9"])

@@ -3,12 +3,17 @@ import Foundation
 import SevnUI
 import SwiftUI
 
-public struct HotKeyConfig: Equatable, Sendable {
+public struct HotKeyConfig: Equatable, Sendable, Codable {
     public var key: String
     public var command: Bool
     public var option: Bool
     public var shift: Bool
     public var control: Bool
+
+    public static let defaultsKey = "bot.sevn.app.quickPromptHotKey"
+    public static let supportedKeys = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "P", "K",
+    ]
 
     /// D8: default global hotkey ⌥⌘7.
     public static let quickPrompt = HotKeyConfig(
@@ -50,6 +55,143 @@ public struct HotKeyConfig: Equatable, Sendable {
         if shift { modifiers.insert(.shift) }
         if control { modifiers.insert(.control) }
         return modifiers
+    }
+
+    public var isValid: Bool {
+        let normalized = key.uppercased()
+        return Self.supportedKeys.contains(normalized) && (command || option || shift || control)
+    }
+
+    public static func loadResult(
+        from defaults: UserDefaults = .standard
+    ) -> (config: HotKeyConfig, warning: String?) {
+        guard let data = defaults.data(forKey: defaultsKey) else {
+            return (.quickPrompt, nil)
+        }
+        do {
+            let decoded = try JSONDecoder().decode(HotKeyConfig.self, from: data)
+            guard decoded.isValid else {
+                return (
+                    .quickPrompt,
+                    "Saved quick prompt shortcut was invalid; using \(quickPrompt.label)."
+                )
+            }
+            return (decoded, nil)
+        } catch {
+            return (
+                .quickPrompt,
+                "Saved quick prompt shortcut could not be read; using \(quickPrompt.label)."
+            )
+        }
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> HotKeyConfig {
+        loadResult(from: defaults).config
+    }
+
+    public func save(to defaults: UserDefaults = .standard) {
+        guard isValid, let data = try? JSONEncoder().encode(self) else { return }
+        defaults.set(data, forKey: Self.defaultsKey)
+    }
+}
+
+@MainActor
+public final class HotKeySettingsModel: ObservableObject {
+    public static let supportedKeys = HotKeyConfig.supportedKeys
+    @Published public var key: String
+    @Published public var command: Bool
+    @Published public var option: Bool
+    @Published public var shift: Bool
+    @Published public var control: Bool
+    @Published public private(set) var errorMessage: String?
+    public var onUpdate: (HotKeyConfig) -> String? = { _ in nil }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let loaded = HotKeyConfig.loadResult(from: defaults)
+        key = loaded.config.key
+        command = loaded.config.command
+        option = loaded.config.option
+        shift = loaded.config.shift
+        control = loaded.config.control
+        errorMessage = loaded.warning
+    }
+
+    public var config: HotKeyConfig {
+        HotKeyConfig(
+            key: key,
+            command: command,
+            option: option,
+            shift: shift,
+            control: control
+        )
+    }
+
+    public func save() {
+        apply(config)
+    }
+
+    public func resetToDefault() {
+        apply(.quickPrompt)
+    }
+
+    private func apply(_ next: HotKeyConfig) {
+        guard next.isValid else {
+            errorMessage = "Choose a supported key and at least one modifier."
+            return
+        }
+        key = next.key
+        command = next.command
+        option = next.option
+        shift = next.shift
+        control = next.control
+        next.save(to: defaults)
+        errorMessage = onUpdate(next)
+    }
+}
+
+public struct HotKeySettingsView: View {
+    @ObservedObject public var model: HotKeySettingsModel
+
+    public init(model: HotKeySettingsModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
+            Text("Quick Prompt shortcut")
+                .font(.headline)
+                .foregroundStyle(SevnBrand.bodyText)
+            HStack(spacing: SevnBrand.Spacing.sm) {
+                Picker("Key", selection: $model.key) {
+                    ForEach(HotKeySettingsModel.supportedKeys, id: \.self) { key in
+                        Text(key).tag(key)
+                    }
+                }
+                .frame(width: 100)
+                .accessibilityIdentifier("hotkey-key")
+                Toggle("⌘", isOn: $model.command)
+                Toggle("⌥", isOn: $model.option)
+                Toggle("⇧", isOn: $model.shift)
+                Toggle("⌃", isOn: $model.control)
+                Button("Save") { model.save() }
+                    .accessibilityIdentifier("save-hotkey")
+                Button("Reset") { model.resetToDefault() }
+                    .accessibilityIdentifier("reset-hotkey")
+            }
+            Text("Current shortcut: \(model.config.label)")
+                .font(.caption)
+                .foregroundStyle(SevnBrand.mutedText)
+            if let error = model.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(SevnBrand.accent)
+                    .accessibilityIdentifier("hotkey-error")
+            }
+        }
+        .padding(SevnBrand.Spacing.lg)
     }
 }
 

@@ -37,8 +37,9 @@ codesign --verify --deep --strict "$app"
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"; [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true' EXIT
+home="$scratch/custom/deep/home"
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-SEVN_HOME="$scratch/home" SEVN_SECRETS__BACKEND=age-file "$app/Contents/MacOS/sevn-host" --port "$port" >"$scratch/host.log" 2>&1 &
+SEVN_HOME="$home" SEVN_SECRETS__BACKEND=age-file "$app/Contents/MacOS/sevn-host" --port "$port" >"$scratch/host.log" 2>&1 &
 pid=$!
 ready=0
 i=0
@@ -55,7 +56,12 @@ if [ "$ready" != "1" ]; then
     cat "$scratch/host.log" >&2 || true
     exit 1
 fi
-if [ ! -S "$scratch/home/run/link.sock" ]; then
+if [ ! -f "$home/logs/host.out.log" ] || [ ! -f "$home/logs/host.err.log" ]; then
+    echo "embedded host did not create custom-home launcher logs" >&2
+    cat "$scratch/host.log" >&2 || true
+    exit 1
+fi
+if [ ! -S "$home/run/link.sock" ]; then
     echo "embedded host did not resolve the bundled sevn-link binary" >&2
     cat "$scratch/host.log" >&2 || true
     exit 1
