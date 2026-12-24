@@ -24,6 +24,7 @@ import {
   type HostProfile,
   isLoopbackHost,
   type ProfileStore,
+  sameProfileOrigin,
   saveProfile,
 } from "./profiles.ts";
 
@@ -32,7 +33,7 @@ export type PairLink = {
   host_pubkey_fp: string;
   ticket: string;
   direct_url: string | null;
-  edge_url: string | null;
+  edge_url?: string | null;
 };
 
 const NOT_A_LINK = "not a sevn pairing link";
@@ -66,7 +67,7 @@ export function parsePairUri(uri: string): PairLink {
     host_pubkey_fp: fp,
     ticket,
     direct_url: direct === null || direct === "" ? null : direct,
-    edge_url: edge === null || edge === "" ? null : edge,
+    ...(edge === null || edge === "" ? {} : { edge_url: edge }),
   };
 }
 
@@ -165,6 +166,17 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
     }
     const existing = await options.store.get(paired.host_id);
     if (existing !== undefined) {
+      if (
+        existing.host_pubkey !== paired.host_pubkey ||
+        !sameProfileOrigin(existing, {
+          ...existing,
+          direct_url: url,
+        })
+      ) {
+        throw new HostIdentityChanged(
+          "Host identity conflicts with an existing profile; forget that profile before replacing it",
+        );
+      }
       const confirmed =
         options.confirmReplace !== undefined
           ? await options.confirmReplace(existing)

@@ -20,6 +20,8 @@ export type PairInput = {
   /** The scanned QR's host key fingerprint, when pairing from a QR. */
   expectedFp?: string;
   expectedHostId?: string;
+  /** The QR's `e=`: the edge base URL (plan 0080 D2/D8). */
+  edgeUrl?: string;
 };
 
 export type PairedHost = { host_id: string; name: string };
@@ -99,6 +101,7 @@ export function PairingPage({
       ...privateNetworks(networks),
       expectedFp: link.host_pubkey_fp,
       expectedHostId: link.host_id,
+      ...(link.edge_url == null ? {} : { edgeUrl: link.edge_url }),
     });
   }
 
@@ -123,6 +126,9 @@ export function PairingPage({
               : {
                   expectedFp: scanned.host_pubkey_fp,
                   expectedHostId: scanned.host_id,
+                  ...(scanned.edge_url == null
+                    ? {}
+                    : { edgeUrl: scanned.edge_url }),
                 }),
           });
         }}
