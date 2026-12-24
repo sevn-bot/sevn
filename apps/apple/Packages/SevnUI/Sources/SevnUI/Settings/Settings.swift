@@ -190,11 +190,12 @@ public struct LibraryView: View {
 
 public struct BotDetailsView: View {
     public let bot: BotRecord
-    public let onSave: (String, String) async -> Void
+    public let onSave: (String, String) async throws -> Void
     @State private var name: String
     @State private var title: String
+    @State private var saveError: String?
 
-    public init(bot: BotRecord, onSave: @escaping (String, String) async -> Void) {
+    public init(bot: BotRecord, onSave: @escaping (String, String) async throws -> Void) {
         self.bot = bot
         self.onSave = onSave
         _name = State(initialValue: bot.name)
@@ -213,9 +214,22 @@ public struct BotDetailsView: View {
                 LabeledContent("Access", value: bot.access.rawValue)
                 LabeledContent("Approval policy", value: bot.approval_policy.rawValue)
                 Button("Save") {
-                    Task { await onSave(name, title) }
+                    Task {
+                        do {
+                            try await onSave(name, title)
+                            saveError = nil
+                        } catch {
+                            saveError = String(describing: error)
+                        }
+                    }
                 }
                 .accessibilityIdentifier("save-bot-details")
+                if let saveError {
+                    Text(saveError)
+                        .font(.caption)
+                        .foregroundStyle(SevnBrand.accent)
+                        .accessibilityIdentifier("save-bot-error")
+                }
             }
             Section("Sandbox") {
                 Text("Host sandbox mode: enforced")
@@ -243,10 +257,10 @@ public struct SettingsView: View {
     public var body: some View {
         TabView {
             BotDetailsView(bot: bot) { name, title in
-                guard let updated = try? await session.calls.botsUpdate(
+                let updated = try await session.calls.botsUpdate(
                     BotsUpdateParams(bot_id: bot.id, name: name, title: title)
-                ) else { return }
-                _ = updated
+                )
+                session.upsertBot(updated)
             }
             .tabItem { Label("Details", systemImage: "person") }
             LibraryView(model: library)

@@ -798,6 +798,16 @@ public final class Session: ObservableObject {
 
     // MARK: - Actions
 
+    /// Replace/insert a bot returned by an RPC in the local projection and durable log.
+    public func upsertBot(_ bot: BotRecord) {
+        if let index = bots.firstIndex(where: { $0.id == bot.id }) {
+            bots[index] = bot
+        } else {
+            bots.append(bot)
+        }
+        try? eventLog.upsertBot(bot)
+    }
+
     @discardableResult
     public func createBot(name: String, title: String? = nil) async throws -> BotRecord {
         let bot = try await calls.botsCreate(name: name, title: title)

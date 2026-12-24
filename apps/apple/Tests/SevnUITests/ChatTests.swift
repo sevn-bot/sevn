@@ -56,6 +56,21 @@ final class ChatTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(text: "Alpha"))
     }
 
+    func testUpsertBotUpdatesProjectionAndLog() async throws {
+        let bot = sampleBot(id: "bot_1", name: "Alpha", title: "Old")
+        let (session, _, directory) = try await session(bots: [bot])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var updated = bot
+        updated.name = "Renamed"
+        updated.title = "New title"
+        session.upsertBot(updated)
+        XCTAssertEqual(session.bots.first?.name, "Renamed")
+        XCTAssertEqual(session.bots.first?.title, "New title")
+        let stored = try session.eventLog.bots().first
+        XCTAssertEqual(stored?.name, "Renamed")
+        XCTAssertEqual(stored?.title, "New title")
+    }
+
     func testStreamingTextIntoBubble() async throws {
         let bot = sampleBot()
         let agent = sampleAgent()
