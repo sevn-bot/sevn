@@ -194,7 +194,7 @@ class SystemdService:
             for word in words:
                 key, sep, value = word.partition("=")
                 if sep and key == "SEVN_HOME" and value:
-                    return Path(value)
+                    return Path(value.replace("%%", "%"))
         return None
 
     def restart(self) -> None:

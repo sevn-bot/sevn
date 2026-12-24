@@ -225,6 +225,9 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     func startHost() async {
         if await hostManager.startUnlessCLIConflict() {
+            if selectedSessionProfile != nil {
+                await resetSession(profile: nil)
+            }
             await startSessionIfNeeded()
         } else if hostManager.cliHostRunning {
             showCLIChoice = true
