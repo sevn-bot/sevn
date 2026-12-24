@@ -5,7 +5,6 @@ import SevnLink
 private enum LinkSignalEvent: Sendable {
     case offer(String)
     case candidate(String)
-    case close
 }
 
 /// `SevnLink.Signaling` over an existing authenticated `Connection` (plan 0068 D7).
@@ -52,8 +51,7 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
     }
 
     func sendClose() async {
-        let status = await connection.status()
-        guard status == .connected else { return }
+        guard await connection.status() == .connected else { return }
         _ = try? await connection.request(method: "link.close", params: [:], opId: nil)
     }
 
@@ -75,7 +73,7 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
                 }
                 client.onAnswer(sdp: answer, candidates: candidates)
             } catch {
-                onFailure(Self.mapError(error))
+                onFailure(ConnectionError.mapped(from: error))
             }
         case .candidate(let candidate):
             _ = try? await connection.request(
@@ -83,25 +81,7 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
                 params: ["candidate": .string(candidate)],
                 opId: nil
             )
-        case .close:
-            _ = try? await connection.request(method: "link.close", params: [:], opId: nil)
         }
-    }
-
-    private static func mapError(_ error: Error) -> ConnectionError {
-        if let connectionError = error as? ConnectionError {
-            return connectionError
-        }
-        if let closed = error as? TransportClosed {
-            if closed.code == 4002 { return .incompatible }
-            if closed.code == 4001 || closed.code == 4003 { return .unauthorized }
-            if closed.reason == "connection timed out" { return .timeout }
-            return .transport(closed.reason.isEmpty ? "connection closed" : closed.reason)
-        }
-        if let rpc = error as? ProtocolRPCError {
-            return .transport(rpc.message)
-        }
-        return .transport(error.localizedDescription)
     }
 }
 

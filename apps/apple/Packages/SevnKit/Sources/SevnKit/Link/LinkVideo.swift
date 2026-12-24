@@ -50,23 +50,27 @@ public final class LinkVideo: VideoListener, @unchecked Sendable {
 
     public init(onDecodedFrame: FrameHandler? = nil) {
         self.handler = onDecodedFrame
-        let (stream, continuation) = AsyncStream.makeStream(of: LinkVideoFrame.self)
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: LinkVideoFrame.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
         self.frames = stream
         self.frameContinuation = continuation
     }
 
     deinit {
-        let state = state
-        let continuation = frameContinuation
-        queue.async {
-            state.invalidate()
-            continuation.finish()
-        }
+        Self.shutdown(queue: queue, state: state, continuation: frameContinuation)
     }
 
     public func close() {
-        let state = state
-        let continuation = frameContinuation
+        Self.shutdown(queue: queue, state: state, continuation: frameContinuation)
+    }
+
+    private static func shutdown(
+        queue: DispatchQueue,
+        state: DecoderState,
+        continuation: AsyncStream<LinkVideoFrame>.Continuation
+    ) {
         queue.async {
             state.invalidate()
             continuation.finish()
@@ -165,13 +169,6 @@ public final class LinkVideo: VideoListener, @unchecked Sendable {
     }
 
     private func prepareDecoder(sps: [UInt8], pps: [UInt8], parameterSets: [Data]) {
-        if let old = state.session {
-            VTDecompressionSessionInvalidate(old)
-        }
-        state.session = nil
-        state.formatDescription = nil
-        state.parameterSets = parameterSets
-
         var format: CMVideoFormatDescription?
         let spsData = Data(sps)
         let ppsData = Data(pps)
@@ -214,6 +211,10 @@ public final class LinkVideo: VideoListener, @unchecked Sendable {
             decompressionSessionOut: &session
         )
         guard sessionStatus == noErr, let session else { return }
+        if let old = state.session {
+            VTDecompressionSessionInvalidate(old)
+        }
+        state.parameterSets = parameterSets
         state.formatDescription = format
         state.session = session
     }

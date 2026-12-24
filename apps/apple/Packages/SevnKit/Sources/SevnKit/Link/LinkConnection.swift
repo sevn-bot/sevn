@@ -5,7 +5,6 @@ import SevnLink
 private enum LinkEvent: @unchecked Sendable {
     case open(Channel)
     case text(Channel, String)
-    case binary(Channel, Data)
     case close(code: Int, reason: String)
     case state(LinkState)
     case failure(ConnectionError)
@@ -27,7 +26,8 @@ private final class LinkListenerBridge: LinkListener, @unchecked Sendable {
     }
 
     func onBinary(channel: Channel, bytes: Data) {
-        continuation.yield(.binary(channel, bytes))
+        // The SevnKit Connection protocol carries text frames; binary streams are not
+        // part of it yet. Ignore here instead of forwarding a dead event branch.
     }
 
     func onClose(code: UInt16, reason: String) {
@@ -68,15 +68,60 @@ private final class LinkAttempt {
     }
 }
 
-private struct PendingRequestMeta {
+private struct PendingRequest {
+    let continuation: CheckedContinuation<JSONObject, Error>
     let method: String
     let cursor: Int?
+    var gatedResult: JSONObject?
+    var remaining: Set<Int> = []
+    var timeoutTask: Task<Void, Never>?
 }
 
-private struct PendingSyncResponse {
-    let continuation: CheckedContinuation<JSONObject, Error>
-    let result: JSONObject
-    var remaining: Set<Int>
+/// One-shot race box for bounding `signaling.connect()` without letting a
+/// non-cancellation-aware peer keep the link handshake suspended forever.
+private final class ConnectRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var result: Result<Void, Error>?
+    private var tasks: [Task<Void, Never>] = []
+
+    func install(_ continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        if let result {
+            lock.unlock()
+            continuation.resume(with: result)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func setTasks(_ tasks: [Task<Void, Never>]) {
+        lock.lock()
+        if result != nil {
+            lock.unlock()
+            for task in tasks { task.cancel() }
+            return
+        }
+        self.tasks = tasks
+        lock.unlock()
+    }
+
+    func finish(_ result: Result<Void, Error>) {
+        lock.lock()
+        if self.result != nil {
+            lock.unlock()
+            return
+        }
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        let tasks = self.tasks
+        self.tasks = []
+        lock.unlock()
+        for task in tasks { task.cancel() }
+        continuation?.resume(with: result)
+    }
 }
 
 /// A sevn-link client peer presented as the shared `Connection` protocol (plan 0068 D7).
@@ -99,10 +144,7 @@ public actor LinkConnection: Connection {
 
     private var currentStatus: ConnectionStatus = .idle
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
-    private var pending: [String: CheckedContinuation<JSONObject, Error>] = [:]
-    private var pendingMeta: [String: PendingRequestMeta] = [:]
-    private var pendingSync: [String: PendingSyncResponse] = [:]
-    private var requestTimeoutTasks: [String: Task<Void, Never>] = [:]
+    private var pending: [String: PendingRequest] = [:]
     private var handshakeWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var terminalError: ConnectionError?
     private var runTask: Task<Void, Never>?
@@ -111,6 +153,7 @@ public actor LinkConnection: Connection {
     private var shouldRun = false
     private var everConnected = false
     private var welcomed = false
+    private var probeInFlight = false
     private var reconnectAttempt = 0
     private var nextID = 1
     private var lastSeq = 0
@@ -129,7 +172,7 @@ public actor LinkConnection: Connection {
         self.signaling = signaling
         self.ownsSignaling = false
         self.clientName = clientName
-        self.caps = caps.filter { $0 != "agui_events" }
+        self.caps = Self.sanitizedCaps(caps)
         self.video = video
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
@@ -147,15 +190,20 @@ public actor LinkConnection: Connection {
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000
     ) {
-        self.signaling = WebSocketConnection(profile: profile, caps: caps)
+        let sanitized = Self.sanitizedCaps(caps)
+        self.signaling = WebSocketConnection(profile: profile, caps: sanitized)
         self.ownsSignaling = true
         self.clientName = clientName
-        self.caps = caps.filter { $0 != "agui_events" }
+        self.caps = sanitized
         self.video = video
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
         self.reconnectBaseMillis = reconnectBaseMillis
         self.reconnectMaxMillis = reconnectMaxMillis
+    }
+
+    private static func sanitizedCaps(_ caps: [String]) -> [String] {
+        caps.filter { $0 != "agui_events" }
     }
 
     public func status() async -> ConnectionStatus {
@@ -246,6 +294,7 @@ public actor LinkConnection: Connection {
         failPending(ConnectionError.closed)
         terminalError = nil
         welcomed = false
+        probeInFlight = false
         everConnected = false
         reconnectAttempt = 0
         deliveredSeqs.removeAll()
@@ -268,17 +317,7 @@ public actor LinkConnection: Connection {
         guard currentStatus == .connected, let attempt = currentAttempt else {
             throw ConnectionError.notConnected
         }
-        var body = params
-        let given = opId ?? body["op_id"]?.stringValue
-        if ProtocolMethods.isMutating(method) {
-            if let given, !given.isEmpty {
-                body["op_id"] = .string(given)
-            } else {
-                body["op_id"] = .string(UUID().uuidString.lowercased())
-            }
-        } else if let given, !given.isEmpty {
-            body["op_id"] = .string(given)
-        }
+        let body = normalizeRequestParams(method: method, params: params, opId: opId)
         let id = String(nextID)
         nextID += 1
         let req = Req(id: id, m: method, p: body)
@@ -286,9 +325,12 @@ public actor LinkConnection: Connection {
         let timeout = requestTimeout
         let cursor = method == "sync.since" ? params["seq"]?.intValue : nil
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONObject, Error>) in
-            pending[id] = continuation
-            pendingMeta[id] = PendingRequestMeta(method: method, cursor: cursor)
-            requestTimeoutTasks[id] = Task { [weak self] in
+            var entry = PendingRequest(
+                continuation: continuation,
+                method: method,
+                cursor: cursor
+            )
+            entry.timeoutTask = Task { [weak self] in
                 do {
                     try await Task.sleep(for: timeout)
                 } catch {
@@ -297,21 +339,15 @@ public actor LinkConnection: Connection {
                 guard !Task.isCancelled else { return }
                 await self?.timeoutRequest(id)
             }
+            pending[id] = entry
             attempt.client.sendText(channel: .rpc, text: text)
         }
     }
 
     private func timeoutRequest(_ id: String) {
-        if let gated = pendingSync.removeValue(forKey: id) {
-            requestTimeoutTasks.removeValue(forKey: id)?.cancel()
-            pendingMeta.removeValue(forKey: id)
-            gated.continuation.resume(throwing: ConnectionError.timeout)
-            return
-        }
-        guard let continuation = pending.removeValue(forKey: id) else { return }
-        requestTimeoutTasks.removeValue(forKey: id)?.cancel()
-        pendingMeta.removeValue(forKey: id)
-        continuation.resume(throwing: ConnectionError.timeout)
+        guard let request = pending.removeValue(forKey: id) else { return }
+        request.timeoutTask?.cancel()
+        request.continuation.resume(throwing: ConnectionError.timeout)
     }
 
     private func runLoop(generation: Int) async {
@@ -319,85 +355,92 @@ public actor LinkConnection: Connection {
             ? nil
             : Date().addingTimeInterval(Self.seconds(handshakeTimeout))
         while shouldRun && runGeneration == generation {
-            if let initialDeadline, !everConnected, Date() >= initialDeadline {
-                finishInitialHandshakeTimeout()
-                break
+            let attemptDeadline = (initialDeadline != nil && !everConnected)
+                ? initialDeadline!
+                : Date().addingTimeInterval(Self.seconds(handshakeTimeout))
+            guard let signalingBudget = Self.remaining(until: attemptDeadline) else {
+                if !everConnected {
+                    finishInitialHandshakeTimeout(generation: generation)
+                    break
+                }
+                if await retryBackoff(generation: generation) { break }
+                continue
             }
-            let signalingStatus = await signaling.status()
-            if signalingStatus != .connected {
+            if await signaling.status() != .connected {
                 do {
-                    try await signaling.connect()
+                    try await connectSignaling(within: signalingBudget)
                 } catch {
                     if !shouldRun || runGeneration != generation { break }
-                    let mapped = Self.mapConnectionError(error)
+                    let mapped = ConnectionError.mapped(from: error)
                     if mapped.isTerminal {
-                        terminalError = mapped
-                        setTerminal(mapped)
-                        finishHandshake(mapped)
-                        shouldRun = false
-                        runTask = nil
+                        finishTerminal(mapped, generation: generation)
                         break
                     }
                     if mapped == .timeout, !everConnected {
-                        finishInitialHandshakeTimeout()
+                        finishInitialHandshakeTimeout(generation: generation)
                         break
                     }
-                    if !everConnected, let initialDeadline, Date() >= initialDeadline {
-                        finishInitialHandshakeTimeout()
+                    if !everConnected, Date() >= attemptDeadline {
+                        finishInitialHandshakeTimeout(generation: generation)
                         break
                     }
-                    reconnectAttempt += 1
-                    setStatus(.reconnecting)
-                    await sleepBackoff()
+                    if await retryBackoff(generation: generation) { break }
                     continue
                 }
             }
             if !shouldRun || runGeneration != generation { break }
-            setStatus(everConnected || reconnectAttempt > 0 ? .reconnecting : .connecting)
-            var attemptTimeout = handshakeTimeout
-            if let initialDeadline, !everConnected {
-                let remaining = initialDeadline.timeIntervalSinceNow
-                if remaining <= 0 {
-                    finishInitialHandshakeTimeout()
+            guard let attemptBudget = Self.remaining(until: attemptDeadline) else {
+                if !everConnected {
+                    finishInitialHandshakeTimeout(generation: generation)
                     break
                 }
-                attemptTimeout = .milliseconds(max(1, Int(remaining * 1000)))
+                if await retryBackoff(generation: generation) { break }
+                continue
             }
-            let error = await runAttempt(timeout: attemptTimeout)
+            setStatus(everConnected || reconnectAttempt > 0 ? .reconnecting : .connecting)
+            let error = await runAttempt(timeout: attemptBudget)
             if !shouldRun || runGeneration != generation { break }
             if error.isTerminal {
-                terminalError = error
-                setTerminal(error)
-                finishHandshake(error)
-                shouldRun = false
-                runTask = nil
+                finishTerminal(error, generation: generation)
                 break
             }
             if error == .timeout, !everConnected {
-                finishInitialHandshakeTimeout()
+                finishInitialHandshakeTimeout(generation: generation)
                 break
             }
-            if !everConnected, let initialDeadline, Date() >= initialDeadline {
-                finishInitialHandshakeTimeout()
+            if !everConnected, Date() >= attemptDeadline {
+                finishInitialHandshakeTimeout(generation: generation)
                 break
             }
-            reconnectAttempt += 1
-            setStatus(.reconnecting)
-            await sleepBackoff()
+            if await retryBackoff(generation: generation) { break }
         }
     }
 
-    private func finishInitialHandshakeTimeout() {
+    private func finishTerminal(_ error: ConnectionError, generation: Int) {
+        terminalError = error
+        setTerminal(error)
+        finishHandshake(error)
+        shouldRun = false
+        if runGeneration == generation {
+            runTask = nil
+        }
+    }
+
+    private func finishInitialHandshakeTimeout(generation: Int) {
         finishHandshake(.timeout)
         terminalError = .timeout
         setStatus(.closed)
         shouldRun = false
-        runTask = nil
+        if runGeneration == generation {
+            runTask = nil
+        }
     }
 
-    private static func seconds(_ duration: Duration) -> TimeInterval {
-        let components = duration.components
-        return Double(components.seconds) + Double(components.attoseconds) / 1e18
+    private func retryBackoff(generation: Int) async -> Bool {
+        reconnectAttempt += 1
+        setStatus(.reconnecting)
+        await sleepBackoff()
+        return !shouldRun || runGeneration != generation
     }
 
     private func sleepBackoff() async {
@@ -410,8 +453,39 @@ public actor LinkConnection: Connection {
         }
     }
 
+    private func connectSignaling(within timeout: Duration) async throws {
+        if await signaling.status() == .connected { return }
+        let race = ConnectRace()
+        let signaling = self.signaling
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                race.install(continuation)
+                let connectTask = Task {
+                    do {
+                        try await signaling.connect()
+                        race.finish(.success(()))
+                    } catch {
+                        race.finish(.failure(error))
+                    }
+                }
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                    } catch {
+                        return
+                    }
+                    race.finish(.failure(ConnectionError.timeout))
+                }
+                race.setTasks([connectTask, timeoutTask])
+            }
+        } onCancel: {
+            race.finish(.failure(CancellationError()))
+        }
+    }
+
     private func runAttempt(timeout attemptTimeout: Duration) async -> ConnectionError {
         welcomed = false
+        probeInFlight = false
         let client = LinkClient(config: LinkConfig(clientName: clientName))
         let (stream, continuation) = AsyncStream.makeStream(of: LinkEvent.self)
         let listenerBridge = LinkListenerBridge(continuation)
@@ -451,10 +525,9 @@ public actor LinkConnection: Connection {
                     await self?.handle(event, token: token)
                 }
             }
-            let timeout = attemptTimeout
             attempt.timeoutTask = Task { [weak self] in
                 do {
-                    try await Task.sleep(for: timeout)
+                    try await Task.sleep(for: attemptTimeout)
                 } catch {
                     return
                 }
@@ -472,6 +545,7 @@ public actor LinkConnection: Connection {
     private func terminateAttempt(_ attempt: LinkAttempt, error: ConnectionError) {
         guard currentAttempt?.token == attempt.token else { return }
         currentAttempt = nil
+        probeInFlight = false
         attempt.timeoutTask?.cancel()
         attempt.pumpTask?.cancel()
         attempt.continuation.finish()
@@ -490,14 +564,12 @@ public actor LinkConnection: Connection {
         case .state(.connecting):
             break
         case .state(.connected):
-            guard !welcomed else { break }
-            welcomed = true
-            everConnected = true
-            reconnectAttempt = 0
-            attempt.timeoutTask?.cancel()
+            guard !welcomed, !probeInFlight else { break }
+            probeInFlight = true
             setStatus(.connected)
-            emit(.frame(.welcome(Welcome(caps: caps, host_seq: 0, proto: 1))))
-            finishHandshake(nil)
+            Task { [weak self] in
+                await self?.probeWelcome(token: token)
+            }
         case .state(.closed):
             terminateAttempt(attempt, error: .transport("connection closed"))
         case .close(let code, let reason):
@@ -513,8 +585,6 @@ public actor LinkConnection: Connection {
             terminateAttempt(attempt, error: error)
         case .failure(let error):
             terminateAttempt(attempt, error: error)
-        case .binary:
-            break
         case .text(_, let text):
             do {
                 let frame = try FrameCodec.decode(text)
@@ -526,6 +596,28 @@ public actor LinkConnection: Connection {
                 )
             }
         }
+    }
+
+    private func probeWelcome(token: UUID) async {
+        guard let attempt = currentAttempt, attempt.token == token, probeInFlight else { return }
+        var hostSeq = 0
+        if let result = try? await request(
+            method: "sync.since",
+            params: ["seq": .int(Int.max), "limit": .int(1)],
+            opId: nil
+        ) {
+            hostSeq = result["host_seq"]?.intValue ?? 0
+        }
+        guard let current = currentAttempt, current.token == token, probeInFlight, !welcomed else {
+            return
+        }
+        probeInFlight = false
+        welcomed = true
+        everConnected = true
+        reconnectAttempt = 0
+        current.timeoutTask?.cancel()
+        emit(.frame(.welcome(Welcome(caps: caps, host_seq: hostSeq, proto: 1))))
+        finishHandshake(nil)
     }
 
     private func handle(frame: ProtocolFrame) {
@@ -549,57 +641,58 @@ public actor LinkConnection: Connection {
     }
 
     private func handleResponse(_ res: Res) {
-        guard let continuation = pending.removeValue(forKey: res.id) else { return }
-        let meta = pendingMeta[res.id]
+        guard var request = pending[res.id] else { return }
         if let result = res.r {
-            if meta?.method == "sync.since",
-               let cursor = meta?.cursor,
+            if request.method == "sync.since",
+               let cursor = request.cursor,
                let next = result["next_seq"]?.intValue,
                next > cursor {
                 var remaining = Set((cursor + 1)...next)
                 remaining.subtract(deliveredSeqs)
                 if !remaining.isEmpty {
-                    pendingSync[res.id] = PendingSyncResponse(
-                        continuation: continuation,
-                        result: result,
-                        remaining: remaining
-                    )
+                    request.gatedResult = result
+                    request.remaining = remaining
+                    pending[res.id] = request
                     return
                 }
             }
-            requestTimeoutTasks.removeValue(forKey: res.id)?.cancel()
-            pendingMeta.removeValue(forKey: res.id)
-            continuation.resume(returning: result)
+            completePending(res.id, result: .success(result))
         } else if let error = res.e {
-            requestTimeoutTasks.removeValue(forKey: res.id)?.cancel()
-            pendingMeta.removeValue(forKey: res.id)
-            continuation.resume(
-                throwing: ProtocolRPCError(
-                    code: error.code,
-                    message: error.message,
-                    data: error.data
+            completePending(
+                res.id,
+                result: .failure(
+                    ProtocolRPCError(
+                        code: error.code,
+                        message: error.message,
+                        data: error.data
+                    )
                 )
             )
         } else {
-            requestTimeoutTasks.removeValue(forKey: res.id)?.cancel()
-            pendingMeta.removeValue(forKey: res.id)
-            continuation.resume(
-                throwing: ConnectionError.transport("response without result or error")
+            completePending(
+                res.id,
+                result: .failure(ConnectionError.transport("response without result or error"))
             )
         }
     }
 
+    private func completePending(_ id: String, result: Result<JSONObject, Error>) {
+        guard let request = pending.removeValue(forKey: id) else { return }
+        request.timeoutTask?.cancel()
+        request.continuation.resume(with: result)
+    }
+
     private func releasePendingSync(for seq: Int) {
-        for id in Array(pendingSync.keys) {
-            guard var response = pendingSync[id] else { continue }
-            guard response.remaining.remove(seq) != nil else { continue }
-            if response.remaining.isEmpty {
-                pendingSync.removeValue(forKey: id)
-                requestTimeoutTasks.removeValue(forKey: id)?.cancel()
-                pendingMeta.removeValue(forKey: id)
-                response.continuation.resume(returning: response.result)
+        for id in Array(pending.keys) {
+            guard var request = pending[id],
+                  request.gatedResult != nil,
+                  request.remaining.remove(seq) != nil else { continue }
+            if request.remaining.isEmpty, let result = request.gatedResult {
+                pending.removeValue(forKey: id)
+                request.timeoutTask?.cancel()
+                request.continuation.resume(returning: result)
             } else {
-                pendingSync[id] = response
+                pending[id] = request
             }
         }
     }
@@ -645,44 +738,37 @@ public actor LinkConnection: Connection {
     private func failPending(_ error: Error) {
         let waiting = pending
         pending = [:]
-        let gated = pendingSync
-        pendingSync = [:]
-        let timers = requestTimeoutTasks
-        requestTimeoutTasks = [:]
-        pendingMeta = [:]
-        for timer in timers.values {
-            timer.cancel()
-        }
-        for continuation in waiting.values {
-            continuation.resume(throwing: error)
-        }
-        for response in gated.values {
-            response.continuation.resume(throwing: error)
+        for request in waiting.values {
+            request.timeoutTask?.cancel()
+            request.continuation.resume(throwing: error)
         }
     }
 
     private static func mapLinkError(_ error: Error) -> ConnectionError {
-        let message = error.localizedDescription
-        if message.contains("invalid config") {
-            return .configuration(message)
-        }
-        return .transport(message)
-    }
-
-    private static func mapConnectionError(_ error: Error) -> ConnectionError {
-        if let connectionError = error as? ConnectionError {
-            return connectionError
-        }
-        if let closed = error as? TransportClosed {
-            if closed.code == 4002 { return .incompatible }
-            if closed.code == 4001 || closed.code == 4003 { return .unauthorized }
-            if closed.reason == "connection timed out" { return .timeout }
-            return .transport(closed.reason.isEmpty ? "connection closed" : closed.reason)
-        }
-        if let rpc = error as? ProtocolRPCError {
-            return .transport(rpc.message)
+        if let linkError = error as? LinkError {
+            switch linkError {
+            case .InvalidConfig(let message):
+                return .configuration(message)
+            case .AlreadyConnected:
+                return .transport("link client already connected")
+            case .ConnectFailed(let message):
+                return .transport(message)
+            case .Stopped:
+                return .transport("link client stopped")
+            }
         }
         return .transport(error.localizedDescription)
+    }
+
+    private static func remaining(until deadline: Date) -> Duration? {
+        let interval = deadline.timeIntervalSinceNow
+        guard interval > 0 else { return nil }
+        return .milliseconds(max(1, Int(interval * 1000)))
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }
 
