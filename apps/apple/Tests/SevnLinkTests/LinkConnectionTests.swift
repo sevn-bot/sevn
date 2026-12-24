@@ -157,9 +157,23 @@ final class LinkConnectionTests: XCTestCase {
         let closed = await link.status()
         XCTAssertEqual(closed, .closed)
 
+        let reconnectUpdates = await link.updates()
+        var reconnectIterator = reconnectUpdates.makeAsyncIterator()
         try await link.connect()
         let reconnected = await link.status()
         XCTAssertEqual(reconnected, .connected)
+        var reconnectWelcome: Welcome?
+        while let update = await reconnectIterator.next() {
+            if case .frame(.welcome(let frame)) = update {
+                reconnectWelcome = frame
+                break
+            }
+        }
+        XCTAssertEqual(
+            reconnectWelcome?.host_seq,
+            seq,
+            "welcome must start at the host head learned over the link"
+        )
         let secondPing = try await link.request(
             method: "system.ping",
             params: ["note": .string("after-reconnect")],
@@ -451,5 +465,36 @@ final class LinkConnectionTests: XCTestCase {
             // cancelled waiter unwinds without leaving the handshake wedged
         }
         await cancellingLink.close()
+    }
+
+    func testSignalingConnectTimeoutIsBounded() async throws {
+        let signaling = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:1/ws")!,
+            token: "unused",
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            handshakeTimeout: .seconds(5),
+            requestTimeout: .seconds(1)
+        )
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .milliseconds(150),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20
+        )
+        let started = Date()
+        do {
+            try await link.connect()
+            XCTFail("expected signaling handshake to time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        let status = await link.status()
+        XCTAssertEqual(status, .closed)
+        let closeStarted = Date()
+        await link.close()
+        XCTAssertLessThan(Date().timeIntervalSince(closeStarted), 2)
+        await signaling.close()
     }
 }
