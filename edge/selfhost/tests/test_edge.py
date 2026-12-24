@@ -1,7 +1,4 @@
-"""Plan 0080 W1.4 — self-hosted edge (FastAPI + coturn compose) parity with the Worker.
-
-All cases are marked ``xfail(strict=False, reason="green after W5")``; W5.R removes them.
-"""
+"""Plan 0080 W1.4 — self-hosted edge (FastAPI + coturn compose) parity with the Worker."""
 
 from __future__ import annotations
 
@@ -10,6 +7,7 @@ import hashlib
 import json
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -30,7 +28,6 @@ APP_DIR = ROOT / "edge" / "selfhost" / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-W5 = pytest.mark.xfail(strict=False, reason="green after W5")
 HOST_ID = "host_5giyhl5vrqjpbthvtlx5xf2va4"
 
 
@@ -171,7 +168,6 @@ def close_code(ws: ClientConnection) -> int:
     return 1000
 
 
-@W5
 def test_host_socket_requires_signed_hello_within_60s_skew(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     with running_edge(tmp_path) as edge:
@@ -197,7 +193,6 @@ def test_host_socket_requires_signed_hello_within_60s_skew(tmp_path: Path) -> No
         host.close()
 
 
-@W5
 def test_peer_relayed_to_host_and_offer_answer_forwarded(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     with running_edge(tmp_path) as edge:
@@ -217,7 +212,6 @@ def test_peer_relayed_to_host_and_offer_answer_forwarded(tmp_path: Path) -> None
         peer.close()
 
 
-@W5
 def test_turn_endpoint_refuses_unknown_peers_and_sets_attributable_username(
     tmp_path: Path,
 ) -> None:
@@ -260,7 +254,6 @@ def test_turn_endpoint_refuses_unknown_peers_and_sets_attributable_username(
         peer.close()
 
 
-@W5
 def test_hooks_forwarded_raw_and_status_returned(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     with running_edge(tmp_path) as edge:
@@ -308,7 +301,6 @@ def test_hooks_forwarded_raw_and_status_returned(tmp_path: Path) -> None:
         host.close()
 
 
-@W5
 def test_hooks_body_never_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -341,7 +333,6 @@ def test_hooks_body_never_logged(
         host.close()
 
 
-@W5
 def test_push_endpoint_host_only_and_payload_is_an_envelope(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     with running_edge(tmp_path) as edge:
@@ -400,7 +391,6 @@ def test_push_endpoint_host_only_and_payload_is_an_envelope(tmp_path: Path) -> N
         assert ok.json() == {"queued": True}
 
 
-@W5
 def test_presence_requires_signed_query(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     with running_edge(tmp_path) as edge:
@@ -430,7 +420,6 @@ def test_presence_requires_signed_query(tmp_path: Path) -> None:
         host.close()
 
 
-@W5
 def test_kv_equivalent_stores_only_host_to_pubkey(tmp_path: Path) -> None:
     import sqlite3
 
@@ -449,9 +438,52 @@ def test_kv_equivalent_stores_only_host_to_pubkey(tmp_path: Path) -> None:
         peer.close()
 
 
-@W5
 def test_smoke_script_covers_both_edges() -> None:
     smoke = (ROOT / "edge" / "scripts" / "smoke.ts").read_text(encoding="utf-8")
     for marker in ("host", "peer", "turn", "hooks", "push", "presence"):
         assert marker in smoke.lower()
-    assert "ws://" in smoke or "wss://" in smoke
+    assert "new WebSocket" in smoke and "wsBase" in smoke
+
+
+def test_smoke_passes_against_selfhost(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    seed_hex = (
+        key.private_bytes(
+            serialization.Encoding.Raw,
+            serialization.PrivateFormat.Raw,
+            serialization.NoEncryption(),
+        )
+    ).hex()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        completed = subprocess.run(
+            [
+                "pnpm",
+                "--dir",
+                str(ROOT / "edge"),
+                "exec",
+                "tsx",
+                "scripts/smoke.ts",
+                edge.http,
+                "--host-id",
+                HOST_ID,
+                "--host-seed",
+                seed_hex,
+            ],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        for marker in (
+            "host hello ok",
+            "peer relay ok",
+            "turn ok",
+            "hooks ok",
+            "presence ok",
+            "push ok",
+            "smoke ok",
+        ):
+            assert marker in completed.stdout, completed.stdout
