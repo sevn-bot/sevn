@@ -701,6 +701,29 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(launcher.registerCount, 1)
     }
 
+    func testDetectCLIInstallRetainsCLIHomeProfile() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([
+            (0, "{\"state\":\"running\",\"exit_code\":null,\"home\":\"/tmp/custom-cli-home\"}"),
+        ])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        await manager.detectCLIInstall()
+        XCTAssertTrue(manager.cliHostRunning)
+        let profile = try XCTUnwrap(manager.cliProfile)
+        XCTAssertEqual(profile.hostID, "cli")
+        XCTAssertEqual(profile.name, "CLI host")
+        XCTAssertEqual(profile.url, "ws://127.0.0.1:8799/ws")
+        XCTAssertEqual(profile.kind, .local)
+        XCTAssertEqual(profile.tokenSource, .tokenHome("/tmp/custom-cli-home"))
+        XCTAssertEqual(launcher.registerCount, 0)
+    }
+
     func testStartUnlessCLIConflictRefusesBundledAgentWhenCLIRunning() async throws {
         let launcher = FakeLaunchAgent()
         let runner = FakeServiceRunner([(0, "{\"state\":\"running\"}")])

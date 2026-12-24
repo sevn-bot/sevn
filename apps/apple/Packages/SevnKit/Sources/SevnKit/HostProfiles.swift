@@ -8,6 +8,7 @@ public enum HostProfileKind: String, Codable, Equatable, Sendable {
 
 public enum TokenSource: Codable, Equatable, Sendable {
     case tokenFile(path: String?)
+    case tokenHome(String)
     case keychain(service: String, account: String)
 
     private enum CodingKeys: String, CodingKey {
@@ -19,6 +20,7 @@ public enum TokenSource: Codable, Equatable, Sendable {
 
     private enum Kind: String, Codable {
         case tokenFile = "token_file"
+        case tokenHome = "token_home"
         case keychain
     }
 
@@ -28,6 +30,8 @@ public enum TokenSource: Codable, Equatable, Sendable {
         switch kind {
         case .tokenFile:
             self = .tokenFile(path: try container.decodeIfPresent(String.self, forKey: .path))
+        case .tokenHome:
+            self = .tokenHome(try container.decode(String.self, forKey: .path))
         case .keychain:
             self = .keychain(
                 service: try container.decode(String.self, forKey: .service),
@@ -42,6 +46,9 @@ public enum TokenSource: Codable, Equatable, Sendable {
         case .tokenFile(let path):
             try container.encode(Kind.tokenFile, forKey: .type)
             try container.encodeIfPresent(path, forKey: .path)
+        case .tokenHome(let home):
+            try container.encode(Kind.tokenHome, forKey: .type)
+            try container.encode(home, forKey: .path)
         case .keychain(let service, let account):
             try container.encode(Kind.keychain, forKey: .type)
             try container.encode(service, forKey: .service)
@@ -269,6 +276,10 @@ public enum TokenResolver {
                 }
             }
             return try TokenFile.read(home: home)
+        case .tokenHome(let home):
+            let directory = URL(fileURLWithPath: (home as NSString).expandingTildeInPath)
+                .standardizedFileURL
+            return try TokenFile.read(home: directory)
         case .keychain(let service, let account):
             guard let token = KeychainStore.read(service: service, account: account) else {
                 throw TokenFile.MissingToken(path: "keychain:\(service)/\(account)")

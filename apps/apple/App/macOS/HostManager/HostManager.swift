@@ -70,6 +70,7 @@ public final class HostManager: ObservableObject {
     @Published public private(set) var crashTimes: [Date] = []
     @Published public var keepRunningInBackground = false
     @Published public private(set) var cliHostRunning = false
+    @Published public private(set) var cliProfile: HostProfile?
     @Published public private(set) var managesAgent = true
 
     private var pollTask: Task<Void, Never>?
@@ -109,6 +110,29 @@ public final class HostManager: ObservableObject {
 
     public var localProfile: HostProfile {
         HostProfiles.localDefault(port: port)
+    }
+
+    /// A validated local profile for a running CLI-installed host, using the home reported
+    /// by `sevn service status --json`.
+    nonisolated public static func cliHostProfile(
+        home: String?,
+        port: Int
+    ) -> HostProfile? {
+        guard let home, home.hasPrefix("/") else { return nil }
+        let directory = URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL
+        let profile = HostProfile(
+            hostID: "cli",
+            name: "CLI host",
+            url: "ws://127.0.0.1:\(port)/ws",
+            tokenSource: .tokenHome(directory.path),
+            kind: .local
+        )
+        do {
+            try profile.validate()
+            return profile
+        } catch {
+            return nil
+        }
     }
 
     /// The app's HostManager only starts/stops the bundled host, so its session must use that
@@ -427,15 +451,18 @@ public final class HostManager: ObservableObject {
 
     public func detectCLIInstall() async {
         let result = await serviceRunner(["service", "status", "--json"])
-        let state: String? = if result.0 == 0,
-            let data = result.1.data(using: .utf8),
-            let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            body["state"] as? String
-        } else {
-            nil
+        var state: String?
+        var home: String?
+        if result.0 == 0,
+           let data = result.1.data(using: .utf8),
+           let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            state = body["state"] as? String
+            home = body["home"] as? String
         }
+        let reportedProfile = Self.cliHostProfile(home: home, port: port)
         if state == "running" {
             cliHostRunning = true
+            cliProfile = reportedProfile
             return
         }
         // Finder-launched apps can miss a CLI executable or see `service status` fail even
@@ -449,9 +476,12 @@ public final class HostManager: ObservableObject {
         }
         if ownsRunningHost || launcher.status() == .enabled {
             cliHostRunning = false
+            cliProfile = nil
             return
         }
-        cliHostRunning = await healthChecker.check(port: port)
+        let alive = await healthChecker.check(port: port)
+        cliHostRunning = alive
+        cliProfile = alive ? reportedProfile : nil
     }
 
     /// D12: register/start the bundled agent only when no CLI host is serving the port.
@@ -509,6 +539,7 @@ public final class HostManager: ObservableObject {
             }
         }
         managesAgent = true
+        cliProfile = nil
         await start()
         return !isFailedStatus
     }

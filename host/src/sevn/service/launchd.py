@@ -119,17 +119,35 @@ class LaunchdService:
     def status(self) -> ServiceStatus:
         if not os.path.lexists(self.plist):
             return ServiceStatus("not-installed")
+        home = self._configured_home()
         result = execute(["launchctl", "print", self.target], timeout=_TIMEOUT)
         if not result.ok:
-            return ServiceStatus("stopped")
+            return ServiceStatus("stopped", home=home)
         state = _STATE.search(result.stdout)
         if state is not None and state.group(1).strip() == "running":
-            return ServiceStatus("running")
+            return ServiceStatus("running", home=home)
         last = _LAST_EXIT.search(result.stdout)
         if last is None:
-            return ServiceStatus("stopped")
+            return ServiceStatus("stopped", home=home)
         code = int(last.group(1))
-        return ServiceStatus("stopped", 0) if code == 0 else ServiceStatus("failed", code)
+        if code == 0:
+            return ServiceStatus("stopped", 0, home=home)
+        return ServiceStatus("failed", code, home=home)
+
+    def _configured_home(self) -> Path | None:
+        try:
+            loaded: object = plistlib.loads(self.plist.read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return None
+        if not isinstance(loaded, dict):
+            return None
+        env = loaded.get("EnvironmentVariables")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if not isinstance(env, dict):
+            return None
+        value = env.get("SEVN_HOME")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if isinstance(value, str) and value:
+            return Path(value)
+        return None
 
     def restart(self) -> None:
         argv = ["launchctl", "kickstart", "-k", self.target]

@@ -41,6 +41,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private var cancellables = Set<AnyCancellable>()
     private var sessionCancellables = Set<AnyCancellable>()
     private var bootstrapGate = BootstrapGate()
+    private var selectedSessionProfile: HostProfile?
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
     private var quickPromptWindow: NSWindow?
@@ -86,14 +87,15 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private func configureSession() {
         do {
             let profiles = try HostProfiles.load()
-            let local = HostManager.managedHostProfile(
+            let managedLocal = HostManager.managedHostProfile(
                 persistedProfiles: profiles,
                 localProfile: hostManager.localProfile
             )
-            self.profiles = profiles.isEmpty ? [local] : profiles
+            self.profiles = profiles.isEmpty ? [managedLocal] : profiles
             if profiles.isEmpty {
                 try? HostProfiles.save(self.profiles)
             }
+            let local = selectedSessionProfile ?? managedLocal
             let eventLog = try EventLog(directory: EventLog.defaultDirectory(), hostID: local.hostID)
             let connection = WebSocketConnection(profile: local)
             let session = Session(connection: connection, eventLog: eventLog, hostName: local.name)
@@ -131,10 +133,11 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         }
     }
 
-    private func resetSession() async {
+    private func resetSession(profile: HostProfile? = nil) async {
         if let session {
             await session.stop()
         }
+        selectedSessionProfile = profile
         configureSession()
     }
 
@@ -233,8 +236,9 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     func connectToRunningHost() {
         hostManager.connectToRunningHost()
         showCLIChoice = false
+        let profile = hostManager.cliProfile ?? hostManager.localProfile
         Task {
-            await resetSession()
+            await resetSession(profile: profile)
             await startSessionIfNeeded()
         }
     }

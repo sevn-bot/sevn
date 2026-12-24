@@ -283,6 +283,27 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(try TokenFile.read(home: home), "second-token")
     }
 
+    func testCLIHomeTokenSourceRoundTripsAndResolvesToken() async throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-cli-home-\(UUID().uuidString)", isDirectory: true)
+        let home = parent.appendingPathComponent("home", isDirectory: true)
+        let store = parent.appendingPathComponent("profiles.json")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try TokenFile.write("cli-home-token", home: home)
+        let profile = HostProfile(
+            hostID: "cli",
+            name: "CLI host",
+            url: "ws://127.0.0.1:8787/ws",
+            tokenSource: .tokenHome(home.path),
+            kind: .local
+        )
+        try HostProfiles.save([profile], to: store)
+        let loaded = try XCTUnwrap(try HostProfiles.load(from: store).first)
+        XCTAssertEqual(loaded.tokenSource, .tokenHome(home.path))
+        let token = try await TokenResolver.token(for: loaded.tokenSource)
+        XCTAssertEqual(token, "cli-home-token")
+    }
+
     func testHandshakeWithTokenFile() async throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-token-\(UUID().uuidString)", isDirectory: true)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import getpass
 import os
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -152,6 +153,7 @@ class SystemdService:
     def status(self) -> ServiceStatus:
         if not self._installed():
             return ServiceStatus("not-installed")
+        home = self._configured_home()
         argv = [
             "systemctl",
             "--user",
@@ -168,14 +170,32 @@ class SystemdService:
         active = props.get("ActiveState", "")
         code = _int(props.get("ExecMainStatus"))
         if active in {"active", "reloading"}:
-            return ServiceStatus("running")
+            return ServiceStatus("running", home=home)
         if active == "activating":
             if props.get("SubState") == "auto-restart":
-                return ServiceStatus("failed", code)
-            return ServiceStatus("running")
+                return ServiceStatus("failed", code, home=home)
+            return ServiceStatus("running", home=home)
         if active == "failed":
-            return ServiceStatus("failed", code)
-        return ServiceStatus("stopped", code)
+            return ServiceStatus("failed", code, home=home)
+        return ServiceStatus("stopped", code, home=home)
+
+    def _configured_home(self) -> Path | None:
+        try:
+            text = self.unit.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        for line in text.splitlines():
+            if not line.startswith("Environment="):
+                continue
+            try:
+                words = shlex.split(line.partition("=")[2])
+            except ValueError:
+                continue
+            for word in words:
+                key, sep, value = word.partition("=")
+                if sep and key == "SEVN_HOME" and value:
+                    return Path(value)
+        return None
 
     def restart(self) -> None:
         self._systemctl("restart", UNIT_NAME)

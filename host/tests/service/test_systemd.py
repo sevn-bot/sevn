@@ -219,6 +219,26 @@ def test_status_maps_states(
     assert body == {"state": state, "exit_code": exit_code}
 
 
+def test_status_json_reports_configured_home(linux_host: LinuxHost) -> None:
+    from sevn.service.systemd import render_unit
+
+    linux_host.unit_path.parent.mkdir(parents=True)
+    linux_host.unit_path.write_text(render_unit(_EXE, Path("/custom/cli-home")), encoding="utf-8")
+    linux_host.runner.on(
+        "systemctl",
+        "--user",
+        "show",
+        _UNIT,
+        stdout="LoadState=loaded\nActiveState=active\nSubState=running\nExecMainStatus=0\n",
+    )
+    body = status_json(invoke(["service", "status", "--json"]))
+    assert body == {
+        "state": "running",
+        "exit_code": None,
+        "home": "/custom/cli-home",
+    }
+
+
 def test_status_text_names_the_state(linux_host: LinuxHost) -> None:
     linux_host.unit_path.parent.mkdir(parents=True)
     linux_host.unit_path.write_text("[Service]\nExecStart=/x serve\n", encoding="utf-8")
