@@ -3,9 +3,8 @@
  *
  * The Ed25519 key signs the handshake (`device_sig`) and the X25519 key receives sealed push
  * envelopes. Both private halves are non-extractable WebCrypto keys, created per host and never
- * derived from one another. If a browser lacks native X25519, `@noble/curves` is the pinned
- * 
-
+ * derived from one another. Browsers without WebCrypto X25519 report a clear unsupported
+ * error instead of silently losing the push key.
  */
 import { generateDeviceKey, toBase64Url } from "./keys.ts";
 
