@@ -107,7 +107,6 @@ fn channel_config(id: u16, label: &str) -> ChannelConfig {
 }
 
 #[tokio::test]
-#[ignore = "green after W2"]
 async fn test_pattern_track_negotiates_h264() {
     let (_guard, mut stream) = start_link(&["--screen-source", "test-pattern"]).await;
     let sock = UdpSocket::bind("127.0.0.1:0")
@@ -241,7 +240,6 @@ async fn test_pattern_track_negotiates_h264() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn encoder_pauses_without_viewer() {
     let output = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
         .args([

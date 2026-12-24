@@ -14,7 +14,6 @@ fn repo_root() -> PathBuf {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "green after W2"]
 fn x11_capture_frame_size() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sevn-link"));
     command.args(["selftest", "capture-once", "--screen-source", "desktop"]);
@@ -71,7 +70,6 @@ fn macos_capture_live() {
 }
 
 #[test]
-#[ignore = "green after W2"]
 fn measure_script_outputs_all_d9_fields() {
     let script = repo_root().join("link/scripts/measure_screen.sh");
     assert!(
