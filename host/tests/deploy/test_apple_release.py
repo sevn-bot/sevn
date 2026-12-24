@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import plistlib
-import subprocess
-import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -47,13 +48,16 @@ def _appcast(tmp_path: Path, version: str, build: str) -> Path:
     return path
 
 
-def _run(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603 — fixed script args under test
-        [sys.executable, str(_SCRIPT), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _run(*args: str) -> tuple[int, str, str]:
+    spec = importlib.util.spec_from_file_location("verify_release_version", _SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = module.main(list(args))
+    return code, stdout.getvalue(), stderr.getvalue()
 
 
 def test_release_workflow_supplies_monotonic_versions_and_checks_appcast() -> None:
@@ -66,30 +70,10 @@ def test_release_workflow_supplies_monotonic_versions_and_checks_appcast() -> No
     assert "--appcast" in workflow
 
 
-def test_make_build_apple_forwards_version_settings() -> None:
-    completed = subprocess.run(
-        [  # noqa: S607 — repo Makefile target CI runs
-            "make",
-            "-n",
-            "build-apple",
-            "APPLE_MARKETING_VERSION=1.2.3",
-            "APPLE_BUILD_NUMBER=456",
-        ],
-        cwd=_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert 'MARKETING_VERSION="1.2.3"' in completed.stdout
-    assert 'CURRENT_PROJECT_VERSION="456"' in completed.stdout
-
-
 def test_verify_release_version_requires_version_and_build_advance(tmp_path: Path) -> None:
     app = _app(tmp_path, "0.1.9", "9")
     older = _appcast(tmp_path, "0.1.8", "8")
-    ok = _run(
+    ok_code, ok_out, ok_err = _run(
         str(app),
         "--appcast",
         str(older),
@@ -98,17 +82,23 @@ def test_verify_release_version_requires_version_and_build_advance(tmp_path: Pat
         "--expected-build",
         "9",
     )
-    assert ok.returncode == 0, ok.stderr
-    assert "release version ok: 0.1.9 (9)" in ok.stdout
+    assert ok_code == 0, ok_err
+    assert "release version ok: 0.1.9 (9)" in ok_out
 
-    same_version = _run(str(app), "--appcast", str(_appcast(tmp_path, "0.1.9", "8")))
-    assert same_version.returncode == 1
-    assert "does not advance appcast version" in same_version.stderr
+    same_version_code, _, same_version_err = _run(
+        str(app), "--appcast", str(_appcast(tmp_path, "0.1.9", "8"))
+    )
+    assert same_version_code == 1
+    assert "does not advance appcast version" in same_version_err
 
-    same_build = _run(str(app), "--appcast", str(_appcast(tmp_path, "0.1.8", "9")))
-    assert same_build.returncode == 1
-    assert "does not advance appcast build" in same_build.stderr
+    same_build_code, _, same_build_err = _run(
+        str(app), "--appcast", str(_appcast(tmp_path, "0.1.8", "9"))
+    )
+    assert same_build_code == 1
+    assert "does not advance appcast build" in same_build_err
 
-    wrong = _run(str(app), "--expected-version", "0.1.10", "--expected-build", "10")
-    assert wrong.returncode == 1
-    assert "expected" in wrong.stderr
+    wrong_code, _, wrong_err = _run(
+        str(app), "--expected-version", "0.1.10", "--expected-build", "10"
+    )
+    assert wrong_code == 1
+    assert "expected" in wrong_err

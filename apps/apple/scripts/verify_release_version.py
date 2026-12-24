@@ -7,8 +7,8 @@ import argparse
 import plistlib
 import re
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
+from xml.parsers import expat
 
 _VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
 
@@ -27,40 +27,63 @@ def _compare_versions(current: tuple[int, ...], previous: tuple[int, ...]) -> in
 
 
 def _appcast_versions(path: Path) -> tuple[list[str], list[int]]:
-    root = ET.parse(path).getroot()  # noqa: S314 — appcast is fetched from our HTTPS feed
     versions: list[str] = []
     builds: list[int] = []
-    for item in root.iter():
-        if item.tag.rsplit("}", 1)[-1] != "item":
-            continue
-        for element in item.iter():
-            candidates: list[tuple[str, str]] = []
-            tag = element.tag.rsplit("}", 1)[-1]
-            if tag in {"version", "shortVersionString"} and element.text:
-                text = element.text.strip()
-                if text:
-                    candidates.append((tag, text))
-            for attr, value in element.attrib.items():
-                key = attr.rsplit("}", 1)[-1]
-                if key in {"version", "shortVersionString"} and value.strip():
-                    candidates.append((key, value.strip()))
-            for key, value in candidates:
-                if key == "shortVersionString":
-                    versions.append(value)
-                elif value.isdigit():
-                    builds.append(int(value))
-                else:
-                    versions.append(value)
+    item_depth = 0
+    stack: list[tuple[str, list[str], bool]] = []
+
+    def add_candidate(key: str, value: str) -> None:
+        value = value.strip()
+        if not value:
+            return
+        if key == "shortVersionString":
+            versions.append(value)
+        elif value.isdigit():
+            builds.append(int(value))
+        else:
+            versions.append(value)
+
+    def start_element(name: str, attrs: dict[str, str]) -> None:
+        nonlocal item_depth
+        local = name.rsplit(":", 1)[-1]
+        if local == "item":
+            item_depth += 1
+        collect = item_depth > 0 and local in {"version", "shortVersionString"}
+        stack.append((local, [], collect))
+        if item_depth > 0:
+            for attr, value in attrs.items():
+                key = attr.rsplit(":", 1)[-1]
+                if key in {"version", "shortVersionString"}:
+                    add_candidate(key, value)
+
+    def character_data(data: str) -> None:
+        if stack and stack[-1][2]:
+            stack[-1][1].append(data)
+
+    def end_element(_name: str) -> None:
+        nonlocal item_depth
+        local, text, collect = stack.pop()
+        if item_depth > 0 and collect:
+            add_candidate(local, "".join(text))
+        if local == "item":
+            item_depth -= 1
+
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = start_element
+    parser.CharacterDataHandler = character_data
+    parser.EndElementHandler = end_element
+    with path.open("rb") as handle:
+        parser.ParseFile(handle)
     return versions, builds
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("app", type=Path)
     parser.add_argument("--appcast", type=Path)
     parser.add_argument("--expected-version")
     parser.add_argument("--expected-build")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     info_path = args.app / "Contents" / "Info.plist"
     try:
@@ -92,7 +115,7 @@ def main() -> int:
     if args.appcast is not None:
         try:
             prior_versions, prior_builds = _appcast_versions(args.appcast)
-        except (OSError, ET.ParseError) as exc:
+        except (OSError, expat.ExpatError) as exc:
             print(f"could not parse appcast {args.appcast}: {exc}", file=sys.stderr)
             return 1
         for prior in prior_versions:

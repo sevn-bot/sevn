@@ -44,9 +44,9 @@ def _steps_text(job: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _make_dry_run(target: str) -> str:
+def _make_dry_run(target: str, *extra: str) -> str:
     completed = subprocess.run(  # noqa: S603 — make -n on a fixed Makefile target, no shell
-        ["make", "-n", target],  # noqa: S607 — the repo Makefile target CI runs
+        ["make", "-n", target, *extra],  # noqa: S607 — the repo Makefile target CI runs
         cwd=_ROOT,
         capture_output=True,
         text=True,
@@ -194,3 +194,13 @@ def test_new_ci_jobs_use_no_secrets() -> None:
     jobs = _ci()["jobs"]
     for name in ("host-arch", "install-sh", "images"):
         assert "${{ secrets" not in str(jobs[name]), name
+
+
+def test_make_build_apple_forwards_release_version_settings() -> None:
+    plan = _make_dry_run(
+        "build-apple",
+        "APPLE_MARKETING_VERSION=1.2.3",
+        "APPLE_BUILD_NUMBER=456",
+    )
+    assert 'MARKETING_VERSION="1.2.3"' in plan
+    assert 'CURRENT_PROJECT_VERSION="456"' in plan

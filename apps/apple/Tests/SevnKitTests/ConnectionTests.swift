@@ -192,6 +192,41 @@ final class ConnectionTests: XCTestCase {
         return connection
     }
 
+    func testTokenFileWriteUsesPrivatePermissionsAndRepairsExisting() throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-token-perm-\(UUID().uuidString)", isDirectory: true)
+        let home = parent.appendingPathComponent("home", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try TokenFile.write("first-token", home: home)
+        let runDirectory = TokenFile.tokenURL(home: home).deletingLastPathComponent()
+        func permissions(_ url: URL) throws -> Int {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
+        }
+        XCTAssertEqual(try permissions(home), 0o700)
+        XCTAssertEqual(try permissions(runDirectory), 0o700)
+        XCTAssertEqual(try permissions(TokenFile.tokenURL(home: home)), 0o600)
+        XCTAssertEqual(try TokenFile.read(home: home), "first-token")
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: home.path
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: runDirectory.path
+        )
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o644],
+            ofItemAtPath: TokenFile.tokenURL(home: home).path
+        )
+        try TokenFile.write("second-token", home: home)
+        XCTAssertEqual(try permissions(home), 0o700)
+        XCTAssertEqual(try permissions(runDirectory), 0o700)
+        XCTAssertEqual(try permissions(TokenFile.tokenURL(home: home)), 0o600)
+        XCTAssertEqual(try TokenFile.read(home: home), "second-token")
+    }
+
     func testHandshakeWithTokenFile() async throws {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-token-\(UUID().uuidString)", isDirectory: true)

@@ -185,11 +185,48 @@ public enum TokenFile {
 
     public static func write(_ token: String, home: URL) throws {
         let url = tokenURL(home: home)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
+        let runDirectory = url.deletingLastPathComponent()
+        let fileManager = FileManager.default
+        for directory in [home.standardizedFileURL, runDirectory] {
+            try fileManager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try fileManager.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directory.path
+            )
+        }
+        let temporary = runDirectory.appendingPathComponent(
+            ".token-\(UUID().uuidString).tmp"
         )
-        try token.write(to: url, atomically: true, encoding: .utf8)
+        let created = fileManager.createFile(
+            atPath: temporary.path,
+            contents: Data(token.utf8),
+            attributes: [.posixPermissions: 0o600]
+        )
+        guard created else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            try fileManager.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: temporary.path
+            )
+            if fileManager.fileExists(atPath: url.path) {
+                _ = try fileManager.replaceItemAt(url, withItemAt: temporary)
+            } else {
+                try fileManager.moveItem(at: temporary, to: url)
+            }
+            try fileManager.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: url.path
+            )
+        } catch {
+            try? fileManager.removeItem(at: temporary)
+            throw error
+        }
     }
 }
 
