@@ -167,6 +167,16 @@ final class MacAppModel: ObservableObject, HostMessageSending {
 
     private func startSessionIfNeeded() async {
         guard let session else { return }
+        if hostManager.managesAgent && hostManager.status != .running {
+            let ready = await hostManager.waitForRunning()
+            guard ready else {
+                if hostManager.status != .requiresApproval {
+                    errorMessage = hostManager.lastError
+                        ?? "Host is not ready: \(hostManager.status.title)"
+                }
+                return
+            }
+        }
         do {
             try await session.start()
             errorMessage = nil

@@ -264,6 +264,24 @@ public final class HostManager: ObservableObject {
         _ = await pollOnce()
     }
 
+    public func waitForRunning(timeout: Duration = .seconds(30)) async -> Bool {
+        if status == .running { return true }
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if Task.isCancelled { return false }
+            switch status {
+            case .running:
+                return true
+            case .failed, .requiresApproval, .stopped, .stopping, .crashLoop:
+                return false
+            case .starting, .unhealthy:
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return status == .running
+    }
+
     /// D12: quit with "keep running in background" off stops the host; on leaves it.
     public func handleQuit() async {
         if !keepRunningInBackground {

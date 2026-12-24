@@ -248,6 +248,39 @@ final class HostManagerTests: XCTestCase {
         await manager.stop()
     }
 
+    func testWaitForRunningWaitsForHealthyHost() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([false, false, true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            pollInterval: .milliseconds(5)
+        )
+        await manager.start()
+        let ready = await manager.waitForRunning(timeout: .seconds(1))
+        XCTAssertTrue(ready)
+        XCTAssertEqual(manager.status, .running)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
+    func testWaitForRunningReturnsFalseWhenHostStartFails() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.failRegister = true
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([false]),
+            defaults: defaults()
+        )
+        await manager.start()
+        let ready = await manager.waitForRunning(timeout: .seconds(1))
+        XCTAssertFalse(ready)
+        guard case .failed = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+    }
+
     func testBootstrapGateAllowsOnlyOneBootstrapPerAppLifetime() {
         var gate = BootstrapGate()
         XCTAssertTrue(gate.claim())
