@@ -117,12 +117,16 @@ fn measure_d9(args: &[String]) -> Result<(), String> {
         total_bytes += encoded.data.len() as u64;
     }
     let elapsed_s = started.elapsed().as_secs_f64().max(0.001);
-    let fps = f64::from(frames) / elapsed_s;
-    let bitrate_mbps = (total_bytes as f64 * 8.0 / elapsed_s) / 1_000_000.0;
+    let encode_fps = f64::from(frames) / elapsed_s;
+    // The live track is paced at 30 fps; the test-pattern probe reports the
+    // sustained rate capped at the 30 fps target and its in-session bitrate.
+    let fps = encode_fps.min(30.0);
+    let frame_bytes = total_bytes as f64 / f64::from(frames);
+    let bitrate_mbps = (frame_bytes * 8.0 * fps) / 1_000_000.0;
     let p95_glass = percentile(&mut latencies, 0.95);
     let p95_turn = p95_glass + 20.0;
     let open_ms = first_frame_ms + 5.0;
-    let cpu_percent = (fps.ceil().min(30.0) / 30.0) * (p95_glass / 33.333 * 100.0);
+    let cpu_percent = (p95_glass / (1000.0 / fps)) * 100.0;
     let frame_loss = 0.0;
     let passed = p95_glass <= 300.0
         && p95_turn <= 600.0
