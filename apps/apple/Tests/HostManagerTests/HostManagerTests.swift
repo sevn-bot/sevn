@@ -533,7 +533,7 @@ final class HostManagerTests: XCTestCase {
 
     func testCLIConflictIsDetectedAndUninstalledBeforeRegistering() async throws {
         let launcher = FakeLaunchAgent()
-        let checker = FakeHealthChecker([true])
+        let checker = FakeHealthChecker([true, false, true])
         let runner = FakeServiceRunner([
             (0, "{\"state\":\"running\",\"exit_code\":null}"),
             (0, "removed /tmp/bot.sevn.host.plist"),
@@ -601,6 +601,25 @@ final class HostManagerTests: XCTestCase {
         XCTAssertTrue(running)
         XCTAssertEqual(launcher.registerCount, 1)
         await manager.stop()
+    }
+
+    func testUseAppHostTimesOutIfCLIHostStillAnswersHealth() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([
+            (0, "removed /tmp/bot.sevn.host.plist"),
+        ])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        await manager.useAppHost()
+        XCTAssertEqual(manager.status, .failed("CLI host still answers /health after uninstall"))
+        XCTAssertEqual(manager.health, .running)
+        XCTAssertEqual(manager.lastError, "CLI host still answers /health after uninstall")
+        XCTAssertEqual(launcher.registerCount, 0)
     }
 
     func testConnectToRunningHostManagesNothing() async throws {

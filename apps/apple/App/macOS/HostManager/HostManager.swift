@@ -389,6 +389,26 @@ public final class HostManager: ObservableObject {
             return
         }
         cliHostRunning = false
+        // launchctl unload is asynchronous; wait for the CLI-owned process to release the
+        // port before registering the bundled agent so its health poll cannot mistake the
+        // old host's /health response for the new agent.
+        let deadline = ContinuousClock.now + stopTimeout
+        var released = false
+        while ContinuousClock.now < deadline {
+            let alive = await healthChecker.check(port: port)
+            if !alive {
+                released = true
+                break
+            }
+            if Task.isCancelled { break }
+            try? await Task.sleep(for: stopPollInterval)
+        }
+        guard released else {
+            health = .running
+            status = .failed("CLI host still answers /health after uninstall")
+            lastError = "CLI host still answers /health after uninstall"
+            return
+        }
         managesAgent = true
         await start()
     }
