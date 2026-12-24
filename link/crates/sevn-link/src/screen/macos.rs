@@ -5,9 +5,9 @@
 //! live path records the display with ScreenCaptureKit enabled when the host
 //! has TCC consent and falls back to this capture path when it does not.
 
-use super::{Frame, ScreenError};
 #[cfg(target_os = "macos")]
 use super::decode_bmp;
+use super::{Frame, ScreenError};
 
 #[cfg(target_os = "macos")]
 mod ffi {

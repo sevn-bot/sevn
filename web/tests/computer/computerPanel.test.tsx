@@ -1,5 +1,5 @@
 /**
- * Plan 0075 W4: the Computer panel (green after W4).
+ * Plan 0075 W4: the Computer panel.
  *
  * Tabs Details · Library · Computer; while collapsed a thumbnail polls
  * `screen.snapshot`, expanding starts the video track via `screen.open`.
