@@ -1,0 +1,4 @@
+{$SEVN_EDGE_DOMAIN:edge.example} {
+	encode gzip
+	reverse_proxy edge:8000
+}

@@ -1,0 +1,521 @@
+"""Self-hosted edge (plan 0080 D5): the same routes and frames as the Cloudflare Worker.
+
+FastAPI + per-host WebSocket routing, SQLite ``host_id -> pubkey``, TURN REST HMAC-SHA1
+credentials, raw webhook forwarding, push envelope validation and presence. Bodies, tokens,
+credentials and envelope ciphertext never appear in logs or storage.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import logging.config
+import os
+import re
+import time
+import uuid
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, Response
+from store import HostStore
+
+logger = logging.getLogger("sevn_edge")
+
+MAX_SKEW_S = 60
+MAX_HOOK_BODY = 1024 * 1024
+HOOK_TIMEOUT_S = 10.0
+PRESENCE_TIMEOUT_S = 3.0
+TURN_TTL_S = 3600
+DEFAULT_TURN_URLS = (
+    "turn:turn.example:3478?transport=udp",
+    "turn:turn.example:3478?transport=tcp",
+    "turns:turn.example:443?transport=tcp",
+)
+_HEX = re.compile(r"^[0-9a-f]{64}$")
+_ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
+
+
+def log_event(event: str, **fields: object) -> None:
+    """Structured log line: only allowlisted routing fields are ever emitted."""
+    payload: dict[str, object] = {"log": event}
+    for key, value in fields.items():
+        if key in _ALLOWED_LOG_FIELDS and isinstance(value, (str, int, bool)):
+            payload[key] = value
+    logger.info(json.dumps(payload, sort_keys=True))
+
+
+def b64u(bytes_value: bytes) -> str:
+    return base64.urlsafe_b64encode(bytes_value).decode("ascii").rstrip("=")
+
+
+def unb64u(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def to_std_base64(bytes_value: bytes) -> str:
+    return base64.b64encode(bytes_value).decode("ascii")
+
+
+def unix_now() -> int:
+    return int(time.time())
+
+
+def skew_ok(ts: int, now: int | None = None) -> bool:
+    current = unix_now() if now is None else now
+    return abs(current - ts) <= MAX_SKEW_S
+
+
+def verify_ed25519(pubkey_b64: str, message: bytes, sig_b64: str) -> bool:
+    try:
+        raw_pub = unb64u(pubkey_b64)
+        raw_sig = unb64u(sig_b64)
+        if len(raw_pub) != 32 or len(raw_sig) != 64:
+            return False
+        Ed25519PublicKey.from_public_bytes(raw_pub).verify(raw_sig, message)
+        return True
+    except (ValueError, InvalidSignature):
+        return False
+
+
+def verify_host_http(store: HostStore, headers: Any, raw_body: bytes) -> str | None:
+    host_id = str(headers.get("x-sevn-host") or "")
+    ts_text = str(headers.get("x-sevn-ts") or "")
+    sig = str(headers.get("x-sevn-sig") or "")
+    if host_id == "" or sig == "" or re.fullmatch(r"\d+", ts_text) is None:
+        return None
+    ts = int(ts_text)
+    if not skew_ok(ts):
+        return None
+    pubkey = store.get(host_id)
+    if pubkey is None:
+        return None
+    digest = hashlib.sha256(raw_body).hexdigest()
+    message = f"sevn-v1|push|{host_id}{ts}{digest}".encode()
+    return host_id if verify_ed25519(pubkey, message, sig) else None
+
+
+def mint_turn(
+    turn_secret: str, turn_urls: tuple[str, ...], host_id: str, who: str
+) -> dict[str, object]:
+    exp = unix_now() + TURN_TTL_S
+    username = f"{exp}:{host_id}:{who}"
+    digest = hmac.new(turn_secret.encode(), username.encode(), hashlib.sha1).digest()
+    return {
+        "urls": list(turn_urls),
+        "username": username,
+        "credential": base64.b64encode(digest).decode("ascii"),
+        "ttl": TURN_TTL_S,
+    }
+
+
+def validate_push(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    device_id = payload.get("device_id")
+    if not isinstance(device_id, str) or device_id == "":
+        return False
+    envelope = payload.get("envelope")
+    if not isinstance(envelope, dict):
+        return False
+    if (
+        envelope.get("v") != 1
+        or envelope.get("kid") != device_id
+        or not isinstance(envelope.get("kid"), str)
+        or not isinstance(envelope.get("ts"), int)
+        or isinstance(envelope.get("ts"), bool)
+        or not isinstance(envelope.get("exp"), int)
+        or isinstance(envelope.get("exp"), bool)
+        or not isinstance(envelope.get("n"), str)
+        or not isinstance(envelope.get("ct"), str)
+    ):
+        return False
+    ts = int(envelope["ts"])
+    exp = int(envelope["exp"])
+    if exp <= ts or exp > ts + 3600:
+        return False
+    try:
+        if len(unb64u(str(envelope["n"]))) != 24:
+            return False
+        if len(unb64u(str(envelope["ct"]))) == 0:
+            return False
+    except ValueError:
+        return False
+    token = payload.get("token")
+    return token is None or isinstance(token, str)
+
+
+def validate_presence(params: Any) -> tuple[str, int, str] | None:
+    device = str(params.get("device") or "")
+    ts_text = str(params.get("ts") or "")
+    sig = str(params.get("sig") or "")
+    if device == "" or sig == "" or re.fullmatch(r"\d+", ts_text) is None:
+        return None
+    ts = int(ts_text)
+    if not skew_ok(ts):
+        return None
+    return device, ts, sig
+
+
+@dataclass
+class Peer:
+    id: str
+    device_id: str
+    ws: WebSocket
+    accepted: bool = False
+    pending: list[dict[str, object]] = field(default_factory=list)
+
+
+@dataclass
+class Host:
+    host_id: str
+    ws: WebSocket
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    peers: dict[str, Peer] = field(default_factory=dict)
+    pending: dict[str, asyncio.Future[dict[str, object]]] = field(default_factory=dict)
+
+    async def send(self, frame: dict[str, object]) -> None:
+        async with self.send_lock:
+            await self.ws.send_text(json.dumps(frame))
+
+
+class Hub:
+    def __init__(self) -> None:
+        self.hosts: dict[str, Host] = {}
+        self.lock = asyncio.Lock()
+
+    async def register(self, host: Host) -> None:
+        async with self.lock:
+            old = self.hosts.get(host.host_id)
+            self.hosts[host.host_id] = host
+        if old is not None:
+            for peer in old.peers.values():
+                await _safe_close(peer.ws, 1011, "host_replaced")
+            for future in old.pending.values():
+                if not future.done():
+                    future.set_result({"t": "error"})
+
+    async def remove(self, host: Host) -> None:
+        async with self.lock:
+            if self.hosts.get(host.host_id) is host:
+                self.hosts.pop(host.host_id, None)
+        for peer in host.peers.values():
+            await _safe_close(peer.ws, 1011, "host_closed")
+        for future in host.pending.values():
+            if not future.done():
+                future.set_result({"t": "error"})
+
+    def host(self, host_id: str) -> Host | None:
+        return self.hosts.get(host_id)
+
+    async def wait_for(self, host: Host, request_id: str, limit: float) -> dict[str, object]:
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[dict[str, object]] = loop.create_future()
+        host.pending[request_id] = future
+        try:
+            return await asyncio.wait_for(future, timeout=limit)
+        except TimeoutError:
+            return {"t": "timeout"}
+        finally:
+            host.pending.pop(request_id, None)
+
+    def known_peer(self, host_id: str, device_id: str) -> bool:
+        host = self.hosts.get(host_id)
+        if host is None:
+            return False
+        return any(peer.accepted and peer.device_id == device_id for peer in host.peers.values())
+
+
+async def _safe_close(ws: WebSocket, code: int, reason: str) -> None:
+    with suppress(Exception):
+        await ws.close(code=code, reason=reason)
+
+
+def create_app(
+    *,
+    db_path: Path | None = None,
+    turn_secret: str | None = None,
+    turn_urls: tuple[str, ...] | None = None,
+) -> FastAPI:
+    db = Path(db_path or os.environ.get("SEVN_EDGE_DB", "/data/edge.sqlite"))
+    secret = turn_secret if turn_secret is not None else os.environ.get("TURN_SECRET", "")
+    raw_urls = os.environ.get("TURN_URLS", "")
+    urls = (
+        turn_urls
+        if turn_urls is not None
+        else tuple(item.strip() for item in raw_urls.split(",") if item.strip())
+        or DEFAULT_TURN_URLS
+    )
+    store = HostStore(db)
+    hub = Hub()
+    app = FastAPI()
+    app.state.store = store
+    app.state.hub = hub
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "service": "sevn-edge"}
+
+    @app.websocket("/v1/host/{host_id}")
+    async def host_socket(websocket: WebSocket, host_id: str) -> None:
+        await websocket.accept()
+        host = Host(host_id=host_id, ws=websocket)
+        try:
+            first_raw = await websocket.receive_text()
+            first = _parse_object(first_raw)
+            if (
+                first is None
+                or first.get("t") != "hello"
+                or first.get("host_id") != host_id
+                or not isinstance(first.get("ts"), int)
+                or not isinstance(first.get("sig"), str)
+            ):
+                await _safe_close(websocket, 4001, "unauthorized")
+                return
+            ts = int(first["ts"])
+            pubkey = store.get(host_id)
+            if (
+                pubkey is None
+                or not skew_ok(ts)
+                or not verify_ed25519(
+                    pubkey, f"sevn-v1|edge|{host_id}{ts}".encode(), str(first["sig"])
+                )
+            ):
+                await _safe_close(websocket, 4001, "unauthorized")
+                return
+            await hub.register(host)
+            log_event("host.authenticated", host_id=host_id)
+            await host.send({"t": "hello.ok"})
+            while True:
+                raw = await websocket.receive_text()
+                frame = _parse_object(raw)
+                if frame is None:
+                    continue
+                await _on_host_frame(host, frame)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await hub.remove(host)
+
+    @app.websocket("/v1/peer/{host_id}")
+    async def peer_socket(websocket: WebSocket, host_id: str) -> None:
+        await websocket.accept()
+        host = hub.host(host_id)
+        peer: Peer | None = None
+        try:
+            first_raw = await websocket.receive_text()
+            first = _parse_object(first_raw)
+            if (
+                first is None
+                or first.get("t") != "hello"
+                or not isinstance(first.get("device_id"), str)
+            ):
+                await _safe_close(websocket, 4001, "unauthorized")
+                return
+            if host is None:
+                await _safe_close(websocket, 1011, "host_offline")
+                return
+            peer = Peer(
+                id=f"peer_{uuid.uuid4()}",
+                device_id=str(first["device_id"]),
+                ws=websocket,
+            )
+            host.peers[peer.id] = peer
+            await host.send({"t": "peer.hello", "peer": peer.id, "hello": first})
+            while True:
+                raw = await websocket.receive_text()
+                frame = _parse_object(raw)
+                if frame is None:
+                    continue
+                if not peer.accepted:
+                    peer.pending.append(frame)
+                    continue
+                await host.send({"t": "signal", "peer": peer.id, "signal": frame})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if host is not None and peer is not None:
+                host.peers.pop(peer.id, None)
+                with suppress(Exception):
+                    await host.send({"t": "peer.gone", "peer": peer.id})
+
+    @app.post("/v1/turn")
+    async def turn(request: Request) -> JSONResponse:
+        raw = await request.body()
+        host_id = verify_host_http(store, request.headers, raw)
+        if host_id is not None:
+            if secret == "":
+                return JSONResponse({"error": "turn_unavailable"}, status_code=503)
+            log_event("turn.issued", host_id=host_id, status=200)
+            return JSONResponse(mint_turn(secret, urls, host_id, "host"))
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JSONResponse({"error": "invalid_params"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "invalid_params"}, status_code=400)
+        host_id = body.get("host_id")
+        device_id = body.get("device_id")
+        if (
+            not isinstance(host_id, str)
+            or not isinstance(device_id, str)
+            or not host_id
+            or not device_id
+        ):
+            return JSONResponse({"error": "invalid_params"}, status_code=400)
+        if not hub.known_peer(host_id, device_id):
+            return JSONResponse({"error": "unknown_peer"}, status_code=403)
+        if secret == "":
+            return JSONResponse({"error": "turn_unavailable"}, status_code=503)
+        log_event("turn.issued", host_id=host_id, status=200)
+        return JSONResponse(mint_turn(secret, urls, host_id, device_id))
+
+    @app.post("/v1/push")
+    async def push(request: Request) -> JSONResponse:
+        raw = await request.body()
+        host_id = verify_host_http(store, request.headers, raw)
+        if host_id is None:
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return JSONResponse({"error": "invalid_envelope"}, status_code=400)
+        if not validate_push(payload):
+            return JSONResponse({"error": "invalid_envelope"}, status_code=400)
+        log_event("push.queued", host_id=host_id, status=202)
+        return JSONResponse({"queued": True}, status_code=202)
+
+    @app.post("/v1/hooks/{host_id}/{route_id}")
+    async def hooks(host_id: str, route_id: str, request: Request) -> Response:
+        raw = await request.body()
+        if len(raw) > MAX_HOOK_BODY:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
+        host = hub.host(host_id)
+        if host is None:
+            return JSONResponse({"error": "host_offline"}, status_code=503)
+        headers = {}
+        for name in ("X-Sevn-Delivery", "X-Sevn-Signature"):
+            value = request.headers.get(name)
+            if value is not None:
+                headers[name] = value
+        request_id = f"req_{uuid.uuid4()}"
+        waiting = asyncio.create_task(hub.wait_for(host, request_id, HOOK_TIMEOUT_S))
+        try:
+            await host.send(
+                {
+                    "t": "hook",
+                    "id": request_id,
+                    "route_id": route_id,
+                    "headers": headers,
+                    "body": to_std_base64(raw),
+                }
+            )
+        except Exception:  # noqa: BLE001 — host socket closed
+            waiting.cancel()
+            return JSONResponse({"error": "host_offline"}, status_code=503)
+        frame = await waiting
+        if frame.get("t") == "timeout":
+            return JSONResponse({"error": "host_timeout"}, status_code=504)
+        status = frame.get("status")
+        code = status if isinstance(status, int) and 100 <= status <= 599 else 502
+        body = frame.get("body")
+        log_event("hook.forwarded", host_id=host_id, route_id=route_id, status=code)
+        return Response(content=body if isinstance(body, str) else "", status_code=code)
+
+    @app.get("/v1/presence/{host_id}")
+    async def presence(host_id: str, request: Request) -> JSONResponse:
+        query = validate_presence(request.query_params)
+        if query is None:
+            return JSONResponse({"error": "invalid_signature"}, status_code=401)
+        host = hub.host(host_id)
+        if host is None:
+            return JSONResponse({"error": "host_offline"}, status_code=503)
+        device_id, ts, sig = query
+        request_id = f"pres_{uuid.uuid4()}"
+        waiting = asyncio.create_task(hub.wait_for(host, request_id, PRESENCE_TIMEOUT_S))
+        try:
+            await host.send(
+                {
+                    "t": "presence.query",
+                    "id": request_id,
+                    "device_id": device_id,
+                    "ts": ts,
+                    "sig": sig,
+                }
+            )
+        except Exception:  # noqa: BLE001
+            waiting.cancel()
+            return JSONResponse({"error": "host_offline"}, status_code=503)
+        frame = await waiting
+        if frame.get("t") == "timeout":
+            return JSONResponse({"error": "host_timeout"}, status_code=504)
+        return JSONResponse({"online": frame.get("online") is True, "host_id": host_id})
+
+    return app
+
+
+def _parse_object(raw: str) -> dict[str, object] | None:
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
+    kind = frame.get("t")
+    if kind in ("peer.accept", "peer.reject"):
+        peer_id = frame.get("peer")
+        peer = host.peers.get(str(peer_id))
+        if peer is None:
+            return
+        if kind == "peer.accept":
+            peer.accepted = True
+            queued = list(peer.pending)
+            peer.pending.clear()
+            for signal in queued:
+                await host.send({"t": "signal", "peer": peer.id, "signal": signal})
+        else:
+            host.peers.pop(peer.id, None)
+            await _safe_close(peer.ws, 4001, "unauthorized")
+        return
+    if kind == "signal":
+        peer = host.peers.get(str(frame.get("peer")))
+        if peer is None or not peer.accepted:
+            return
+        signal = frame.get("signal")
+        if isinstance(signal, dict):
+            with suppress(Exception):
+                await peer.ws.send_text(json.dumps(signal))
+        return
+    if kind in ("hook.response", "presence.result"):
+        request_id = frame.get("id")
+        future = host.pending.get(str(request_id))
+        if future is not None and not future.done():
+            future.set_result(frame)
+
+
+def configure_logging() -> None:
+    logging.config.dictConfig(
+        {
+            "version": 1,
+            "disable_existing_loggers": False,
+            "formatters": {"plain": {"format": "%(message)s"}},
+            "handlers": {
+                "stderr": {
+                    "class": "logging.StreamHandler",
+                    "formatter": "plain",
+                }
+            },
+            "loggers": {"sevn_edge": {"handlers": ["stderr"], "level": "INFO"}},
+        }
+    )

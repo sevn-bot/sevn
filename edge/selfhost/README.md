@@ -1,0 +1,50 @@
+# Self-hosted edge (plan 0080 D5)
+
+The same routes and frames as the Cloudflare Worker (`edge/src`), as a small FastAPI app plus
+coturn for TURN and Caddy for TLS (ACME).
+
+## DNS and ports
+
+- Create an `A` and/or `AAAA` record for the edge name (for example `edge.example.com`) pointing
+  at the VPS.
+- Open inbound ports: `443/tcp` (Caddy TLS), `3478/udp` and `3478/tcp` (TURN), `5349/tcp`
+  (TURN/TLS), and the relay range `49152–65535/udp`.
+- Keep `8000/tcp` private (Docker network only; Caddy proxies to it).
+
+## Start
+
+```bash
+cd edge/selfhost
+cp .env.example .env    # set TURN_SECRET, SEVN_EDGE_DOMAIN, TURN_URLS
+docker compose up -d
+```
+
+The edge stores only `host_id → pubkey` in SQLite (`/data/edge.sqlite`). There is nothing else
+to back up; register a host's public key with:
+
+```python
+from app.store import HostStore
+HostStore("/data/edge.sqlite").put(host_id, host_pubkey_b64url)
+```
+
+## TURN secret rotation
+
+Run `edge/scripts/rotate_turn.sh --selfhost`, update `TURN_SECRET` in `edge/selfhost/.env`, and
+recreate coturn (`docker compose -f edge/selfhost/compose.yaml up -d --force-recreate coturn`).
+Previously issued TURN credentials expire within their 1 h TTL.
+
+## TLS notes
+
+Caddy obtains the edge's HTTPS certificate automatically. For `turns:` on port 5349 coturn needs
+a certificate mounted into the container; point `cert=` / `pkey=` in `coturn/turnserver.conf` at
+it when enabling TURN/TLS directly on coturn.
+
+## Smoke parity
+
+Both edges pass the same smoke:
+
+```bash
+pnpm --dir edge exec tsx scripts/smoke.ts http://127.0.0.1:8000 --host-id host_... --host-seed <hex>
+```
+
+(against the Worker: pass the deployed `https://edge…` URL instead.)

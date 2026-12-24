@@ -68,7 +68,8 @@ test-link: build-xcframework
 
 test-edge:
 	@if [ ! -d edge ]; then echo "skip: edge not present"; exit 0; fi; \
-	pnpm --dir edge exec vitest run --passWithNoTests
+	pnpm --dir edge exec vitest run --passWithNoTests && \
+	if [ -f edge/selfhost/tests/test_edge.py ]; then uv run pytest $(PYTEST_FLAGS) edge/selfhost/tests -q; fi
 
 test-link-ios: build-xcframework
 	@if [ ! -f apps/apple/Sevn.xcodeproj/project.pbxproj ]; then echo "skip: apple not present"; exit 0; fi; \
