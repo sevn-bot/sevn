@@ -90,6 +90,39 @@ public protocol Connection: Sendable {
     func resetLastSeq(to seq: Int) async
 }
 
+extension ConnectionError {
+    static func mapped(from error: Error) -> ConnectionError {
+        if let connectionError = error as? ConnectionError { return connectionError }
+        if let closed = error as? TransportClosed {
+            if closed.code == 4002 { return .incompatible }
+            if closed.code == 4001 || closed.code == 4003 { return .unauthorized }
+            if closed.reason == "connection timed out" { return .timeout }
+            return .transport(closed.reason.isEmpty ? "connection closed" : closed.reason)
+        }
+        if let rpc = error as? ProtocolRPCError { return .transport(rpc.message) }
+        return .transport(error.localizedDescription)
+    }
+}
+
+func normalizeRequestParams(
+    method: String,
+    params: JSONObject,
+    opId: String?
+) -> JSONObject {
+    var body = params
+    let given = opId ?? body["op_id"]?.stringValue
+    if ProtocolMethods.isMutating(method) {
+        if let given, !given.isEmpty {
+            body["op_id"] = .string(given)
+        } else {
+            body["op_id"] = .string(UUID().uuidString.lowercased())
+        }
+    } else if let given, !given.isEmpty {
+        body["op_id"] = .string(given)
+    }
+    return body
+}
+
 extension Connection {
     public func request(
         method: String,
@@ -406,17 +439,7 @@ public actor WebSocketConnection: Connection {
         guard currentStatus == .connected, let transport = currentTransport else {
             throw ConnectionError.notConnected
         }
-        var body = params
-        let given = opId ?? body["op_id"]?.stringValue
-        if ProtocolMethods.isMutating(method) {
-            if let given, !given.isEmpty {
-                body["op_id"] = .string(given)
-            } else {
-                body["op_id"] = .string(UUID().uuidString.lowercased())
-            }
-        } else if let given, !given.isEmpty {
-            body["op_id"] = .string(given)
-        }
+        let body = normalizeRequestParams(method: method, params: params, opId: opId)
         let id = String(nextID)
         nextID += 1
         let req = Req(id: id, m: method, p: body)
@@ -489,7 +512,7 @@ public actor WebSocketConnection: Connection {
                 attempt = 0
                 await recvTask.value
             } catch {
-                let mapped = Self.mappedHandshakeError(error)
+                let mapped = ConnectionError.mapped(from: error)
                 await transport.close(code: 1000, reason: "dial_failed")
                 await recvTask.value
                 if runGeneration != generation {
@@ -602,7 +625,7 @@ public actor WebSocketConnection: Connection {
         if let closed = error as? TransportClosed {
             lastCloseCode = closed.code
         }
-        let mapped = Self.mappedHandshakeError(error)
+        let mapped = ConnectionError.mapped(from: error)
         if !welcomed {
             receiveFailure = mapped
         }
@@ -727,18 +750,6 @@ public actor WebSocketConnection: Connection {
         return .configuration(
             "host token unavailable: \(error.localizedDescription)"
         )
-    }
-
-    private static func mappedHandshakeError(_ error: Error) -> ConnectionError {
-        if let connectionError = error as? ConnectionError { return connectionError }
-        if let closed = error as? TransportClosed {
-            if closed.code == 4002 { return .incompatible }
-            if closed.code == 4001 || closed.code == 4003 { return .unauthorized }
-            if closed.reason == "connection timed out" { return .timeout }
-            return .transport(closed.reason.isEmpty ? "connection closed" : closed.reason)
-        }
-        if let rpc = error as? ProtocolRPCError { return .transport(rpc.message) }
-        return .transport(error.localizedDescription)
     }
 
     private static func preservedTransportError(_ error: Error) -> Error {

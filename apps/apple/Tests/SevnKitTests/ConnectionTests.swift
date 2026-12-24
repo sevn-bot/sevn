@@ -2015,6 +2015,51 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testReplayWaitTimesOutAndSessionCanStartAgain() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let base = snapshotHandler(bots: [bot])
+        let once = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run {
+            Session(
+                connection: connection,
+                eventLog: log,
+                replayTimeout: .milliseconds(120)
+            )
+        }
+        await connection.setHandler { method, params in
+            if method == "sync.since" {
+                if await once.takeFirst() {
+                    return encodedObject(
+                        SyncSinceResult(host_seq: 1, more: false, next_seq: 1)
+                    )
+                }
+                await connection.emitEvent(seq: 1, kind: "system.ping", data: ["seq": .int(1)])
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            return try await base(method, params)
+        }
+        let started = Date()
+        do {
+            try await session.start()
+            XCTFail("missing replay frame must time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started),
+            2,
+            "replay timeout must bound start()"
+        )
+        try await session.start()
+        let replayed = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(replayed, "a later start must sync again after the timeout")
+        XCTAssertEqual(try log.events().map(\.seq), [1])
+        await session.stop()
+    }
+
     func testReplayFramesAfterSyncResponseApplyInOrder() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2788,64 +2833,4 @@ actor SyncSequence {
     }
 
     func values() -> [Int] { seqs }
-}
-
-enum ConnectionConformance {
-    struct Failure: Error, CustomStringConvertible {
-        let description: String
-    }
-
-    /// Shared conformance suite (0068's LinkConnection runs the same checks).
-    static func run(connection: any Connection) async throws {
-        try await connection.connect()
-        let status = await connection.status()
-        guard status == .connected else {
-            throw Failure(description: "connect should reach connected, got \(status)")
-        }
-        let info = try await connection.request(method: "system.info", params: [:])
-        guard info["host_id"]?.stringValue != nil else {
-            throw Failure(description: "system.info must return host_id")
-        }
-        let opID = "op_conformance_\(UUID().uuidString)"
-        let first = try await connection.request(
-            method: "system.ping",
-            params: ["note": .string("conformance")],
-            opId: opID
-        )
-        guard let firstSeq = first["seq"]?.intValue else {
-            throw Failure(description: "system.ping must return seq")
-        }
-        let replay = try await connection.request(
-            method: "system.ping",
-            params: ["note": .string("conformance")],
-            opId: opID
-        )
-        guard replay["seq"]?.intValue == firstSeq else {
-            throw Failure(description: "same op_id must replay the stored result")
-        }
-        let updates = await connection.updates()
-        var iterator = updates.makeAsyncIterator()
-        // A sync.since replay delivers an evt frame through the connection.
-        _ = try await connection.request(
-            method: "sync.since",
-            params: ["seq": .int(max(0, firstSeq - 1))],
-            opId: nil
-        )
-        let deadline = Date().addingTimeInterval(2)
-        var sawEvent = false
-        while Date() < deadline {
-            if let update = try? await iterator.next() {
-                if case .frame(.evt) = update {
-                    sawEvent = true
-                    break
-                }
-            } else {
-                break
-            }
-        }
-        guard sawEvent else {
-            throw Failure(description: "sync.since should replay an evt frame")
-        }
-        await connection.close()
-    }
 }

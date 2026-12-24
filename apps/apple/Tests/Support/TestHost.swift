@@ -1,3 +1,4 @@
+#if os(macOS)
 import Darwin
 import Foundation
 import SevnKit
@@ -16,9 +17,17 @@ final class TestHost: @unchecked Sendable {
         self.logURL = logURL
     }
 
-    static func start() async throws -> TestHost {
-        let home = FileManager.default.temporaryDirectory
-            .appendingPathComponent("sevn-test-\(UUID().uuidString)", isDirectory: true)
+    static func start(link: Bool = false) async throws -> TestHost {
+        let home: URL
+        if link {
+            home = URL(
+                fileURLWithPath: "/tmp/sevn-link-host-\(UUID().uuidString.prefix(8))",
+                isDirectory: true
+            )
+        } else {
+            home = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sevn-test-\(UUID().uuidString)", isDirectory: true)
+        }
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let port = try freePort()
         let logURL = home.appendingPathComponent("host.log")
@@ -38,6 +47,21 @@ final class TestHost: @unchecked Sendable {
         environment["SEVN_TEST_MODEL"] = "echo"
         environment["SEVN_HOME"] = home.path
         environment["SEVN_SECRETS__BACKEND"] = "age-file"
+        if link {
+            let binary = TestPaths.repoRoot.appendingPathComponent("link/target/debug/sevn-link")
+            guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+                throw NSError(
+                    domain: "TestHost",
+                    code: 6,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "missing sevn-link binary: \(binary.path); run `cargo build --manifest-path link/Cargo.toml --bin sevn-link`"
+                    ]
+                )
+            }
+            environment["SEVN_LINK__BINARY"] = binary.path
+            environment["SEVN_LINK__ENABLED"] = "1"
+        }
         process.environment = environment
         process.standardOutput = logHandle
         process.standardError = logHandle
@@ -53,9 +77,24 @@ final class TestHost: @unchecked Sendable {
                 userInfo: [NSLocalizedDescriptionKey: "host did not become ready\n\(log.suffix(2000))"]
             )
         }
+        if link {
+            let sock = home.appendingPathComponent("run/link.sock")
+            let deadline = Date().addingTimeInterval(5)
+            while !FileManager.default.fileExists(atPath: sock.path) && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            if !FileManager.default.fileExists(atPath: sock.path) {
+                let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+                await host.stop()
+                throw NSError(
+                    domain: "TestHost",
+                    code: 7,
+                    userInfo: [NSLocalizedDescriptionKey: "sevn-link did not start\n\(log.suffix(2000))"]
+                )
+            }
+        }
         return host
     }
-
     var token: String {
         get throws {
             try TokenFile.read(home: home)
@@ -125,3 +164,4 @@ final class TestHost: @unchecked Sendable {
         return Int(UInt16(bigEndian: actual.sin_port))
     }
 }
+#endif

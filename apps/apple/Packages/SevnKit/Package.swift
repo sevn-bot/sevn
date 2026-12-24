@@ -7,6 +7,7 @@ let package = Package(
     products: [.library(name: "SevnKit", targets: ["SevnKit"])],
     dependencies: [
         .package(path: "../SevnContracts"),
+        .package(path: "../SevnLink"),
         .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.9.0"),
     ],
     targets: [
@@ -14,6 +15,7 @@ let package = Package(
             name: "SevnKit",
             dependencies: [
                 "SevnContracts",
+                .product(name: "SevnLink", package: "SevnLink"),
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Sources/SevnKit"

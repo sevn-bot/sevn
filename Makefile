@@ -1,7 +1,7 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-edge test-apple build-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link
+.PHONY: setup format lint typecheck test test-host test-web test-link test-link-ios test-edge test-apple build-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link build-xcframework
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
@@ -21,7 +21,12 @@ setup:
 	uv sync --all-packages --all-groups --python 3.13
 	@if [ -f web/package.json ]; then pnpm --dir web install; else echo "skip: web not present"; fi
 	@if [ -f edge/package.json ]; then pnpm --dir edge install; else echo "skip: edge not present"; fi
-	@if [ -f link/Cargo.toml ]; then cargo fetch --manifest-path link/Cargo.toml; else echo "skip: link not present"; fi
+	@if [ -f link/Cargo.toml ]; then \
+		cargo fetch --manifest-path link/Cargo.toml; \
+		if [ "$$(uname -s)" = "Darwin" ] && command -v rustup >/dev/null 2>&1; then \
+			rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; \
+		fi; \
+	else echo "skip: link not present"; fi
 	uv run pre-commit install
 
 format:
@@ -54,24 +59,31 @@ test-web:
 	@if [ ! -f web/package.json ]; then echo "skip: web not present"; exit 0; fi; \
 	cd web && SEVN_RUN_MARKED="$(RUN_MARKED)" pnpm exec vitest run --passWithNoTests
 
-test-link:
+test-link: build-xcframework
 	@if [ ! -f link/Cargo.toml ]; then echo "skip: link not present"; exit 0; fi; \
 	flags=""; \
 	if [ "$(RUN_MARKED)" = "1" ]; then flags="-- --include-ignored --skip live"; fi; \
-	cargo test --manifest-path link/Cargo.toml $$flags
+	cargo test --manifest-path link/Cargo.toml $$flags && \
+	if [ "$$(uname -s)" = "Darwin" ]; then SEVN_RUN_MARKED="$(RUN_MARKED)" link/scripts/tests/test_xcframework.sh; fi
 
 test-edge:
 	@if [ ! -d edge ]; then echo "skip: edge not present"; exit 0; fi; \
 	pnpm --dir edge exec vitest run --passWithNoTests
 
-test-apple:
-	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
+test-link-ios: build-xcframework
+	@if [ ! -f apps/apple/Sevn.xcodeproj/project.pbxproj ]; then echo "skip: apple not present"; exit 0; fi; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
-	SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_LIVE="$(LIVE)" xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
-	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple build needs macOS"; else $(MAKE) --no-print-directory build-apple; fi
-	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; elif [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple bundle test needs macOS"; else apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app; fi
+	SEVN_RUN_MARKED="$(RUN_MARKED)" apps/apple/scripts/tests/test_link_ios.sh
 
-build-apple:
+test-apple: build-xcframework
+	@if [ ! -f apps/apple/Sevn.xcodeproj/project.pbxproj ]; then echo "skip: apple not present"; exit 0; fi; \
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
+	cargo build --manifest-path link/Cargo.toml --bin sevn-link && \
+	SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_LIVE="$(LIVE)" xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= && \
+	$(MAKE) --no-print-directory build-apple && \
+	apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app
+
+build-apple: build-xcframework
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
 	xcodebuild -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -configuration Release -destination 'platform=macOS' -derivedDataPath apps/apple/build -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= MARKETING_VERSION="$(APPLE_MARKETING_VERSION)" CURRENT_PROJECT_VERSION="$(APPLE_BUILD_NUMBER)" SEVN_UPDATE_PUBLIC_KEY="$(APPLE_UPDATE_PUBLIC_KEY)" build
@@ -100,6 +112,7 @@ contracts:
 contracts-check:
 	uv run python scripts/gen_a2ui_catalog.py --check
 	uv run python scripts/check_contracts.py
+	link/scripts/tests/test_swift_bindings.sh
 
 dev:
 	@pid=; \
@@ -113,6 +126,10 @@ build-link:
 	@dest=$$(uv run python -c 'from sevn.paths import Paths; print(Paths.from_env().home)' 2>/dev/null)/runtimes/sevn-link; \
 	if [ -z "$$dest" ] || [ "$$dest" = "/runtimes/sevn-link" ]; then echo "could not resolve SEVN_HOME" >&2; exit 1; fi; \
 	mkdir -p "$$dest" && cp link/target/debug/sevn-link "$$dest/sevn-link" && ls -l "$$dest/sevn-link"
+
+build-xcframework:
+	@if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: xcframework needs macOS"; exit 0; fi; \
+	link/scripts/build_xcframework.sh
 
 build-web:
 	pnpm --dir web run build

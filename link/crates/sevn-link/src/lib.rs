@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod channels;
+pub mod client;
 pub mod config;
 pub mod metrics;
 pub mod peer;

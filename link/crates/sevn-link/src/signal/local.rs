@@ -1,12 +1,15 @@
 //! Local (WS-session) signalling: host candidates only, no STUN/TURN (plan 0065 D4, D5).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Instant;
 
 use str0m::Candidate;
 use str0m::Rtc;
 use str0m::change::SdpOffer;
 use str0m::channel::{ChannelConfig, Reliability};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
 
 use super::{CreatedChannel, SignalError};
 
@@ -106,4 +109,66 @@ pub(crate) fn local_ipv4s() -> Vec<std::net::Ipv4Addr> {
 
 pub fn now() -> Instant {
     Instant::now()
+}
+
+/// Bind one nonblocking UDP socket per local IPv4 address (host candidates only).
+pub(crate) fn bind_udp_sockets() -> Result<Vec<(SocketAddr, Arc<UdpSocket>)>, String> {
+    let mut sockets = Vec::new();
+    for ip in local_ipv4s() {
+        let bind_addr = SocketAddr::new(IpAddr::V4(ip), 0);
+        let std_sock = std::net::UdpSocket::bind(bind_addr)
+            .map_err(|err| format!("bind {bind_addr}: {err}"))?;
+        std_sock
+            .set_nonblocking(true)
+            .map_err(|err| format!("nonblocking {bind_addr}: {err}"))?;
+        let addr = std_sock
+            .local_addr()
+            .map_err(|err| format!("local address: {err}"))?;
+        let sock = UdpSocket::from_std(std_sock).map_err(|err| format!("tokio socket: {err}"))?;
+        sockets.push((addr, Arc::new(sock)));
+    }
+    if sockets.is_empty() {
+        return Err("no local UDP address".to_owned());
+    }
+    Ok(sockets)
+}
+
+/// Send one str0m transmit on the socket bound to its local interface.
+pub(crate) async fn send_transmit(
+    sockets: &[(SocketAddr, Arc<UdpSocket>)],
+    source: SocketAddr,
+    destination: SocketAddr,
+    contents: &[u8],
+) {
+    let sock = sockets
+        .iter()
+        .find(|(addr, _)| *addr == source)
+        .or_else(|| sockets.iter().find(|(addr, _)| addr.ip() == source.ip()))
+        .map(|(_, sock)| Arc::clone(sock));
+    if let Some(sock) = sock {
+        let _ = sock.send_to(contents, destination).await;
+    }
+}
+
+/// Start a UDP packet reader task per local socket, tagged with the bound address.
+pub(crate) fn spawn_packet_readers(
+    sockets: &[(SocketAddr, Arc<UdpSocket>)],
+    tx: mpsc::UnboundedSender<(SocketAddr, Vec<u8>, SocketAddr)>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    sockets
+        .iter()
+        .map(|(addr, sock)| {
+            let sock = Arc::clone(sock);
+            let tx = tx.clone();
+            let local = *addr;
+            tokio::spawn(async move {
+                let mut buf = vec![0_u8; 16 * 1024];
+                while let Ok((size, source)) = sock.recv_from(&mut buf).await {
+                    if tx.send((local, buf[..size].to_vec(), source)).is_err() {
+                        break;
+                    }
+                }
+            })
+        })
+        .collect()
 }

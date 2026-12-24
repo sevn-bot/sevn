@@ -1,0 +1,553 @@
+import CoreVideo
+import Foundation
+import SevnContracts
+import SevnKit
+import XCTest
+
+private struct VideoFixture: Decodable {
+    struct Frame: Decodable {
+        let keyframe: Bool
+        let nal_units: String
+    }
+
+    let width: Int
+    let height: Int
+    let fps: Int
+    let frames: [Frame]
+}
+
+private struct LinkTestHost: @unchecked Sendable {
+    let websocketURL: URL
+    let token: String
+    let stop: @Sendable () async -> Void
+
+    static func start() async throws -> LinkTestHost {
+        #if os(macOS)
+        let host = try await TestHost.start(link: true)
+        let token = try host.token
+        let url = host.websocketURL
+        return LinkTestHost(
+            websocketURL: url,
+            token: token,
+            stop: { await host.stop() }
+        )
+        #else
+        let environment = ProcessInfo.processInfo.environment
+        let rawURL = environment["SEVN_LINK_TEST_HOST_URL"]
+            ?? environment["TEST_RUNNER_SEVN_LINK_TEST_HOST_URL"]
+        let token = environment["SEVN_LINK_TEST_HOST_TOKEN"]
+            ?? environment["TEST_RUNNER_SEVN_LINK_TEST_HOST_TOKEN"]
+        guard let rawURL, let url = URL(string: rawURL), let token, !token.isEmpty else {
+            throw NSError(
+                domain: "LinkTestHost",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "SEVN_LINK_TEST_HOST_URL and SEVN_LINK_TEST_HOST_TOKEN are required on iOS Simulator"
+                ]
+            )
+        }
+        return LinkTestHost(websocketURL: url, token: token, stop: {})
+        #endif
+    }
+}
+
+
+private final class TestBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}
+
+final class LinkConnectionTests: XCTestCase {
+    private func videoFixture() throws -> VideoFixture {
+        let bundle = Bundle(for: LinkConnectionTests.self)
+        let url = bundle.url(forResource: "pattern-1280x720", withExtension: "json")
+            ?? bundle.url(
+                forResource: "pattern-1280x720",
+                withExtension: "json",
+                subdirectory: "Fixtures"
+            )
+        let fixtureURL = try XCTUnwrap(url, "pattern-1280x720.json fixture missing from test bundle")
+        return try JSONDecoder().decode(VideoFixture.self, from: Data(contentsOf: fixtureURL))
+    }
+
+    private func openLink(
+        _ host: LinkTestHost,
+        video: LinkVideo? = nil,
+        handshakeTimeout: Duration = .seconds(10),
+        requestTimeout: Duration = .seconds(30)
+    ) async throws -> (WebSocketConnection, LinkConnection) {
+        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
+        try await signaling.connect()
+        let link = LinkConnection(
+            signaling: signaling,
+            video: video,
+            handshakeTimeout: handshakeTimeout,
+            requestTimeout: requestTimeout
+        )
+        return (signaling, link)
+    }
+
+    private func exerciseConnectPingAndReplay() async throws {
+        let host = try await LinkTestHost.start()
+        let (signaling, link) = try await openLink(host)
+        defer {
+            Task {
+                await link.close()
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        let updates = await link.updates()
+        var iterator = updates.makeAsyncIterator()
+        try await link.connect()
+        let status = await link.status()
+        XCTAssertEqual(status, .connected)
+        var welcome: Welcome?
+        while let update = await iterator.next() {
+            if case .frame(.welcome(let frame)) = update {
+                welcome = frame
+                break
+            }
+        }
+        let welcomeFrame = try XCTUnwrap(welcome, "LinkConnection must emit a welcome")
+        XCTAssertFalse(
+            welcomeFrame.caps.contains("agui_events"),
+            "LinkConnection must not advertise agui_events; Session reads raw evt/tick frames"
+        )
+        XCTAssertTrue(welcomeFrame.caps.contains("files"), "expected files cap, got \(welcomeFrame.caps)")
+
+        let info = try await link.request(method: "system.info", params: [:], opId: nil)
+        XCTAssertNotNil(info["host_id"]?.stringValue)
+
+        let ping = try await link.request(
+            method: "system.ping",
+            params: ["note": .string("over-link")],
+            opId: nil
+        )
+        let seq = try XCTUnwrap(ping["seq"]?.intValue, "system.ping must return seq")
+        let replayUpdates = await link.updates()
+        var replayIterator = replayUpdates.makeAsyncIterator()
+        let replay = try await link.request(
+            method: "sync.since",
+            params: ["seq": .int(max(0, seq - 1))],
+            opId: nil
+        )
+        XCTAssertEqual(replay["next_seq"]?.intValue, seq)
+        var sawReplayedEvent = false
+        while let update = await replayIterator.next() {
+            if case .frame(.evt) = update {
+                sawReplayedEvent = true
+                break
+            }
+        }
+        XCTAssertTrue(sawReplayedEvent, "sync.since replay must deliver an evt frame")
+
+        await link.close()
+        let closed = await link.status()
+        XCTAssertEqual(closed, .closed)
+
+        let reconnectUpdates = await link.updates()
+        var reconnectIterator = reconnectUpdates.makeAsyncIterator()
+        try await link.connect()
+        let reconnected = await link.status()
+        XCTAssertEqual(reconnected, .connected)
+        var reconnectWelcome: Welcome?
+        while let update = await reconnectIterator.next() {
+            if case .frame(.welcome(let frame)) = update {
+                reconnectWelcome = frame
+                break
+            }
+        }
+        XCTAssertEqual(
+            reconnectWelcome?.host_seq,
+            seq,
+            "welcome must start at the host head learned over the link"
+        )
+        let secondPing = try await link.request(
+            method: "system.ping",
+            params: ["note": .string("after-reconnect")],
+            opId: nil
+        )
+        XCTAssertNotNil(secondPing["seq"]?.intValue, "reconnect must reach the host again")
+        await link.close()
+        await signaling.close()
+        await host.stop()
+    }
+
+    func testConnectsAndPingsOverDataChannel() async throws {
+        try await exerciseConnectPingAndReplay()
+    }
+
+    func testSameOnIOSSimulator() async throws {
+        try await exerciseConnectPingAndReplay()
+    }
+
+    func testConnectionProtocolConformance() async throws {
+        let host = try await LinkTestHost.start()
+        let (signaling, link) = try await openLink(host)
+        defer {
+            Task {
+                await link.close()
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        try await ConnectionConformance.run(connection: link)
+        await link.close()
+        await signaling.close()
+        await host.stop()
+    }
+
+    func testVideoFramesDecodeWithVideoToolbox() async throws {
+        let fixture = try videoFixture()
+        let decoded = expectation(description: "decoded fixture frames")
+        let frames = TestBox<[LinkVideoFrame]>([])
+        let video = LinkVideo { frame in
+            let count = frames.withLock { list -> Int in
+                list.append(frame)
+                return list.count
+            }
+            if count == fixture.frames.count {
+                decoded.fulfill()
+            }
+        }
+        defer { video.close() }
+        var timestamp: UInt64 = 0
+        for frame in fixture.frames {
+            let data = try XCTUnwrap(Data(base64Encoded: frame.nal_units))
+            video.onFrame(nalUnits: data, timestampUs: timestamp, keyframe: frame.keyframe)
+            timestamp += 1_000_000 / UInt64(fixture.fps)
+        }
+        await fulfillment(of: [decoded], timeout: 15)
+        let output = frames.withLock { $0 }
+        XCTAssertEqual(output.count, fixture.frames.count)
+        let first = try XCTUnwrap(output.first)
+        XCTAssertEqual(CVPixelBufferGetWidth(first.pixelBuffer), fixture.width)
+        XCTAssertEqual(CVPixelBufferGetHeight(first.pixelBuffer), fixture.height)
+        XCTAssertEqual(first.timestampUs, 0)
+        XCTAssertTrue(first.keyframe)
+    }
+
+    private struct DecodeStats {
+        var count = 0
+        var width = 0
+        var height = 0
+    }
+
+    func testVideoDecodesThirtySecondsAt25FPS() async throws {
+        let fixture = try videoFixture()
+        let totalFrames = fixture.fps * 30
+        let decoded = expectation(description: "decoded 30 seconds of video")
+        let stats = TestBox(DecodeStats())
+        let video = LinkVideo { frame in
+            let count = stats.withLock { state -> Int in
+                state.count += 1
+                state.width = CVPixelBufferGetWidth(frame.pixelBuffer)
+                state.height = CVPixelBufferGetHeight(frame.pixelBuffer)
+                return state.count
+            }
+            if count == totalFrames {
+                decoded.fulfill()
+            }
+        }
+        defer { video.close() }
+        let encoded = try fixture.frames.map { frame in
+            (try XCTUnwrap(Data(base64Encoded: frame.nal_units)), frame.keyframe)
+        }
+        let start = Date()
+        let frameDuration = 1_000_000 / UInt64(fixture.fps)
+        for index in 0..<totalFrames {
+            let item = encoded[index % encoded.count]
+            video.onFrame(
+                nalUnits: item.0,
+                timestampUs: UInt64(index) * frameDuration,
+                keyframe: item.1
+            )
+        }
+        await fulfillment(of: [decoded], timeout: 60)
+        let elapsed = Date().timeIntervalSince(start)
+        let rate = Double(totalFrames) / max(elapsed, 0.001)
+        let final = stats.withLock { $0 }
+        XCTAssertEqual(final.count, totalFrames)
+        XCTAssertEqual(final.width, fixture.width)
+        XCTAssertEqual(final.height, fixture.height)
+        XCTAssertGreaterThanOrEqual(rate, 25, String(format: "decode rate %.1f fps < 25 fps", rate))
+    }
+
+    func testCallbacksHopToActor() async throws {
+        let fixture = try videoFixture()
+        let firstFrame = try XCTUnwrap(fixture.frames.first)
+        let data = try XCTUnwrap(Data(base64Encoded: firstFrame.nal_units))
+
+        let decoded = expectation(description: "video decoded off caller thread")
+        let callbackThread = TestBox<Thread?>(nil)
+        let video = LinkVideo { _ in
+            callbackThread.withLock { $0 = Thread.current }
+            decoded.fulfill()
+        }
+        defer { video.close() }
+        let returned = DispatchSemaphore(value: 0)
+        let enqueueElapsed = TestBox<TimeInterval>(0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let start = Date()
+            video.onFrame(nalUnits: data, timestampUs: 0, keyframe: true)
+            enqueueElapsed.withLock { $0 = Date().timeIntervalSince(start) }
+            returned.signal()
+        }
+        XCTAssertEqual(returned.wait(timeout: .now() + 2), .success)
+        let elapsed = enqueueElapsed.withLock { $0 }
+        XCTAssertLessThan(elapsed, 0.05, "onFrame must return without decoding on the Rust callback")
+        await fulfillment(of: [decoded], timeout: 10)
+        XCTAssertNotNil(callbackThread.withLock { $0 })
+
+        let host = try await LinkTestHost.start()
+        let (signaling, link) = try await openLink(host)
+        defer {
+            Task {
+                await link.close()
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        try await link.connect()
+        let updates = await link.updates()
+        let consumer = Task {
+            var events = 0
+            for await update in updates {
+                if case .status(.closed) = update { break }
+                if case .frame(.welcome) = update { events += 1 }
+            }
+            return events
+        }
+        let outcomes = await withTaskGroup(of: Bool.self) { group in
+            for index in 0..<4 {
+                group.addTask {
+                    do {
+                        let result = try await link.request(
+                            method: "system.ping",
+                            params: ["note": .string("concurrent-\(index)")],
+                            opId: nil
+                        )
+                        return result["seq"]?.intValue != nil
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            var results: [Bool] = []
+            for await result in group { results.append(result) }
+            return results
+        }
+        XCTAssertEqual(outcomes.count, 4)
+        XCTAssertTrue(outcomes.allSatisfy { $0 }, "concurrent callbacks/requests must remain safe")
+        await link.close()
+        await signaling.close()
+        await host.stop()
+        consumer.cancel()
+    }
+
+    func testSessionStartsAndStopsRepeatedly() async throws {
+        let host = try await LinkTestHost.start()
+        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
+        try await signaling.connect()
+        let link = LinkConnection(signaling: signaling)
+        let (log, directory) = try temporaryEventLog()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            Task {
+                await link.close()
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        let session = await MainActor.run { Session(connection: link, eventLog: log) }
+        try await session.start()
+        let connected = await waitUntil { session.status == .connected }
+        XCTAssertTrue(connected, "Session must start over LinkConnection")
+        await session.stop()
+        let stopped = await MainActor.run { session.status == .closed }
+        XCTAssertTrue(stopped)
+        try await session.start()
+        let restarted = await waitUntil { session.status == .connected }
+        XCTAssertTrue(restarted, "Session must restart over the same LinkConnection")
+        await session.stop()
+        await link.close()
+        await signaling.close()
+        await host.stop()
+    }
+
+    func testTerminalAndHandshakeTimeoutErrors() async throws {
+        let unauthorizedSignaling = FakeConnection()
+        await unauthorizedSignaling.failNextConnect(ConnectionError.unauthorized)
+        let unauthorizedLink = LinkConnection(signaling: unauthorizedSignaling)
+        do {
+            try await unauthorizedLink.connect()
+            XCTFail("expected unauthorized")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .unauthorized)
+        }
+        let unauthorizedStatus = await unauthorizedLink.status()
+        XCTAssertEqual(unauthorizedStatus, .unauthorized)
+        let terminal = await unauthorizedLink.lastTerminalError()
+        XCTAssertEqual(terminal, .unauthorized)
+        await unauthorizedLink.close()
+        let closedStatus = await unauthorizedLink.status()
+        XCTAssertEqual(closedStatus, .closed)
+
+        let hangingSignaling = FakeConnection(handler: { method, params in
+            if method == "link.offer" {
+                try? await Task.sleep(for: .seconds(1))
+                return [:]
+            }
+            return [:]
+        })
+        let timedLink = LinkConnection(
+            signaling: hangingSignaling,
+            handshakeTimeout: .milliseconds(120),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20
+        )
+        let started = Date()
+        do {
+            try await timedLink.connect()
+            XCTFail("expected handshake timeout")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        let timeoutStatus = await timedLink.status()
+        XCTAssertEqual(timeoutStatus, .closed)
+        await timedLink.close()
+
+        let failingSignaling = FakeConnection(handler: { method, _ in
+            if method == "link.offer" {
+                throw ProtocolRPCError(code: "link_unavailable", message: "sevn-link is not running")
+            }
+            return [:]
+        })
+        let failingLink = LinkConnection(
+            signaling: failingSignaling,
+            handshakeTimeout: .milliseconds(120),
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10
+        )
+        let failingStarted = Date()
+        do {
+            try await failingLink.connect()
+            XCTFail("expected quick link.offer failures to end in a handshake timeout")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(failingStarted), 2)
+        let failingStatus = await failingLink.status()
+        XCTAssertEqual(failingStatus, .closed)
+        await failingLink.close()
+
+        let cancellingLink = LinkConnection(signaling: hangingSignaling, handshakeTimeout: .seconds(10))
+        let connectTask = Task { try await cancellingLink.connect() }
+        try await Task.sleep(for: .milliseconds(60))
+        connectTask.cancel()
+        do {
+            try await connectTask.value
+            XCTFail("expected cancelled connect")
+        } catch is CancellationError {
+            // cancelled waiter unwinds without leaving the handshake wedged
+        }
+        await cancellingLink.close()
+    }
+
+    func testFailedProbeFailsAllHandshakeWaiters() async throws {
+        let host = try await LinkTestHost.start()
+        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
+        try await signaling.connect()
+        defer {
+            Task {
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(5),
+            requestTimeout: .milliseconds(1),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20
+        )
+        defer {
+            Task { await link.close() }
+        }
+        let outcomes = await withTaskGroup(of: Result<Void, Error>.self) { group in
+            for _ in 0..<2 {
+                group.addTask {
+                    do {
+                        try await link.connect()
+                        return .success(())
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            var results: [Result<Void, Error>] = []
+            for await result in group { results.append(result) }
+            return results
+        }
+        XCTAssertEqual(outcomes.count, 2)
+        for outcome in outcomes {
+            switch outcome {
+            case .success:
+                XCTFail("a probe timeout must not complete the handshake")
+            case .failure(let error as ConnectionError):
+                XCTAssertEqual(error, .timeout)
+            case .failure(let error):
+                XCTFail("expected timeout, got \(error)")
+            }
+        }
+        let status = await link.status()
+        XCTAssertEqual(status, .closed)
+        await link.close()
+        await signaling.close()
+        await host.stop()
+    }
+
+    func testSignalingConnectTimeoutIsBounded() async throws {
+        let signaling = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:1/ws")!,
+            token: "unused",
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            handshakeTimeout: .seconds(5),
+            requestTimeout: .seconds(1)
+        )
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .milliseconds(150),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20
+        )
+        let started = Date()
+        do {
+            try await link.connect()
+            XCTFail("expected signaling handshake to time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        let status = await link.status()
+        XCTAssertEqual(status, .closed)
+        let closeStarted = Date()
+        await link.close()
+        XCTAssertLessThan(Date().timeIntervalSince(closeStarted), 2)
+        await signaling.close()
+    }
+}

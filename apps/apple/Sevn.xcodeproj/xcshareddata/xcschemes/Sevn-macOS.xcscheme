@@ -58,6 +58,20 @@
             buildForAnalyzing = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "2473269762815C8EDE56EFF7"
+               BuildableName = "SevnLinkTests.xctest"
+               BlueprintName = "SevnLinkTests"
+               ReferencedContainer = "container:Sevn.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "D63C90B310D3150C5BA7E95F"
                BuildableName = "SevnUITests.xctest"
                BlueprintName = "SevnUITests"
@@ -90,6 +104,17 @@
                BlueprintIdentifier = "D11D8809DB9B840F56A5EE77"
                BuildableName = "SevnKitTests.xctest"
                BlueprintName = "SevnKitTests"
+               ReferencedContainer = "container:Sevn.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "2473269762815C8EDE56EFF7"
+               BuildableName = "SevnLinkTests.xctest"
+               BlueprintName = "SevnLinkTests"
                ReferencedContainer = "container:Sevn.xcodeproj">
             </BuildableReference>
          </TestableReference>

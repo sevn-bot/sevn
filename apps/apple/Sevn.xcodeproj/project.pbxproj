@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0AD47BD81091EB17F422A292 /* Bundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61D168055AAEC11CDFB6FF88 /* Bundle.swift */; };
+		0F7676B45F249403AF59396E /* Red.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DEC20C94325D125F36EF42 /* Red.swift */; };
 		198E585107B5B2C9CEF8316E /* ChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6A52784ED45B4304F1CDE7 /* ChatTests.swift */; };
 		1D1D8CDFCF1D3440CE3F2594 /* LaunchAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DBB6B82B153CA786B8F151A /* LaunchAgent.swift */; };
 		1F6218FC0037353BE5CAED1E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0DD16867A468915357A6A629 /* Assets.xcassets */; };
@@ -15,27 +16,41 @@
 		23E321FD6090B59AF27891A7 /* HostManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66A3AAB8A8E4698CAE48B9F0 /* HostManagerTests.swift */; };
 		259BB7760BC851309650E0DC /* Red.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DEC20C94325D125F36EF42 /* Red.swift */; };
 		2653D0E37570ADE8DD7523DC /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = DFC1019CD24FDAF0C985FAFB /* SevnContracts */; };
+		2B37F68F3856036C0AECFD85 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
 		2B9BF4F29C8C2750F1236551 /* Red.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DEC20C94325D125F36EF42 /* Red.swift */; };
+		2CC36069496D95C81B8AB19B /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
 		2F07E0CCF0D2ABFA1C8CAD93 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
 		2F971160CD2F1386C0FB5390 /* GenUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26B1193D9BD96421DC2AC31B /* GenUITests.swift */; };
+		2FE0909BEDC185F4115C9FEB /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		367A338CCE781B28B1372F5B /* IOSRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2F3F592CD866481662B552D /* IOSRootView.swift */; };
+		376D9487ED497972F4AF71DB /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8061A9555916361826A17FA9 /* TestSupport.swift */; };
 		39CA8F6CCC20B986E13139F1 /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = 58B79F7F72BE18EA63A47FDE /* SevnUI */; };
 		3A080EB38D748A103AD4205B /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0A60E6599E961D856B2EFB97 /* SevnKit */; };
 		3EB76B67EA769311B8253085 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 91C09ECBEB569BDE9429FD4A /* SevnKit */; };
+		40996BE25E8CB06C2D772373 /* pattern-1280x720.json in Resources */ = {isa = PBXBuildFile; fileRef = AF74494F4F3BB2D410EE286D /* pattern-1280x720.json */; };
 		44B8F34040606F67E82434A6 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 18455EEECA58FA314231C4FE /* SevnKit */; };
+		4BA0F5713FC6960E3F1ABB87 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 896325F522B8284AF1402B8E /* SevnKit */; };
 		4BE7E4F7E937012C6E86B73E /* Health.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7913BC80BDCE0CBB50B44AFC /* Health.swift */; };
+		4D90801066EF0537B28676A2 /* LinkConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF2FF066D5DD9D3B91A52229 /* LinkConnectionTests.swift */; };
 		4DD84C84BF9D19366B49F058 /* SevnApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BACCA4AB2DC68AC7304B324 /* SevnApp.swift */; };
+		4E17825286BE6BF26DBCE174 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
 		50017F1764083394A616C696 /* Permissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A490F59709D42A16D9F2D8C /* Permissions.swift */; };
 		57967800F35837124B8829BB /* MenuBarModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76CF5ECC13514445CF7BA0AE /* MenuBarModel.swift */; };
+		5B3016802CB3708759A2061D /* LinkConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF2FF066D5DD9D3B91A52229 /* LinkConnectionTests.swift */; };
 		5B3ADD6340184AEFA4BADD5C /* HostManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9B31CAC9C7B71D4D00192A6 /* HostManager.swift */; };
 		5CA1EF4DC202216E4D082B46 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
+		5EB7FF54BDDB5BF62FA065A2 /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = 2A6C8A5F9B9E2335099DEF7B /* SevnContracts */; };
+		5ED56FE92C70DCA31C58AF76 /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		5F9D4A1814AEE7922181FFDD /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88E135CEC752AC3296E2FA72 /* AppModel.swift */; };
+		5FCD09193F7C0B278FE39EE8 /* pattern-1280x720.json in Resources */ = {isa = PBXBuildFile; fileRef = AF74494F4F3BB2D410EE286D /* pattern-1280x720.json */; };
 		6302A4FBF07A4062479BC58E /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = F66E9E68C209EEB6AEFF4A6A /* SevnContracts */; };
 		637E3DD1E4FDAD14C30E60CF /* ViewInspector in Frameworks */ = {isa = PBXBuildFile; productRef = 22ED1322F38F036C41FAF46C /* ViewInspector */; };
 		65ADC9487C6634EE7308D482 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0DD16867A468915357A6A629 /* Assets.xcassets */; };
 		6951026A0BC6DF79CCEC9122 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F86724656E2CC354C7764CE /* ConnectionTests.swift */; };
 		6D45B085A779C4DCDAAA67F8 /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = 00285AA74C8FF1BA510EDA84 /* SevnUI */; };
+		6D97645A3714B29BB58B0922 /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8061A9555916361826A17FA9 /* TestSupport.swift */; };
 		7828996F63E27AF7947D5749 /* HostManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9B31CAC9C7B71D4D00192A6 /* HostManager.swift */; };
+		7B02B4D3D3CFE9E7F6B347EF /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		7F44E5E3A39FE21B50A8D8E9 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
 		83440330B57040C79B13B3E7 /* SevnApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BACCA4AB2DC68AC7304B324 /* SevnApp.swift */; };
 		89CD33ADEC55BF1D291AB180 /* Red.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DEC20C94325D125F36EF42 /* Red.swift */; };
@@ -49,16 +64,22 @@
 		ACE104C32F66AA83AA06E12C /* GlobalHotKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBE880004E998D038F0E911 /* GlobalHotKey.swift */; };
 		B210A0699EE22C6F4340C20B /* LaunchAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DBB6B82B153CA786B8F151A /* LaunchAgent.swift */; };
 		B476511CFFE25E961901F6DB /* Bundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61D168055AAEC11CDFB6FF88 /* Bundle.swift */; };
+		B7870B122C6CF08F32DDC6EB /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4FCDEB5FA4C9441F52DB29F8 /* SevnKit */; };
 		BB8E594A77852F69B54C3029 /* UpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC461E8C8B83B0C6345F5AC /* UpdateController.swift */; };
+		BDF91ED620D831EC820DB1E8 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
+		C09EAFB18E3325A69599918F /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		C76E7DC754D61724736B0589 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 4EAAFE84404708F1AA3751FD /* SevnKit */; };
 		D42ACE7AB1774B76C576643F /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = 52DBC2F6C2EC8EAEA2C6CB93 /* SevnUI */; };
+		E04EAEF4AAA06FB0B4020E23 /* Red.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DEC20C94325D125F36EF42 /* Red.swift */; };
 		E6AA132E4E61B026CF6093C9 /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = CC01ACCC1EF0AC88061D500B /* SevnUI */; };
 		ED86B60D5697CF55B2400ACB /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = 5A634E092F62620035872BF2 /* SevnContracts */; };
+		EE9277945A22583C794C4489 /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		F21706B9F1E779D8492C770F /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = E5E7D4F0FB3B093A8AD0125E /* Sparkle */; };
 		F2333DC0A6742D1E9A8E9D55 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
 		F3527CAF6697625A42F42FC2 /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC4D550E6BC82444E3E2851 /* Support.swift */; };
 		F7F458BE3488B35663E2A4E6 /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = C83BE70958CDB8F47D852918 /* SevnContracts */; };
 		FE627D0AE56CCA6F79FE9858 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = C7A5D9E829B4B86B831D6E60 /* SevnKit */; };
+		FEDAEFBC774F6D13FD6E063D /* SevnContracts in Frameworks */ = {isa = PBXBuildFile; productRef = 3FEA12F7A0ABB28D835EB182 /* SevnContracts */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -79,13 +100,18 @@
 		61D168055AAEC11CDFB6FF88 /* Bundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bundle.swift; sourceTree = "<group>"; };
 		66A3AAB8A8E4698CAE48B9F0 /* HostManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostManagerTests.swift; sourceTree = "<group>"; };
 		6C55FBCDC56AABC2DA573524 /* SevnKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SevnKit; path = Packages/SevnKit; sourceTree = SOURCE_ROOT; };
+		6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionConformance.swift; sourceTree = "<group>"; };
+		6FB64B8BE9059F9498DC9036 /* SevnLinkTests-iOS.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = "SevnLinkTests-iOS.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		76CF5ECC13514445CF7BA0AE /* MenuBarModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarModel.swift; sourceTree = "<group>"; };
 		78544DFC961BC53BD2E5D264 /* SevnUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SevnUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7913BC80BDCE0CBB50B44AFC /* Health.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Health.swift; sourceTree = "<group>"; };
 		8061A9555916361826A17FA9 /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		88E135CEC752AC3296E2FA72 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		90DEC20C94325D125F36EF42 /* Red.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Red.swift; sourceTree = "<group>"; };
+		AF74494F4F3BB2D410EE286D /* pattern-1280x720.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "pattern-1280x720.json"; sourceTree = "<group>"; };
+		BCE04B1BEC0841F397690750 /* SevnLinkTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SevnLinkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BE781808C986AAC593B13CAF /* SevnUI */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SevnUI; path = Packages/SevnUI; sourceTree = SOURCE_ROOT; };
+		BF2FF066D5DD9D3B91A52229 /* LinkConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkConnectionTests.swift; sourceTree = "<group>"; };
 		D9B31CAC9C7B71D4D00192A6 /* HostManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostManager.swift; sourceTree = "<group>"; };
 		DD6A52784ED45B4304F1CDE7 /* ChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTests.swift; sourceTree = "<group>"; };
 		F2F3F592CD866481662B552D /* IOSRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSRootView.swift; sourceTree = "<group>"; };
@@ -93,6 +119,15 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		4B81537058FA6CD632461B61 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5EB7FF54BDDB5BF62FA065A2 /* SevnContracts in Frameworks */,
+				B7870B122C6CF08F32DDC6EB /* SevnKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		524543A67ECC6D74B982C756 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -109,6 +144,15 @@
 				ED86B60D5697CF55B2400ACB /* SevnContracts in Frameworks */,
 				C76E7DC754D61724736B0589 /* SevnKit in Frameworks */,
 				6D45B085A779C4DCDAAA67F8 /* SevnUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7A977478330B497737038CB0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FEDAEFBC774F6D13FD6E063D /* SevnContracts in Frameworks */,
+				4BA0F5713FC6960E3F1ABB87 /* SevnKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -164,6 +208,8 @@
 				20486699EE41E0A1121282EA /* Sevn-iOS.app */,
 				38E8E9EB4F253570FA31B623 /* Sevn-macOS.app */,
 				3CA7C4C40DBEF1DC791441E9 /* SevnKitTests.xctest */,
+				6FB64B8BE9059F9498DC9036 /* SevnLinkTests-iOS.xctest */,
+				BCE04B1BEC0841F397690750 /* SevnLinkTests.xctest */,
 				78544DFC961BC53BD2E5D264 /* SevnUITests.xctest */,
 			);
 			name = Products;
@@ -185,6 +231,15 @@
 				E5EA75A774E8D4222296CE5E /* Tests */,
 				052CCD4AEE39D059A65368B3 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		1ABF30608141D520186D7874 /* SevnLinkTests */ = {
+			isa = PBXGroup;
+			children = (
+				BF2FF066D5DD9D3B91A52229 /* LinkConnectionTests.swift */,
+				BE00DD6B0353B665BF8E4D53 /* Fixtures */,
+			);
+			path = SevnLinkTests;
 			sourceTree = "<group>";
 		};
 		4BC9D7D0301ABA077CEA7EEF /* SevnKitTests */ = {
@@ -230,6 +285,14 @@
 			path = HostManager;
 			sourceTree = "<group>";
 		};
+		BE00DD6B0353B665BF8E4D53 /* Fixtures */ = {
+			isa = PBXGroup;
+			children = (
+				AF74494F4F3BB2D410EE286D /* pattern-1280x720.json */,
+			);
+			path = Fixtures;
+			sourceTree = "<group>";
+		};
 		BE5F933E6C77B79555236EE7 /* HostManagerTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -252,6 +315,7 @@
 			children = (
 				BE5F933E6C77B79555236EE7 /* HostManagerTests */,
 				4BC9D7D0301ABA077CEA7EEF /* SevnKitTests */,
+				1ABF30608141D520186D7874 /* SevnLinkTests */,
 				D883ABDA879A590863BA4BA4 /* SevnUITests */,
 				E6D5DEBE6E474AC933B5D722 /* Support */,
 			);
@@ -261,6 +325,7 @@
 		E6D5DEBE6E474AC933B5D722 /* Support */ = {
 			isa = PBXGroup;
 			children = (
+				6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */,
 				90DEC20C94325D125F36EF42 /* Red.swift */,
 				0EC4D550E6BC82444E3E2851 /* Support.swift */,
 				FB21C60AABCD90EA1463401A /* TestHost.swift */,
@@ -272,6 +337,48 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		2473269762815C8EDE56EFF7 /* SevnLinkTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF0398B4B0312131D2EB8A1C /* Build configuration list for PBXNativeTarget "SevnLinkTests" */;
+			buildPhases = (
+				21BDA49AB99EABA6D79BF436 /* Sources */,
+				64314F74407885DFC920F285 /* Resources */,
+				7A977478330B497737038CB0 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SevnLinkTests;
+			packageProductDependencies = (
+				3FEA12F7A0ABB28D835EB182 /* SevnContracts */,
+				896325F522B8284AF1402B8E /* SevnKit */,
+			);
+			productName = SevnLinkTests;
+			productReference = BCE04B1BEC0841F397690750 /* SevnLinkTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		309653E191CCE84E81D6F36C /* SevnLinkTests-iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 2E05E58072E27D8569353C29 /* Build configuration list for PBXNativeTarget "SevnLinkTests-iOS" */;
+			buildPhases = (
+				9108F87F77527D70CFC1B2DF /* Sources */,
+				F8DCCDCE53D1A513642A8A43 /* Resources */,
+				4B81537058FA6CD632461B61 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "SevnLinkTests-iOS";
+			packageProductDependencies = (
+				2A6C8A5F9B9E2335099DEF7B /* SevnContracts */,
+				4FCDEB5FA4C9441F52DB29F8 /* SevnKit */,
+			);
+			productName = "SevnLinkTests-iOS";
+			productReference = 6FB64B8BE9059F9498DC9036 /* SevnLinkTests-iOS.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		4031CC9B762258CFAEECA9E0 /* Sevn-macOS */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = E67FD25B0AB5FC203C83CDE9 /* Build configuration list for PBXNativeTarget "Sevn-macOS" */;
@@ -390,6 +497,14 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1640;
 				TargetAttributes = {
+					2473269762815C8EDE56EFF7 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+					309653E191CCE84E81D6F36C = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
 					4031CC9B762258CFAEECA9E0 = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Manual;
@@ -438,6 +553,8 @@
 				D11D8809DB9B840F56A5EE77 /* SevnKitTests */,
 				D63C90B310D3150C5BA7E95F /* SevnUITests */,
 				EB5CF87A3B9D85BE4DD43F19 /* HostManagerTests */,
+				2473269762815C8EDE56EFF7 /* SevnLinkTests */,
+				309653E191CCE84E81D6F36C /* SevnLinkTests-iOS */,
 			);
 		};
 /* End PBXProject section */
@@ -451,11 +568,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		64314F74407885DFC920F285 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				40996BE25E8CB06C2D772373 /* pattern-1280x720.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		6505F2372877AA62653433A2 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				65ADC9487C6634EE7308D482 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F8DCCDCE53D1A513642A8A43 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5FCD09193F7C0B278FE39EE8 /* pattern-1280x720.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -489,6 +622,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				198E585107B5B2C9CEF8316E /* ChatTests.swift in Sources */,
+				5ED56FE92C70DCA31C58AF76 /* ConnectionConformance.swift in Sources */,
 				2F971160CD2F1386C0FB5390 /* GenUITests.swift in Sources */,
 				259BB7760BC851309650E0DC /* Red.swift in Sources */,
 				F3527CAF6697625A42F42FC2 /* Support.swift in Sources */,
@@ -514,10 +648,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		21BDA49AB99EABA6D79BF436 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2FE0909BEDC185F4115C9FEB /* ConnectionConformance.swift in Sources */,
+				4D90801066EF0537B28676A2 /* LinkConnectionTests.swift in Sources */,
+				0F7676B45F249403AF59396E /* Red.swift in Sources */,
+				2CC36069496D95C81B8AB19B /* Support.swift in Sources */,
+				4E17825286BE6BF26DBCE174 /* TestHost.swift in Sources */,
+				6D97645A3714B29BB58B0922 /* TestSupport.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		7DB050E034A677E32CD4DA27 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EE9277945A22583C794C4489 /* ConnectionConformance.swift in Sources */,
 				6951026A0BC6DF79CCEC9122 /* ConnectionTests.swift in Sources */,
 				2B9BF4F29C8C2750F1236551 /* Red.swift in Sources */,
 				AC81338C84D826C9A2B20A54 /* Support.swift in Sources */,
@@ -526,11 +674,25 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		9108F87F77527D70CFC1B2DF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C09EAFB18E3325A69599918F /* ConnectionConformance.swift in Sources */,
+				5B3016802CB3708759A2061D /* LinkConnectionTests.swift in Sources */,
+				E04EAEF4AAA06FB0B4020E23 /* Red.swift in Sources */,
+				2B37F68F3856036C0AECFD85 /* Support.swift in Sources */,
+				BDF91ED620D831EC820DB1E8 /* TestHost.swift in Sources */,
+				376D9487ED497972F4AF71DB /* TestSupport.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		965FB301237723F873A2ADD8 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				B476511CFFE25E961901F6DB /* Bundle.swift in Sources */,
+				7B02B4D3D3CFE9E7F6B347EF /* ConnectionConformance.swift in Sources */,
 				A1EDEDD33453D8DC7301ED18 /* Health.swift in Sources */,
 				5B3ADD6340184AEFA4BADD5C /* HostManager.swift in Sources */,
 				23E321FD6090B59AF27891A7 /* HostManagerTests.swift in Sources */,
@@ -573,6 +735,26 @@
 				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.tests.kit;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		25F61A660B80E7212BB4D3AB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.tests.link.ios;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -652,6 +834,26 @@
 			};
 			name = Debug;
 		};
+		41F8147DE7BD3622A44C69F9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.tests.link;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 		56BD08A4D39F178E15716622 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -700,6 +902,26 @@
 			};
 			name = Release;
 		};
+		85114A9C1C652974F848F3EB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.tests.link;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
 		97DDC9C643FBBF736DC2D7F4 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -719,6 +941,26 @@
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
+		};
+		B429B9B7493352DD3B82736C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = bot.sevn.tests.link.ios;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
 		};
 		D0D6229391B5B604D5121347 /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -915,6 +1157,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		2E05E58072E27D8569353C29 /* Build configuration list for PBXNativeTarget "SevnLinkTests-iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B429B9B7493352DD3B82736C /* Debug */,
+				25F61A660B80E7212BB4D3AB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		638CEF176FACA06E63A70706 /* Build configuration list for PBXNativeTarget "SevnUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -956,6 +1207,15 @@
 			buildConfigurations = (
 				56BD08A4D39F178E15716622 /* Debug */,
 				D0D6229391B5B604D5121347 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FF0398B4B0312131D2EB8A1C /* Build configuration list for PBXNativeTarget "SevnLinkTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				85114A9C1C652974F848F3EB /* Debug */,
+				41F8147DE7BD3622A44C69F9 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -1014,7 +1274,19 @@
 			package = 6DF0487BBD0A4285E92A83BF /* XCRemoteSwiftPackageReference "ViewInspector" */;
 			productName = ViewInspector;
 		};
+		2A6C8A5F9B9E2335099DEF7B /* SevnContracts */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SevnContracts;
+		};
+		3FEA12F7A0ABB28D835EB182 /* SevnContracts */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SevnContracts;
+		};
 		4EAAFE84404708F1AA3751FD /* SevnKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SevnKit;
+		};
+		4FCDEB5FA4C9441F52DB29F8 /* SevnKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SevnKit;
 		};
@@ -1029,6 +1301,10 @@
 		5A634E092F62620035872BF2 /* SevnContracts */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SevnContracts;
+		};
+		896325F522B8284AF1402B8E /* SevnKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SevnKit;
 		};
 		91C09ECBEB569BDE9429FD4A /* SevnKit */ = {
 			isa = XCSwiftPackageProductDependency;
