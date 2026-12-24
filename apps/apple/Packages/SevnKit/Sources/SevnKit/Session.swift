@@ -35,6 +35,7 @@ public final class Session: ObservableObject {
     @Published public private(set) var streaming: [String: String] = [:]
     private var surfaceVersions: [String: Int] = [:]
     @Published public private(set) var lastSeq: Int = 0
+    private var highestProjectedSeq: Int = 0
     @Published public private(set) var lastError: String?
     @Published public private(set) var hostInfo: SystemInfoResult?
     @Published public private(set) var secretReceipts: [String: String] = [:]
@@ -106,6 +107,7 @@ public final class Session: ObservableObject {
         surfaces = (try? eventLog.surfaces()) ?? [:]
         surfaceVersions = [:]
         lastSeq = (try? eventLog.lastSeq()) ?? 0
+        highestProjectedSeq = lastSeq
         streaming = [:]
         waitingQuestions = []
     }
@@ -162,6 +164,7 @@ public final class Session: ObservableObject {
                 // so start catch-up at the host head instead of replaying retained history.
                 if lastSeq == 0 && welcome.host_seq > 0 {
                     lastSeq = welcome.host_seq
+                    highestProjectedSeq = max(highestProjectedSeq, lastSeq)
                 }
                 let waiters = welcomeWaiters
                 welcomeWaiters = []
@@ -327,6 +330,7 @@ public final class Session: ObservableObject {
                     waitingQuestions = []
                     bufferedEvents.removeAll()
                     lastSeq = 0
+                    highestProjectedSeq = 0
                     await connection.resetLastSeq(to: 0)
                     cursor = 0
                     try await loadSnapshots()
@@ -352,6 +356,7 @@ public final class Session: ObservableObject {
                 streaming = [:]
                 waitingQuestions = []
                 lastSeq = reset
+                highestProjectedSeq = reset
                 bufferedEvents.removeAll { $0.seq <= reset }
                 await connection.resetLastSeq(to: reset)
                 cursor = reset
@@ -379,7 +384,13 @@ public final class Session: ObservableObject {
             lastSeq = seq
             await connection.setLastSeq(lastSeq)
         }
-        await applyProjection(kind: kind, data: data)
+        // Durable events are persisted even when they arrive after a newer replay/live
+        // event, but projections must be applied monotonically by seq: a late lower-seq
+        // replay can never overwrite a newer live projection.
+        if seq > highestProjectedSeq {
+            highestProjectedSeq = seq
+            await applyProjection(kind: kind, data: data)
+        }
     }
 
     private func applyProjection(kind: String, data: JSONObject) async {

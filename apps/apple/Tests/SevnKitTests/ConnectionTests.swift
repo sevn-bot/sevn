@@ -688,6 +688,79 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testLateLowerSeqReplayDoesNotOverwriteNewerLiveProjection() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let snapshotMessage = sampleMessage(
+            id: "msg_1",
+            threadID: "thread_1",
+            agentID: "agent_1",
+            text: "snapshot"
+        )
+        try log.append(seq: 7, kind: "system.ping", data: [:])
+        let base = snapshotHandler(
+            bots: [bot],
+            agents: [agent],
+            messages: [snapshotMessage],
+            hostSeq: 101
+        )
+        let liveGate = ResyncOnce()
+        let connection = FakeConnection(welcomeHostSeq: 101)
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" {
+                if await liveGate.takeFirst() {
+                    await connection.emitEvent(
+                        seq: 101,
+                        kind: "message.created",
+                        data: [
+                            "message_id": .string("msg_1"),
+                            "thread_id": .string("thread_1"),
+                            "turn_id": .string("turn_1"),
+                            "agent_id": .string("agent_1"),
+                            "role": .string("user"),
+                            "parts": .array([.object(["type": .string("text"), "text": .string("live")])]),
+                        ]
+                    )
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                return encodedObject(BotsListResult(bots: [bot]))
+            }
+            if method == "sync.since" {
+                return encodedObject(SyncSinceResult(host_seq: 101, more: false, next_seq: 101))
+            }
+            return try await base(method, params)
+        }
+        try await session.start()
+        var messages = await MainActor.run { session.messages(forBot: "bot_1") }
+        XCTAssertEqual(messages.first?.parts.first?["text"], "live")
+
+        // Simulate an older replay frame delivered after the buffered live event flushed.
+        await connection.emitEvent(
+            seq: 8,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_1"),
+                "thread_id": .string("thread_1"),
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_1"),
+                "role": .string("user"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("stale")])]),
+            ]
+        )
+        let persisted = await waitUntil { (try? log.events().map(\.seq).contains(8)) == true }
+        XCTAssertTrue(persisted, "late lower-seq event is retained in the durable log")
+        messages = await MainActor.run { session.messages(forBot: "bot_1") }
+        XCTAssertEqual(
+            messages.first?.parts.first?["text"],
+            "live",
+            "late lower-seq replay must not overwrite a newer live projection"
+        )
+        await session.stop()
+    }
+
     func testSnapshotLoadKeepsLiveEventThatArrivesDuringLoad() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }

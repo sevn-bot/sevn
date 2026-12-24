@@ -99,6 +99,8 @@ public final class HostManager: ObservableObject {
     /// Start the host agent, restarting it when the bundle version changed (D10/D12).
     public func start() async {
         managesAgent = true
+        crashTimes = []
+        crashLogTail = ""
         HostBundleInfo.truncateLargeLogs()
         let version = versionProvider()
         let previous = defaults.string(forKey: HostBundleInfo.versionKey)

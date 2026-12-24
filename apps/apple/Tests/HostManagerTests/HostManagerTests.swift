@@ -382,6 +382,35 @@ final class HostManagerTests: XCTestCase {
         await manager.stop()
     }
 
+    func testStartAfterCrashLoopClearsStaleCrashWindow() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true, false, true, false, true, false, true, false, true, false])
+        let tail = "old crash tail"
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            logReader: { _ in tail }
+        )
+        await manager.start()
+        let crashed = await waitUntil(timeout: 5) { manager.status == .crashLoop }
+        XCTAssertTrue(crashed)
+        XCTAssertEqual(manager.crashTimes.count, HostManager.maxCrashes)
+        XCTAssertEqual(manager.crashLogTail, tail)
+        XCTAssertEqual(launcher.unregisterCount, 1)
+
+        checker.setScript([true, false])
+        await manager.start()
+        let freshOutage = await waitUntil(timeout: 1) {
+            manager.status == .unhealthy("Host stopped unexpectedly")
+                && manager.crashTimes.count == 1
+        }
+        XCTAssertTrue(freshOutage, "manual start starts a fresh crash window")
+        XCTAssertEqual(manager.crashLogTail, "")
+        XCTAssertEqual(launcher.unregisterCount, 1)
+        await manager.stop()
+    }
+
     func testStartupFailuresReachCrashLoop() async throws {
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([false])
