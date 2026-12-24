@@ -257,7 +257,7 @@ public final class Session: ObservableObject {
             messagesByThread = nextMessages
             try? eventLog.saveAgents(nextAgents.values.flatMap { $0 })
             try? eventLog.saveMessages(Array(allMessages.values))
-            var nextSurfaces = (try? eventLog.surfaces()) ?? [:]
+            var nextSurfaces: [String: [JSONObject]] = [:]
             var nextVersions: [String: Int] = [:]
             for message in allMessages.values {
                 for part in message.parts where part["type"] == "ui_surface" {
@@ -270,11 +270,11 @@ public final class Session: ObservableObject {
                     if version < (nextVersions[surfaceID] ?? -1) { continue }
                     nextSurfaces[surfaceID] = state
                     nextVersions[surfaceID] = version
-                    try? eventLog.upsertSurface(surfaceID: surfaceID, state: state)
                 }
             }
             surfaces = nextSurfaces
             surfaceVersions = nextVersions
+            try? eventLog.replaceSurfaces(nextSurfaces)
             pending = try await calls.pendingList()
             try? eventLog.savePending(pending)
             await refreshQuestions()

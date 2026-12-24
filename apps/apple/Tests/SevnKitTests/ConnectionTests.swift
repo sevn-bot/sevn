@@ -373,6 +373,7 @@ final class ConnectionTests: XCTestCase {
         try transport.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
 
         var answered = Set<String>()
+        var answeredSync = false
         let deadline = Date().addingTimeInterval(2)
         while Date() < deadline {
             let texts = transport.sentTexts()
@@ -401,6 +402,7 @@ final class ConnectionTests: XCTestCase {
                         Res(id: req.id, r: encodedObject(PendingListResult(pending: [])))
                     ))
                 case "sync.since":
+                    answeredSync = true
                     try transport.push(ProtocolFrame.res(
                         Res(id: req.id, r: encodedObject(SyncSinceResult(host_seq: 0, more: false, next_seq: 0)))
                     ))
@@ -410,10 +412,7 @@ final class ConnectionTests: XCTestCase {
                     ))
                 }
             }
-            if answered.count > 0 && !sawNew {
-                let done = await MainActor.run { session.bots.map(\.id) == ["bot_1"] }
-                if done { break }
-            }
+            if answeredSync && !sawNew { break }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
         try await startTask.value
@@ -1117,6 +1116,51 @@ final class ConnectionTests: XCTestCase {
         let surfaces = await MainActor.run { session.surfaces["surface_1"] }
         XCTAssertEqual(surfaces?.count, 1, "replayed version 2 must not append to snapshot version 2")
         XCTAssertEqual(try log.surfaces()["surface_1"]?.count, 1)
+        await session.stop()
+    }
+
+    func testSnapshotReloadDropsRemovedSurfaces() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let staleState: [JSONObject] = [["version": .string("v0.9")]]
+        try log.upsertSurface(surfaceID: "surface_obsolete", state: staleState)
+        let currentState: [JSONObject] = [
+            [
+                "version": .string("v0.9"),
+                "updateComponents": .object([
+                    "surfaceId": .string("surface_current"),
+                    "components": .array([]),
+                ]),
+            ],
+        ]
+        let raw = JSONValue.array(currentState.map { .object($0) }).canonicalString
+        let message = MessageRecord(
+            agent_id: "agent_1",
+            author: "bot_1",
+            created_at: "2026-12-23T00:00:02+00:00",
+            id: "msg_surface",
+            parts: [[
+                "type": "ui_surface",
+                "surface_id": "surface_current",
+                "version": "1",
+                "messages": raw,
+            ]],
+            role: "assistant",
+            thread_id: "thread_1",
+            turn_id: "turn_1"
+        )
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [bot],
+            agents: [agent],
+            messages: [message]
+        ))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        let keys = await MainActor.run { Array(session.surfaces.keys) }
+        XCTAssertEqual(keys, ["surface_current"])
+        XCTAssertEqual(Set(try log.surfaces().keys), ["surface_current"])
         await session.stop()
     }
 

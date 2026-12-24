@@ -305,6 +305,19 @@ public final class EventLog: @unchecked Sendable {
         }
     }
 
+    public func replaceSurfaces(_ surfaces: [String: [JSONObject]]) throws {
+        try queue.write { db in
+            try db.execute(sql: "DELETE FROM surfaces")
+            for (surfaceID, state) in surfaces {
+                let text = JSONValue.array(state.map { JSONValue.object($0) }).canonicalString
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO surfaces (surface_id, state) VALUES (?, ?)",
+                    arguments: [surfaceID, text]
+                )
+            }
+        }
+    }
+
     public func surfaces() throws -> [String: [JSONObject]] {
         try queue.read { db in
             let rows = try Row.fetchAll(db, sql: "SELECT surface_id, state FROM surfaces ORDER BY surface_id")
