@@ -2,8 +2,6 @@
 
 use serde_json::{Value, json};
 
-use crate::screen::Frame;
-
 pub mod macos;
 pub mod x11;
 
@@ -166,25 +164,6 @@ pub fn parse_event(value: &Value) -> Result<InputEvent, InputError> {
         other => Err(InputError::InvalidParams(format!(
             "unknown input type {other}"
         ))),
-    }
-}
-
-/// Inject one event into the host or desktop capture target.
-pub fn inject(event: &InputEvent, frame: &Frame) -> Result<(), InputError> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::inject(event, frame.width, frame.height)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        x11::inject(event, frame.width, frame.height)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (event, frame);
-        Err(InputError::Unsupported(
-            "input injection is unavailable on this platform".to_owned(),
-        ))
     }
 }
 

@@ -1,23 +1,11 @@
-//! Linux X11/XTest input injection conventions (plan 0075 D4).
+//! Linux X11/Xvfb input conventions (plan 0075 D4).
+//!
+//! The host applies validated events with XTest through its `screen.input`
+//! handler; the sidecar module keeps the platform's coordinate contract
+//! (`map_normalized`, clamped 0..=width-1) for DataChannel input parsing.
 
-#![allow(dead_code)]
+use super::map_normalized;
 
-use super::{InputError, InputEvent, map_normalized};
-
-pub fn inject(event: &InputEvent, width: u32, height: u32) -> Result<(), InputError> {
-    if !cfg!(target_os = "linux") {
-        return Err(InputError::Unsupported(
-            "X11 input injection requires Linux".to_owned(),
-        ));
-    }
-    match event {
-        InputEvent::Move { x, y }
-        | InputEvent::Down { x, y, .. }
-        | InputEvent::Up { x, y, .. }
-        | InputEvent::Wheel { x, y, .. } => {
-            let _ = map_normalized(*x, *y, width, height)?;
-        }
-        InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::Paste { .. } => {}
-    }
-    Ok(())
+pub fn point(x: f64, y: f64, width: u32, height: u32) -> Result<(u32, u32), super::InputError> {
+    map_normalized(x, y, width, height)
 }

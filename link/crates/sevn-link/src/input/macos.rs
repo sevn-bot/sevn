@@ -1,27 +1,11 @@
-//! macOS input injection conventions (plan 0075 D4).
+//! macOS input conventions (plan 0075 D4).
 //!
-//! Pixel coordinates come from `map_normalized`; the desktop injector in the
-//! host uses CGEvent. The sidecar exposes the same validation for direct
-//! DataChannel input.
+//! The host applies validated events with CGEvent through its `screen.input`
+//! handler; the sidecar module keeps the platform's coordinate contract
+//! (`map_normalized`, clamped 0..=width-1) for DataChannel input parsing.
 
-#![allow(dead_code)]
+use super::map_normalized;
 
-use super::{InputError, InputEvent, map_normalized};
-
-pub fn inject(event: &InputEvent, width: u32, height: u32) -> Result<(), InputError> {
-    if !cfg!(target_os = "macos") {
-        return Err(InputError::Unsupported(
-            "macOS input injection requires macOS".to_owned(),
-        ));
-    }
-    match event {
-        InputEvent::Move { x, y }
-        | InputEvent::Down { x, y, .. }
-        | InputEvent::Up { x, y, .. }
-        | InputEvent::Wheel { x, y, .. } => {
-            let _ = map_normalized(*x, *y, width, height)?;
-        }
-        InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::Paste { .. } => {}
-    }
-    Ok(())
+pub fn point(x: f64, y: f64, width: u32, height: u32) -> Result<(u32, u32), super::InputError> {
+    map_normalized(x, y, width, height)
 }

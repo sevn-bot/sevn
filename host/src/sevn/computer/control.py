@@ -122,7 +122,11 @@ def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
             text = event.get("text")
             if not isinstance(text, str):
                 raise ComputerError("invalid_params", "input text must be a string")
-            if len(text.encode("utf-8")) > PASTE_LIMIT:
+            try:
+                size = len(text.encode("utf-8"))
+            except UnicodeEncodeError:
+                raise ComputerError("invalid_params", "input text must be valid unicode") from None
+            if size > PASTE_LIMIT:
                 raise ComputerError("invalid_params", "input text must be at most 64 KiB")
             if text == "":
                 raise ComputerError("invalid_params", "input text must not be empty")
