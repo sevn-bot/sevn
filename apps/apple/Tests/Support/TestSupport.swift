@@ -18,6 +18,7 @@ actor FakeConnection: Connection {
     private var currentStatus: ConnectionStatus = .idle
     private var seq: Int = 0
     private var connects = 0
+    private var connectErrors: [Error] = []
     private let welcomeHostSeq: Int
 
     init(
@@ -38,8 +39,15 @@ actor FakeConnection: Connection {
     var lastSeqValue: Int { seq }
     var connectCount: Int { connects }
 
+    func failNextConnect(_ error: Error) {
+        connectErrors.append(error)
+    }
+
     func connect() async throws {
         connects += 1
+        if !connectErrors.isEmpty {
+            throw connectErrors.removeFirst()
+        }
         currentStatus = .connected
         emit(.status(.connected))
         let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)

@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 import SevnKit
 import SevnUI
@@ -720,6 +721,101 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(manager.lastError, "CLI host still answers /health after uninstall")
         XCTAssertFalse(manager.managesAgent)
         XCTAssertEqual(launcher.registerCount, 0)
+    }
+
+    func testCrashLoopUnregisterFailureIsSurfaced() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.failUnregister = true
+        let checker = FakeHealthChecker([true, false, true, false, true, false, true, false, true, false])
+        let tail = "crash loop tail"
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            logReader: { _ in tail }
+        )
+        await manager.start()
+        let failed = await waitUntil(timeout: 5) {
+            if case .failed = manager.status { return true }
+            return false
+        }
+        XCTAssertTrue(failed, "unregister failure during crash loop must be surfaced")
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not stop crash-looping host"), reason)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertEqual(manager.health, .down)
+        XCTAssertEqual(manager.crashLogTail, tail)
+        XCTAssertEqual(manager.crashTimes.count, HostManager.maxCrashes)
+        XCTAssertEqual(launcher.unregisterCount, 1)
+        XCTAssertEqual(launcher.status(), .enabled)
+    }
+
+    func testRelaunchWithOwnEnabledAgentDoesNotReportCLIConflict() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusValue = .enabled
+        let checker = FakeHealthChecker([true, false])
+        let runner = FakeServiceRunner([(0, "{\"state\":\"not-installed\"}")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let started = await manager.startUnlessCLIConflict()
+        XCTAssertTrue(started, "own enabled bundled agent must not be reported as a CLI conflict")
+        XCTAssertFalse(manager.cliHostRunning)
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.registerCount, 1)
+        await manager.stop()
+    }
+
+    func testUseAppHostWithOwnEnabledAgentDoesNotWaitForOwnHealthToDrop() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusValue = .enabled
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([(0, "not-installed")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let usedAppHost = await manager.useAppHost()
+        XCTAssertTrue(usedAppHost, "own enabled agent must not wait for its own /health to drop")
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.registerCount, 1)
+        XCTAssertLessThan(checker.checkCount, 5)
+        manager.keepRunningInBackground = true
+        manager.handleQuitSync()
+    }
+
+    func testTruncateLargeLogsPreservesInodeAndOpenAppendDescriptor() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-logs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("host.out.log")
+        try Data("0123456789".utf8).write(to: url)
+        let before = try FileManager.default.attributesOfItem(atPath: url.path)
+        let beforeInode = try XCTUnwrap(before[.systemFileNumber] as? NSNumber)
+        let fd = Darwin.open(url.path, O_WRONLY | O_APPEND)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { Darwin.close(fd) }
+
+        HostBundleInfo.truncateLargeLogs(limitBytes: 5, directory: directory)
+        let after = try FileManager.default.attributesOfItem(atPath: url.path)
+        let afterInode = try XCTUnwrap(after[.systemFileNumber] as? NSNumber)
+        XCTAssertEqual(beforeInode, afterInode, "truncate must preserve the log inode")
+        XCTAssertEqual(try Data(contentsOf: url).count, 0)
+
+        let bytes = Array("ok".utf8)
+        let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        XCTAssertEqual(written, bytes.count)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "ok")
     }
 
     func testUseAppHostFailsVisiblyWhenUninstallFails() async throws {

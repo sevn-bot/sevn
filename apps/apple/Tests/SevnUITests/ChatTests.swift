@@ -56,6 +56,26 @@ final class ChatTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(text: "Alpha"))
     }
 
+    func testChatThreadShowsSessionLastError() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let connection = FakeConnection { _, _ in
+            throw ProtocolRPCError(code: "unavailable", message: "host unavailable")
+        }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        do {
+            try await session.start()
+            XCTFail("expected snapshot failure")
+        } catch {}
+        let message = await MainActor.run { session.lastError }
+        let errorText = try XCTUnwrap(message)
+        XCTAssertTrue(errorText.contains("host unavailable"), errorText)
+        let model = ChatModel(session: session)
+        let view = ChatThreadView(session: session, model: model)
+        XCTAssertNoThrow(try view.inspect().find(text: errorText))
+        await session.stop()
+    }
+
     func testUpsertBotUpdatesProjectionAndLog() async throws {
         let bot = sampleBot(id: "bot_1", name: "Alpha", title: "Old")
         let (session, _, directory) = try await session(bots: [bot])

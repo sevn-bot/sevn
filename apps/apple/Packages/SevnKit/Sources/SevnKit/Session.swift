@@ -131,7 +131,15 @@ public final class Session: ObservableObject {
                 }
             }
         }
-        try await connection.connect()
+        do {
+            try await connection.connect()
+        } catch {
+            if let connectionError = error as? ConnectionError,
+               connectionError == .unauthorized || connectionError == .incompatible {
+                await stop()
+            }
+            throw error
+        }
         await waitForFirstWelcome()
         try await refreshAndSync()
     }

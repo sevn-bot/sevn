@@ -47,7 +47,12 @@ public enum HostBundleInfo {
                   let size = attributes[.size] as? NSNumber, size.intValue > limitBytes else {
                 continue
             }
-            try? Data().write(to: url, options: .atomic)
+            // Truncate in place to preserve the inode so a running host's existing log file
+            // descriptors stay attached to the file instead of an unlinked replacement.
+            if let handle = try? FileHandle(forWritingTo: url) {
+                try? handle.truncate(atOffset: 0)
+                try? handle.close()
+            }
         }
     }
 }

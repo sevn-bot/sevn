@@ -795,6 +795,30 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testSessionRecoversAfterUnauthorizedAndIncompatibleConnectErrors() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot]))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        for expected in [ConnectionError.unauthorized, ConnectionError.incompatible] {
+            await connection.failNextConnect(expected)
+            do {
+                try await session.start()
+                XCTFail("expected \(expected)")
+            } catch let error as ConnectionError {
+                XCTAssertEqual(error, expected)
+            }
+        }
+        try await session.start()
+        let connected = await MainActor.run { session.status == .connected }
+        XCTAssertTrue(connected)
+        await connection.emitEvent(seq: 1, kind: "system.ping", data: [:])
+        let updated = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(updated)
+        await session.stop()
+    }
+
     func testEventsPersistedInGRDBAndDeduped() async throws {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-events-\(UUID().uuidString).sqlite")

@@ -275,7 +275,7 @@ public final class HostManager: ObservableObject {
             health = .down
             status = .unhealthy("Host stopped unexpectedly")
             recordCrash(at: now)
-            if status == .crashLoop { return false }
+            if status == .crashLoop || isFailedStatus { return false }
             nextFailureAt = now.addingTimeInterval(Self.failedAttemptInterval)
             return true
         case .starting:
@@ -286,12 +286,12 @@ public final class HostManager: ObservableObject {
             }
             if attemptStartedAt == nil { attemptStartedAt = now }
             evaluateFailedAttempt(now: now)
-            if status == .crashLoop { return false }
+            if status == .crashLoop || isFailedStatus { return false }
             return true
         case .unhealthy:
             health = .down
             evaluateFailedAttempt(now: now)
-            if status == .crashLoop { return false }
+            if status == .crashLoop || isFailedStatus { return false }
             return true
         case .stopping, .stopped, .crashLoop, .failed:
             return false
@@ -317,12 +317,29 @@ public final class HostManager: ObservableObject {
         }
     }
 
+    private var isFailedStatus: Bool {
+        if case .failed = status { return true }
+        return false
+    }
+
     private func recordCrash(at now: Date) {
         crashTimes.append(now)
         crashTimes = crashTimes.filter { now.timeIntervalSince($0) <= Self.crashWindow }
         if crashTimes.count >= Self.maxCrashes {
-            try? launcher.unregister()
             crashLogTail = logReader(Self.logLineCount)
+            do {
+                try launcher.unregister()
+            } catch {
+                lastError = String(describing: error)
+                status = .failed(
+                    "Could not stop crash-looping host: \(error.localizedDescription)"
+                )
+                health = .down
+                running = false
+                pollTask?.cancel()
+                pollTask = nil
+                return
+            }
             status = .crashLoop
             health = .down
             running = false
@@ -406,7 +423,7 @@ public final class HostManager: ObservableObject {
         default:
             false
         }
-        if ownsRunningHost {
+        if ownsRunningHost || launcher.status() == .enabled {
             cliHostRunning = false
             return
         }
@@ -441,26 +458,31 @@ public final class HostManager: ObservableObject {
             return false
         }
         cliHostRunning = false
-        // launchctl unload is asynchronous; wait for the CLI-owned process to release the
-        // port before registering the bundled agent so its health poll cannot mistake the
-        // old host's /health response for the new agent.
-        let deadline = ContinuousClock.now + stopTimeout
-        var released = false
-        while ContinuousClock.now < deadline {
-            let alive = await healthChecker.check(port: port)
-            if !alive {
-                released = true
-                break
+        // If the app's own LaunchAgent is already enabled (for example after relaunching
+        // while KeepAlive kept the bundled host running), a healthy port belongs to the app,
+        // not to a CLI-owned process waiting for launchctl unload to release it.
+        if launcher.status() != .enabled {
+            // launchctl unload is asynchronous; wait for the CLI-owned process to release
+            // the port before registering the bundled agent so its health poll cannot mistake
+            // the old host's /health response for the new agent.
+            let deadline = ContinuousClock.now + stopTimeout
+            var released = false
+            while ContinuousClock.now < deadline {
+                let alive = await healthChecker.check(port: port)
+                if !alive {
+                    released = true
+                    break
+                }
+                if Task.isCancelled { break }
+                try? await Task.sleep(for: stopPollInterval)
             }
-            if Task.isCancelled { break }
-            try? await Task.sleep(for: stopPollInterval)
-        }
-        guard released else {
-            managesAgent = false
-            health = .running
-            status = .failed("CLI host still answers /health after uninstall")
-            lastError = "CLI host still answers /health after uninstall"
-            return false
+            guard released else {
+                managesAgent = false
+                health = .running
+                status = .failed("CLI host still answers /health after uninstall")
+                lastError = "CLI host still answers /health after uninstall"
+                return false
+            }
         }
         managesAgent = true
         await start()

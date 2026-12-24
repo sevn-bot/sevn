@@ -220,6 +220,11 @@ public struct ChatThreadView: View {
                     .font(.caption)
                     .foregroundStyle(SevnBrand.accent)
             }
+            if let error = session.lastError, error != model.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(SevnBrand.accent)
+            }
         }
         .padding(SevnBrand.Spacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

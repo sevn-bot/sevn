@@ -39,6 +39,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     @Published var updateMessage: String?
 
     private var cancellables = Set<AnyCancellable>()
+    private var sessionCancellables = Set<AnyCancellable>()
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
     private var quickPromptWindow: NSWindow?
@@ -101,6 +102,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             self.session = session
             let chat = ChatModel(session: session)
             self.chat = chat
+            sessionCancellables.removeAll()
             session.$bots
                 .receive(on: RunLoop.main)
                 .sink { [weak self] bots in
@@ -110,22 +112,29 @@ final class MacAppModel: ObservableObject, HostMessageSending {
                     }
                     self.updateRunningAgents()
                 }
-                .store(in: &cancellables)
+                .store(in: &sessionCancellables)
             session.$agentsByBot
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     self?.updateRunningAgents()
                 }
-                .store(in: &cancellables)
+                .store(in: &sessionCancellables)
             chat.$selectedBotID
                 .receive(on: RunLoop.main)
                 .sink { [weak self] botID in
                     if let botID { self?.quickPrompt.rememberBot(botID) }
                 }
-                .store(in: &cancellables)
+                .store(in: &sessionCancellables)
         } catch {
             errorMessage = String(describing: error)
         }
+    }
+
+    private func resetSession() async {
+        if let session {
+            await session.stop()
+        }
+        configureSession()
     }
 
     func bootstrap() async {
@@ -144,6 +153,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         guard let session else { return }
         do {
             try await session.start()
+            errorMessage = nil
             if let first = session.bots.first, chat?.selectedBotID == nil {
                 chat?.selectedBotID = first.id
                 quickPrompt.rememberBot(first.id)
@@ -202,6 +212,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             return
         }
         showCLIChoice = false
+        await resetSession()
         await startSessionIfNeeded()
     }
 
@@ -216,7 +227,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     func connectToRunningHost() {
         hostManager.connectToRunningHost()
         showCLIChoice = false
-        Task { await startSessionIfNeeded() }
+        Task {
+            await resetSession()
+            await startSessionIfNeeded()
+        }
     }
 
     private func updateRunningAgents() {
@@ -313,7 +327,16 @@ struct MacRootView: View {
         switch model.selectedSection {
         case .chat:
             if let session = model.session, let chat = model.chat {
-                ChatView(session: session, model: chat)
+                VStack(spacing: 0) {
+                    if let error = model.errorMessage {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(SevnBrand.accent)
+                            .padding(.horizontal, SevnBrand.Spacing.lg)
+                            .padding(.top, SevnBrand.Spacing.sm)
+                    }
+                    ChatView(session: session, model: chat)
+                }
             } else {
                 Text(model.errorMessage ?? "Starting…")
                     .foregroundStyle(SevnBrand.mutedText)
