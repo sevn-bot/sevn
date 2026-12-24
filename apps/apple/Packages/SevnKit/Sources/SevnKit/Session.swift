@@ -184,6 +184,7 @@ public final class Session: ObservableObject {
             barrier.continuation.resume()
         }
         await connection.close()
+        status = .closed
     }
 
     private func handle(_ update: ConnectionUpdate) async {

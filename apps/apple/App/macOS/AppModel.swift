@@ -223,6 +223,11 @@ final class MacAppModel: ObservableObject, HostMessageSending {
         await startSessionIfNeeded()
     }
 
+    func stopHost() async {
+        await session?.stop()
+        await hostManager.stop()
+    }
+
     func startHost() async {
         if await hostManager.startUnlessCLIConflict() {
             if selectedSessionProfile != nil {
@@ -439,7 +444,7 @@ struct MacMenuBarView: View {
                     set: { model.hostManager.keepRunningInBackground = $0 }
                 )
             )
-            Button("Stop host") { Task { await model.hostManager.stop() } }
+            Button("Stop host") { Task { await model.stopHost() } }
             Button("Start host") { Task { await model.startHost() } }
             Button("Reveal logs") { model.revealLogs() }
             Button("Check for Updates…") { model.checkForUpdates() }

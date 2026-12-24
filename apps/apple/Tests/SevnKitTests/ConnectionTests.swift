@@ -939,6 +939,8 @@ final class ConnectionTests: XCTestCase {
         let session = await MainActor.run { Session(connection: connection, eventLog: log) }
         try await session.start()
         await session.stop()
+        let stoppedStatus = await MainActor.run { session.status }
+        XCTAssertEqual(stoppedStatus, .closed)
         try await session.start()
         await connection.emitEvent(seq: 1, kind: "system.ping", data: ["seq": .int(1)])
         let updated = await waitUntil { session.lastSeq == 1 }
