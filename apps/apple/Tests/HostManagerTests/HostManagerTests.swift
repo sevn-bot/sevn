@@ -192,6 +192,42 @@ final class HostManagerTests: XCTestCase {
         )
     }
 
+    func testStartRestartsEnabledButStoppedAgent() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusValue = .enabled
+        let checker = FakeHealthChecker([false, true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults()
+        )
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.unregisterCount, 1, "enabled stopped agent must be restarted")
+        XCTAssertEqual(launcher.registerCount, 1)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
+    func testStartLeavesHealthyEnabledAgentRunning() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.statusValue = .enabled
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults()
+        )
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        XCTAssertEqual(launcher.unregisterCount, 0, "healthy agent must not be restarted")
+        XCTAssertEqual(launcher.registerCount, 1)
+        checker.setScript([false])
+        await manager.stop()
+    }
+
     func testBootstrapGateAllowsOnlyOneBootstrapPerAppLifetime() {
         var gate = BootstrapGate()
         XCTAssertTrue(gate.claim())

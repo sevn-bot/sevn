@@ -165,7 +165,16 @@ public final class HostManager: ObservableObject {
             }
         }
         do {
-            try launcher.register()
+            if launcher.status() == .enabled {
+                let alive = await healthChecker.check(port: port)
+                if alive {
+                    try launcher.register()
+                } else {
+                    try launcher.restart()
+                }
+            } else {
+                try launcher.register()
+            }
             defaults.set(version, forKey: HostBundleInfo.versionKey)
             didStartAgent = true
             lastError = nil

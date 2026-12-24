@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import ServiceManagement
 
@@ -14,6 +15,14 @@ public protocol LaunchAgentControlling: AnyObject {
     func status() -> LaunchAgentStatus
     func register() throws
     func unregister() throws
+    func restart() throws
+}
+
+public extension LaunchAgentControlling {
+    func restart() throws {
+        try unregister()
+        try register()
+    }
 }
 
 /// D1/D2: `com.sevn.host.plist` in `Contents/Library/LaunchAgents` via SMAppService.
@@ -58,6 +67,32 @@ public final class SystemLaunchAgent: LaunchAgentControlling {
             // kSMErrorJobNotFound
             if nsError.code == 6 { return }
             throw error
+        }
+    }
+
+    public func restart() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = [
+            "kickstart", "-k", "gui/\(getuid())/\(HostBundleInfo.hostLaunchAgentLabel)",
+        ]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            let message = String(data: data, encoding: .utf8) ?? ""
+            throw NSError(
+                domain: "bot.sevn.host",
+                code: Int(process.terminationStatus),
+                userInfo: [
+                    NSLocalizedDescriptionKey: message.isEmpty
+                        ? "launchctl kickstart failed"
+                        : message,
+                ]
+            )
         }
     }
 }

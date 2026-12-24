@@ -913,7 +913,11 @@ final class ConnectionTests: XCTestCase {
         let bot = sampleBot()
         let connection = FakeConnection(handler: snapshotHandler(bots: [bot]))
         let session = await MainActor.run { Session(connection: connection, eventLog: log) }
-        for expected in [ConnectionError.unauthorized, ConnectionError.incompatible] {
+        for expected in [
+            ConnectionError.unauthorized,
+            ConnectionError.incompatible,
+            ConnectionError.configuration("host token unavailable"),
+        ] {
             await connection.failNextConnect(expected)
             do {
                 try await session.start()
@@ -1029,6 +1033,39 @@ final class ConnectionTests: XCTestCase {
         let status = await connection.status()
         XCTAssertEqual(status, .connected)
         await connection.close()
+    }
+
+    func testTokenProviderFailureIsTerminalConfigurationError() async throws {
+        let server = FakeServer()
+        let missingHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-missing-token-\(UUID().uuidString)", isDirectory: true)
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            tokenProvider: { try TokenFile.read(home: missingHome) },
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10,
+            handshakeTimeout: .milliseconds(100),
+            requestTimeout: .milliseconds(100)
+        )
+        do {
+            try await connection.connect()
+            XCTFail("expected configuration error")
+        } catch let error as ConnectionError {
+            guard case .configuration(let message) = error else {
+                return XCTFail("expected configuration error, got \(error)")
+            }
+            XCTAssertTrue(message.contains("host token unavailable"), message)
+        }
+        let status = await connection.status()
+        XCTAssertEqual(status, ConnectionStatus.configuration)
+        let maybeTransport = await server.latest
+        let transport = try XCTUnwrap(maybeTransport)
+        XCTAssertTrue(transport.isClosed)
+        XCTAssertEqual(server.count, 1, "configuration failure must not retry")
+        await connection.close()
+        let afterClose = await connection.status()
+        XCTAssertEqual(afterClose, ConnectionStatus.closed)
     }
 
     func testInitialHandshakeTimeoutFailsConnectAndClosesTransport() async throws {

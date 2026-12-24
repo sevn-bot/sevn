@@ -137,7 +137,8 @@ public final class Session: ObservableObject {
             try await connection.connect()
         } catch {
             if let connectionError = error as? ConnectionError,
-               connectionError == .unauthorized || connectionError == .incompatible {
+               connectionError == .unauthorized || connectionError == .incompatible
+               || connectionError.isConfiguration {
                 await stop()
             }
             throw error

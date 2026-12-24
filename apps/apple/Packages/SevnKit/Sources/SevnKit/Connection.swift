@@ -25,6 +25,7 @@ public enum ConnectionStatus: String, Equatable, Sendable {
     case reconnecting
     case unauthorized
     case incompatible
+    case configuration
     case closed
 }
 
@@ -39,6 +40,7 @@ public enum ConnectionError: Error, Equatable, Sendable, LocalizedError {
     case unauthorized
     case incompatible
     case timeout
+    case configuration(String)
     case transport(String)
 
     public var errorDescription: String? {
@@ -48,8 +50,16 @@ public enum ConnectionError: Error, Equatable, Sendable, LocalizedError {
         case .unauthorized: return "unauthorized"
         case .incompatible: return "incompatible host"
         case .timeout: return "connection timed out"
+        case .configuration(let message): return message
         case .transport(let message): return message
         }
+    }
+}
+
+extension ConnectionError {
+    public var isConfiguration: Bool {
+        if case .configuration = self { return true }
+        return false
     }
 }
 
@@ -180,6 +190,7 @@ public actor WebSocketConnection: Connection {
     private var handshakeWaiters: [CheckedContinuation<Void, Error>] = []
     private var welcomeCont: CheckedContinuation<Void, Error>?
     private var receiveFailure: ConnectionError?
+    private var terminalError: ConnectionError?
     private var runTask: Task<Void, Never>?
     private var currentTransport: (any FrameTransport)?
     private var shouldRun = false
@@ -313,6 +324,9 @@ public actor WebSocketConnection: Connection {
         if currentStatus == .connected { return }
         if currentStatus == .unauthorized { throw ConnectionError.unauthorized }
         if currentStatus == .incompatible { throw ConnectionError.incompatible }
+        if currentStatus == .configuration {
+            throw terminalError ?? ConnectionError.configuration("host configuration error")
+        }
         shouldRun = true
         if runTask == nil {
             runTask = Task { [weak self] in
@@ -339,6 +353,7 @@ public actor WebSocketConnection: Connection {
         finishHandshake(.closed)
         failPending(ConnectionError.closed)
         receiveFailure = nil
+        terminalError = nil
         if let continuation = welcomeCont {
             welcomeCont = nil
             continuation.resume(throwing: ConnectionError.closed)
@@ -437,7 +452,12 @@ public actor WebSocketConnection: Connection {
                 await self?.receiveLoop(transport)
             }
             do {
-                let token = try await tokenProvider()
+                let token: String
+                do {
+                    token = try await tokenProvider()
+                } catch {
+                    throw Self.tokenConfigurationError(error)
+                }
                 let hello = Hello(
                     caps: caps,
                     client: client,
@@ -454,6 +474,14 @@ public actor WebSocketConnection: Connection {
                 let mapped = Self.mappedHandshakeError(error)
                 await transport.close(code: 1000, reason: "dial_failed")
                 await recvTask.value
+                if mapped.isConfiguration {
+                    currentTransport = nil
+                    finishHandshake(mapped)
+                    setTerminal(mapped)
+                    shouldRun = false
+                    runTask = nil
+                    break
+                }
                 if !everConnected {
                     currentTransport = nil
                     if mapped == .unauthorized || mapped == .incompatible || mapped == .timeout {
@@ -624,11 +652,14 @@ public actor WebSocketConnection: Connection {
     }
 
     private func setTerminal(_ error: ConnectionError) {
+        terminalError = error
         switch error {
         case .unauthorized:
             setStatus(.unauthorized)
         case .incompatible:
             setStatus(.incompatible)
+        case .configuration:
+            setStatus(.configuration)
         default:
             setStatus(.closed)
         }
@@ -662,6 +693,18 @@ public actor WebSocketConnection: Connection {
     private static func mappedTransportError(_ error: Error) -> Error {
         if let closed = error as? TransportClosed { return closed }
         return TransportClosed(code: nil, reason: error.localizedDescription)
+    }
+
+    private static func tokenConfigurationError(_ error: Error) -> ConnectionError {
+        if let missing = error as? TokenFile.MissingToken {
+            return .configuration("host token unavailable: \(missing.path)")
+        }
+        if let profileError = error as? HostProfileError {
+            return .configuration(profileError.errorDescription ?? "host configuration error")
+        }
+        return .configuration(
+            "host token unavailable: \(error.localizedDescription)"
+        )
     }
 
     private static func mappedHandshakeError(_ error: Error) -> ConnectionError {
