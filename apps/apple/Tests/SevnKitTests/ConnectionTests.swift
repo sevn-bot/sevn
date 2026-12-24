@@ -1572,6 +1572,72 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testPersistenceFailurePreservesCursorAndRecoversByReplay() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-persist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directory.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let log = try EventLog(path: directory.appendingPathComponent("events.sqlite"))
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let recoveryGate = ResyncOnce()
+        let connection = FakeConnection()
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        await connection.setHandler { method, params in
+            if method == "bots.list" { return encodedObject(BotsListResult(bots: [bot])) }
+            if method == "agents.list" { return encodedObject(AgentsListResult(agents: [agent])) }
+            if method == "messages.list" {
+                return encodedObject(MessagesListResult(messages: [], next_cursor: nil))
+            }
+            if method == "pending.list" { return encodedObject(PendingListResult(pending: [])) }
+            if method == "sync.since" {
+                if await recoveryGate.takeFirst() {
+                    return encodedObject(SyncSinceResult(host_seq: 0, more: false, next_seq: 0))
+                }
+                await connection.emitEvent(seq: 1, kind: "system.ping", data: ["seq": .int(1)])
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        }
+        try await session.start()
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500],
+            ofItemAtPath: directory.path
+        )
+        await connection.emitEvent(seq: 1, kind: "system.ping", data: ["seq": .int(1)])
+        let failed = await waitUntil {
+            session.lastError?.contains("Could not save event 1") == true
+        }
+        XCTAssertTrue(failed, "append failure must be surfaced")
+        let cursorAfterFailure = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(cursorAfterFailure, 0, "failed append must not advance the sync cursor")
+        XCTAssertTrue(try log.events().isEmpty)
+
+        // A later live event must not jump over the failed sequence while storage is broken.
+        await connection.emitEvent(seq: 2, kind: "system.ping", data: ["seq": .int(2)])
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        let cursorAfterLaterEvent = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(cursorAfterLaterEvent, 0)
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: directory.path
+        )
+        let recovered = await waitUntil(timeout: 5) {
+            session.lastSeq == 1 && session.lastError == nil
+        }
+        XCTAssertTrue(recovered, "recovery must replay failed event before advancing cursor")
+        XCTAssertEqual(try log.events().map(\.seq), [1])
+        await session.stop()
+    }
+
     func testEndEventBufferingKeepsLiveEventsOrderedDuringAsyncFlush() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }

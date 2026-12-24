@@ -63,6 +63,8 @@ public final class Session: ObservableObject {
     private var welcomeAborted = false
     private var eventBufferDepth = 0
     private var bufferedEvents: [(seq: Int, kind: String, data: JSONObject)] = []
+    private var persistenceFailed = false
+    private var persistenceRecoveryTask: Task<Void, Never>?
 
     public init(
         connection: any Connection,
@@ -126,6 +128,7 @@ public final class Session: ObservableObject {
         if !started {
             started = true
             welcomeAborted = false
+            persistenceFailed = false
             let stream = await connection.updates()
             updateTask = Task { @MainActor [weak self] in
                 for await update in stream {
@@ -166,6 +169,9 @@ public final class Session: ObservableObject {
         let waiters = welcomeWaiters
         welcomeWaiters = []
         for waiter in waiters { waiter.resume() }
+        persistenceRecoveryTask?.cancel()
+        persistenceRecoveryTask = nil
+        persistenceFailed = false
         syncEpoch += 1
         syncing = false
         pendingRefresh = false
@@ -236,6 +242,7 @@ public final class Session: ObservableObject {
     public func refreshAndSync() async throws {
         if syncing { return }
         syncing = true
+        persistenceFailed = false
         syncEpoch += 1
         let epoch = syncEpoch
         syncAbortReason = nil
@@ -258,6 +265,9 @@ public final class Session: ObservableObject {
         }
         if epoch == syncEpoch {
             await endEventBufferingAndFlush(epoch: epoch)
+            if epoch == syncEpoch && !persistenceFailed {
+                lastError = nil
+            }
         }
     }
 
@@ -317,9 +327,23 @@ public final class Session: ObservableObject {
             bufferedEvents = []
             bufferedSeqs.removeAll()
             if events.isEmpty { break }
+            var failed = false
             for event in events {
                 guard epoch == syncEpoch else { return }
-                await persistAndProject(seq: event.seq, kind: event.kind, data: event.data)
+                let persisted = await persistAndProject(
+                    seq: event.seq,
+                    kind: event.kind,
+                    data: event.data
+                )
+                if !persisted {
+                    failed = true
+                    break
+                }
+            }
+            if failed {
+                bufferedEvents.removeAll()
+                bufferedSeqs.removeAll()
+                break
             }
         }
         guard epoch == syncEpoch else { return }
@@ -509,17 +533,55 @@ public final class Session: ObservableObject {
             checkReplayBarrier()
             return
         }
-        await persistAndProject(seq: seq, kind: kind, data: data)
+        if persistenceFailed { return }
+        _ = await persistAndProject(seq: seq, kind: kind, data: data)
     }
 
-    private func persistAndProject(seq: Int, kind: String, data: JSONObject) async {
-        let inserted = (try? eventLog.append(seq: seq, kind: kind, data: data)) ?? false
-        guard inserted else { return }
+    @discardableResult
+    private func persistAndProject(seq: Int, kind: String, data: JSONObject) async -> Bool {
+        let inserted: Bool
+        do {
+            inserted = try eventLog.append(seq: seq, kind: kind, data: data)
+        } catch {
+            handlePersistenceFailure(error, seq: seq)
+            return false
+        }
+        guard inserted else { return true }
         if seq > lastSeq {
             lastSeq = seq
             await connection.setLastSeq(lastSeq)
         }
         await applyProjection(kind: kind, data: data)
+        return true
+    }
+
+    private func handlePersistenceFailure(_ error: Error, seq: Int) {
+        persistenceFailed = true
+        lastError = "Could not save event \(seq): \(error.localizedDescription)"
+        schedulePersistenceRecovery()
+    }
+
+    private func schedulePersistenceRecovery() {
+        guard started, persistenceRecoveryTask == nil else { return }
+        persistenceRecoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: .milliseconds(100))
+            while self.syncing && self.started && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            if self.started && !Task.isCancelled {
+                do {
+                    try await self.refreshAndSync()
+                } catch {
+                    self.persistenceFailed = true
+                    self.lastError = String(describing: error)
+                }
+            }
+            self.persistenceRecoveryTask = nil
+            if self.persistenceFailed && self.started {
+                self.schedulePersistenceRecovery()
+            }
+        }
     }
 
     private static func hasSeqRange(
