@@ -2,7 +2,7 @@
 # Plan 0068 W4: run SevnLinkTests on the iOS Simulator against a local host.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
+root=$(unset CDPATH && cd -- "$(dirname "$0")/../../../.." && pwd)
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "skip: link iOS tests need macOS"
   exit 0

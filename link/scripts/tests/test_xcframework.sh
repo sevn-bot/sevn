@@ -2,7 +2,7 @@
 # Plan 0068 W1.2: the SevnLinkFFI XCFramework has the four D5 target slices.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
+root=$(unset CDPATH && cd -- "$(dirname "$0")/../../.." && pwd)
 xc="${SEVN_XCFRAMEWORK:-$root/apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework}"
 
 if [ ! -d "$xc" ]; then

@@ -2,7 +2,7 @@
 # Plan 0068 W3.1: committed generated Swift must match UniFFI metadata.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
+root=$(unset CDPATH && cd -- "$(dirname "$0")/../../.." && pwd)
 target_dir="${CARGO_TARGET_DIR:-$root/link/target}"
 case "$target_dir" in
   /*) ;;

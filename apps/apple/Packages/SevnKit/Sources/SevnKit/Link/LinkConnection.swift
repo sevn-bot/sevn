@@ -317,6 +317,20 @@ public actor LinkConnection: Connection {
         guard currentStatus == .connected, let attempt = currentAttempt else {
             throw ConnectionError.notConnected
         }
+        return try await sendRequest(
+            method: method,
+            params: params,
+            opId: opId,
+            attempt: attempt
+        )
+    }
+
+    private func sendRequest(
+        method: String,
+        params: JSONObject,
+        opId: String?,
+        attempt: LinkAttempt
+    ) async throws -> JSONObject {
         let body = normalizeRequestParams(method: method, params: params, opId: opId)
         let id = String(nextID)
         nextID += 1
@@ -566,7 +580,6 @@ public actor LinkConnection: Connection {
         case .state(.connected):
             guard !welcomed, !probeInFlight else { break }
             probeInFlight = true
-            setStatus(.connected)
             Task { [weak self] in
                 await self?.probeWelcome(token: token)
             }
@@ -600,14 +613,24 @@ public actor LinkConnection: Connection {
 
     private func probeWelcome(token: UUID) async {
         guard let attempt = currentAttempt, attempt.token == token, probeInFlight else { return }
-        var hostSeq = 0
-        if let result = try? await request(
-            method: "sync.since",
-            params: ["seq": .int(Int.max), "limit": .int(1)],
-            opId: nil
-        ) {
-            hostSeq = result["host_seq"]?.intValue ?? 0
+        let result: JSONObject
+        do {
+            result = try await sendRequest(
+                method: "sync.since",
+                params: ["seq": .int(Int.max), "limit": .int(1)],
+                opId: nil,
+                attempt: attempt
+            )
+        } catch {
+            guard let current = currentAttempt, current.token == token, probeInFlight, !welcomed else {
+                return
+            }
+            let mapped = ConnectionError.mapped(from: error)
+            terminateAttempt(current, error: mapped)
+            finishHandshake(mapped)
+            return
         }
+        let hostSeq = result["host_seq"]?.intValue ?? 0
         guard let current = currentAttempt, current.token == token, probeInFlight, !welcomed else {
             return
         }
@@ -616,6 +639,7 @@ public actor LinkConnection: Connection {
         everConnected = true
         reconnectAttempt = 0
         current.timeoutTask?.cancel()
+        setStatus(.connected)
         emit(.frame(.welcome(Welcome(caps: caps, host_seq: hostSeq, proto: 1))))
         finishHandshake(nil)
     }

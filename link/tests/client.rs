@@ -659,22 +659,8 @@ fn client_open_stream_roundtrip() {
             .any(|event| matches!(event, Recorded::Text(Channel::Rpc, text) if text == &close_text))
     });
     assert!(saw_close, "client did not see stream.close text");
-    std::thread::sleep(Duration::from_millis(300));
 
-    // The link outlives its streams and a closed stream can be reopened.
-    session
-        .client
-        .send_text(Channel::Rpc, "still-here".to_owned());
-    assert!(
-        session
-            .frames
-            .wait_for(Duration::from_secs(5), |frame| {
-                matches!(frame, Frame::ConnText { text, .. } if text.as_str() == "still-here")
-            })
-            .is_some(),
-        "the link closed with the stream"
-    );
-
+    // Reopen immediately: the old channel's ChannelClose may still be in flight.
     let reopened = session.client.open_stream("s1".to_owned());
     session
         .client
@@ -691,6 +677,20 @@ fn client_open_stream_roundtrip() {
             })
             .is_some(),
         "host did not receive reopened stream:s1 binary"
+    );
+
+    // The link outlives its streams after the late close event arrives.
+    session
+        .client
+        .send_text(Channel::Rpc, "still-here".to_owned());
+    assert!(
+        session
+            .frames
+            .wait_for(Duration::from_secs(5), |frame| {
+                matches!(frame, Frame::ConnText { text, .. } if text.as_str() == "still-here")
+            })
+            .is_some(),
+        "the link closed with the stream"
     );
 }
 

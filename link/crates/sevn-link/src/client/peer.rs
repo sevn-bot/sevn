@@ -42,6 +42,14 @@ enum Outbound {
     Binary { channel: Channel, bytes: Vec<u8> },
 }
 
+struct ClientState {
+    channels: Vec<ChannelState>,
+    closed_streams: HashSet<String>,
+    superseded: HashSet<ChannelId>,
+    video_rx: VideoReceiver,
+    connected_emitted: bool,
+}
+
 pub(crate) fn run_worker(
     config: LinkConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<ClientCommand>,
@@ -174,13 +182,17 @@ async fn run_client(
     let mut pending: Option<SdpPendingOffer> = Some(pending);
     let mut pending_candidates: Vec<String> = Vec::new();
     let mut pending_streams = pending_streams;
-    let mut closed_streams: HashSet<String> = HashSet::new();
+    let mut state = ClientState {
+        channels,
+        closed_streams: HashSet::new(),
+        superseded: HashSet::new(),
+        video_rx: VideoReceiver::new(),
+        connected_emitted: false,
+    };
     let mut answer_applied = false;
-    let mut connected_emitted = false;
     let mut closed_notified = false;
     let mut local_close = false;
     let mut close_deadline: Option<Instant> = None;
-    let mut video_rx = VideoReceiver::new();
 
     loop {
         let next_timeout = loop {
@@ -196,15 +208,9 @@ async fn run_client(
                     .await;
                 }
                 Ok(Output::Event(event)) => {
-                    if let Some((code, reason)) = handle_event(
-                        event,
-                        &mut channels,
-                        &mut closed_streams,
-                        shared,
-                        &mut video_rx,
-                        &mut connected_emitted,
-                        local_close,
-                    ) {
+                    if let Some((code, reason)) =
+                        handle_event(event, &mut rtc, &mut state, shared, local_close)
+                    {
                         emit_closed_once(shared, &mut closed_notified, code, &reason);
                         return;
                     }
@@ -217,10 +223,7 @@ async fn run_client(
             }
         };
 
-        if !local_close
-            && let Err(err) =
-                pump_outbound(&mut rtc, &mut channels, &mut outbound, &mut closed_streams)
-        {
+        if !local_close && let Err(err) = pump_outbound(&mut rtc, &mut state, &mut outbound) {
             warn!(error = %err, "client write failed");
             emit_closed_once(shared, &mut closed_notified, 1011, "write failed");
             return;
@@ -270,7 +273,7 @@ async fn run_client(
                                         add_remote_candidate(&mut rtc, &candidate);
                                     }
                                     for handle in pending_streams.drain(..) {
-                                        ensure_stream_channel(&mut rtc, &mut channels, &mut closed_streams, &handle.id);
+                                        ensure_stream_channel(&mut rtc, &mut state, &handle.id);
                                     }
                                 }
                                 Err(err) => {
@@ -296,7 +299,7 @@ async fn run_client(
                     }
                     Some(ClientCommand::OpenStream { handle }) => {
                         if answer_applied {
-                            ensure_stream_channel(&mut rtc, &mut channels, &mut closed_streams, &handle.id);
+                            ensure_stream_channel(&mut rtc, &mut state, &handle.id);
                         } else {
                             pending_streams.push(handle);
                         }
@@ -304,7 +307,7 @@ async fn run_client(
                     Some(ClientCommand::Close) => {
                         if !local_close {
                             local_close = true;
-                            let ids: Vec<ChannelId> = channels.iter().map(|channel| channel.id).collect();
+                            let ids: Vec<ChannelId> = state.channels.iter().map(|channel| channel.id).collect();
                             for id in ids {
                                 rtc.direct_api().close_data_channel(id);
                             }
@@ -366,21 +369,32 @@ fn fixed_channels_open(channels: &[ChannelState]) -> bool {
     })
 }
 
-fn ensure_stream_channel(
-    rtc: &mut Rtc,
-    channels: &mut Vec<ChannelState>,
-    closed_streams: &mut HashSet<String>,
-    id: &str,
-) {
-    let label = stream_label(id);
-    closed_streams.remove(&label);
-    if channels.iter().any(|channel| channel.label == label) {
-        return;
+fn close_channels_for_label(rtc: &mut Rtc, state: &mut ClientState, label: &str) {
+    let ids: Vec<ChannelId> = state
+        .channels
+        .iter()
+        .filter(|channel| channel.label == label)
+        .map(|channel| channel.id)
+        .collect();
+    state.channels.retain(|channel| channel.label != label);
+    for id in ids {
+        if !is_fixed_label(label) {
+            state.superseded.insert(id);
+        }
+        rtc.direct_api().close_data_channel(id);
     }
+}
+
+fn ensure_stream_channel(rtc: &mut Rtc, state: &mut ClientState, id: &str) {
+    let label = stream_label(id);
+    state.closed_streams.remove(&label);
+    // A reopened stream always gets a fresh channel; closing any previous channel
+    // keeps a late ChannelClose(old_id) from removing or poisoning the new label.
+    close_channels_for_label(rtc, state, &label);
     let channel_id = rtc
         .direct_api()
         .create_data_channel(dynamic_channel_config(&label));
-    channels.push(ChannelState {
+    state.channels.push(ChannelState {
         label,
         id: channel_id,
         open: false,
@@ -390,23 +404,27 @@ fn ensure_stream_channel(
 
 fn handle_event(
     event: Event,
-    channels: &mut Vec<ChannelState>,
-    closed_streams: &mut HashSet<String>,
+    rtc: &mut Rtc,
+    state: &mut ClientState,
     shared: &Arc<Shared>,
-    video_rx: &mut VideoReceiver,
-    connected_emitted: &mut bool,
     local_close: bool,
 ) -> Option<(u16, String)> {
     match event {
         Event::ChannelOpen(id, label) => {
+            if state.superseded.contains(&id) {
+                return None;
+            }
             let mut announce: Option<String> = None;
-            if let Some(channel) = channels.iter_mut().find(|channel| channel.id == id) {
+            if let Some(channel) = state.channels.iter_mut().find(|channel| channel.id == id) {
                 channel.open = true;
                 if !channel.announced {
                     channel.announced = true;
                     announce = Some(channel.label.clone());
                 }
-            } else if let Some(channel) = channels.iter_mut().find(|channel| channel.label == label)
+            } else if let Some(channel) = state
+                .channels
+                .iter_mut()
+                .find(|channel| channel.label == label)
             {
                 channel.id = id;
                 channel.open = true;
@@ -415,7 +433,7 @@ fn handle_event(
                     announce = Some(channel.label.clone());
                 }
             } else {
-                channels.push(ChannelState {
+                state.channels.push(ChannelState {
                     label: label.clone(),
                     id,
                     open: true,
@@ -429,38 +447,56 @@ fn handle_event(
             {
                 listener.on_open(channel);
             }
-            if !*connected_emitted && fixed_channels_open(channels) {
-                *connected_emitted = true;
+            if !state.connected_emitted && fixed_channels_open(&state.channels) {
+                state.connected_emitted = true;
                 if let Some(listener) = shared.listener() {
                     listener.on_state(LinkState::Connected);
                 }
             }
         }
         Event::ChannelData(data) => {
-            let channel = channels
+            let channel = state
+                .channels
                 .iter()
                 .find(|channel| channel.id == data.id)
                 .and_then(|channel| Channel::from_label(&channel.label));
-            if let Some(channel) = channel
-                && let Some(listener) = shared.listener()
-            {
+            if let Some(channel) = channel {
                 if data.binary {
-                    listener.on_binary(channel, data.data);
+                    if let Some(listener) = shared.listener() {
+                        listener.on_binary(channel, data.data);
+                    }
                 } else {
-                    listener.on_text(channel, String::from_utf8_lossy(&data.data).into_owned());
+                    let text = String::from_utf8_lossy(&data.data).into_owned();
+                    if let Some(ended) = closed_stream_label(&text)
+                        && state.channels.iter().any(|item| item.label == ended)
+                    {
+                        // Forget the finished stream before the host's ChannelClose
+                        // arrives, so an immediate reuse of the id gets a fresh channel.
+                        close_channels_for_label(rtc, state, &ended);
+                        state.closed_streams.insert(ended);
+                    }
+                    if let Some(listener) = shared.listener() {
+                        listener.on_text(channel, text);
+                    }
                 }
             }
         }
         Event::ChannelClose(id) => {
-            let index = channels.iter().position(|channel| channel.id == id)?;
-            let removed = channels.remove(index);
+            let index = state.channels.iter().position(|channel| channel.id == id)?;
+            let removed = state.channels.remove(index);
             if is_fixed_label(&removed.label) {
                 if !local_close {
                     return Some((1000, "closed".to_owned()));
                 }
             } else {
                 debug!(stream = %removed.label, "stream channel closed");
-                closed_streams.insert(removed.label);
+                if !state
+                    .channels
+                    .iter()
+                    .any(|item| item.label == removed.label)
+                {
+                    state.closed_streams.insert(removed.label);
+                }
             }
         }
         Event::Closed => {
@@ -470,11 +506,13 @@ fn handle_event(
         }
         Event::MediaData(data) => {
             if let Some(listener) = shared.video() {
-                video_rx.push(&listener, data.time, &data.data, data.is_keyframe());
+                state
+                    .video_rx
+                    .push(&listener, data.time, &data.data, data.is_keyframe());
             }
         }
         Event::Connected => debug!("client rtc connected"),
-        Event::IceConnectionStateChange(state) => debug!(?state, "client ice state"),
+        Event::IceConnectionStateChange(ice) => debug!(?ice, "client ice state"),
         _ => {}
     }
     None
@@ -482,25 +520,26 @@ fn handle_event(
 
 fn pump_outbound(
     rtc: &mut Rtc,
-    channels: &mut Vec<ChannelState>,
+    state: &mut ClientState,
     outbound: &mut VecDeque<Outbound>,
-    closed_streams: &mut HashSet<String>,
 ) -> Result<(), String> {
     while let Some(job) = outbound.front() {
         let channel = match job {
             Outbound::Text { channel, .. } | Outbound::Binary { channel, .. } => channel.clone(),
         };
         let label = channel.label();
-        if label.starts_with("stream:") && closed_streams.contains(&label) {
+        if label.starts_with("stream:") && state.closed_streams.contains(&label) {
             // The peer closed this stream; do not reopen it for queued chunks.
             outbound.pop_front();
             continue;
         }
-        if label.starts_with("stream:") && !channels.iter().any(|item| item.label == label) {
-            let id = label["stream:".len()..].to_owned();
-            ensure_stream_channel(rtc, channels, closed_streams, &id);
+        if let Some(id) = label.strip_prefix("stream:")
+            && !state.channels.iter().any(|item| item.label == label)
+        {
+            ensure_stream_channel(rtc, state, id);
         }
-        let Some(target) = channels
+        let Some(target) = state
+            .channels
             .iter()
             .find(|item| item.label == label && item.open)
             .map(|item| item.id)
@@ -511,25 +550,48 @@ fn pump_outbound(
             Outbound::Text { text, .. } => (false, text.as_bytes().to_vec()),
             Outbound::Binary { bytes, .. } => (true, bytes.clone()),
         };
-        let written = {
+        let write_result = {
             let Some(mut handle) = rtc.channel(target) else {
+                if label.starts_with("stream:") {
+                    state.channels.retain(|item| item.id != target);
+                    state.superseded.insert(target);
+                    state.closed_streams.insert(label);
+                    outbound.pop_front();
+                    continue;
+                }
                 return Ok(());
             };
             handle
                 .write(binary, &payload)
-                .map_err(|err| err.to_string())?
+                .map_err(|err| err.to_string())
+        };
+        let written = match write_result {
+            Ok(written) => written,
+            Err(err) if label.starts_with("stream:") => {
+                debug!(error = %err, stream = %label, "dropping write to closing stream channel");
+                if let Some(index) = state.channels.iter().position(|item| item.id == target) {
+                    let removed = state.channels.remove(index);
+                    state.superseded.insert(removed.id);
+                    state.closed_streams.insert(removed.label);
+                }
+                rtc.direct_api().close_data_channel(target);
+                outbound.pop_front();
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         if !written {
             break;
         }
         if let Some(Outbound::Text { text, .. }) = outbound.pop_front()
             && let Some(ended) = closed_stream_label(&text)
-            && let Some(index) = channels.iter().position(|item| item.label == ended)
+            && let Some(index) = state.channels.iter().position(|item| item.label == ended)
         {
-            let finished = channels.remove(index);
+            let finished = state.channels.remove(index);
+            state.superseded.insert(finished.id);
             rtc.direct_api().close_data_channel(finished.id);
             debug!(stream = %finished.label, "closed our finished stream channel");
-            closed_streams.insert(finished.label);
+            state.closed_streams.insert(finished.label);
         }
     }
     Ok(())

@@ -2,7 +2,7 @@
 # Plan 0068 W3.1, D5: build SevnLinkFFI.xcframework for macOS, iOS and iOS Simulator.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+root=$(unset CDPATH && cd -- "$(dirname "$0")/../.." && pwd)
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "build_xcframework.sh needs macOS and Xcode" >&2
   exit 1

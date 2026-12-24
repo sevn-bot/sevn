@@ -467,6 +467,59 @@ final class LinkConnectionTests: XCTestCase {
         await cancellingLink.close()
     }
 
+    func testFailedProbeFailsAllHandshakeWaiters() async throws {
+        let host = try await LinkTestHost.start()
+        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
+        try await signaling.connect()
+        defer {
+            Task {
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(5),
+            requestTimeout: .milliseconds(1),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20
+        )
+        defer {
+            Task { await link.close() }
+        }
+        let outcomes = await withTaskGroup(of: Result<Void, Error>.self) { group in
+            for _ in 0..<2 {
+                group.addTask {
+                    do {
+                        try await link.connect()
+                        return .success(())
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+            var results: [Result<Void, Error>] = []
+            for await result in group { results.append(result) }
+            return results
+        }
+        XCTAssertEqual(outcomes.count, 2)
+        for outcome in outcomes {
+            switch outcome {
+            case .success:
+                XCTFail("a probe timeout must not complete the handshake")
+            case .failure(let error as ConnectionError):
+                XCTAssertEqual(error, .timeout)
+            case .failure(let error):
+                XCTFail("expected timeout, got \(error)")
+            }
+        }
+        let status = await link.status()
+        XCTAssertEqual(status, .closed)
+        await link.close()
+        await signaling.close()
+        await host.stop()
+    }
+
     func testSignalingConnectTimeoutIsBounded() async throws {
         let signaling = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:1/ws")!,

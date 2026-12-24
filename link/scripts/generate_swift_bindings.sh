@@ -2,10 +2,10 @@
 # Plan 0068 W3.1: regenerate the UniFFI Swift bindings from the host staticlib.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+root=$(unset CDPATH && cd -- "$(dirname "$0")/../.." && pwd)
 out="${1:?usage: generate_swift_bindings.sh <out-dir>}"
 mkdir -p "$out"
-out=$(CDPATH= cd -- "$out" && pwd)
+out=$(unset CDPATH && cd -- "$out" && pwd)
 target_dir="${CARGO_TARGET_DIR:-$root/link/target}"
 case "$target_dir" in
   /*) ;;
