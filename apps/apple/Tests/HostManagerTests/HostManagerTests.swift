@@ -659,7 +659,8 @@ final class HostManagerTests: XCTestCase {
         XCTAssertTrue(running)
         launcher.failUnregister = true
         checker.setScript([false])
-        await manager.stop()
+        let stopped = await manager.stop()
+        XCTAssertFalse(stopped)
         guard case .failed(let reason) = manager.status else {
             return XCTFail("expected failed state, got \(manager.status)")
         }
@@ -674,7 +675,8 @@ final class HostManagerTests: XCTestCase {
         await manager.start()
         let running = await waitUntil { manager.status == .running }
         XCTAssertTrue(running)
-        await manager.stop()
+        let stopped = await manager.stop()
+        XCTAssertFalse(stopped)
         XCTAssertEqual(manager.status, .unhealthy("Host still answers /health after stop"))
         XCTAssertEqual(manager.health, .running)
         XCTAssertEqual(manager.lastError, "Host still answers /health after stop")
@@ -1005,7 +1007,8 @@ final class HostManagerTests: XCTestCase {
         manager.connectToRunningHost()
         XCTAssertEqual(manager.status, .running)
         XCTAssertFalse(manager.managesAgent)
-        await manager.stop()
+        let stopped = await manager.stop()
+        XCTAssertFalse(stopped)
         XCTAssertEqual(launcher.unregisterCount, 0)
         XCTAssertEqual(launcher.registerCount, 0)
         XCTAssertNotNil(manager.lastError)

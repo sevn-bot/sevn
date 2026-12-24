@@ -198,10 +198,11 @@ public final class HostManager: ObservableObject {
     }
 
     /// D12: stop = unregister + wait (<= 10 s) for /health to fail.
-    public func stop() async {
+    @discardableResult
+    public func stop() async -> Bool {
         guard managesAgent else {
             lastError = "This host was started by the CLI"
-            return
+            return false
         }
         running = false
         pollTask?.cancel()
@@ -211,7 +212,7 @@ public final class HostManager: ObservableObject {
         } catch {
             lastError = String(describing: error)
             status = .failed("Could not stop host: \(error.localizedDescription)")
-            return
+            return false
         }
         status = .stopping
         let deadline = ContinuousClock.now + stopTimeout
@@ -220,7 +221,7 @@ public final class HostManager: ObservableObject {
             if !alive {
                 health = .down
                 status = .stopped
-                return
+                return true
             }
             if Task.isCancelled { break }
             try? await Task.sleep(for: stopPollInterval)
@@ -228,6 +229,7 @@ public final class HostManager: ObservableObject {
         health = .running
         status = .unhealthy("Host still answers /health after stop")
         lastError = "Host still answers /health after stop"
+        return false
     }
 
     /// D12: Restart button after a crash loop.

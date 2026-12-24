@@ -235,8 +235,11 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func stopHost() async {
-        await session?.stop()
-        await hostManager.stop()
+        if await hostManager.stop() {
+            await session?.stop()
+        } else {
+            errorMessage = hostManager.lastError ?? hostManager.status.title
+        }
     }
 
     func startHost() async {
