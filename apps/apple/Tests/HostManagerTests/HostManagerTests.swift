@@ -315,6 +315,31 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(checker.checkCount, 0)
     }
 
+    func testManagedHostProfileIgnoresOtherPersistedLocalHost() async throws {
+        let docker = HostProfile(
+            hostID: "docker",
+            name: "Docker",
+            url: "ws://127.0.0.1:8788/ws",
+            tokenSource: .keychain(service: "bot.sevn.docker", account: "docker"),
+            kind: .local
+        )
+        let manager = makeManager(
+            launcher: FakeLaunchAgent(),
+            checker: FakeHealthChecker([true]),
+            defaults: defaults()
+        )
+        let selected = HostManager.managedHostProfile(
+            persistedProfiles: [docker],
+            localProfile: manager.localProfile
+        )
+        XCTAssertEqual(selected, manager.localProfile)
+        XCTAssertNotEqual(selected, docker)
+        XCTAssertEqual(selected.hostID, "local")
+        XCTAssertEqual(selected.url, "ws://127.0.0.1:\(manager.port)/ws")
+        XCTAssertEqual(selected.kind, .local)
+        XCTAssertEqual(selected.tokenSource, .tokenFile(path: nil))
+    }
+
     func testPermissionsGuideReflectsPreflight() async throws {
         let checker = FakePermissionChecker(
             PermissionSnapshot(screenRecording: .notDetermined, accessibility: .denied)

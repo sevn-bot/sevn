@@ -84,7 +84,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private func configureSession() {
         do {
             let profiles = try HostProfiles.load()
-            let local = profiles.first(where: { $0.kind == .local }) ?? hostManager.localProfile
+            let local = HostManager.managedHostProfile(
+                persistedProfiles: profiles,
+                localProfile: hostManager.localProfile
+            )
             self.profiles = profiles.isEmpty ? [local] : profiles
             if profiles.isEmpty {
                 try? HostProfiles.save(self.profiles)

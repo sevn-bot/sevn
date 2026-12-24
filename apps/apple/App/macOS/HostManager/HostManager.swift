@@ -98,6 +98,16 @@ public final class HostManager: ObservableObject {
         HostProfiles.localDefault(port: port)
     }
 
+    /// The app's HostManager only starts/stops the bundled host, so its session must use that
+    /// profile even when persisted profiles contain other local hosts (for example Docker).
+    public static func managedHostProfile(
+        persistedProfiles: [HostProfile],
+        localProfile: HostProfile
+    ) -> HostProfile {
+        _ = persistedProfiles
+        return localProfile
+    }
+
     /// Start the host agent, restarting it when the bundle version changed (D10/D12).
     public func start() async {
         managesAgent = true
