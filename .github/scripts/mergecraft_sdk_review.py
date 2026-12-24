@@ -31,7 +31,12 @@ from pathlib import Path
 from typing import Any
 
 # Paths the mergeCraft workflow also passes as ignore_paths.
-IGNORE_PATHSPECS = (":(exclude,glob)host/evals/**/*.jsonl", ":(exclude)CHANGELOG.md")
+IGNORE_PATHSPECS = (
+    ":(exclude,glob)host/evals/**/*.jsonl",
+    ":(exclude)CHANGELOG.md",
+    ":(exclude)apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift",
+    ":(exclude)apps/apple/Sevn.xcodeproj/project.pbxproj",
+)
 MAX_FILE_DIFF_CHARS = 60_000
 MAX_READ_LINES = 400
 MAX_FILE_BYTES = 512 * 1024
