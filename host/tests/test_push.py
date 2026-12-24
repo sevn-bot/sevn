@@ -1,8 +1,4 @@
-"""Plan 0080 W1.6 — push envelope v1, reference decoder and the edge canary variant.
-
-Markers: all contracts here land in W7
-(``xfail(strict=False, reason="green after W7")``); W7.R removes them.
-"""
+"""Plan 0080 W1.6 — push envelope v1, reference decoder and the edge canary variant."""
 
 from __future__ import annotations
 
@@ -15,8 +11,6 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from support.canary import canary
-
-W7 = pytest.mark.xfail(strict=False, reason="green after W7")
 
 PLAINTEXT: dict[str, Any] = {
     "bot_id": "bot_1",
@@ -40,7 +34,6 @@ def _x25519_keypair() -> tuple[bytes, bytes]:
     return raw_private, raw_public
 
 
-@W7
 def test_push_envelope_v1_fields_and_exp() -> None:
     from sevn.identity import push_keys
 
@@ -79,7 +72,13 @@ def test_push_envelope_v1_fields_and_exp() -> None:
     assert len(push_keys.unb64u(str(envelope["ct"]))) == len(plaintext_bytes) + 16
     assert "The build finished" not in json.dumps(envelope)
     # The reference decoder opens it and returns the plaintext and ts.
-    opened, ts = push_keys.open_envelope(device_sk, envelope, kid="dev_phone", now=1_800_000_001)
+    opened, ts = push_keys.open_envelope(
+        device_sk,
+        envelope,
+        host_pubkey_x25519=host_key.public_key,
+        kid="dev_phone",
+        now=1_800_000_001,
+    )
     assert opened == PLAINTEXT
     assert ts == 1_800_000_000
     # Independent X25519 key: a different device cannot open it.
@@ -103,7 +102,6 @@ def test_push_envelope_v1_fields_and_exp() -> None:
         )
 
 
-@W7
 def test_envelope_rejects_expired_and_replayed_ts() -> None:
     from sevn.identity import push_keys
 
@@ -135,25 +133,66 @@ def test_envelope_rejects_expired_and_replayed_ts() -> None:
         ttl=60,
     )
     with pytest.raises(push_keys.EnvelopeError, match="expired envelope"):
-        push_keys.open_envelope(device_sk, expired, kid="dev_phone", now=ts + 61, last_ts=0)
+        push_keys.open_envelope(
+            device_sk,
+            expired,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=ts + 61,
+            last_ts=0,
+        )
     with pytest.raises(push_keys.EnvelopeError, match="replayed envelope"):
-        push_keys.open_envelope(device_sk, envelope, kid="dev_phone", now=ts + 10, last_ts=ts)
+        push_keys.open_envelope(
+            device_sk,
+            envelope,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=ts + 10,
+            last_ts=ts,
+        )
     with pytest.raises(push_keys.EnvelopeError, match="replayed envelope"):
-        push_keys.open_envelope(device_sk, envelope, kid="dev_phone", now=ts + 10, last_ts=ts + 5)
+        push_keys.open_envelope(
+            device_sk,
+            envelope,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=ts + 10,
+            last_ts=ts + 5,
+        )
     tampered = dict(envelope)
     ct = push_keys.unb64u(str(tampered["ct"]))
     tampered["ct"] = push_keys.b64u(bytes([ct[0] ^ 0x01]) + ct[1:])
     with pytest.raises(push_keys.EnvelopeError, match="bad envelope"):
-        push_keys.open_envelope(device_sk, tampered, kid="dev_phone", now=ts + 10, last_ts=0)
+        push_keys.open_envelope(
+            device_sk,
+            tampered,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=ts + 10,
+            last_ts=0,
+        )
     wrong_version = {**envelope, "v": 2}
     with pytest.raises(push_keys.EnvelopeError, match="bad envelope"):
-        push_keys.open_envelope(device_sk, wrong_version, kid="dev_phone", now=ts + 10, last_ts=0)
+        push_keys.open_envelope(
+            device_sk,
+            wrong_version,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=ts + 10,
+            last_ts=0,
+        )
     too_long = {**envelope, "exp": ts + 3601}
     with pytest.raises(push_keys.EnvelopeError, match="bad envelope"):
-        push_keys.open_envelope(device_sk, too_long, kid="dev_phone", now=ts + 10, last_ts=0)
+        push_keys.open_envelope(
+            device_sk,
+            too_long,
+            host_pubkey_x25519=host_key.public_key,
+            kid="dev_phone",
+            now=ts + 10,
+            last_ts=0,
+        )
 
 
-@W7
 async def test_push_plaintext_absent_from_edge_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -212,7 +251,6 @@ async def test_push_plaintext_absent_from_edge_request(
         assert opened["body"] == secret_text
 
 
-@W7
 def test_live_activity_payload_has_only_non_sensitive_fields() -> None:
     from sevn.api import push as push_api
 

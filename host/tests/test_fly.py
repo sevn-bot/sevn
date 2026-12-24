@@ -1,8 +1,4 @@
-"""Plan 0080 W1.6 — push envelope v1, live activities, public mode, fly.io and edge hook URLs.
-
-Markers: all contracts here land in W7
-(``xfail(strict=False, reason="green after W7")``); W7.R removes them.
-"""
+"""Plan 0080 W1.6 — push envelope v1, live activities, public mode, fly.io and edge hook URLs."""
 
 from __future__ import annotations
 
@@ -16,10 +12,7 @@ from support.http_app import running_app
 from support.repo import repo_root
 from support.routines import open_rpc, rpc
 
-W7 = pytest.mark.xfail(strict=False, reason="green after W7")
 
-
-@W7
 def test_fly_toml_volume_allowed_hosts_health() -> None:
     doc = tomllib.loads((repo_root() / "deploy" / "fly.toml").read_text(encoding="utf-8"))
     app = doc["app"]
@@ -40,7 +33,6 @@ def test_fly_toml_volume_allowed_hosts_health() -> None:
     assert "ws" not in json.dumps(doc).lower() or "public_mode" in json.dumps(doc).lower()
 
 
-@W7
 def test_public_mode_serves_only_health_and_hooks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -63,7 +55,6 @@ def test_public_mode_serves_only_health_and_hooks(
         assert hook.json() == {"error": "invalid_signature"}
 
 
-@W7
 def test_routines_return_public_hook_url_when_edge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

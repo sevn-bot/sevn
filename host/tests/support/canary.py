@@ -122,6 +122,14 @@ class Canary:
         if not self._closed:
             self._frames.append(frame)
 
+    def note_edge_log(self, payload: str) -> None:
+        """Record one captured edge log line (plan 0080 K-CANARY edge variant)."""
+        note_edge_log(payload)
+
+    def note_edge_request(self, payload: str) -> None:
+        """Record one captured outbound edge request (plan 0080 push canary)."""
+        note_edge_request(payload)
+
     def assert_absent(self, value: str, *, skip: tuple[str, ...] = ()) -> None:
         """Fail when ``value`` appears in any capture, or in any not named in ``skip``."""
         ignored = {_known(name) for name in skip}
