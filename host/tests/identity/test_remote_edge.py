@@ -1,8 +1,4 @@
-"""Plan 0080 W1.1 — remote access host contracts (pairing x25519/edge, DTLS, push migration).
-
-Markers: tests for behaviour added by W2 carry
-``xfail(strict=False, reason="green after W2")``; W2.R removes them.
-"""
+"""Plan 0080 W1.1 — remote access host contracts (pairing x25519/edge, DTLS, push migration)."""
 
 from __future__ import annotations
 
@@ -42,8 +38,6 @@ from support.pairing import (
     unb64u,
 )
 from support.repo import repo_root
-
-W2 = pytest.mark.xfail(strict=False, reason="green after W2")
 
 
 @asynccontextmanager
@@ -215,7 +209,6 @@ async def test_host_rate_limit_20_per_hour(tmp_path: Path, monkeypatch: pytest.M
         assert exc.value.message == "too many pairing attempts"
 
 
-@W2
 async def test_pair_complete_pins_device_and_stores_both_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -247,7 +240,6 @@ async def test_pair_complete_pins_device_and_stores_both_keys(
         assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
 
 
-@W2
 async def test_qr_uri_carries_edge_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async with _host(tmp_path, monkeypatch, '\n[edge]\nurl = "https://edge.example"\n') as host:
         owner = await owner_client(host)
@@ -304,7 +296,6 @@ async def test_revoke_closes_sessions_and_persists(
         assert closed2 == (4001, "unauthorized")
 
 
-@W2
 async def test_vectors_python() -> None:
     from sevn.identity import handshake
 
@@ -352,7 +343,6 @@ async def test_vectors_python() -> None:
     assert handshake.normalize_dtls_fp(colon) == host_fp
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 async def test_dtls_vectors_script_reproduces_file() -> None:
     script = repo_root() / "scripts" / "gen_vectors.py"
     spec = importlib.util.spec_from_file_location("sevn_gen_vectors_0080", script)
@@ -396,7 +386,6 @@ def test_migrations_single_head() -> None:
     assert head in completed.stdout, completed.stdout
 
 
-@W2
 def test_push_registrations_migration_upgrade(tmp_path: Path) -> None:
     from alembic import command
     from sevn.store.db import _alembic_config
