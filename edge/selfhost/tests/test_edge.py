@@ -1,0 +1,457 @@
+"""Plan 0080 W1.4 — self-hosted edge (FastAPI + coturn compose) parity with the Worker.
+
+All cases are marked ``xfail(strict=False, reason="green after W5")``; W5.R removes them.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+import socket
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import ClientConnection, connect
+
+ROOT = Path(__file__).resolve().parents[3]
+APP_DIR = ROOT / "edge" / "selfhost" / "app"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+W5 = pytest.mark.xfail(strict=False, reason="green after W5")
+HOST_ID = "host_5giyhl5vrqjpbthvtlx5xf2va4"
+
+
+def b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def unb64u(text_value: str) -> bytes:
+    return base64.urlsafe_b64decode(text_value + "=" * (-len(text_value) % 4))
+
+
+def raw_public(key: Ed25519PrivateKey) -> bytes:
+    return key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+
+def sign(key: Ed25519PrivateKey, message: bytes) -> str:
+    return b64u(key.sign(message))
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class EdgeServer:
+    def __init__(self, port: int, db: Path, turn_secret: str) -> None:
+        self.port = port
+        self.db = db
+        self.turn_secret = turn_secret
+        self.http = f"http://127.0.0.1:{port}"
+        self.ws = f"ws://127.0.0.1:{port}"
+
+    def register_host(self, host_id: str, pubkey_b64: str) -> None:
+        from store import HostStore  # type: ignore[import-not-found]
+
+        HostStore(self.db).put(host_id, pubkey_b64)
+
+
+@contextmanager
+def running_edge(tmp_path: Path) -> Iterator[EdgeServer]:
+    import uvicorn
+    from main import create_app  # type: ignore[import-not-found]
+
+    db = tmp_path / "edge.sqlite"
+    port = free_port()
+    turn_secret = secrets.token_urlsafe(24)
+    app = create_app(
+        db_path=db,
+        turn_secret=turn_secret,
+        turn_urls=(
+            "turn:turn.example:3478?transport=udp",
+            "turn:turn.example:3478?transport=tcp",
+            "turns:turn.example:443?transport=tcp",
+        ),
+    )
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", ws="websockets")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            response = httpx.get(f"http://127.0.0.1:{port}/health", timeout=0.2)
+            if response.status_code == 200:
+                break
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.02)
+    else:
+        raise AssertionError("selfhost edge did not start")
+    try:
+        yield EdgeServer(port, db, turn_secret)
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def recv_json(ws: ClientConnection, timeout: float = 3.0) -> dict[str, Any]:
+    raw = ws.recv(timeout=timeout)
+    return json.loads(raw if isinstance(raw, str) else raw.decode())
+
+
+def recv_until(
+    ws: ClientConnection, match: Callable[[dict[str, Any]], bool], timeout: float = 3.0
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError("expected frame not received")
+        message = recv_json(ws, timeout=remaining)
+        if match(message):
+            return message
+
+
+def hello_host(edge: EdgeServer, host_id: str, key: Ed25519PrivateKey) -> ClientConnection:
+    ws = connect(f"{edge.ws}/v1/host/{host_id}")
+    ts = int(time.time())
+    ws.send(
+        json.dumps(
+            {
+                "t": "hello",
+                "host_id": host_id,
+                "ts": ts,
+                "sig": sign(key, f"sevn-v1|edge|{host_id}{ts}".encode()),
+            }
+        )
+    )
+    assert recv_json(ws)["t"] == "hello.ok"
+    return ws
+
+
+def open_peer(
+    edge: EdgeServer, host_id: str, device_id: str, host: ClientConnection, key: Ed25519PrivateKey
+) -> ClientConnection:
+    peer = connect(f"{edge.ws}/v1/peer/{host_id}")
+    ts = int(time.time())
+    peer.send(json.dumps({"t": "hello", "device_id": device_id, "ts": ts, "sig": "x"}))
+    hello = recv_until(
+        host,
+        lambda frame: (
+            frame.get("t") == "peer.hello"
+            and (frame.get("hello") or {}).get("device_id") == device_id
+        ),
+    )
+    host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+    return peer
+
+
+def close_code(ws: ClientConnection) -> int:
+    try:
+        recv_json(ws, timeout=3.0)
+    except ConnectionClosed as exc:
+        if exc.rcvd is not None:
+            return int(exc.rcvd.code)
+        return 1006
+    return 1000
+
+
+@W5
+def test_host_socket_requires_signed_hello_within_60s_skew(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        now = int(time.time())
+        bad = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+        bad.send(json.dumps({"t": "hello", "host_id": HOST_ID, "ts": now, "sig": "AAAA"}))
+        assert close_code(bad) == 4001
+        stale = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+        stale_ts = now - 61
+        stale.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "host_id": HOST_ID,
+                    "ts": stale_ts,
+                    "sig": sign(key, f"sevn-v1|edge|{HOST_ID}{stale_ts}".encode()),
+                }
+            )
+        )
+        assert close_code(stale) == 4001
+        host = hello_host(edge, HOST_ID, key)
+        host.close()
+
+
+@W5
+def test_peer_relayed_to_host_and_offer_answer_forwarded(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = open_peer(edge, HOST_ID, "dev_phone", host, key)
+        peer.send(json.dumps({"type": "offer", "sdp": "v=0 offer"}))
+        relayed = recv_until(host, lambda frame: frame.get("t") == "signal")
+        assert relayed["signal"] == {"type": "offer", "sdp": "v=0 offer"}
+        host.send(
+            json.dumps(
+                {"t": "signal", "peer": relayed["peer"], "signal": {"type": "answer", "sdp": "v=0"}}
+            )
+        )
+        assert recv_until(peer, lambda frame: frame.get("type") == "answer")["sdp"] == "v=0"
+        host.close()
+        peer.close()
+
+
+@W5
+def test_turn_endpoint_refuses_unknown_peers_and_sets_attributable_username(
+    tmp_path: Path,
+) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = open_peer(edge, HOST_ID, "dev_phone", host, key)
+        refused = httpx.post(
+            f"{edge.http}/v1/turn",
+            json={"host_id": HOST_ID, "device_id": "dev_unknown"},
+            timeout=3.0,
+        )
+        assert refused.status_code == 403
+        assert refused.json() == {"error": "unknown_peer"}
+        granted = httpx.post(
+            f"{edge.http}/v1/turn",
+            json={"host_id": HOST_ID, "device_id": "dev_phone"},
+            timeout=3.0,
+        )
+        assert granted.status_code == 200
+        body = granted.json()
+        exp, host_id, who = body["username"].split(":")
+        assert host_id == HOST_ID and who == "dev_phone"
+        assert abs(int(exp) - (int(time.time()) + 3600)) <= 10
+        assert body["ttl"] == 3600
+        assert any(url.startswith("turn:") for url in body["urls"])
+        assert any(url.startswith("turns:") and ":443" in url for url in body["urls"])
+        assert body["credential"]
+        # TURN REST is HMAC-SHA1(secret, username).
+        import hmac as hmac_mod
+
+        expected = base64.b64encode(
+            hmac_mod.new(
+                edge.turn_secret.encode(), body["username"].encode(), hashlib.sha1
+            ).digest()
+        ).decode()
+        assert body["credential"] == expected
+        host.close()
+        peer.close()
+
+
+@W5
+def test_hooks_forwarded_raw_and_status_returned(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        raw = b'{"message":"\xc3\xa9"}'
+        result: dict[str, Any] = {}
+
+        def post() -> None:
+            response = httpx.post(
+                f"{edge.http}/v1/hooks/{HOST_ID}/route_1",
+                content=raw,
+                headers={
+                    "X-Sevn-Delivery": "delivery-1",
+                    "X-Sevn-Signature": "sha256=" + "a" * 64,
+                    "X-Other": "not-forwarded",
+                },
+                timeout=5.0,
+            )
+            result["status"] = response.status_code
+            result["body"] = response.text
+
+        thread = threading.Thread(target=post)
+        thread.start()
+        hook = recv_until(host, lambda frame: frame.get("t") == "hook")
+        assert hook["route_id"] == "route_1"
+        assert hook["headers"] == {
+            "X-Sevn-Delivery": "delivery-1",
+            "X-Sevn-Signature": "sha256=" + "a" * 64,
+        }
+        assert unb64u(hook["body"]) == raw
+        host.send(
+            json.dumps(
+                {
+                    "t": "hook.response",
+                    "id": hook["id"],
+                    "status": 202,
+                    "body": '{"job_id":"job_1"}',
+                    "headers": {"content-type": "application/json"},
+                }
+            )
+        )
+        thread.join(timeout=5)
+        assert result == {"status": 202, "body": '{"job_id":"job_1"}'}
+        host.close()
+
+
+@W5
+def test_hooks_body_never_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = Ed25519PrivateKey.generate()
+    canary = "canary-hook-body-" + "z" * 24
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        assert httpx.get(f"{edge.http}/health", timeout=3.0).status_code == 200
+        result: dict[str, Any] = {}
+
+        def post() -> None:
+            response = httpx.post(
+                f"{edge.http}/v1/hooks/{HOST_ID}/route_1",
+                content=json.dumps({"message": canary}).encode(),
+                headers={"X-Sevn-Delivery": "delivery-1"},
+                timeout=5.0,
+            )
+            result["status"] = response.status_code
+
+        thread = threading.Thread(target=post)
+        thread.start()
+        hook = recv_until(host, lambda frame: frame.get("t") == "hook")
+        host.send(json.dumps({"t": "hook.response", "id": hook["id"], "status": 202, "body": ""}))
+        thread.join(timeout=5)
+        captured = capsys.readouterr()
+        assert result["status"] == 202
+        assert canary not in captured.out and canary not in captured.err
+        assert all(canary not in record.getMessage() for record in caplog.records)
+        host.close()
+
+
+@W5
+def test_push_endpoint_host_only_and_payload_is_an_envelope(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        payload = {
+            "device_id": "dev_phone",
+            "token": "apns-token",
+            "envelope": {
+                "v": 1,
+                "kid": "dev_phone",
+                "ts": 1800000000,
+                "exp": 1800003600,
+                "n": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "ct": "ciphertext",
+            },
+        }
+        body = json.dumps(payload)
+        ts = int(time.time())
+        assert httpx.post(f"{edge.http}/v1/push", content=body, timeout=3.0).status_code == 401
+        bad = httpx.post(
+            f"{edge.http}/v1/push",
+            content=body,
+            headers={"X-Sevn-Host": HOST_ID, "X-Sevn-Ts": str(ts), "X-Sevn-Sig": "AAAA"},
+            timeout=3.0,
+        )
+        assert bad.status_code == 401
+        invalid_body = json.dumps({"envelope": {"v": 2}})
+        invalid = httpx.post(
+            f"{edge.http}/v1/push",
+            content=invalid_body,
+            headers={
+                "X-Sevn-Host": HOST_ID,
+                "X-Sevn-Ts": str(ts),
+                "X-Sevn-Sig": sign(
+                    key,
+                    f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(invalid_body.encode()).hexdigest()}".encode(),
+                ),
+            },
+            timeout=3.0,
+        )
+        assert invalid.status_code == 400
+        ok = httpx.post(
+            f"{edge.http}/v1/push",
+            content=body,
+            headers={
+                "X-Sevn-Host": HOST_ID,
+                "X-Sevn-Ts": str(ts),
+                "X-Sevn-Sig": sign(
+                    key,
+                    f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
+                ),
+            },
+            timeout=3.0,
+        )
+        assert ok.status_code == 202
+        assert ok.json() == {"queued": True}
+
+
+@W5
+def test_presence_requires_signed_query(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        assert httpx.get(f"{edge.http}/v1/presence/{HOST_ID}", timeout=3.0).status_code == 401
+        host = hello_host(edge, HOST_ID, key)
+        ts = int(time.time())
+        result: dict[str, Any] = {}
+
+        def get() -> None:
+            response = httpx.get(
+                f"{edge.http}/v1/presence/{HOST_ID}?device=dev_phone&ts={ts}&sig=c2ln",
+                timeout=5.0,
+            )
+            result["status"] = response.status_code
+            result["body"] = response.json()
+
+        thread = threading.Thread(target=get)
+        thread.start()
+        query = recv_until(host, lambda frame: frame.get("t") == "presence.query")
+        assert query["device_id"] == "dev_phone"
+        assert query["ts"] == ts and query["sig"] == "c2ln"
+        host.send(json.dumps({"t": "presence.result", "id": query["id"], "online": True}))
+        thread.join(timeout=5)
+        assert result["status"] == 200
+        assert result["body"]["online"] is True
+        host.close()
+
+
+@W5
+def test_kv_equivalent_stores_only_host_to_pubkey(tmp_path: Path) -> None:
+    import sqlite3
+
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = open_peer(edge, HOST_ID, "dev_phone", host, key)
+        peer.send(json.dumps({"type": "offer", "sdp": "v=0"}))
+        recv_until(host, lambda frame: frame.get("t") == "signal")
+        time.sleep(0.05)
+        with sqlite3.connect(edge.db) as connection:
+            rows = connection.execute("SELECT host_id, pubkey FROM hosts").fetchall()
+        assert rows == [(HOST_ID, b64u(raw_public(key)))]
+        host.close()
+        peer.close()
+
+
+@W5
+def test_smoke_script_covers_both_edges() -> None:
+    smoke = (ROOT / "edge" / "scripts" / "smoke.ts").read_text(encoding="utf-8")
+    for marker in ("host", "peer", "turn", "hooks", "push", "presence"):
+        assert marker in smoke.lower()
+    assert "ws://" in smoke or "wss://" in smoke

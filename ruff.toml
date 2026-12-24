@@ -6,3 +6,4 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "BLE", "RUF"]
 
 [lint.per-file-ignores]
 "host/tests/**" = ["S101"]
+"edge/selfhost/tests/**" = ["S101"]

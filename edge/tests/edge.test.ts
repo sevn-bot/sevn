@@ -1,0 +1,351 @@
+import { afterEach, expect } from "vitest";
+import { red } from "./support/red.ts";
+import {
+  connectHost,
+  connectPeer,
+  createEdgeEnv,
+  type EdgeEnv,
+  hostHelloMessage,
+  newEd25519,
+  openSocket,
+  pushMessage,
+  signEd25519,
+  sleep,
+  text,
+} from "./support/worker.ts";
+
+const W4 = red("W4");
+let env: EdgeEnv | null = null;
+
+afterEach(async () => {
+  await env?.close();
+  env = null;
+});
+
+const HOST_ID = "host_5giyhl5vrqjpbthvtlx5xf2va4";
+
+W4("host socket requires signed hello within 60 s skew", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const now = Math.floor(Date.now() / 1000);
+
+  // A bad signature closes 4001.
+  const bad = await openSocket(env, `/v1/host/${HOST_ID}`);
+  bad.send({ t: "hello", host_id: HOST_ID, ts: now, sig: "AAAA" });
+  const badClose = await bad.waitClosed();
+  expect(badClose.code).toBe(4001);
+
+  // Stale timestamp (61 s) closes 4001 even with a valid signature.
+  const stale = await openSocket(env, `/v1/host/${HOST_ID}`);
+  const staleTs = now - 61;
+  stale.send({
+    t: "hello",
+    host_id: HOST_ID,
+    ts: staleTs,
+    sig: await signEd25519(key.privateKey, hostHelloMessage(HOST_ID, staleTs)),
+  });
+  expect((await stale.waitClosed()).code).toBe(4001);
+
+  // A valid hello is accepted and the DO answers hello.ok.
+  const host = await connectHost(env, HOST_ID, key);
+  host.send({ t: "ping" });
+  await sleep(20);
+  expect(host.closed()).toBeNull();
+  host.close();
+});
+
+W4("peer relayed to host and offer/answer forwarded", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const { socket: peer, peerId } = await connectPeer(
+    env,
+    HOST_ID,
+    "dev_phone",
+    host,
+  );
+  expect(peerId).toBeTruthy();
+  peer.send({ type: "offer", sdp: "v=0 offer" });
+  const relayed = await host.waitFor(
+    (message) =>
+      message.t === "signal" &&
+      (message.signal as Record<string, unknown>)?.type === "offer",
+  );
+  expect((relayed.signal as Record<string, unknown>).sdp).toBe("v=0 offer");
+  host.send({
+    t: "signal",
+    peer: peerId,
+    signal: { type: "answer", sdp: "v=0 answer" },
+  });
+  const answer = await peer.waitFor((message) => message.type === "answer");
+  expect(answer.sdp).toBe("v=0 answer");
+  peer.send({
+    type: "candidate",
+    candidate: { candidate: "candidate:1 1 udp 1 1.2.3.4 5 typ host" },
+  });
+  const candidate = await host.waitFor(
+    (message) =>
+      message.t === "signal" &&
+      (message.signal as Record<string, unknown>)?.type === "candidate",
+  );
+  expect((candidate.signal as Record<string, unknown>).candidate).toBeTruthy();
+  host.close();
+  peer.close();
+});
+
+W4(
+  "turn endpoint refuses unknown peers and sets attributable username",
+  async () => {
+    env = await createEdgeEnv();
+    const key = await newEd25519();
+    await env.kv.put(HOST_ID, key.pubkey);
+    const host = await connectHost(env, HOST_ID, key);
+    const { socket: peer } = await connectPeer(env, HOST_ID, "dev_phone", host);
+    const refused = await env.mf.dispatchFetch("http://edge.example/v1/turn", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ host_id: HOST_ID, device_id: "dev_unknown" }),
+    });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: "unknown_peer" });
+
+    const before = Math.floor(Date.now() / 1000);
+    const granted = await env.mf.dispatchFetch("http://edge.example/v1/turn", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ host_id: HOST_ID, device_id: "dev_phone" }),
+    });
+    expect(granted.status).toBe(200);
+    const body = (await granted.json()) as {
+      username: string;
+      credential: string;
+      urls: string[];
+      ttl: number;
+    };
+    const [exp, hostId, who] = body.username.split(":");
+    expect(hostId).toBe(HOST_ID);
+    expect(who).toBe("dev_phone");
+    const expiry = Number(exp);
+    expect(expiry).toBeGreaterThanOrEqual(before + 3500);
+    expect(expiry).toBeLessThanOrEqual(before + 3610);
+    expect(body.ttl).toBe(3600);
+    expect(body.urls.some((url) => url.startsWith("turn:"))).toBe(true);
+    expect(
+      body.urls.some((url) => url.startsWith("turns:") && url.includes(":443")),
+    ).toBe(true);
+    expect(body.credential.length).toBeGreaterThan(10);
+
+    // Host-authenticated request gets the attributable host username.
+    const raw = JSON.stringify({ host_id: HOST_ID });
+    const ts = Math.floor(Date.now() / 1000);
+    const signed = await env.mf.dispatchFetch("http://edge.example/v1/turn", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-Sevn-Host": HOST_ID,
+        "X-Sevn-Ts": String(ts),
+        "X-Sevn-Sig": await signEd25519(
+          key.privateKey,
+          await pushMessage(HOST_ID, ts, new TextEncoder().encode(raw)),
+        ),
+      },
+      body: raw,
+    });
+    expect(signed.status).toBe(200);
+    const hostBody = (await signed.json()) as { username: string };
+    expect(hostBody.username.endsWith(`:${HOST_ID}:host`)).toBe(true);
+    peer.close();
+    host.close();
+  },
+);
+
+W4("hooks forwarded raw and status returned", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const raw = new Uint8Array([
+    0x7b, 0x22, 0x6d, 0x22, 0x3a, 0x22, 0xc3, 0xa9, 0x22, 0x7d,
+  ]);
+  const pending = env.mf.dispatchFetch(
+    `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+    {
+      method: "POST",
+      headers: {
+        "X-Sevn-Delivery": "delivery-1",
+        "X-Sevn-Signature": "sha256=" + "a".repeat(64),
+        "X-Other": "not-forwarded",
+      },
+      body: raw,
+    },
+  );
+  const hook = await host.waitFor((message) => message.t === "hook");
+  expect(hook.route_id).toBe("route_1");
+  expect(hook.headers).toEqual({
+    "X-Sevn-Delivery": "delivery-1",
+    "X-Sevn-Signature": "sha256=" + "a".repeat(64),
+  });
+  expect(Array.from(unb64u(String(hook.body)))).toEqual(Array.from(raw));
+  host.send({
+    t: "hook.response",
+    id: hook.id,
+    status: 202,
+    body: '{"job_id":"job_1"}',
+    headers: { "content-type": "application/json" },
+  });
+  const response = await pending;
+  expect(response.status).toBe(202);
+  expect(await response.text()).toBe('{"job_id":"job_1"}');
+  host.close();
+});
+
+W4("hooks body never logged", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const canary = "canary-hook-body-" + "z".repeat(24);
+  const pending = env.mf.dispatchFetch(
+    `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+    {
+      method: "POST",
+      headers: { "X-Sevn-Delivery": "delivery-1" },
+      body: `{"message":"${canary}"}`,
+    },
+  );
+  const hook = await host.waitFor((message) => message.t === "hook");
+  host.send({ t: "hook.response", id: hook.id, status: 202, body: "" });
+  await pending;
+  await sleep(20);
+  const logs = env.logs();
+  expect(logs).not.toContain(canary);
+  // The harness did capture at least one Worker log line, so the check is meaningful.
+  expect(logs.length).toBeGreaterThan(0);
+  host.close();
+});
+
+W4("push endpoint host only and payload is an envelope", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const body = JSON.stringify({
+    device_id: "dev_phone",
+    token: "apns-token",
+    envelope: {
+      v: 1,
+      kid: "dev_phone",
+      ts: 1800000000,
+      exp: 1800003600,
+      n: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      ct: "ciphertext",
+    },
+  });
+  const ts = Math.floor(Date.now() / 1000);
+  const unsigned = await env.mf.dispatchFetch("http://edge.example/v1/push", {
+    method: "POST",
+    body,
+  });
+  expect(unsigned.status).toBe(401);
+  const badSig = await env.mf.dispatchFetch("http://edge.example/v1/push", {
+    method: "POST",
+    headers: {
+      "X-Sevn-Host": HOST_ID,
+      "X-Sevn-Ts": String(ts),
+      "X-Sevn-Sig": "AAAA",
+    },
+    body,
+  });
+  expect(badSig.status).toBe(401);
+  const invalid = await env.mf.dispatchFetch("http://edge.example/v1/push", {
+    method: "POST",
+    headers: {
+      "X-Sevn-Host": HOST_ID,
+      "X-Sevn-Ts": String(ts),
+      "X-Sevn-Sig": await signEd25519(
+        key.privateKey,
+        await pushMessage(
+          HOST_ID,
+          ts,
+          text(JSON.stringify({ envelope: { v: 2 } })),
+        ),
+      ),
+    },
+    body: JSON.stringify({ envelope: { v: 2 } }),
+  });
+  expect(invalid.status).toBe(400);
+  const ok = await env.mf.dispatchFetch("http://edge.example/v1/push", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "X-Sevn-Host": HOST_ID,
+      "X-Sevn-Ts": String(ts),
+      "X-Sevn-Sig": await signEd25519(
+        key.privateKey,
+        await pushMessage(HOST_ID, ts, text(body)),
+      ),
+    },
+    body,
+  });
+  expect(ok.status).toBe(202);
+  expect(await ok.json()).toEqual({ queued: true });
+});
+
+W4("presence requires signed query", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const unsigned = await env.mf.dispatchFetch(
+    `http://edge.example/v1/presence/${HOST_ID}`,
+  );
+  expect(unsigned.status).toBe(401);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  const query = new URLSearchParams({
+    device: "dev_phone",
+    ts: String(ts),
+    sig: "c2ln",
+  });
+  const pending = env.mf.dispatchFetch(
+    `http://edge.example/v1/presence/${HOST_ID}?${query.toString()}`,
+  );
+  const queryFrame = await host.waitFor(
+    (message) => message.t === "presence.query",
+  );
+  expect(queryFrame.device_id).toBe("dev_phone");
+  expect(queryFrame.ts).toBe(ts);
+  expect(queryFrame.sig).toBe("c2ln");
+  host.send({ t: "presence.result", id: queryFrame.id, online: true });
+  const response = await pending;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ online: true });
+  host.close();
+});
+
+W4("kv stores only host_id to pubkey", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const { socket: peer } = await connectPeer(env, HOST_ID, "dev_phone", host);
+  peer.send({ type: "offer", sdp: "v=0" });
+  await host.waitFor((message) => message.t === "signal");
+  host.send({
+    t: "signal",
+    peer: (await host.messages.find((m) => m.t === "peer.hello"))?.peer,
+    signal: { type: "answer", sdp: "v=0" },
+  });
+  await sleep(20);
+  const listed = await env.kv.list();
+  expect(listed.keys.map((item) => item.name)).toEqual([HOST_ID]);
+  expect(await env.kv.get(HOST_ID)).toBe(key.pubkey);
+  host.close();
+  peer.close();
+});
+
+function unb64u(value: string): Uint8Array {
+  const padded = value.replaceAll("-", "+").replaceAll("_", "/");
+  const raw = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  return Uint8Array.from(raw, (char) => char.charCodeAt(0));
+}
