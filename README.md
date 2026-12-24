@@ -314,6 +314,26 @@ A browser on another machine or a phone can reach the host directly over Tailsca
 
 With Tailscale, run `tailscale serve --bg --https=443 http://127.0.0.1:8787` and set `http.allowed_hosts = ["mac.tailnet.ts.net"]` and `http.public_scheme = "https"`. A request that comes through `tailscale serve`, or through any proxy that adds a forwarding header, is not treated as local. It has to pass the device handshake, `/auth/login` refuses it, and `Tailscale-User-Login` is never used as identity. A proxy that rewrites `Host` to a loopback name and adds no forwarding header looks like a local client; such a request still needs the loopback token or cookie. Phones, and iOS Safari in particular, need this `wss://` form. [docs/remote-direct.md](docs/remote-direct.md) covers the full recipes: several hosts in one web app (`http.allowed_origins`, `http.connect_src`), Headscale, NetBird, ZeroTier and WireGuard (`--allow-remote-bind` plus the overlay subnet in each client's private networks), and containers.
 
+## Remote access (edge + TURN)
+
+Pairing works the same over the edge as on a tailnet: `sevn pair` or **Settings → Devices** shows a QR (`sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>&e=<edge_url>`) and an 8-character short code. Tickets live 10 minutes, are single use, bound to the host id, and rate limited (five failed codes burn a ticket; twenty failed codes per host per hour return `rate_limited`). The owner chooses the device scope at pairing (`owner`, `member` or `read_only`); `pairing.start` is owner-scoped and the host is the only side that sets the scope. Devices keep one Ed25519 handshake key and one independent X25519 push key per host. Revoking a device persists and closes its live sessions with `4003`.
+
+After WebRTC DTLS connects, the host sends `challenge{nonce, host, host_sig}` and the device answers `auth{device_sig}`. Both signatures cover the nonce and **both DTLS certificate fingerprints taken from each side's own DTLS stack** (sevn-link's certs, the browser's `RTCPeerConnection.getStats()` certificate stats), never a fingerprint parsed from SDP. A changed host key or mismatched fingerprint is a hard `4001` refusal — the client never silently re-pins. The byte layouts are pinned in `contracts/vectors/handshake.json` and tested in Python, Rust and TypeScript.
+
+Remote WebRTC uses STUN and TURN credentials issued by the edge (`POST /v1/turn`, TTL one hour, username `<exp>:<host_id>:<device_id|host>`), over UDP, TCP and TLS:443. On failure the client shows `Cannot reach host (network blocks WebRTC)`. A browser can hold several host profiles at once (grouped sidebar, one Inbox and one Approvals view, per-host event sequencing); each profile has its own device keys. Pairing a host that is already paired asks before replacing the profile.
+
+**What the edge can read.** Treat the edge as untrusted. It routes SDP/ICE metadata and presence, forwards third-party webhook bodies in plaintext (they are signed, not encrypted; bodies are forwarded once and never stored or logged), holds push registrations and sealed push envelopes (ciphertext), and issues short-lived TURN credentials. It never sees conversation content, secrets, files, push plaintext or device private keys. Webhook route URLs are `https://<edge>/v1/hooks/<host_id>/<route_id>` and the host verifies the HMAC as before.
+
+Set `[edge] url = "https://edge.example"` in `config.toml` to include the edge in new QR codes; a host profile can also carry both a direct URL (tried first on LAN/tailnet) and `edge_url`.
+
+## Self-hosted edge
+
+The same routes and frames are available as a Compose stack in `edge/selfhost/` (FastAPI + coturn + Caddy for TLS). Copy `.env.example` to `.env`, set `TURN_SECRET` and the edge domain, create the DNS A/AAAA record, and open ports 443/tcp (Caddy), 3478/udp+tcp and 5349/tcp (TURN) plus relay UDP 49152–65535. The only durable state is `host_id → pubkey` in SQLite; back up nothing else. Rotate the TURN secret with `edge/scripts/rotate_turn.sh --selfhost` (old credentials expire within one hour). Both the Cloudflare Worker and the self-hosted stack pass `edge/scripts/smoke.ts`; see `edge/selfhost/README.md`.
+
+## fly.io
+
+`deploy/fly.toml` runs one machine with the `/data` volume and `SEVN_PUBLIC_MODE=1`, so the public HTTPS endpoint serves only `/health` and `/hooks/*` (everything else, including `/ws` and the SPA, is 404 at the app). fly's proxy terminates TLS, so public WSS to fly is neither end-to-end private nor used by clients. Like home hosts, fly.io hosts are reached **through the edge + TURN**: the machine needs only outbound UDP/TCP to the TURN relay. Set `SEVN_ALLOWED_HOSTS=<app>.fly.dev`, `fly secrets set` only the optional host identity backup, and deploy with `fly deploy` from the repository root. The machine's identity stays in the volume's age file unless the operator opts into the backup secret.
+
 ## Commands
 
 | Purpose | Command | When |
