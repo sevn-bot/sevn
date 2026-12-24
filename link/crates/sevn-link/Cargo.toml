@@ -24,6 +24,14 @@ path = "../../tests/client.rs"
 name = "peer"
 path = "../../tests/peer.rs"
 
+[[test]]
+name = "handshake"
+path = "../../tests/handshake.rs"
+
+[[test]]
+name = "edge"
+path = "../../tests/edge.rs"
+
 [dependencies]
 base64 = "0.22"
 bytes = "1"
