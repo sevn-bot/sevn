@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add the macOS app (`apps/apple/`): chat, task lanes, agent UI, secret forms, host manager, persistent GRDB event log, menu-bar extra and permissions guide, Swift contracts codegen, and the ad-hoc bundle plus signed/notarized release workflow.
 - Add the `sevn-link` sidecar with local WebRTC transport: the host supervises it over a 0600 Unix socket, web clients upgrade from WebSocket to DataChannels signalling on their authenticated session, and fall back to WebSocket when local ICE fails.
+- Add the sevn-link Apple client through UniFFI (macOS + iOS): `sevn-link-ffi` bindings, the four-target `SevnLinkFFI.xcframework`, and the SevnKit `LinkConnection` wrapper over WebRTC DataChannels and the existing WebSocket signalling session, with VideoToolbox H.264 decode, CI macOS/iOS Simulator coverage and a drift-checked generated Swift binding.
+- Bound `Session` replay-frame waits with an injectable 30 s timeout so a missing `sync.since` replay frame fails retryably and the session can start again.
 - Fix `make lint` for the `sevn-link` workspace: `cargo fmt` needs `--all` when the root manifest has no package of its own.
 - Fix three tests that failed on correct code: the evals help test under GitHub Actions colours, the shell cancel test under bubblewrap's process numbering, and the Apple packaging verdict test without signing credentials.
 - Run hosted CI on pushes to `test`: the full `make ci` gate, the host tests on Arch Linux and both container images. Pushes to `main` also run the clean-system installer and Linux desktop app jobs.
