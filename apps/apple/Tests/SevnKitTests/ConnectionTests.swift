@@ -588,6 +588,53 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(try HostProfiles.load(from: store), [local, remote])
     }
 
+    func testHostProfilesPropagateKeychainSaveFailure() {
+        XCTAssertThrowsError(
+            try HostProfiles.addLocal(
+                name: "No Keychain",
+                url: "ws://127.0.0.1:8787/ws",
+                token: "secret-token",
+                hostID: "no-keychain",
+                keychainService: "bot.sevn.tests",
+                saveToken: { _, _, _ in false }
+            )
+        ) { error in
+            XCTAssertEqual(error as? HostProfileError, .keychainSaveFailed)
+        }
+    }
+
+    func testEventLogAgentsByBotAreSortedWithoutCreatedAtColumn() throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let later = AgentRecord(
+            bot_id: "bot_1",
+            created_at: "2026-12-23T00:00:02+00:00",
+            id: "agent_late",
+            isolation: "shared",
+            last_activity_at: "2026-12-23T00:00:02+00:00",
+            runtime: "pydantic_ai",
+            status: .idle,
+            summary: "",
+            thread_id: "thread_late",
+            title: "Late"
+        )
+        let earlier = AgentRecord(
+            bot_id: "bot_1",
+            created_at: "2026-12-23T00:00:01+00:00",
+            id: "agent_early",
+            isolation: "shared",
+            last_activity_at: "2026-12-23T00:00:01+00:00",
+            runtime: "pydantic_ai",
+            status: .idle,
+            summary: "",
+            thread_id: "thread_early",
+            title: "Early"
+        )
+        try log.saveAgents([later, earlier])
+        let sorted = try log.agents(botID: "bot_1")
+        XCTAssertEqual(sorted.map(\.id), ["agent_early", "agent_late"])
+    }
+
     func testWebSocketConnectionRejectsInvalidProfileBeforeTransport() async throws {
         let profile = HostProfile(
             hostID: "h1",
@@ -689,10 +736,18 @@ final class ConnectionTests: XCTestCase {
         try log.append(seq: 7, kind: "system.ping", data: ["seq": .int(7)])
         // A new EventLog instance reopening the same database renders from the log.
         let reopened = try EventLog(directory: directory, hostID: "test")
-        let (session, connection) = await makeTestSession(
-            log: reopened,
-            handler: snapshotHandler(bots: [bot], hostSeq: 8)
-        )
+        let base = snapshotHandler(bots: [bot], hostSeq: 8)
+        let connection = FakeConnection()
+        await connection.setHandler { method, params in
+            if method == "sync.since" {
+                Task {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
+                }
+            }
+            return try await base(method, params)
+        }
+        let session = await MainActor.run { Session(connection: connection, eventLog: reopened) }
         await MainActor.run {
             XCTAssertEqual(session.bots.map(\.id), ["bot_1"])
             XCTAssertEqual(session.lastSeq, 7)
@@ -700,9 +755,6 @@ final class ConnectionTests: XCTestCase {
         try await session.start()
         let syncRequests = await connection.requests.filter { $0.method == "sync.since" }
         XCTAssertEqual(syncRequests.first?.params["seq"]?.intValue, 7)
-        await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
-        let updated = await waitUntil { session.lastSeq == 8 }
-        XCTAssertTrue(updated)
         let events = try EventLog(directory: directory, hostID: "test").events()
         XCTAssertEqual(events.map(\.seq), [7, 8])
         let storedSeq = await connection.lastSeqValue
@@ -778,9 +830,14 @@ final class ConnectionTests: XCTestCase {
             if method == "sync.since" {
                 let seq = params["seq"]?.intValue ?? -1
                 if seq == 7 {
-                    await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
-                    await connection.emitEvent(seq: 100, kind: "system.ping", data: ["seq": .int(100)])
-                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    for eventSeq in 8...100 {
+                        await connection.emitEvent(
+                            seq: eventSeq,
+                            kind: "system.ping",
+                            data: ["seq": .int(eventSeq)]
+                        )
+                    }
+                    try? await Task.sleep(nanoseconds: 5_000_000)
                 }
                 return encodedObject(SyncSinceResult(host_seq: 101, more: false, next_seq: 101))
             }
@@ -792,7 +849,7 @@ final class ConnectionTests: XCTestCase {
             .map { $0.params["seq"]?.intValue }
         XCTAssertEqual(syncSeqs, [7], "live event during snapshot load must not skip backlog")
         let events = try log.events().map(\.seq)
-        XCTAssertEqual(events, [7, 8, 100, 101])
+        XCTAssertEqual(events, [7] + Array(8...101))
         let seq = await MainActor.run { session.lastSeq }
         XCTAssertEqual(seq, 101)
         let storedSeq = await connection.lastSeqValue
@@ -800,76 +857,49 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
-    func testLateLowerSeqReplayDoesNotOverwriteNewerLiveProjection() async throws {
+    func testReplayFramesAfterSyncResponseApplyInOrder() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let bot = sampleBot()
+        let bot = sampleBot(name: "Snapshot")
         let agent = sampleAgent()
-        let snapshotMessage = sampleMessage(
-            id: "msg_1",
-            threadID: "thread_1",
-            agentID: "agent_1",
-            text: "snapshot"
-        )
         try log.append(seq: 7, kind: "system.ping", data: [:])
-        let base = snapshotHandler(
-            bots: [bot],
-            agents: [agent],
-            messages: [snapshotMessage],
-            hostSeq: 101
-        )
+        let base = snapshotHandler(bots: [bot], agents: [agent], hostSeq: 102)
         let liveGate = ResyncOnce()
-        let connection = FakeConnection(welcomeHostSeq: 101)
+        let connection = FakeConnection(welcomeHostSeq: 102)
         let session = await MainActor.run { Session(connection: connection, eventLog: log) }
         await connection.setHandler { method, params in
             if method == "bots.list" {
                 if await liveGate.takeFirst() {
-                    await connection.emitEvent(
-                        seq: 101,
-                        kind: "message.created",
-                        data: [
-                            "message_id": .string("msg_1"),
-                            "thread_id": .string("thread_1"),
-                            "turn_id": .string("turn_1"),
-                            "agent_id": .string("agent_1"),
-                            "role": .string("user"),
-                            "parts": .array([.object(["type": .string("text"), "text": .string("live")])]),
-                        ]
-                    )
+                    await connection.emitEvent(seq: 102, kind: "system.ping", data: [:])
                     try? await Task.sleep(nanoseconds: 20_000_000)
                 }
                 return encodedObject(BotsListResult(bots: [bot]))
             }
             if method == "sync.since" {
-                return encodedObject(SyncSinceResult(host_seq: 101, more: false, next_seq: 101))
+                let seq = params["seq"]?.intValue ?? -1
+                XCTAssertEqual(seq, 7)
+                Task {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    for eventSeq in 8...101 {
+                        if eventSeq == 50 {
+                            await connection.emitEvent(
+                                seq: 50,
+                                kind: "bot.updated",
+                                data: ["bot_id": .string("bot_1"), "name": .string("Replayed")]
+                            )
+                        } else {
+                            await connection.emitEvent(seq: eventSeq, kind: "system.ping", data: [:])
+                        }
+                    }
+                }
+                return encodedObject(SyncSinceResult(host_seq: 102, more: false, next_seq: 102))
             }
             return try await base(method, params)
         }
         try await session.start()
-        var messages = await MainActor.run { session.messages(forBot: "bot_1") }
-        XCTAssertEqual(messages.first?.parts.first?["text"], "live")
-
-        // Simulate an older replay frame delivered after the buffered live event flushed.
-        await connection.emitEvent(
-            seq: 8,
-            kind: "message.created",
-            data: [
-                "message_id": .string("msg_1"),
-                "thread_id": .string("thread_1"),
-                "turn_id": .string("turn_1"),
-                "agent_id": .string("agent_1"),
-                "role": .string("user"),
-                "parts": .array([.object(["type": .string("text"), "text": .string("stale")])]),
-            ]
-        )
-        let persisted = await waitUntil { (try? log.events().map(\.seq).contains(8)) == true }
-        XCTAssertTrue(persisted, "late lower-seq event is retained in the durable log")
-        messages = await MainActor.run { session.messages(forBot: "bot_1") }
-        XCTAssertEqual(
-            messages.first?.parts.first?["text"],
-            "live",
-            "late lower-seq replay must not overwrite a newer live projection"
-        )
+        let name = await MainActor.run { session.bots.first?.name }
+        XCTAssertEqual(name, "Replayed", "replay frames after the sync response apply in seq order")
+        XCTAssertEqual(try log.events().map(\.seq), [7] + Array(8...102))
         await session.stop()
     }
 
@@ -1112,6 +1142,10 @@ final class ConnectionTests: XCTestCase {
                         data: ["min_seq": .int(1)]
                     )
                 }
+                Task {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    await connection.emitEvent(seq: 1, kind: "system.ping", data: [:])
+                }
                 return encodedObject(SyncSinceResult(host_seq: 1, more: false, next_seq: 1))
             }
             throw ProtocolRPCError(code: "method_not_found", message: method)
@@ -1146,7 +1180,7 @@ final class ConnectionTests: XCTestCase {
                     try? await Task.sleep(nanoseconds: 30_000_000)
                     return encodedObject(SyncSinceResult(host_seq: 5, more: false, next_seq: 6))
                 }
-                return encodedObject(SyncSinceResult(host_seq: 5, more: false, next_seq: 5))
+                return encodedObject(SyncSinceResult(host_seq: 4, more: false, next_seq: 4))
             }
             throw ProtocolRPCError(code: "method_not_found", message: method)
         }
@@ -1330,10 +1364,15 @@ final class ConnectionTests: XCTestCase {
                 if await failSync.takeFirst() {
                     throw ProtocolRPCError(code: "unavailable", message: "try again")
                 }
-                await connection.emitEvent(seq: 8, kind: "system.ping", data: ["seq": .int(8)])
-                await connection.emitEvent(seq: 100, kind: "system.ping", data: ["seq": .int(100)])
-                try? await Task.sleep(nanoseconds: 20_000_000)
-                return encodedObject(SyncSinceResult(host_seq: 101, more: false, next_seq: 101))
+                for eventSeq in 8...100 {
+                    await connection.emitEvent(
+                        seq: eventSeq,
+                        kind: "system.ping",
+                        data: ["seq": .int(eventSeq)]
+                    )
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+                return encodedObject(SyncSinceResult(host_seq: 100, more: false, next_seq: 100))
             }
             return try await base(method, params)
         }
@@ -1350,7 +1389,7 @@ final class ConnectionTests: XCTestCase {
         try await session.refreshAndSync()
         let recovered = await waitUntil { session.lastSeq == 100 }
         XCTAssertTrue(recovered)
-        XCTAssertEqual(try log.events().map(\.seq), [7, 8, 100])
+        XCTAssertEqual(try log.events().map(\.seq), [7] + Array(8...100))
         let syncRequests = await connection.requests.filter { $0.method == "sync.since" }
         XCTAssertEqual(syncRequests.map { $0.params["seq"]?.intValue }, [7, 7])
         await session.stop()
@@ -1450,7 +1489,7 @@ actor SyncSequence {
                 data: ["min_seq": .int(5)]
             )
         }
-        return encodedObject(SyncSinceResult(host_seq: 5, more: false, next_seq: 5))
+        return encodedObject(SyncSinceResult(host_seq: 4, more: false, next_seq: 4))
     }
 
     func values() -> [Int] { seqs }

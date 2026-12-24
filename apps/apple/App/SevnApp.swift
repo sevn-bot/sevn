@@ -18,9 +18,7 @@ import SwiftUI
                     }
                     .keyboardShortcut(
                         KeyEquivalent(Character(model.quickPrompt.hotKey.key)),
-                        modifiers: model.quickPrompt.hotKey.command
-                            ? [.command, .option]
-                            : [.option]
+                        modifiers: model.quickPrompt.hotKey.menuModifiers
                     )
                     Divider()
                     Button("Permissions…") { model.selectedSection = .permissions }

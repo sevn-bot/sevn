@@ -35,7 +35,8 @@ public final class Session: ObservableObject {
     @Published public private(set) var streaming: [String: String] = [:]
     private var surfaceVersions: [String: Int] = [:]
     @Published public private(set) var lastSeq: Int = 0
-    private var highestProjectedSeq: Int = 0
+    private var bufferedSeqs: Set<Int> = []
+    private var replayBarrier: (from: Int, through: Int, continuation: CheckedContinuation<Void, Never>)?
     @Published public private(set) var lastError: String?
     @Published public private(set) var hostInfo: SystemInfoResult?
     @Published public private(set) var secretReceipts: [String: String] = [:]
@@ -107,7 +108,6 @@ public final class Session: ObservableObject {
         surfaces = (try? eventLog.surfaces()) ?? [:]
         surfaceVersions = [:]
         lastSeq = (try? eventLog.lastSeq()) ?? 0
-        highestProjectedSeq = lastSeq
         streaming = [:]
         waitingQuestions = []
     }
@@ -164,7 +164,6 @@ public final class Session: ObservableObject {
                 // so start catch-up at the host head instead of replaying retained history.
                 if lastSeq == 0 && welcome.host_seq > 0 {
                     lastSeq = welcome.host_seq
-                    highestProjectedSeq = max(highestProjectedSeq, lastSeq)
                 }
                 let waiters = welcomeWaiters
                 welcomeWaiters = []
@@ -208,6 +207,10 @@ public final class Session: ObservableObject {
     }
 
     private func beginEventBuffering() {
+        if eventBufferDepth == 0 {
+            bufferedEvents.removeAll()
+            bufferedSeqs.removeAll()
+        }
         eventBufferDepth += 1
     }
 
@@ -216,6 +219,7 @@ public final class Session: ObservableObject {
         guard eventBufferDepth == 0 else { return }
         let events = bufferedEvents.sorted { $0.seq < $1.seq }
         bufferedEvents = []
+        bufferedSeqs.removeAll()
         for event in events {
             await ingest(seq: event.seq, kind: event.kind, data: event.data)
         }
@@ -225,6 +229,11 @@ public final class Session: ObservableObject {
         eventBufferDepth = max(0, eventBufferDepth - 1)
         guard eventBufferDepth == 0 else { return }
         bufferedEvents.removeAll()
+        bufferedSeqs.removeAll()
+        if let barrier = replayBarrier {
+            replayBarrier = nil
+            barrier.continuation.resume()
+        }
     }
 
     private func loadSnapshots() async throws {
@@ -329,12 +338,15 @@ public final class Session: ObservableObject {
                     streaming = [:]
                     waitingQuestions = []
                     bufferedEvents.removeAll()
+                    bufferedSeqs.removeAll()
                     lastSeq = 0
-                    highestProjectedSeq = 0
                     await connection.resetLastSeq(to: 0)
                     cursor = 0
                     try await loadSnapshots()
                     continue
+                }
+                if page.next_seq > cursor {
+                    await waitForReplayFrames(from: cursor + 1, through: page.next_seq)
                 }
                 if page.more && page.next_seq > cursor {
                     cursor = page.next_seq
@@ -356,8 +368,8 @@ public final class Session: ObservableObject {
                 streaming = [:]
                 waitingQuestions = []
                 lastSeq = reset
-                highestProjectedSeq = reset
                 bufferedEvents.removeAll { $0.seq <= reset }
+                bufferedSeqs = bufferedSeqs.filter { $0 > reset }
                 await connection.resetLastSeq(to: reset)
                 cursor = reset
                 do {
@@ -376,6 +388,8 @@ public final class Session: ObservableObject {
     private func ingest(seq: Int, kind: String, data: JSONObject) async {
         if eventBufferDepth > 0 {
             bufferedEvents.append((seq, kind, data))
+            bufferedSeqs.insert(seq)
+            checkReplayBarrier()
             return
         }
         let inserted = (try? eventLog.append(seq: seq, kind: kind, data: data)) ?? false
@@ -384,13 +398,43 @@ public final class Session: ObservableObject {
             lastSeq = seq
             await connection.setLastSeq(lastSeq)
         }
-        // Durable events are persisted even when they arrive after a newer replay/live
-        // event, but projections must be applied monotonically by seq: a late lower-seq
-        // replay can never overwrite a newer live projection.
-        if seq > highestProjectedSeq {
-            highestProjectedSeq = seq
-            await applyProjection(kind: kind, data: data)
+        await applyProjection(kind: kind, data: data)
+    }
+
+    private static func hasSeqRange(
+        _ received: Set<Int>,
+        from: Int,
+        through: Int
+    ) -> Bool {
+        guard from <= through else { return true }
+        for seq in from...through where !received.contains(seq) {
+            return false
         }
+        return true
+    }
+
+    private func waitForReplayFrames(from: Int, through: Int) async {
+        guard !Self.hasSeqRange(bufferedSeqs, from: from, through: through) else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            replayBarrier = (from, through, continuation)
+            if Self.hasSeqRange(bufferedSeqs, from: from, through: through) {
+                replayBarrier = nil
+                continuation.resume()
+            }
+        }
+    }
+
+    private func checkReplayBarrier() {
+        guard let barrier = replayBarrier,
+              Self.hasSeqRange(
+                bufferedSeqs,
+                from: barrier.from,
+                through: barrier.through
+              ) else {
+            return
+        }
+        replayBarrier = nil
+        barrier.continuation.resume()
     }
 
     private func applyProjection(kind: String, data: JSONObject) async {

@@ -357,7 +357,7 @@ struct HostStatusBadge: View {
         switch model.hostManager.status {
         case .running: return SevnBrand.success
         case .starting, .stopping: return SevnBrand.primary
-        case .unhealthy, .crashLoop: return SevnBrand.accent
+        case .unhealthy, .crashLoop, .failed: return SevnBrand.accent
         case .requiresApproval: return SevnBrand.warning
         case .stopped: return SevnBrand.mutedText
         }

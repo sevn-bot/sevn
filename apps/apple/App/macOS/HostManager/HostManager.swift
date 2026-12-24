@@ -10,6 +10,7 @@ public enum HostStatus: Equatable, Sendable {
     case unhealthy(String)
     case stopping
     case crashLoop
+    case failed(String)
     case requiresApproval
 
     public var title: String {
@@ -20,6 +21,7 @@ public enum HostStatus: Equatable, Sendable {
         case .unhealthy(let reason): return reason
         case .stopping: return "Stopping…"
         case .crashLoop: return "Host keeps crashing"
+        case .failed(let reason): return reason
         case .requiresApproval: return "Approval needed in System Settings"
         }
     }
@@ -127,7 +129,8 @@ public final class HostManager: ObservableObject {
             startPolling()
         } catch {
             lastError = String(describing: error)
-            status = .requiresApproval
+            health = .unknown
+            status = .failed("Could not start host: \(error.localizedDescription)")
         }
     }
 
@@ -144,6 +147,8 @@ public final class HostManager: ObservableObject {
             try launcher.unregister()
         } catch {
             lastError = String(describing: error)
+            status = .failed("Could not stop host: \(error.localizedDescription)")
+            return
         }
         status = .stopping
         let deadline = ContinuousClock.now + stopTimeout
@@ -177,7 +182,8 @@ public final class HostManager: ObservableObject {
             startPolling()
         } catch {
             lastError = String(describing: error)
-            status = .requiresApproval
+            health = .unknown
+            status = .failed("Could not start host: \(error.localizedDescription)")
         }
     }
 
@@ -262,7 +268,7 @@ public final class HostManager: ObservableObject {
             evaluateFailedAttempt(now: now)
             if status == .crashLoop { return false }
             return true
-        case .stopping, .stopped, .crashLoop:
+        case .stopping, .stopped, .crashLoop, .failed:
             return false
         default:
             return true

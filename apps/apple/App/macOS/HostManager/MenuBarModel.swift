@@ -42,6 +42,15 @@ public struct HotKeyConfig: Equatable, Sendable {
         if command { text += "⌘" }
         return text + key
     }
+
+    public var menuModifiers: EventModifiers {
+        var modifiers: EventModifiers = []
+        if command { modifiers.insert(.command) }
+        if option { modifiers.insert(.option) }
+        if shift { modifiers.insert(.shift) }
+        if control { modifiers.insert(.control) }
+        return modifiers
+    }
 }
 
 public protocol HostMessageSending: AnyObject {

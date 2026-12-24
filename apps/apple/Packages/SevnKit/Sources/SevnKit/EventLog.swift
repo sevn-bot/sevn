@@ -193,13 +193,19 @@ public final class EventLog: @unchecked Sendable {
             if let botID {
                 rows = try String.fetchAll(
                     db,
-                    sql: "SELECT data FROM agents WHERE bot_id = ? ORDER BY created_at",
+                    sql: "SELECT data FROM agents WHERE bot_id = ?",
                     arguments: [botID]
                 )
             } else {
                 rows = try String.fetchAll(db, sql: "SELECT data FROM agents")
             }
             return rows.compactMap { try? Self.decode(AgentRecord.self, from: $0) }
+                .sorted { left, right in
+                    if left.created_at != right.created_at {
+                        return left.created_at < right.created_at
+                    }
+                    return left.id < right.id
+                }
         }
     }
 

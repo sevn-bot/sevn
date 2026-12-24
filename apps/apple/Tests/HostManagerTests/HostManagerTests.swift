@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import SevnKit
 import SevnUI
+import SwiftUI
 import XCTest
 
 final class FakeLaunchAgent: LaunchAgentControlling {
@@ -10,6 +11,7 @@ final class FakeLaunchAgent: LaunchAgentControlling {
     var registerCount = 0
     var unregisterCount = 0
     var failRegister = false
+    var failUnregister = false
 
     init(plistName: String = "test.sevn.host.plist") {
         self.plistName = plistName
@@ -25,6 +27,7 @@ final class FakeLaunchAgent: LaunchAgentControlling {
 
     func unregister() throws {
         unregisterCount += 1
+        if failUnregister { throw NSError(domain: "test", code: 2) }
         statusValue = .notRegistered
     }
 }
@@ -202,6 +205,23 @@ final class HostManagerTests: XCTestCase {
         await manager.stop()
         XCTAssertEqual(launcher.unregisterCount, 1)
         XCTAssertEqual(manager.status, .stopped)
+    }
+
+    func testRegisterFailureSurfacesErrorState() async throws {
+        let launcher = FakeLaunchAgent()
+        launcher.failRegister = true
+        let manager = makeManager(
+            launcher: launcher,
+            checker: FakeHealthChecker([true]),
+            defaults: defaults()
+        )
+        await manager.start()
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not start host"), reason)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertEqual(manager.health, .unknown)
     }
 
     func testHealthPollingStates() async throws {
@@ -465,6 +485,23 @@ final class HostManagerTests: XCTestCase {
         XCTAssertEqual(manager.crashLogTail, tail)
     }
 
+    func testUnregisterFailureDoesNotReportStopped() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let manager = makeManager(launcher: launcher, checker: checker, defaults: defaults())
+        await manager.start()
+        let running = await waitUntil { manager.status == .running }
+        XCTAssertTrue(running)
+        launcher.failUnregister = true
+        checker.setScript([false])
+        await manager.stop()
+        guard case .failed(let reason) = manager.status else {
+            return XCTFail("expected failed state, got \(manager.status)")
+        }
+        XCTAssertTrue(reason.contains("Could not stop host"), reason)
+        XCTAssertNotNil(manager.lastError)
+    }
+
     func testStopTimeoutReportsHostStillAlive() async throws {
         let launcher = FakeLaunchAgent()
         let checker = FakeHealthChecker([true])
@@ -639,6 +676,18 @@ final class HostManagerTests: XCTestCase {
         trusted = true
         XCTAssertEqual(reloaded.state().screenRecording, .granted)
         XCTAssertEqual(reloaded.state().accessibility, .granted)
+    }
+
+    func testHotKeyMenuModifiersCoverAllFlags() {
+        let config = HotKeyConfig(
+            key: "k",
+            command: true,
+            option: false,
+            shift: true,
+            control: true
+        )
+        XCTAssertEqual(config.menuModifiers, [.command, .shift, .control])
+        XCTAssertFalse(config.menuModifiers.contains(.option))
     }
 
     func testQuickPromptFallbackCandidatesAreDistinct() {

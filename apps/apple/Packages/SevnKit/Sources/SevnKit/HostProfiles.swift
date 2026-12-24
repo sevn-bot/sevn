@@ -54,6 +54,7 @@ public enum HostProfileError: Error, Equatable, Sendable, LocalizedError {
     case invalidURL(String)
     case insecureURL(String)
     case kindMismatch(String)
+    case keychainSaveFailed
 
     public var errorDescription: String? {
         switch self {
@@ -63,6 +64,8 @@ public enum HostProfileError: Error, Equatable, Sendable, LocalizedError {
             return "insecure remote host profile URL (wss required): \(url)"
         case .kindMismatch(let url):
             return "host profile kind does not match endpoint: \(url)"
+        case .keychainSaveFailed:
+            return "could not store the host token in Keychain"
         }
     }
 }
@@ -310,7 +313,10 @@ public enum HostProfiles {
         url: String,
         token: String,
         hostID: String = UUID().uuidString.lowercased(),
-        keychainService: String = "bot.sevn.app"
+        keychainService: String = "bot.sevn.app",
+        saveToken: (String, String, String) -> Bool = { value, service, account in
+            KeychainStore.save(value, service: service, account: account)
+        }
     ) throws -> HostProfile {
         let profile = HostProfile(
             hostID: hostID,
@@ -320,7 +326,9 @@ public enum HostProfiles {
             kind: .local
         )
         try profile.validate()
-        _ = KeychainStore.save(token, service: keychainService, account: hostID)
+        guard saveToken(token, keychainService, hostID) else {
+            throw HostProfileError.keychainSaveFailed
+        }
         return profile
     }
 
