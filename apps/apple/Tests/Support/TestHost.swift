@@ -18,8 +18,16 @@ final class TestHost: @unchecked Sendable {
     }
 
     static func start(link: Bool = false) async throws -> TestHost {
-        let home = FileManager.default.temporaryDirectory
-            .appendingPathComponent("sevn-test-\(UUID().uuidString)", isDirectory: true)
+        let home: URL
+        if link {
+            home = URL(
+                fileURLWithPath: "/tmp/sevn-link-host-\(UUID().uuidString.prefix(8))",
+                isDirectory: true
+            )
+        } else {
+            home = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sevn-test-\(UUID().uuidString)", isDirectory: true)
+        }
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let port = try freePort()
         let logURL = home.appendingPathComponent("host.log")

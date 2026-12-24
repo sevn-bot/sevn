@@ -151,6 +151,7 @@ targets:
       - path: Tests/Support/Red.swift
       - path: Tests/Support/TestHost.swift
       - path: Tests/Support/Support.swift
+      - path: Tests/Support/TestSupport.swift
       - path: Tests/Support/ConnectionConformance.swift
       - path: Tests/SevnLinkTests
         excludes:
@@ -175,6 +176,7 @@ targets:
       - path: Tests/Support/Red.swift
       - path: Tests/Support/TestHost.swift
       - path: Tests/Support/Support.swift
+      - path: Tests/Support/TestSupport.swift
       - path: Tests/Support/ConnectionConformance.swift
       - path: Tests/SevnLinkTests
         excludes:

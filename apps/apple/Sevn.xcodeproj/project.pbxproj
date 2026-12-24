@@ -23,6 +23,7 @@
 		2F971160CD2F1386C0FB5390 /* GenUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26B1193D9BD96421DC2AC31B /* GenUITests.swift */; };
 		2FE0909BEDC185F4115C9FEB /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		367A338CCE781B28B1372F5B /* IOSRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2F3F592CD866481662B552D /* IOSRootView.swift */; };
+		376D9487ED497972F4AF71DB /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8061A9555916361826A17FA9 /* TestSupport.swift */; };
 		39CA8F6CCC20B986E13139F1 /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = 58B79F7F72BE18EA63A47FDE /* SevnUI */; };
 		3A080EB38D748A103AD4205B /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 0A60E6599E961D856B2EFB97 /* SevnKit */; };
 		3EB76B67EA769311B8253085 /* SevnKit in Frameworks */ = {isa = PBXBuildFile; productRef = 91C09ECBEB569BDE9429FD4A /* SevnKit */; };
@@ -47,6 +48,7 @@
 		65ADC9487C6634EE7308D482 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0DD16867A468915357A6A629 /* Assets.xcassets */; };
 		6951026A0BC6DF79CCEC9122 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F86724656E2CC354C7764CE /* ConnectionTests.swift */; };
 		6D45B085A779C4DCDAAA67F8 /* SevnUI in Frameworks */ = {isa = PBXBuildFile; productRef = 00285AA74C8FF1BA510EDA84 /* SevnUI */; };
+		6D97645A3714B29BB58B0922 /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8061A9555916361826A17FA9 /* TestSupport.swift */; };
 		7828996F63E27AF7947D5749 /* HostManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9B31CAC9C7B71D4D00192A6 /* HostManager.swift */; };
 		7B02B4D3D3CFE9E7F6B347EF /* ConnectionConformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E78F3E4294CF74E9B60DD7C /* ConnectionConformance.swift */; };
 		7F44E5E3A39FE21B50A8D8E9 /* TestHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB21C60AABCD90EA1463401A /* TestHost.swift */; };
@@ -655,6 +657,7 @@
 				0F7676B45F249403AF59396E /* Red.swift in Sources */,
 				2CC36069496D95C81B8AB19B /* Support.swift in Sources */,
 				4E17825286BE6BF26DBCE174 /* TestHost.swift in Sources */,
+				6D97645A3714B29BB58B0922 /* TestSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -680,6 +683,7 @@
 				E04EAEF4AAA06FB0B4020E23 /* Red.swift in Sources */,
 				2B37F68F3856036C0AECFD85 /* Support.swift in Sources */,
 				BDF91ED620D831EC820DB1E8 /* TestHost.swift in Sources */,
+				376D9487ED497972F4AF71DB /* TestSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

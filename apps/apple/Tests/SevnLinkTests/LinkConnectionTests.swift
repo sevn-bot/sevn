@@ -52,6 +52,22 @@ private struct LinkTestHost: @unchecked Sendable {
     }
 }
 
+
+private final class TestBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}
+
 final class LinkConnectionTests: XCTestCase {
     private func videoFixture() throws -> VideoFixture {
         let bundle = Bundle(for: LinkConnectionTests.self)
@@ -186,13 +202,12 @@ final class LinkConnectionTests: XCTestCase {
         try redGate("W4")
         let fixture = try videoFixture()
         let decoded = expectation(description: "decoded fixture frames")
-        let lock = NSLock()
-        var frames: [LinkVideoFrame] = []
+        let frames = TestBox<[LinkVideoFrame]>([])
         let video = LinkVideo { frame in
-            lock.lock()
-            frames.append(frame)
-            let count = frames.count
-            lock.unlock()
+            let count = frames.withLock { list -> Int in
+                list.append(frame)
+                return list.count
+            }
             if count == fixture.frames.count {
                 decoded.fulfill()
             }
@@ -200,14 +215,12 @@ final class LinkConnectionTests: XCTestCase {
         defer { video.close() }
         var timestamp: UInt64 = 0
         for frame in fixture.frames {
-            let data = try Data(base64Encoded: try XCTUnwrap(frame.nal_units))
+            let data = try XCTUnwrap(Data(base64Encoded: frame.nal_units))
             video.onFrame(nalUnits: data, timestampUs: timestamp, keyframe: frame.keyframe)
             timestamp += 1_000_000 / UInt64(fixture.fps)
         }
         await fulfillment(of: [decoded], timeout: 15)
-        lock.lock()
-        let output = frames
-        lock.unlock()
+        let output = frames.withLock { $0 }
         XCTAssertEqual(output.count, fixture.frames.count)
         let first = try XCTUnwrap(output.first)
         XCTAssertEqual(CVPixelBufferGetWidth(first.pixelBuffer), fixture.width)
@@ -216,29 +229,32 @@ final class LinkConnectionTests: XCTestCase {
         XCTAssertTrue(first.keyframe)
     }
 
+    private struct DecodeStats {
+        var count = 0
+        var width = 0
+        var height = 0
+    }
+
     func testVideoDecodesThirtySecondsAt25FPS() async throws {
         try redGate("W4")
         let fixture = try videoFixture()
         let totalFrames = fixture.fps * 30
         let decoded = expectation(description: "decoded 30 seconds of video")
-        let lock = NSLock()
-        var decodedCount = 0
-        var width = 0
-        var height = 0
+        let stats = TestBox(DecodeStats())
         let video = LinkVideo { frame in
-            lock.lock()
-            decodedCount += 1
-            let count = decodedCount
-            width = CVPixelBufferGetWidth(frame.pixelBuffer)
-            height = CVPixelBufferGetHeight(frame.pixelBuffer)
-            lock.unlock()
+            let count = stats.withLock { state -> Int in
+                state.count += 1
+                state.width = CVPixelBufferGetWidth(frame.pixelBuffer)
+                state.height = CVPixelBufferGetHeight(frame.pixelBuffer)
+                return state.count
+            }
             if count == totalFrames {
                 decoded.fulfill()
             }
         }
         defer { video.close() }
         let encoded = try fixture.frames.map { frame in
-            (try Data(base64Encoded: try XCTUnwrap(frame.nal_units)), frame.keyframe)
+            (try XCTUnwrap(Data(base64Encoded: frame.nal_units)), frame.keyframe)
         }
         let start = Date()
         let frameDuration = 1_000_000 / UInt64(fixture.fps)
@@ -253,14 +269,10 @@ final class LinkConnectionTests: XCTestCase {
         await fulfillment(of: [decoded], timeout: 60)
         let elapsed = Date().timeIntervalSince(start)
         let rate = Double(totalFrames) / max(elapsed, 0.001)
-        lock.lock()
-        let finalCount = decodedCount
-        let finalWidth = width
-        let finalHeight = height
-        lock.unlock()
-        XCTAssertEqual(finalCount, totalFrames)
-        XCTAssertEqual(finalWidth, fixture.width)
-        XCTAssertEqual(finalHeight, fixture.height)
+        let final = stats.withLock { $0 }
+        XCTAssertEqual(final.count, totalFrames)
+        XCTAssertEqual(final.width, fixture.width)
+        XCTAssertEqual(final.height, fixture.height)
         XCTAssertGreaterThanOrEqual(rate, 25, String(format: "decode rate %.1f fps < 25 fps", rate))
     }
 
@@ -268,36 +280,28 @@ final class LinkConnectionTests: XCTestCase {
         try redGate("W4")
         let fixture = try videoFixture()
         let firstFrame = try XCTUnwrap(fixture.frames.first)
-        let data = try Data(base64Encoded: try XCTUnwrap(firstFrame.nal_units))
+        let data = try XCTUnwrap(Data(base64Encoded: firstFrame.nal_units))
 
         let decoded = expectation(description: "video decoded off caller thread")
-        let callbackLock = NSLock()
-        var callbackThread: Thread?
+        let callbackThread = TestBox<Thread?>(nil)
         let video = LinkVideo { _ in
-            callbackLock.lock()
-            callbackThread = Thread.current
-            callbackLock.unlock()
+            callbackThread.withLock { $0 = Thread.current }
             decoded.fulfill()
         }
         defer { video.close() }
         let returned = DispatchSemaphore(value: 0)
-        var enqueueElapsed: TimeInterval = 0
-        let enqueueLock = NSLock()
+        let enqueueElapsed = TestBox<TimeInterval>(0)
         DispatchQueue.global(qos: .userInitiated).async {
             let start = Date()
             video.onFrame(nalUnits: data, timestampUs: 0, keyframe: true)
-            enqueueLock.lock()
-            enqueueElapsed = Date().timeIntervalSince(start)
-            enqueueLock.unlock()
+            enqueueElapsed.withLock { $0 = Date().timeIntervalSince(start) }
             returned.signal()
         }
         XCTAssertEqual(returned.wait(timeout: .now() + 2), .success)
-        enqueueLock.lock()
-        let elapsed = enqueueElapsed
-        enqueueLock.unlock()
+        let elapsed = enqueueElapsed.withLock { $0 }
         XCTAssertLessThan(elapsed, 0.05, "onFrame must return without decoding on the Rust callback")
         await fulfillment(of: [decoded], timeout: 10)
-        XCTAssertNotNil(callbackThread)
+        XCTAssertNotNil(callbackThread.withLock { $0 })
 
         let host = try await LinkTestHost.start()
         let (signaling, link) = try await openLink(host)
@@ -343,5 +347,81 @@ final class LinkConnectionTests: XCTestCase {
         await signaling.close()
         await host.stop()
         consumer.cancel()
+    }
+
+    func testSessionStartsAndStopsRepeatedly() async throws {
+        try redGate("W4")
+        let host = try await LinkTestHost.start()
+        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
+        try await signaling.connect()
+        let link = LinkConnection(signaling: signaling)
+        let (log, directory) = try temporaryEventLog()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            Task {
+                await link.close()
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        let session = await MainActor.run { Session(connection: link, eventLog: log) }
+        try await session.start()
+        let connected = await waitUntil { session.status == .connected }
+        XCTAssertTrue(connected, "Session must start over LinkConnection")
+        await session.stop()
+        let stopped = await MainActor.run { session.status == .closed }
+        XCTAssertTrue(stopped)
+        try await session.start()
+        let restarted = await waitUntil { session.status == .connected }
+        XCTAssertTrue(restarted, "Session must restart over the same LinkConnection")
+        await session.stop()
+        await link.close()
+        await signaling.close()
+        await host.stop()
+    }
+
+    func testTerminalAndHandshakeTimeoutErrors() async throws {
+        try redGate("W4")
+        let unauthorizedSignaling = FakeConnection()
+        await unauthorizedSignaling.failNextConnect(ConnectionError.unauthorized)
+        let unauthorizedLink = LinkConnection(signaling: unauthorizedSignaling)
+        do {
+            try await unauthorizedLink.connect()
+            XCTFail("expected unauthorized")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .unauthorized)
+        }
+        let unauthorizedStatus = await unauthorizedLink.status()
+        XCTAssertEqual(unauthorizedStatus, .unauthorized)
+        let terminal = await unauthorizedLink.lastTerminalError()
+        XCTAssertEqual(terminal, .unauthorized)
+        await unauthorizedLink.close()
+        let closedStatus = await unauthorizedLink.status()
+        XCTAssertEqual(closedStatus, .closed)
+
+        let hangingSignaling = FakeConnection(handler: { method, params in
+            if method == "link.offer" {
+                try? await Task.sleep(for: .seconds(1))
+                return [:]
+            }
+            return [:]
+        })
+        let timedLink = LinkConnection(
+            signaling: hangingSignaling,
+            handshakeTimeout: .milliseconds(120),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20
+        )
+        let started = Date()
+        do {
+            try await timedLink.connect()
+            XCTFail("expected handshake timeout")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        let timeoutStatus = await timedLink.status()
+        XCTAssertEqual(timeoutStatus, .closed)
+        await timedLink.close()
     }
 }
