@@ -13,8 +13,10 @@
   "dependencies": {
     "@a2ui/react": "0.13.0",
     "@a2ui/web_core": "0.13.0",
+    "@noble/curves": "^2.5.2",
     "@tanstack/react-query": "^5.104.3",
     "@tauri-apps/api": "2.13.0",
+    "libsodium-wrappers": "^0.9.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "tailwindcss": "^4.3.3",
