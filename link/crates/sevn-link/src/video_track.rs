@@ -108,6 +108,13 @@ impl VideoTrack {
         self.last_frame.as_ref()
     }
 
+    /// Push the next due deadline forward without changing the attached state.
+    pub fn defer(&mut self, due: Instant) {
+        if self.attached {
+            self.next_due = Some(due);
+        }
+    }
+
     /// Encode one frame immediately regardless of the pacing deadline (selftest).
     pub fn encode_now(&mut self, now: Instant) -> Option<Result<EncodedFrame, EncodeError>> {
         if !self.attached {

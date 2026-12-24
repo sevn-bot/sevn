@@ -57,8 +57,8 @@ pub struct TestPattern {
 impl Default for TestPattern {
     fn default() -> Self {
         Self {
-            width: 1280,
-            height: 720,
+            width: 640,
+            height: 360,
         }
     }
 }

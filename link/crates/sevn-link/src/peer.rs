@@ -221,7 +221,7 @@ async fn run_peer(
         if video.active() {
             cap = cap.min(now + Duration::from_millis(10));
         }
-        let wake = if outbound.is_empty() {
+        let mut wake = if outbound.is_empty() {
             next_timeout.map_or(cap, |at| at.min(cap))
         } else {
             next_timeout
@@ -230,19 +230,13 @@ async fn run_peer(
                 })
                 .min(cap)
         };
+        if wake <= now {
+            let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+            wake = now + Duration::from_millis(2);
+        }
 
         tokio::select! {
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {
-                let _ = rtc.handle_input(Input::Timeout(Instant::now()));
-            }
-            packet = packet_rx.recv() => {
-                if let Some((destination, data, source)) = packet
-                    && let Ok(message) =
-                        Receive::new(Protocol::Udp, source, destination, &data)
-                {
-                    let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
-                }
-            }
+            biased;
             command = cmd_rx.recv() => {
                 match command {
                     None => return Ok(()),
@@ -280,7 +274,26 @@ async fn run_peer(
                     }
                 }
             }
+            packet = packet_rx.recv() => {
+                if let Some((destination, data, source)) = packet
+                    && let Ok(message) =
+                        Receive::new(Protocol::Udp, source, destination, &data)
+                {
+                    let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
+                }
+                while let Ok((destination, data, source)) = packet_rx.try_recv() {
+                    if let Ok(message) =
+                        Receive::new(Protocol::Udp, source, destination, &data)
+                    {
+                        let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {
+                let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+            }
         }
+        tokio::task::yield_now().await;
     }
 }
 
@@ -472,7 +485,9 @@ fn pump_video(rtc: &mut Rtc, video: &mut PeerVideo) {
     let Some(writer) = rtc.writer(mid) else {
         return;
     };
-    if let Err(err) = writer.write(pt, now, timestamp, frame.data) {
+    let written = writer.write(pt, now, timestamp, frame.data);
+    track.defer(Instant::now() + crate::video_track::FRAME_INTERVAL);
+    if let Err(err) = written {
         debug!(error = %err, "video write failed");
     }
 }

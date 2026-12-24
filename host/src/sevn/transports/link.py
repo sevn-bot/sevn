@@ -364,12 +364,12 @@ class LinkSupervisor:
             if self.binary is None:
                 return
             started = asyncio.get_running_loop().time()
+            command = [str(self.binary), "--sock", str(self.socket_path), "--log-json"]
+            if self.settings.screen.test_pattern:
+                command.extend(["--screen-source", "test-pattern"])
             try:
                 process = await asyncio.create_subprocess_exec(
-                    str(self.binary),
-                    "--sock",
-                    str(self.socket_path),
-                    "--log-json",
+                    *command,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,
