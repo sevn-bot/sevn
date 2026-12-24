@@ -1,4 +1,5 @@
 /** Push relay validation and APNs envelope (plan 0080 D7). Never logs content or tokens. */
+import type { EdgeEnv } from "./env.ts";
 import { b64u, unb64u } from "./signal.ts";
 
 export type PushEnvelope = {
@@ -97,4 +98,72 @@ export function pushEnvelopeB64(envelope: PushEnvelope): string {
       }),
     ),
   );
+}
+
+const encoder = new TextEncoder();
+
+function pemToDer(pem: string): Uint8Array<ArrayBuffer> {
+  const body = pem
+    .replace(/-----BEGIN [^-]+-----/g, "")
+    .replace(/-----END [^-]+-----/g, "")
+    .replace(/\s+/g, "");
+  const raw = atob(body);
+  return Uint8Array.from(raw, (char) => char.charCodeAt(0));
+}
+
+/** Mint the ES256 APNs provider token from the operator's .p8 key (D7). */
+export async function apnsJwt(
+  env: EdgeEnv,
+  now = Math.floor(Date.now() / 1000),
+): Promise<string> {
+  if (!env.APNS_KEY_P8 || !env.APNS_KEY_ID || !env.APNS_TEAM_ID) {
+    throw new Error("apns_not_configured");
+  }
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToDer(env.APNS_KEY_P8),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const header = b64u(
+    encoder.encode(JSON.stringify({ alg: "ES256", kid: env.APNS_KEY_ID })),
+  );
+  const claims = b64u(
+    encoder.encode(JSON.stringify({ iss: env.APNS_TEAM_ID, iat: now })),
+  );
+  const signingInput = `${header}.${claims}`;
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      encoder.encode(signingInput),
+    ),
+  );
+  return `${signingInput}.${b64u(signature)}`;
+}
+
+/** Send one sealed envelope through APNs using the operator's key (D7). */
+export async function sendApns(
+  env: EdgeEnv,
+  token: string,
+  envelope: PushEnvelope,
+  fetchImpl: typeof fetch = fetch,
+  now = Math.floor(Date.now() / 1000),
+): Promise<Response> {
+  const base = (env.APNS_BASE_URL ?? "https://api.push.apple.com").replace(
+    /\/+$/,
+    "",
+  );
+  const jwt = await apnsJwt(env, now);
+  return fetchImpl(`${base}/3/device/${encodeURIComponent(token)}`, {
+    method: "POST",
+    headers: {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": env.APNS_TOPIC ?? "",
+      "apns-push-type": "alert",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(apnsPayload(envelope)),
+  });
 }

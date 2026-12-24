@@ -6,7 +6,7 @@
 import type { EdgeEnv } from "./env.ts";
 import { HostDO } from "./host_do.ts";
 import { log } from "./log.ts";
-import { parsePushRequest } from "./push.ts";
+import { parsePushRequest, sendApns } from "./push.ts";
 import { verifyHostHttp } from "./signal.ts";
 import { mintCredentials } from "./turn.ts";
 
@@ -16,6 +16,20 @@ const MAX_HOOK_BODY = 1024 * 1024;
 
 function json(value: Record<string, unknown>, status = 200): Response {
   return Response.json(value, { status });
+}
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "content-type",
+};
+
+function cors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(CORS_HEADERS)) {
+    headers.set(name, value);
+  }
+  return new Response(response.body, { status: response.status, headers });
 }
 
 function stubFor(env: EdgeEnv, hostId: string): DurableObjectStub {
@@ -44,9 +58,9 @@ async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
     try {
       const credentials = await mintCredentials(env, hostAuth.hostId, "host");
       log("turn.issued", { host_id: hostAuth.hostId, status: 200 });
-      return json({ ...credentials });
+      return cors(json({ ...credentials }));
     } catch {
-      return json({ error: "turn_unavailable" }, 503);
+      return cors(json({ error: "turn_unavailable" }, 503));
     }
   }
   let body: Record<string, unknown>;
@@ -61,26 +75,26 @@ async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
     }
     body = parsed as Record<string, unknown>;
   } catch {
-    return json({ error: "invalid_params" }, 400);
+    return cors(json({ error: "invalid_params" }, 400));
   }
   const hostId = typeof body.host_id === "string" ? body.host_id : "";
   const deviceId = typeof body.device_id === "string" ? body.device_id : "";
   if (hostId === "" || deviceId === "") {
-    return json({ error: "invalid_params" }, 400);
+    return cors(json({ error: "invalid_params" }, 400));
   }
   const knownResponse = await stubFor(env, hostId).fetch(
     `https://do.internal/v1/known/${encodeURIComponent(hostId)}?device_id=${encodeURIComponent(deviceId)}`,
   );
   const known = (await knownResponse.json()) as { known?: unknown };
   if (known.known !== true) {
-    return json({ error: "unknown_peer" }, 403);
+    return cors(json({ error: "unknown_peer" }, 403));
   }
   try {
     const credentials = await mintCredentials(env, hostId, deviceId);
     log("turn.issued", { host_id: hostId, status: 200 });
-    return json({ ...credentials });
+    return cors(json({ ...credentials }));
   } catch {
-    return json({ error: "turn_unavailable" }, 503);
+    return cors(json({ error: "turn_unavailable" }, 503));
   }
 }
 
@@ -100,8 +114,28 @@ async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
   if (push === null) {
     return json({ error: "invalid_envelope" }, 400);
   }
-  // The APNs key stays in Worker secrets; this endpoint validates and queues the sealed
-  // envelope (operator bindings APNS_KEY_P8/APNS_KEY_ID/APNS_TEAM_ID/APNS_TOPIC).
+  // The APNs key stays in Worker secrets; dispatch when the operator has configured it.
+  const apnsConfigured = Boolean(
+    env.APNS_KEY_P8 && env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_TOPIC,
+  );
+  if (apnsConfigured) {
+    if (push.token === null || push.token === "") {
+      return json({ error: "missing_token" }, 400);
+    }
+    try {
+      const response = await sendApns(env, push.token, push.envelope);
+      if (!response.ok) {
+        log("push.apns_failed", {
+          host_id: hostAuth.hostId,
+          status: response.status,
+        });
+        return json({ error: "apns_failed" }, 502);
+      }
+    } catch {
+      log("push.apns_failed", { host_id: hostAuth.hostId, status: 502 });
+      return json({ error: "apns_failed" }, 502);
+    }
+  }
   log("push.queued", { host_id: hostAuth.hostId, status: 202 });
   return json({ queued: true }, 202);
 }
@@ -155,6 +189,9 @@ export default {
         decodeURIComponent(hookMatch[1] ?? ""),
         decodeURIComponent(hookMatch[2] ?? ""),
       );
+    }
+    if (path === "/v1/turn" && request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
     if (path === "/v1/turn" && request.method === "POST") {
       return handleTurn(request, env);

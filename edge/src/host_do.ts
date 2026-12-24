@@ -30,6 +30,7 @@ type Host = {
   ws: WebSocket;
   hostId: string;
   authed: boolean;
+  authTimer?: ReturnType<typeof setTimeout>;
   peers: Map<string, Peer>;
   pending: Map<string, Pending>;
 };
@@ -134,11 +135,25 @@ export class HostDO {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 
-  private openHost(hostId: string): Response {
-    if (this.host !== null) {
-      closeSocket(this.host.ws, 1000, "replaced");
-      this.host = null;
+  private replaceHost(host: Host): void {
+    const previous = this.host;
+    if (previous !== null && previous !== host) {
+      closeSocket(previous.ws, 1000, "replaced");
+      for (const peer of previous.peers.values()) {
+        closeSocket(peer.ws, 1011, "host_closed");
+      }
+      previous.peers.clear();
+      for (const pending of previous.pending.values()) {
+        pending.resolve({ t: "error" });
+      }
+      previous.pending.clear();
     }
+    this.host = host;
+  }
+
+  private openHost(hostId: string): Response {
+    // The candidate is unauthenticated until its hello verifies; it must not disturb the
+    // active host socket or accept peer routes before then (MC-a54c47).
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
@@ -150,11 +165,19 @@ export class HostDO {
       peers: new Map(),
       pending: new Map(),
     };
-    this.host = host;
+    host.authTimer = setTimeout(() => {
+      if (!host.authed) {
+        closeSocket(server, 4001, "unauthorized");
+      }
+    }, 5_000);
     server.addEventListener("message", (event: MessageEvent) => {
       void this.onHostMessage(host, textOf(event.data));
     });
     server.addEventListener("close", () => {
+      if (host.authTimer !== undefined) {
+        clearTimeout(host.authTimer);
+        host.authTimer = undefined;
+      }
       if (this.host === host) {
         this.host = null;
       }
@@ -182,7 +205,7 @@ export class HostDO {
         return;
       }
       const host = this.host;
-      if (host === null) {
+      if (host === null || !host.authed) {
         closeSocket(server, 1011, "host_offline");
         return;
       }
@@ -253,6 +276,11 @@ export class HostDO {
         return;
       }
       host.authed = true;
+      if (host.authTimer !== undefined) {
+        clearTimeout(host.authTimer);
+        host.authTimer = undefined;
+      }
+      this.replaceHost(host);
       log("host.authenticated", { host_id: host.hostId });
       sendJson(host.ws, { t: "hello.ok" });
       return;
@@ -265,12 +293,14 @@ export class HostDO {
       }
       if (frame.t === "peer.accept") {
         peer.accepted = true;
+        sendJson(peer.ws, { t: "peer.accepted" });
         const queued = peer.pending.splice(0);
         for (const signal of queued) {
           sendJson(host.ws, { t: "signal", peer: peer.id, signal });
         }
       } else {
         host.peers.delete(peerId);
+        sendJson(peer.ws, { t: "peer.rejected" });
         closeSocket(peer.ws, 4001, "unauthorized");
       }
       return;

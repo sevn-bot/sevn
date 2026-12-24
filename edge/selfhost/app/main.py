@@ -23,8 +23,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 from store import HostStore
@@ -39,7 +43,6 @@ TURN_TTL_S = 3600
 DEFAULT_TURN_URLS = (
     "turn:turn.example:3478?transport=udp",
     "turn:turn.example:3478?transport=tcp",
-    "turns:turn.example:443?transport=tcp",
 )
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 _ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
@@ -240,11 +243,53 @@ async def _safe_close(ws: WebSocket, code: int, reason: str) -> None:
         await ws.close(code=code, reason=reason)
 
 
+def _apns_jwt(config: dict[str, str], now: int | None = None) -> str:
+    issue = unix_now() if now is None else now
+    key = serialization.load_pem_private_key(config["key_p8"].encode(), password=None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        raise ValueError("APNS_KEY_P8 is not an EC private key")
+    header = _b64u_json({"alg": "ES256", "kid": config["key_id"]})
+    claims = _b64u_json({"iss": config["team_id"], "iat": issue})
+    signing_input = f"{header}.{claims}"
+    der = key.sign(signing_input.encode(), ec.ECDSA(hashes.SHA256()))
+    r, s = decode_dss_signature(der)
+    raw = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    return f"{signing_input}.{b64u(raw)}"
+
+
+def _b64u_json(value: dict[str, object]) -> str:
+    raw = json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+    return b64u(raw)
+
+
+async def _send_apns(
+    config: dict[str, str], token: str, envelope: dict[str, object]
+) -> httpx.Response:
+    base = config.get("base_url", "https://api.push.apple.com").rstrip("/")
+    jwt = _apns_jwt(config)
+    payload = {
+        "aps": {"alert": {"title": "Sevn", "body": "New message"}, "mutable-content": 1},
+        "sevn": envelope,
+    }
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        return await client.post(
+            f"{base}/3/device/{token}",
+            headers={
+                "authorization": f"bearer {jwt}",
+                "apns-topic": config.get("topic", ""),
+                "apns-push-type": "alert",
+                "content-type": "application/json",
+            },
+            json=payload,
+        )
+
+
 def create_app(
     *,
     db_path: Path | None = None,
     turn_secret: str | None = None,
     turn_urls: tuple[str, ...] | None = None,
+    apns: dict[str, str] | None = None,
 ) -> FastAPI:
     db = Path(db_path or os.environ.get("SEVN_EDGE_DB", "/data/edge.sqlite"))
     secret = turn_secret if turn_secret is not None else os.environ.get("TURN_SECRET", "")
@@ -257,6 +302,19 @@ def create_app(
     )
     store = HostStore(db)
     hub = Hub()
+    apns_config = apns or {
+        "key_p8": os.environ.get("APNS_KEY_P8", ""),
+        "key_id": os.environ.get("APNS_KEY_ID", ""),
+        "team_id": os.environ.get("APNS_TEAM_ID", ""),
+        "topic": os.environ.get("APNS_TOPIC", ""),
+        "base_url": os.environ.get("APNS_BASE_URL", "https://api.push.apple.com"),
+    }
+    apns_enabled = bool(
+        apns_config.get("key_p8")
+        and apns_config.get("key_id")
+        and apns_config.get("team_id")
+        and apns_config.get("topic")
+    )
     app = FastAPI()
     app.state.store = store
     app.state.hub = hub
@@ -306,6 +364,17 @@ def create_app(
         finally:
             await hub.remove(host)
 
+    @app.options("/v1/turn")
+    async def turn_preflight() -> Response:
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "POST, OPTIONS",
+                "Access-Control-Allow-Headers": "content-type",
+            },
+        )
+
     @app.websocket("/v1/peer/{host_id}")
     async def peer_socket(websocket: WebSocket, host_id: str) -> None:
         await websocket.accept()
@@ -348,21 +417,32 @@ def create_app(
                 with suppress(Exception):
                     await host.send({"t": "peer.gone", "peer": peer.id})
 
+    def cors_json(body: dict[str, object], status_code: int = 200) -> JSONResponse:
+        return JSONResponse(
+            body,
+            status_code=status_code,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "POST, OPTIONS",
+                "Access-Control-Allow-Headers": "content-type",
+            },
+        )
+
     @app.post("/v1/turn")
     async def turn(request: Request) -> JSONResponse:
         raw = await request.body()
         host_id = verify_host_http(store, request.headers, raw)
         if host_id is not None:
             if secret == "":
-                return JSONResponse({"error": "turn_unavailable"}, status_code=503)
+                return cors_json({"error": "turn_unavailable"}, 503)
             log_event("turn.issued", host_id=host_id, status=200)
-            return JSONResponse(mint_turn(secret, urls, host_id, "host"))
+            return cors_json(mint_turn(secret, urls, host_id, "host"))
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return JSONResponse({"error": "invalid_params"}, status_code=400)
+            return cors_json({"error": "invalid_params"}, 400)
         if not isinstance(body, dict):
-            return JSONResponse({"error": "invalid_params"}, status_code=400)
+            return cors_json({"error": "invalid_params"}, 400)
         host_id = body.get("host_id")
         device_id = body.get("device_id")
         if (
@@ -371,13 +451,13 @@ def create_app(
             or not host_id
             or not device_id
         ):
-            return JSONResponse({"error": "invalid_params"}, status_code=400)
+            return cors_json({"error": "invalid_params"}, 400)
         if not hub.known_peer(host_id, device_id):
-            return JSONResponse({"error": "unknown_peer"}, status_code=403)
+            return cors_json({"error": "unknown_peer"}, 403)
         if secret == "":
-            return JSONResponse({"error": "turn_unavailable"}, status_code=503)
+            return cors_json({"error": "turn_unavailable"}, 503)
         log_event("turn.issued", host_id=host_id, status=200)
-        return JSONResponse(mint_turn(secret, urls, host_id, device_id))
+        return cors_json(mint_turn(secret, urls, host_id, device_id))
 
     @app.post("/v1/push")
     async def push(request: Request) -> JSONResponse:
@@ -391,6 +471,21 @@ def create_app(
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
         if not validate_push(payload):
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
+        if apns_enabled:
+            token = payload.get("token") if isinstance(payload, dict) else None
+            if not isinstance(token, str) or token == "":
+                return JSONResponse({"error": "missing_token"}, status_code=400)
+            envelope = payload.get("envelope") if isinstance(payload, dict) else None
+            try:
+                response = await _send_apns(
+                    apns_config, token, envelope if isinstance(envelope, dict) else {}
+                )
+            except (httpx.HTTPError, OSError, ValueError):
+                log_event("push.apns_failed", host_id=host_id, status=502)
+                return JSONResponse({"error": "apns_failed"}, status_code=502)
+            if response.status_code >= 400:
+                log_event("push.apns_failed", host_id=host_id, status=response.status_code)
+                return JSONResponse({"error": "apns_failed"}, status_code=502)
         log_event("push.queued", host_id=host_id, status=202)
         return JSONResponse({"queued": True}, status_code=202)
 
@@ -419,7 +514,7 @@ def create_app(
                     "body": to_std_base64(raw),
                 }
             )
-        except Exception:  # noqa: BLE001 — host socket closed
+        except (WebSocketDisconnect, RuntimeError, OSError):
             waiting.cancel()
             return JSONResponse({"error": "host_offline"}, status_code=503)
         frame = await waiting
@@ -452,7 +547,7 @@ def create_app(
                     "sig": sig,
                 }
             )
-        except Exception:  # noqa: BLE001
+        except (WebSocketDisconnect, RuntimeError, OSError):
             waiting.cancel()
             return JSONResponse({"error": "host_offline"}, status_code=503)
         frame = await waiting
@@ -480,12 +575,16 @@ async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
             return
         if kind == "peer.accept":
             peer.accepted = True
+            with suppress(Exception):
+                await peer.ws.send_text(json.dumps({"t": "peer.accepted"}))
             queued = list(peer.pending)
             peer.pending.clear()
             for signal in queued:
                 await host.send({"t": "signal", "peer": peer.id, "signal": signal})
         else:
             host.peers.pop(peer.id, None)
+            with suppress(Exception):
+                await peer.ws.send_text(json.dumps({"t": "peer.rejected"}))
             await _safe_close(peer.ws, 4001, "unauthorized")
         return
     if kind == "signal":

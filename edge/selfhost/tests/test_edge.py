@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import secrets
+import shutil
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -62,15 +63,15 @@ class EdgeServer:
         self.ws = f"ws://127.0.0.1:{port}"
 
     def register_host(self, host_id: str, pubkey_b64: str) -> None:
-        from store import HostStore  # type: ignore[import-not-found]
+        from store import HostStore
 
         HostStore(self.db).put(host_id, pubkey_b64)
 
 
 @contextmanager
-def running_edge(tmp_path: Path) -> Iterator[EdgeServer]:
+def running_edge(tmp_path: Path, apns: dict[str, str] | None = None) -> Iterator[EdgeServer]:
     import uvicorn
-    from main import create_app  # type: ignore[import-not-found]
+    from main import create_app
 
     db = tmp_path / "edge.sqlite"
     port = free_port()
@@ -81,8 +82,8 @@ def running_edge(tmp_path: Path) -> Iterator[EdgeServer]:
         turn_urls=(
             "turn:turn.example:3478?transport=udp",
             "turn:turn.example:3478?transport=tcp",
-            "turns:turn.example:443?transport=tcp",
         ),
+        apns=apns,
     )
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", ws="websockets")
     server = uvicorn.Server(config)
@@ -238,8 +239,10 @@ def test_turn_endpoint_refuses_unknown_peers_and_sets_attributable_username(
         assert host_id == HOST_ID and who == "dev_phone"
         assert abs(int(exp) - (int(time.time()) + 3600)) <= 10
         assert body["ttl"] == 3600
-        assert any(url.startswith("turn:") for url in body["urls"])
-        assert any(url.startswith("turns:") and ":443" in url for url in body["urls"])
+        assert body["urls"] == [
+            "turn:turn.example:3478?transport=udp",
+            "turn:turn.example:3478?transport=tcp",
+        ]
         assert body["credential"]
         # TURN REST is HMAC-SHA1(secret, username).
         import hmac as hmac_mod
@@ -445,7 +448,7 @@ def test_smoke_script_covers_both_edges() -> None:
     assert "new WebSocket" in smoke and "wsBase" in smoke
 
 
-def test_smoke_passes_against_selfhost(tmp_path: Path) -> None:
+async def test_smoke_passes_against_selfhost(tmp_path: Path) -> None:
     key = Ed25519PrivateKey.generate()
     seed_hex = (
         key.private_bytes(
@@ -456,27 +459,27 @@ def test_smoke_passes_against_selfhost(tmp_path: Path) -> None:
     ).hex()
     with running_edge(tmp_path) as edge:
         edge.register_host(HOST_ID, b64u(raw_public(key)))
-        completed = subprocess.run(
-            [
-                "pnpm",
-                "--dir",
-                str(ROOT / "edge"),
-                "exec",
-                "tsx",
-                "scripts/smoke.ts",
-                edge.http,
-                "--host-id",
-                HOST_ID,
-                "--host-seed",
-                seed_hex,
-            ],
+        pnpm = shutil.which("pnpm")
+        assert pnpm is not None, "pnpm must be on PATH for the edge smoke"
+        process = await asyncio.create_subprocess_exec(
+            pnpm,
+            "--dir",
+            str(ROOT / "edge"),
+            "exec",
+            "tsx",
+            "scripts/smoke.ts",
+            edge.http,
+            "--host-id",
+            HOST_ID,
+            "--host-seed",
+            seed_hex,
             cwd=ROOT,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-        assert completed.returncode == 0, completed.stdout + completed.stderr
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+        output = stdout.decode()
+        assert process.returncode == 0, output + stderr.decode()
         for marker in (
             "host hello ok",
             "peer relay ok",
@@ -486,4 +489,98 @@ def test_smoke_passes_against_selfhost(tmp_path: Path) -> None:
             "push ok",
             "smoke ok",
         ):
-            assert marker in completed.stdout, completed.stdout
+            assert marker in output, output
+
+
+def test_apns_dispatch_uses_sealed_envelope_with_fake_endpoint(tmp_path: Path) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    requests: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length", "0"))
+            body = self.rfile.read(length).decode()
+            requests.append(
+                {
+                    "path": self.path,
+                    "headers": {key.lower(): value for key, value in self.headers.items()},
+                    "body": body,
+                }
+            )
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    try:
+        with running_edge(
+            tmp_path,
+            apns={
+                "key_p8": pem,
+                "key_id": "key123",
+                "team_id": "team123",
+                "topic": "app.sevn.test",
+                "base_url": f"http://127.0.0.1:{server.server_address[1]}",
+            },
+        ) as edge:
+            host_key = Ed25519PrivateKey.generate()
+            edge.register_host(HOST_ID, b64u(raw_public(host_key)))
+            envelope = {
+                "v": 1,
+                "kid": "dev_phone",
+                "ts": 1800000000,
+                "exp": 1800003600,
+                "n": b64u(b"n" * 24),
+                "ct": b64u(b"c" * 32),
+            }
+            body = json.dumps(
+                {"device_id": "dev_phone", "token": "apns-token-1", "envelope": envelope}
+            )
+            ts = int(time.time())
+            response = httpx.post(
+                f"{edge.http}/v1/push",
+                content=body,
+                headers={
+                    "X-Sevn-Host": HOST_ID,
+                    "X-Sevn-Ts": str(ts),
+                    "X-Sevn-Sig": sign(
+                        host_key,
+                        f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
+                    ),
+                },
+                timeout=5.0,
+            )
+            assert response.status_code == 202, response.text
+            deadline = time.monotonic() + 3
+            while not requests and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(requests) == 1
+            sent = requests[0]
+            assert sent["path"] == "/3/device/apns-token-1"
+            assert sent["headers"]["apns-topic"] == "app.sevn.test"
+            assert sent["headers"]["authorization"].startswith("bearer ")
+            payload = json.loads(sent["body"])
+            assert payload["aps"] == {
+                "alert": {"title": "Sevn", "body": "New message"},
+                "mutable-content": 1,
+            }
+            assert payload["sevn"] == envelope
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

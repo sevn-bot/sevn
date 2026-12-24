@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { afterEach, expect, test } from "vitest";
 import {
   connectHost,
@@ -343,4 +344,194 @@ function unb64u(value: string): Uint8Array {
   const padded = value.replaceAll("-", "+").replaceAll("_", "/");
   const raw = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
   return Uint8Array.from(raw, (char) => char.charCodeAt(0));
+}
+
+test("unauthenticated host hello cannot evict the active host or accept peers", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const active = await connectHost(env, HOST_ID, key);
+
+  // An unauthenticated dial (bad signature) is refused without touching the active host.
+  const intruder = await openSocket(env, `/v1/host/${HOST_ID}`);
+  intruder.send({
+    t: "hello",
+    host_id: HOST_ID,
+    ts: Math.floor(Date.now() / 1000),
+    sig: "AAAA",
+  });
+  expect((await intruder.waitClosed()).code).toBe(4001);
+
+  // Even a well-signed hello that never finished must not receive peer hellos.
+  const lurking = await openSocket(env, `/v1/host/${HOST_ID}`);
+  const { socket: peer, peerId } = await connectPeer(
+    env,
+    HOST_ID,
+    "dev_phone",
+    active,
+  );
+  await sleep(30);
+  expect(lurking.messages.some((message) => message.t === "peer.hello")).toBe(
+    false,
+  );
+  active.send({
+    t: "signal",
+    peer: peerId,
+    signal: { type: "answer", sdp: "v=0 ok" },
+  });
+  expect((await peer.waitFor((message) => message.type === "answer")).sdp).toBe(
+    "v=0 ok",
+  );
+  lurking.close();
+  active.close();
+  peer.close();
+});
+
+test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
+  const pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const b64 = Buffer.from(pkcs8).toString("base64");
+  const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n-----END PRIVATE KEY-----\n`;
+  const requests: {
+    url: string;
+    headers: Record<string, string | string[] | undefined>;
+    body: string;
+  }[] = [];
+  let failNext = false;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += String(chunk);
+    });
+    req.on("end", () => {
+      requests.push({ url: req.url ?? "", headers: req.headers, body });
+      res.writeHead(failNext ? 500 : 200, {
+        "content-type": "application/json",
+      });
+      res.end("{}");
+    });
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    server.close();
+    throw new Error("fake APNs server has no port");
+  }
+  env = await createEdgeEnv({
+    APNS_BASE_URL: `http://127.0.0.1:${address.port}`,
+    APNS_KEY_P8: pem,
+    APNS_KEY_ID: "key123",
+    APNS_TEAM_ID: "team123",
+    APNS_TOPIC: "app.sevn.test",
+  });
+  try {
+    const key = await newEd25519();
+    await env.kv.put(HOST_ID, key.pubkey);
+    const envelope = {
+      v: 1,
+      kid: "dev_phone",
+      ts: 1800000000,
+      exp: 1800003600,
+      n: b64uLocal(new Uint8Array(24)),
+      ct: b64uLocal(new Uint8Array(32)),
+    };
+    const body = JSON.stringify({
+      device_id: "dev_phone",
+      token: "apns-token-1",
+      envelope,
+    });
+    const ts = Math.floor(Date.now() / 1000);
+    const send = async () => {
+      const current = env;
+      if (current === null) {
+        throw new Error("edge env closed");
+      }
+      return current.mf.dispatchFetch("http://edge.example/v1/push", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "X-Sevn-Host": HOST_ID,
+          "X-Sevn-Ts": String(ts),
+          "X-Sevn-Sig": await signEd25519(
+            key.privateKey,
+            await pushMessage(HOST_ID, ts, text(body)),
+          ),
+        },
+        body,
+      });
+    };
+    const ok = await send();
+    expect(ok.status).toBe(202);
+    const started = Date.now();
+    while (requests.length === 0) {
+      if (Date.now() - started > 3000) {
+        throw new Error("fake APNs server received no request");
+      }
+      await sleep(10);
+    }
+    const received = requests[0];
+    expect(received?.url).toBe("/3/device/apns-token-1");
+    expect(received?.headers["apns-topic"]).toBe("app.sevn.test");
+    expect(received?.headers["apns-push-type"]).toBe("alert");
+    const authorization = String(received?.headers.authorization ?? "");
+    expect(authorization.startsWith("bearer ")).toBe(true);
+    const jwt = authorization.slice("bearer ".length);
+    const [header, payload, signature] = jwt.split(".");
+    expect(header).toBeTruthy();
+    expect(payload).toBeTruthy();
+    expect(signature).toBeTruthy();
+    const decodedHeader = JSON.parse(
+      new TextDecoder().decode(unb64u(header ?? "")),
+    ) as { alg?: string; kid?: string };
+    const decodedPayload = JSON.parse(
+      new TextDecoder().decode(unb64u(payload ?? "")),
+    ) as { iss?: string; iat?: number };
+    expect(decodedHeader).toMatchObject({ alg: "ES256", kid: "key123" });
+    expect(decodedPayload.iss).toBe("team123");
+    expect(typeof decodedPayload.iat).toBe("number");
+    const signatureOk = await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      pair.publicKey,
+      Uint8Array.from(unb64u(signature ?? "")),
+      new TextEncoder().encode(`${header}.${payload}`),
+    );
+    expect(signatureOk).toBe(true);
+    const apnsBody = JSON.parse(received?.body ?? "{}") as {
+      aps?: {
+        alert?: { title?: string; body?: string };
+        "mutable-content"?: number;
+      };
+      sevn?: Record<string, unknown>;
+    };
+    expect(apnsBody.aps?.alert).toEqual({ title: "Sevn", body: "New message" });
+    expect(apnsBody.aps?.["mutable-content"]).toBe(1);
+    expect(apnsBody.sevn).toEqual(envelope);
+
+    failNext = true;
+    const failed = await send();
+    expect(failed.status).toBe(502);
+  } finally {
+    await env.close();
+    env = null;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+function b64uLocal(bytes: Uint8Array): string {
+  let value = "";
+  for (const byte of bytes) {
+    value += String.fromCharCode(byte);
+  }
+  return btoa(value)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
 }
