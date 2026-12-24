@@ -170,10 +170,13 @@ public actor WebSocketConnection: Connection {
     private let transportFactory: @Sendable (URL) -> any FrameTransport
     private let reconnectBaseMillis: UInt64
     private let reconnectMaxMillis: UInt64
+    private let handshakeTimeout: Duration
+    private let requestTimeout: Duration
 
     private var currentStatus: ConnectionStatus = .idle
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
     private var pending: [String: CheckedContinuation<JSONObject, Error>] = [:]
+    private var requestTimeoutTasks: [String: Task<Void, Never>] = [:]
     private var handshakeWaiters: [CheckedContinuation<Void, Error>] = []
     private var welcomeCont: CheckedContinuation<Void, Error>?
     private var receiveFailure: ConnectionError?
@@ -198,7 +201,9 @@ public actor WebSocketConnection: Connection {
         },
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000,
-        profileError: HostProfileError? = nil
+        profileError: HostProfileError? = nil,
+        handshakeTimeout: Duration = .seconds(10),
+        requestTimeout: Duration = .seconds(30)
     ) {
         self.url = url
         self.tokenProvider = tokenProvider
@@ -209,6 +214,8 @@ public actor WebSocketConnection: Connection {
         self.reconnectBaseMillis = reconnectBaseMillis
         self.reconnectMaxMillis = reconnectMaxMillis
         self.profileError = profileError
+        self.handshakeTimeout = handshakeTimeout
+        self.requestTimeout = requestTimeout
     }
 
     public init(
@@ -220,7 +227,9 @@ public actor WebSocketConnection: Connection {
             WebSocketFrameTransport(url: url)
         },
         reconnectBaseMillis: UInt64 = 500,
-        reconnectMaxMillis: UInt64 = 10_000
+        reconnectMaxMillis: UInt64 = 10_000,
+        handshakeTimeout: Duration = .seconds(10),
+        requestTimeout: Duration = .seconds(30)
     ) {
         let url = URL(string: profile.url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
         let source = profile.tokenSource
@@ -236,7 +245,9 @@ public actor WebSocketConnection: Connection {
             transportFactory: transportFactory,
             reconnectBaseMillis: reconnectBaseMillis,
             reconnectMaxMillis: reconnectMaxMillis,
-            profileError: validationError
+            profileError: validationError,
+            handshakeTimeout: handshakeTimeout,
+            requestTimeout: requestTimeout
         )
     }
 
@@ -250,7 +261,9 @@ public actor WebSocketConnection: Connection {
             WebSocketFrameTransport(url: url)
         },
         reconnectBaseMillis: UInt64 = 500,
-        reconnectMaxMillis: UInt64 = 10_000
+        reconnectMaxMillis: UInt64 = 10_000,
+        handshakeTimeout: Duration = .seconds(10),
+        requestTimeout: Duration = .seconds(30)
     ) {
         self.init(
             url: url,
@@ -260,7 +273,9 @@ public actor WebSocketConnection: Connection {
             caps: caps,
             transportFactory: transportFactory,
             reconnectBaseMillis: reconnectBaseMillis,
-            reconnectMaxMillis: reconnectMaxMillis
+            reconnectMaxMillis: reconnectMaxMillis,
+            handshakeTimeout: handshakeTimeout,
+            requestTimeout: requestTimeout
         )
     }
 
@@ -373,8 +388,17 @@ public actor WebSocketConnection: Connection {
         nextID += 1
         let req = Req(id: id, m: method, p: body)
         let text = try FrameCodec.encode(.req(req))
+        let timeout = requestTimeout
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONObject, Error>) in
             pending[id] = continuation
+            requestTimeoutTasks[id] = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                await self?.timeoutRequest(id)
+            }
             Task { [weak self, transport] in
                 do {
                     try await transport.send(text)
@@ -387,8 +411,15 @@ public actor WebSocketConnection: Connection {
 
     private func failRequest(_ id: String, error: Error) {
         if let continuation = pending.removeValue(forKey: id) {
+            requestTimeoutTasks.removeValue(forKey: id)?.cancel()
             continuation.resume(throwing: error)
         }
+    }
+
+    private func timeoutRequest(_ id: String) {
+        guard let continuation = pending.removeValue(forKey: id) else { return }
+        requestTimeoutTasks.removeValue(forKey: id)?.cancel()
+        continuation.resume(throwing: ConnectionError.timeout)
     }
 
     private func runLoop() async {
@@ -425,10 +456,11 @@ public actor WebSocketConnection: Connection {
                 await recvTask.value
                 if !everConnected {
                     currentTransport = nil
-                    if mapped == .unauthorized || mapped == .incompatible {
+                    if mapped == .unauthorized || mapped == .incompatible || mapped == .timeout {
                         finishHandshake(mapped)
                         setTerminal(mapped)
                         shouldRun = false
+                        runTask = nil
                         break
                     }
                     // The host may still be starting (or restarting): keep the connect()
@@ -442,12 +474,14 @@ public actor WebSocketConnection: Connection {
                 setStatus(.unauthorized)
                 finishHandshake(.unauthorized)
                 shouldRun = false
+                runTask = nil
                 break
             }
             if code == 4002 {
                 setStatus(.incompatible)
                 finishHandshake(.incompatible)
                 shouldRun = false
+                runTask = nil
                 break
             }
             attempt += 1
@@ -471,6 +505,16 @@ public actor WebSocketConnection: Connection {
     private func waitForWelcome() async throws {
         if welcomed { return }
         if let receiveFailure { throw receiveFailure }
+        let timeout = handshakeTimeout
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: timeout)
+            } catch {
+                return
+            }
+            await self?.timeoutWelcome()
+        }
+        defer { timeoutTask.cancel() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             if welcomed {
                 continuation.resume()
@@ -482,6 +526,13 @@ public actor WebSocketConnection: Connection {
             }
             welcomeCont = continuation
         }
+    }
+
+    private func timeoutWelcome() {
+        guard !welcomed, let continuation = welcomeCont else { return }
+        welcomeCont = nil
+        receiveFailure = .timeout
+        continuation.resume(throwing: ConnectionError.timeout)
     }
 
     private func receiveLoop(_ transport: any FrameTransport) async {
@@ -537,6 +588,7 @@ public actor WebSocketConnection: Connection {
             }
         case .res(let res):
             guard let continuation = pending.removeValue(forKey: res.id) else { return }
+            requestTimeoutTasks.removeValue(forKey: res.id)?.cancel()
             if let result = res.r {
                 continuation.resume(returning: result)
             } else if let error = res.e {
@@ -597,6 +649,11 @@ public actor WebSocketConnection: Connection {
     private func failPending(_ error: Error) {
         let waiting = pending
         pending = [:]
+        let timers = requestTimeoutTasks
+        requestTimeoutTasks = [:]
+        for timer in timers.values {
+            timer.cancel()
+        }
         for continuation in waiting.values {
             continuation.resume(throwing: error)
         }

@@ -150,6 +150,10 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     func sentTexts() -> [String] {
         withLock { sent }
     }
+
+    var isClosed: Bool {
+        withLock { closed }
+    }
 }
 
 final class ConnectionTests: XCTestCase {
@@ -888,6 +892,141 @@ final class ConnectionTests: XCTestCase {
         try await task.value
         let status = await connection.status()
         XCTAssertEqual(status, .connected)
+        await connection.close()
+    }
+
+    func testInitialHandshakeTimeoutFailsConnectAndClosesTransport() async throws {
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10,
+            handshakeTimeout: .milliseconds(60),
+            requestTimeout: .milliseconds(60)
+        )
+        let task = Task { try await connection.connect() }
+        let maybeTransport = await server.waitForTransport()
+        let transport = try XCTUnwrap(maybeTransport)
+        _ = await server.waitForSent(2)
+        do {
+            try await task.value
+            XCTFail("expected welcome timeout")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertTrue(transport.isClosed)
+        let status = await connection.status()
+        XCTAssertEqual(status, .closed)
+        XCTAssertEqual(server.count, 1, "initial welcome timeout must surface instead of retrying forever")
+
+        let retry = Task { try await connection.connect() }
+        let retried = await server.waitForCount(2)
+        XCTAssertTrue(retried)
+        let maybeSecond = await server.latest
+        let second = try XCTUnwrap(maybeSecond)
+        _ = await server.waitForSent(2)
+        try second.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await retry.value
+        let connected = await connection.status()
+        XCTAssertEqual(connected, .connected)
+        await connection.close()
+    }
+
+    func testReconnectWelcomeTimeoutClosesTransportAndRetries() async throws {
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10,
+            handshakeTimeout: .milliseconds(60),
+            requestTimeout: .milliseconds(60)
+        )
+        let initial = Task { try await connection.connect() }
+        let maybeFirst = await server.waitForTransport()
+        let first = try XCTUnwrap(maybeFirst)
+        _ = await server.waitForSent(2)
+        try first.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await initial.value
+
+        first.fail(TransportClosed(code: nil, reason: "dropped"))
+        let secondTransport = await server.waitForCount(2)
+        XCTAssertTrue(secondTransport)
+        let maybeSecond = await server.latest
+        let second = try XCTUnwrap(maybeSecond)
+        let retried = await server.waitForCount(3)
+        guard retried else {
+            await connection.close()
+            return XCTFail("reconnect welcome timeout must close and retry transport")
+        }
+        XCTAssertTrue(second.isClosed)
+        XCTAssertEqual(second.sentTexts().count, 2)
+        let maybeThird = await server.latest
+        let third = try XCTUnwrap(maybeThird)
+        _ = await server.waitForSent(2)
+        try third.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        let deadline = Date().addingTimeInterval(2)
+        var reconnected = false
+        while Date() < deadline {
+            if await connection.status() == .connected {
+                reconnected = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(reconnected)
+        await connection.close()
+    }
+
+    func testRequestTimeoutFailsPendingAndConnectionRemainsUsable() async throws {
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10,
+            handshakeTimeout: .milliseconds(200),
+            requestTimeout: .milliseconds(60)
+        )
+        let initial = Task { try await connection.connect() }
+        let maybeTransport = await server.waitForTransport()
+        let transport = try XCTUnwrap(maybeTransport)
+        _ = await server.waitForSent(2)
+        try transport.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await initial.value
+
+        let timedOut = Task {
+            try await connection.request(method: "bots.list", params: [:], opId: nil)
+        }
+        let sent = await server.waitForSent(3)
+        XCTAssertEqual(sent.count, 3)
+        do {
+            _ = try await timedOut.value
+            XCTFail("expected request timeout")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+
+        let next = Task {
+            try await connection.request(method: "bots.get", params: ["bot_id": .string("b1")], opId: nil)
+        }
+        let sentNext = await server.waitForSent(4)
+        XCTAssertEqual(sentNext.count, 4)
+        let frame = try FrameCodec.decode(sentNext[3])
+        guard case .req(let req) = frame else {
+            return XCTFail("expected request frame")
+        }
+        try transport.push(
+            ProtocolFrame.res(Res(id: req.id, r: ["name": .string("Alpha")]))
+        )
+        let result = try await next.value
+        XCTAssertEqual(result["name"]?.stringValue, "Alpha")
         await connection.close()
     }
 
