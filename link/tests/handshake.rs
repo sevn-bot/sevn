@@ -5,13 +5,13 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
+use serde_json::Value;
 use sevn_link::client::HandshakeSigner;
 use sevn_link::handshake::{
-    answer_challenge, dtls_auth_message, dtls_challenge_message, fingerprint_hex,
-    fingerprints_from_rtc, normalize_fingerprint, sign_auth, sign_challenge, verify_auth,
-    verify_challenge, HandshakeError, CLOSE_UNAUTHORIZED,
+    CLOSE_UNAUTHORIZED, HandshakeError, answer_challenge, dtls_auth_message,
+    dtls_challenge_message, fingerprint_hex, fingerprints_from_rtc, normalize_fingerprint,
+    sign_auth, sign_challenge, verify_auth, verify_challenge,
 };
-use serde_json::Value;
 use str0m::Rtc;
 use str0m::crypto::Fingerprint;
 
@@ -40,7 +40,6 @@ fn b64(text: &str) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn vectors_rust() {
     let doc = vectors();
     let host_seed = seed(doc["host"]["seed_hex"].as_str().expect("host seed"));
@@ -72,8 +71,14 @@ fn vectors_rust() {
         assert_eq!(nonce.len(), 32);
         let chal = dtls_challenge_message(&nonce, client_fp, host_fp).expect("chal");
         let auth = dtls_auth_message(&nonce, host_fp, client_fp).expect("auth");
-        assert_eq!(hex::encode(&chal), case["challenge_message_hex"].as_str().unwrap());
-        assert_eq!(hex::encode(&auth), case["auth_message_hex"].as_str().unwrap());
+        assert_eq!(
+            hex::encode(&chal),
+            case["challenge_message_hex"].as_str().unwrap()
+        );
+        assert_eq!(
+            hex::encode(&auth),
+            case["auth_message_hex"].as_str().unwrap()
+        );
         assert_eq!(
             sign_challenge(&host_seed, &nonce, client_fp, host_fp).unwrap(),
             case["host_sig"].as_str().unwrap()
@@ -122,10 +127,9 @@ fn vectors_rust() {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn fingerprints_taken_from_dtls_stack_not_sdp() {
     // str0m creates its local certificate and fingerprint inside the DTLS stack.
-    let rtc = Rtc::builder().build(Instant::now());
+    let mut rtc = Rtc::builder().build(Instant::now());
     let local = rtc.direct_api().local_dtls_fingerprint().clone();
     let from_stack = fingerprint_hex_of(&local);
     let tampered_sdp = Fingerprint::from_str(
@@ -146,7 +150,7 @@ fn fingerprints_taken_from_dtls_stack_not_sdp() {
     assert!(matches!(rejected, HandshakeError::BadSignature));
     assert_eq!(CLOSE_UNAUTHORIZED, 4001);
     // No SDP string is an input to fingerprints_from_rtc; it reads the DTLS direct API.
-    let err = fingerprints_from_rtc(&rtc).unwrap_err();
+    let err = fingerprints_from_rtc(&mut rtc).unwrap_err();
     assert!(matches!(err, HandshakeError::NoRemoteFingerprint));
 }
 
@@ -180,7 +184,6 @@ impl HandshakeSigner for TestSigner {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn client_mode_handshake_via_signer_callbacks() {
     let device_seed = [11u8; 32];
     let host_seed = [13u8; 32];
@@ -190,46 +193,38 @@ fn client_mode_handshake_via_signer_callbacks() {
     let local_fp = "aa".repeat(32);
     let remote_fp = "bb".repeat(32);
     let challenge = dtls_challenge_message(&nonce, &local_fp, &remote_fp).unwrap();
-    let host_sig = b64(&sign_challenge(&host_seed, &nonce, &local_fp, &remote_fp).unwrap());
+    let host_sig = sign_challenge(&host_seed, &nonce, &local_fp, &remote_fp).unwrap();
     let signer = TestSigner {
         device_seed,
         expected_challenge: challenge.clone(),
-        expected_host_sig: host_sig.clone(),
+        expected_host_sig: b64(&host_sig),
         signed: Mutex::new(Vec::new()),
         verified: Mutex::new(Vec::new()),
     };
     let auth_sig = answer_challenge(&signer, &nonce, &local_fp, &remote_fp, &host_sig)
         .expect("handshake answers");
-    assert_eq!(signer.verified.lock().unwrap().as_slice(), &[challenge]);
+    assert_eq!(
+        signer.verified.lock().unwrap().as_slice(),
+        std::slice::from_ref(&challenge)
+    );
     let auth_message = dtls_auth_message(&nonce, &remote_fp, &local_fp).unwrap();
-    assert_eq!(signer.signed.lock().unwrap().as_slice(), &[auth_message.clone()]);
-    verify_auth(
-        &device_pub,
-        &nonce,
-        &remote_fp,
-        &local_fp,
-        &auth_sig,
-    )
-    .expect("device auth verifies");
-    verify_auth(
-        &host_pub,
-        &nonce,
-        &remote_fp,
-        &local_fp,
-        &auth_sig,
-    )
-    .is_err();
+    assert_eq!(
+        signer.signed.lock().unwrap().as_slice(),
+        std::slice::from_ref(&auth_message)
+    );
+    verify_auth(&device_pub, &nonce, &remote_fp, &local_fp, &auth_sig)
+        .expect("device auth verifies");
+    assert!(verify_auth(&host_pub, &nonce, &remote_fp, &local_fp, &auth_sig).is_err());
 
     // A tampered host signature fails before sign() is called.
     let rejecting = TestSigner {
         device_seed,
-        expected_challenge: challenge,
-        expected_host_sig: host_sig,
+        expected_challenge: challenge.clone(),
+        expected_host_sig: b64(&host_sig),
         signed: Mutex::new(Vec::new()),
         verified: Mutex::new(Vec::new()),
     };
-    let mut bad = b64(&sevn_link::handshake::b64u_encode(&[1u8; 32]));
-    bad[0] ^= 1;
+    let bad = sign_challenge(&[99u8; 32], &nonce, &local_fp, &remote_fp).unwrap();
     let err = answer_challenge(&rejecting, &nonce, &local_fp, &remote_fp, &bad).unwrap_err();
     assert!(matches!(err, HandshakeError::BadSignature));
     assert_eq!(err.close_code(), 4001);

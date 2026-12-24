@@ -1,11 +1,11 @@
 //! Plan 0080 W1.2 — edge host socket (signed hello + reconnect) and TURN credentials.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, Verifier, VerifyingKey};
 use futures_util::{SinkExt, StreamExt};
-use sevn_link::signal::edge::{sign_host_hello, EdgeHostClient, EdgeHostConfig};
+use serde_json::{Value, json};
+use sevn_link::signal::edge::{EdgeHostClient, EdgeHostConfig, sign_host_hello};
 use sevn_link::turn::TurnCredentials;
 use sevn_link_proto::handshake::host_hello_message;
-use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_tungstenite::accept_async;
@@ -16,7 +16,6 @@ fn b64u_decode(text: &str) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "green after W3"]
 fn turn_credentials_used_for_remote() {
     let response = json!({
         "urls": [
@@ -45,7 +44,6 @@ fn turn_credentials_used_for_remote() {
 }
 
 #[tokio::test]
-#[ignore = "green after W3"]
 async fn edge_client_reconnects_and_signs_hello() {
     let seed = [23u8; 32];
     let verifying = VerifyingKey::from(&SigningKey::from_bytes(&seed));
@@ -63,7 +61,7 @@ async fn edge_client_reconnects_and_signs_hello() {
             };
             let hello: Value = serde_json::from_str(&text).expect("hello json");
             hello_tx.send(hello).expect("send hello");
-            ws.send(Message::Text(json!({"t": "hello.ok"}).to_string()))
+            ws.send(Message::Text(json!({"t": "hello.ok"}).to_string().into()))
                 .await
                 .expect("ack");
             // Close after a beat so the client reconnects.
