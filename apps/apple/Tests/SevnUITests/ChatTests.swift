@@ -300,6 +300,38 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(model.messages.map(\.id), ["msg_1"])
     }
 
+    func testSwitchingBotClearsSelectedLaneAndSendOmitsStaleAgent() async throws {
+        let botOne = sampleBot(id: "bot_1", name: "Alpha")
+        let botTwo = sampleBot(id: "bot_2", name: "Beta")
+        let agentOne = sampleAgent(id: "agent_1", botID: "bot_1", threadID: "thread_1", title: "A1")
+        let agentTwo = sampleAgent(id: "agent_2", botID: "bot_2", threadID: "thread_2", title: "B1")
+        let (session, connection, directory) = try await session(
+            bots: [botOne, botTwo],
+            agents: [agentOne, agentTwo],
+            override: { method, _ in
+                if method == "messages.send" {
+                    return encodedObject(
+                        MessagesSendResult(agent_id: "agent_2", job_id: "job_2")
+                    )
+                }
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(session: session, selectedBotID: "bot_1")
+        model.selectedAgentID = "agent_1"
+        XCTAssertEqual(model.selectedAgent?.id, "agent_1")
+        model.selectedBotID = "bot_2"
+        XCTAssertNil(model.selectedAgentID, "switching bots clears the previous bot's lane")
+        XCTAssertNil(model.selectedAgent)
+        model.draft = "hello beta"
+        await model.send()
+        let requests = await connection.requests.filter { $0.method == "messages.send" }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.params["bot_id"]?.stringValue, "bot_2")
+        XCTAssertNil(requests.first?.params["agent_id"])
+    }
+
     func testQuestionCardsAnswerFromFleetOverview() async throws {
         let bot = sampleBot()
         let agent = sampleAgent()

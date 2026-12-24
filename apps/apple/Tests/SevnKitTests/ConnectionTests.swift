@@ -184,7 +184,7 @@ final class ConnectionTests: XCTestCase {
             return XCTFail("first frame must be hello")
         }
         XCTAssertEqual(hello.proto, [1, 1])
-        XCTAssertEqual(hello.caps, ["agui_events", "files"])
+        XCTAssertEqual(hello.caps, ["files"])
         XCTAssertEqual(hello.client, "apple-macos")
         let authFrame = try FrameCodec.decode(sent[1])
         guard case .authToken(let auth) = authFrame else {
@@ -198,12 +198,11 @@ final class ConnectionTests: XCTestCase {
         await connection.close()
     }
 
-    func testHelloSendsAguiEventsCap() async throws {
+    func testHelloDoesNotAdvertiseAguiEventsCap() async throws {
         let server = FakeServer()
         let connection = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:8787/ws")!,
             token: "t",
-            caps: ["agui_events", "files"],
             transportFactory: server.make,
             reconnectBaseMillis: 1,
             reconnectMaxMillis: 5
@@ -214,10 +213,103 @@ final class ConnectionTests: XCTestCase {
         guard case .hello(let frame) = hello else {
             return XCTFail("expected hello")
         }
-        XCTAssertTrue(frame.caps.contains("agui_events"))
+        XCTAssertFalse(frame.caps.contains("agui_events"), "Session handles raw evt/tick frames")
         XCTAssertTrue(frame.caps.contains("files"))
         await connection.close()
         _ = try? await task.value
+    }
+
+    func testLiveRawEventAndTickOverWebSocketUpdateSession() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = FakeServer()
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 1,
+            reconnectMaxMillis: 5
+        )
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let startTask = Task { try await session.start() }
+        let maybeTransport = await server.waitForTransport()
+        let transport = try XCTUnwrap(maybeTransport)
+        let sent = await server.waitForSent(2)
+        let helloFrame = try FrameCodec.decode(sent[0])
+        guard case .hello(let hello) = helloFrame else {
+            return XCTFail("expected hello")
+        }
+        XCTAssertEqual(hello.caps, ["files"])
+        try transport.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+
+        var answered = Set<String>()
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            let texts = transport.sentTexts()
+            var sawNew = false
+            for text in texts {
+                guard let frame = try? FrameCodec.decode(text),
+                      case .req(let req) = frame,
+                      !answered.contains(req.id) else { continue }
+                answered.insert(req.id)
+                sawNew = true
+                switch req.m {
+                case "bots.list":
+                    try transport.push(ProtocolFrame.res(
+                        Res(id: req.id, r: encodedObject(BotsListResult(bots: [sampleBot()])))
+                    ))
+                case "agents.list":
+                    try transport.push(ProtocolFrame.res(
+                        Res(id: req.id, r: encodedObject(AgentsListResult(agents: [sampleAgent()])))
+                    ))
+                case "messages.list":
+                    try transport.push(ProtocolFrame.res(
+                        Res(id: req.id, r: encodedObject(MessagesListResult(messages: [], next_cursor: nil)))
+                    ))
+                case "pending.list":
+                    try transport.push(ProtocolFrame.res(
+                        Res(id: req.id, r: encodedObject(PendingListResult(pending: [])))
+                    ))
+                case "sync.since":
+                    try transport.push(ProtocolFrame.res(
+                        Res(id: req.id, r: encodedObject(SyncSinceResult(host_seq: 0, more: false, next_seq: 0)))
+                    ))
+                default:
+                    try transport.push(ProtocolFrame.res(
+                        Res(e: ErrorBody(code: "method_not_found", message: req.m), id: req.id)
+                    ))
+                }
+            }
+            if answered.count > 0 && !sawNew {
+                let done = await MainActor.run { session.bots.map(\.id) == ["bot_1"] }
+                if done { break }
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await startTask.value
+
+        try transport.push(ProtocolFrame.tick(
+            Tick(d: ["agent_id": .string("agent_1"), "text": .string("live")], k: "turn.delta")
+        ))
+        try transport.push(ProtocolFrame.evt(
+            Evt(
+                d: [
+                    "message_id": .string("msg_live"),
+                    "thread_id": .string("thread_1"),
+                    "turn_id": .string("turn_1"),
+                    "agent_id": .string("agent_1"),
+                    "role": .string("assistant"),
+                    "parts": .array([.object(["type": .string("text"), "text": .string("fresh")])]),
+                ],
+                k: "message.created",
+                s: 1
+            )
+        ))
+        let streamed = await waitUntil { session.streaming["agent_1"] == "live" }
+        XCTAssertTrue(streamed, "raw turn.delta tick must stream")
+        let messaged = await waitUntil { session.messages(forBot: "bot_1").map(\.id) == ["msg_live"] }
+        XCTAssertTrue(messaged, "raw message.created evt must appear")
+        await session.stop()
     }
 
     func testCallCorrelatesAndOpIdForMutating() async throws {

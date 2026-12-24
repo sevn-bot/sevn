@@ -37,7 +37,7 @@ actor FakeConnection: Connection {
         connects += 1
         currentStatus = .connected
         emit(.status(.connected))
-        let welcome = Welcome(caps: ["agui_events"], host_seq: 0, proto: 1)
+        let welcome = Welcome(caps: [], host_seq: 0, proto: 1)
         emit(.frame(.welcome(welcome)))
     }
 

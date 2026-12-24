@@ -7,7 +7,13 @@ import SwiftUI
 @MainActor
 public final class ChatModel: ObservableObject {
     public let session: Session
-    @Published public var selectedBotID: String?
+    @Published public var selectedBotID: String? {
+        didSet {
+            if oldValue != selectedBotID {
+                selectedAgentID = nil
+            }
+        }
+    }
     @Published public var selectedAgentID: String?
     @Published public var draft: String = ""
     @Published public var newBotName: String = ""
@@ -106,7 +112,7 @@ public final class ChatModel: ObservableObject {
             _ = try await session.sendMessage(
                 botID: bot.id,
                 text: text,
-                agentID: selectedAgentID
+                agentID: selectedAgent?.id
             )
             draft = ""
             errorMessage = nil

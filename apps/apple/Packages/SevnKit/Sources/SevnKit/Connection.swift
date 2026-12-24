@@ -190,7 +190,7 @@ public actor WebSocketConnection: Connection {
         tokenProvider: @escaping @Sendable () async throws -> String,
         client: String = "apple-macos",
         device: String = "dev_apple",
-        caps: [String] = ["agui_events", "files"],
+        caps: [String] = ["files"],
         transportFactory: @escaping @Sendable (URL) -> any FrameTransport = { url in
             WebSocketFrameTransport(url: url)
         },
@@ -211,7 +211,7 @@ public actor WebSocketConnection: Connection {
         profile: HostProfile,
         client: String = "apple-macos",
         device: String = "dev_apple",
-        caps: [String] = ["agui_events", "files"],
+        caps: [String] = ["files"],
         transportFactory: @escaping @Sendable (URL) -> any FrameTransport = { url in
             WebSocketFrameTransport(url: url)
         },
@@ -239,7 +239,7 @@ public actor WebSocketConnection: Connection {
         token: String,
         client: String = "apple-macos",
         device: String = "dev_apple",
-        caps: [String] = ["agui_events", "files"],
+        caps: [String] = ["files"],
         transportFactory: @escaping @Sendable (URL) -> any FrameTransport = { url in
             WebSocketFrameTransport(url: url)
         },
