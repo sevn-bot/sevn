@@ -12,6 +12,8 @@ if [[ ! -d "$APP" ]]; then
     exit 1
 fi
 APP="$(cd "$(dirname "$APP")" && pwd -P)/$(basename "$APP")"
+mkdir -p "$BUILD"
+BUILD="$(cd "$BUILD" && pwd -P)"
 
 echo "==> web build"
 if [[ "${SEVN_SKIP_WEB_BUILD:-0}" != "1" ]]; then
@@ -32,10 +34,15 @@ echo "==> fetching pinned Python"
 "$ROOT/apps/apple/scripts/bundle_python.sh" >/dev/null
 PREFIX="$BUILD/python"
 
-echo "==> installing the host and dependencies into site"
+echo "==> installing the host and locked dependencies into site"
 rm -rf "$BUILD/site"
 mkdir -p "$BUILD/site"
-uv pip install --python "$PREFIX/bin/python3.13" --target "$BUILD/site" "$WHEEL"
+REQUIREMENTS="$BUILD/requirements.txt"
+(cd "$ROOT" && uv export --frozen --no-dev --no-emit-workspace \
+    --format requirements-txt --output-file "$REQUIREMENTS" >/dev/null)
+uv pip install --python "$PREFIX/bin/python3.13" --target "$BUILD/site" --no-deps "$WHEEL"
+uv pip install --python "$PREFIX/bin/python3.13" --target "$BUILD/site" \
+    --require-hashes -r "$REQUIREMENTS"
 
 echo "==> building sevn-link"
 if [[ -n "${SEVN_LINK_BIN:-}" && -x "${SEVN_LINK_BIN}" ]]; then

@@ -315,13 +315,14 @@ public final class Session: ObservableObject {
             try await syncSinceLoop(startingAt: baselineCursor, epoch: epoch)
             try ensureSyncActive(epoch)
         } catch {
+            let normalized = await normalizedSyncError(error)
             if epoch == syncEpoch {
                 endEventBufferingAndDiscard(epoch: epoch)
-                if !(error is SyncAbortedError) && !(error is CancellationError) {
+                if !(normalized is SyncAbortedError) && !(normalized is CancellationError) {
                     lastError = String(describing: error)
                 }
             }
-            throw error
+            throw normalized
         }
         if epoch == syncEpoch {
             await endEventBufferingAndFlush(epoch: epoch)
@@ -352,6 +353,34 @@ public final class Session: ObservableObject {
         }
         if let reason = syncAbortReason {
             throw SyncAbortedError(reason: reason)
+        }
+    }
+
+    /// A socket failure delivered while a reconnect/abort is in flight must keep the live
+    /// update task in charge instead of tearing down the reconnect loop from `start()`.
+    private func normalizedSyncError(_ error: Error) async -> Error {
+        if error is SyncAbortedError || error is CancellationError { return error }
+        guard Self.isTransportError(error) else { return error }
+        let connectionStatus = await connection.status()
+        if error is TransportClosed
+            || syncAbortReason != nil
+            || status != .connected
+            || connectionStatus != .connected
+        {
+            let reason = syncAbortReason ?? "connection \(connectionStatus.rawValue)"
+            return SyncAbortedError(reason: reason)
+        }
+        return error
+    }
+
+    private static func isTransportError(_ error: Error) -> Bool {
+        if error is TransportClosed { return true }
+        guard let connectionError = error as? ConnectionError else { return false }
+        switch connectionError {
+        case .notConnected, .closed, .transport:
+            return true
+        case .unauthorized, .incompatible, .configuration, .timeout:
+            return false
         }
     }
 
@@ -785,15 +814,19 @@ public final class Session: ObservableObject {
             }
         case "message.created":
             let messageID = data["message_id"]?.stringValue ?? data["id"]?.stringValue
-            let threadID = data["thread_id"]?.stringValue ?? ""
-            let existing = messageID.flatMap { id in
-                messagesByThread[threadID]?.first(where: { $0.id == id })
-            }
+            let existing = messageID.flatMap { findMessage(id: $0) }
             let fallbackCreatedAt = existing?.created_at ?? liveMessageTimestamp()
             guard var message = Self.messageRecord(
                 from: data,
                 fallbackCreatedAt: fallbackCreatedAt
             ) else { return }
+            if let existing {
+                // A reconnect snapshot may already hold this message in its corrected lane;
+                // replaying the older creation event must not duplicate or revert it.
+                message.thread_id = existing.thread_id
+                message.agent_id = existing.agent_id
+                message.created_at = existing.created_at
+            }
             let knownAgent = await ensureAgentKnown(agentID: message.agent_id)
             if message.author.isEmpty && message.role != "user" {
                 if let botID = knownAgent?.bot_id {
@@ -974,6 +1007,15 @@ public final class Session: ObservableObject {
         guard let fetched = try? await calls.agentsGet(agentID: agentID) else { return nil }
         insertAgent(fetched)
         return fetched
+    }
+
+    private func findMessage(id: String) -> MessageRecord? {
+        for list in messagesByThread.values {
+            if let match = list.first(where: { $0.id == id }) {
+                return match
+            }
+        }
+        return nil
     }
 
     private func moveMessage(_ messageID: String, to target: AgentRecord) {

@@ -104,3 +104,14 @@ def test_verify_release_version_requires_version_and_build_advance(tmp_path: Pat
     )
     assert wrong_code == 1
     assert "expected" in wrong_err
+
+
+def test_bundle_host_installs_frozen_hashed_requirements() -> None:
+    script = (_ROOT / "apps" / "apple" / "scripts" / "bundle_host.sh").read_text(encoding="utf-8")
+    assert "uv export --frozen --no-dev --no-emit-workspace" in script
+    assert "--require-hashes" in script
+    assert '--no-deps "$WHEEL"' in script
+    bundle_test = (_ROOT / "apps" / "apple" / "scripts" / "tests" / "test_bundle.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "bundled packages not pinned by uv.lock" in bundle_test

@@ -1,8 +1,10 @@
-import SwiftUI
-
 #if os(macOS)
+    import AppKit
+    import SwiftUI
+
     @main
     struct SevnApp: App {
+        @Environment(\.openWindow) private var openWindow
         @StateObject private var model = MacAppModel()
 
         var body: some Scene {
@@ -21,8 +23,8 @@ import SwiftUI
                         modifiers: model.quickPrompt.hotKey.menuModifiers
                     )
                     Divider()
-                    Button("Permissions…") { model.selectedSection = .permissions }
-                    Button("Settings…") { model.selectedSection = .settings }
+                    Button("Permissions…") { openMain(.permissions) }
+                    Button("Settings…") { openMain(.settings) }
                 }
             }
             MenuBarExtra("sevn", systemImage: "bubble.left.and.bubble.right") {
@@ -30,8 +32,16 @@ import SwiftUI
             }
             .menuBarExtraStyle(.window)
         }
+
+        private func openMain(_ section: MacSection) {
+            model.selectedSection = section
+            openWindow(id: "main")
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
     }
 #else
+    import SwiftUI
+
     @main
     struct SevnApp: App {
         var body: some Scene {

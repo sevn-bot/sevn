@@ -1540,6 +1540,60 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testTransportFailureDuringInitialSnapshotReconnectKeepsLiveSession() async throws {
+        let failures: [Error] = [
+            TransportClosed(code: nil, reason: "socket dropped"),
+            ConnectionError.notConnected,
+        ]
+        for failure in failures {
+            let (log, directory) = try temporaryEventLog()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let bot = sampleBot()
+            let base = snapshotHandler(bots: [bot])
+            let failOnce = ResyncOnce()
+            let connection = FakeConnection()
+            let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+            await connection.setHandler { method, params in
+                if method == "bots.list", await failOnce.takeFirst() {
+                    await connection.emitStatus(.reconnecting)
+                    let deadline = Date().addingTimeInterval(1)
+                    while Date() < deadline {
+                        let reconnecting = await MainActor.run {
+                            session.status == .reconnecting
+                        }
+                        if reconnecting { break }
+                        try? await Task.sleep(nanoseconds: 5_000_000)
+                    }
+                    throw failure
+                }
+                return try await base(method, params)
+            }
+            let startTask = Task { () -> Bool in
+                do {
+                    try await session.start()
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            let started = await startTask.value
+            XCTAssertFalse(started, "reconnect transport failure must abort the initial sync")
+            let statusAfterFailure = await MainActor.run { session.status }
+            XCTAssertEqual(
+                statusAfterFailure,
+                .reconnecting,
+                "live reconnect loop must survive \(failure)"
+            )
+            await connection.emitStatus(.connected)
+            await connection.emit(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+            let recovered = await waitUntil {
+                session.status == .connected && session.bots.map(\.id) == [bot.id]
+            }
+            XCTAssertTrue(recovered, "next welcome must refresh after \(failure)")
+            await session.stop()
+        }
+    }
+
     func testCancelledStartCleansUpPendingWelcomeWaiterAndRetries() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2287,6 +2341,77 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(try log.events().map(\.seq), [5, 6])
         let seq = await MainActor.run { session.lastSeq }
         XCTAssertEqual(seq, 6)
+        await session.stop()
+    }
+
+    func testReplayedReroutedMessageKeepsSnapshotLaneAndTimestamp() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let oldAgent = sampleAgent(
+            id: "agent_old",
+            botID: "bot_1",
+            threadID: "thread_old",
+            title: "Old lane"
+        )
+        let newAgent = sampleAgent(
+            id: "agent_new",
+            botID: "bot_1",
+            threadID: "thread_new",
+            title: "New lane"
+        )
+        let snapshotTime = "2026-12-20T09:00:00+00:00"
+        let message = sampleMessage(
+            id: "msg_rerouted",
+            threadID: "thread_new",
+            agentID: "agent_new",
+            text: "rerouted",
+            createdAt: snapshotTime
+        )
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [bot],
+            agents: [oldAgent, newAgent],
+            messages: [message]
+        ))
+        let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log, clock: { fixedNow })
+        }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_rerouted"),
+                "thread_id": .string("thread_old"),
+                "turn_id": .string("turn_1"),
+                "agent_id": .string("agent_old"),
+                "role": .string("user"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("rerouted")])]),
+            ]
+        )
+        await connection.emitEvent(
+            seq: 2,
+            kind: "route.corrected",
+            data: [
+                "message_id": .string("msg_rerouted"),
+                "job_id": .string("job_1"),
+                "agent_id": .string("agent_new"),
+            ]
+        )
+        let replayed = await waitUntil { session.lastSeq == 2 }
+        XCTAssertTrue(replayed)
+        let oldLane = await MainActor.run { session.messages(forThread: "thread_old") }
+        let newLane = await MainActor.run { session.messages(forThread: "thread_new") }
+        XCTAssertTrue(oldLane.isEmpty, "replayed creation must not duplicate in the old lane")
+        XCTAssertEqual(newLane.map(\.id), ["msg_rerouted"])
+        XCTAssertEqual(newLane.first?.agent_id, "agent_new")
+        XCTAssertEqual(newLane.first?.created_at, snapshotTime)
+        let stored = try log.messages().filter { $0.id == "msg_rerouted" }
+        XCTAssertEqual(stored.count, 1)
+        XCTAssertEqual(stored.first?.thread_id, "thread_new")
+        XCTAssertEqual(stored.first?.agent_id, "agent_new")
+        XCTAssertEqual(stored.first?.created_at, snapshotTime)
         await session.stop()
     }
 
