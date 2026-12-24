@@ -675,6 +675,21 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(server.count, 0, "invalid profile must not open a transport")
     }
 
+    func testSessionRestartsAfterStop() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot]))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await session.stop()
+        try await session.start()
+        await connection.emitEvent(seq: 1, kind: "system.ping", data: ["seq": .int(1)])
+        let updated = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(updated, "restarted session receives events again")
+        await session.stop()
+    }
+
     func testEventsPersistedInGRDBAndDeduped() async throws {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("sevn-events-\(UUID().uuidString).sqlite")

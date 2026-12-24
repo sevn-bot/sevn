@@ -139,6 +139,10 @@ public final class Session: ObservableObject {
     public func stop() async {
         updateTask?.cancel()
         updateTask = nil
+        started = false
+        firstWelcomeProcessed = false
+        welcomeCount = 0
+        welcomeWaiters.removeAll()
         await connection.close()
     }
 

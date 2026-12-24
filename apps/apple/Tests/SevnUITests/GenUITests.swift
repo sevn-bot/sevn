@@ -406,6 +406,47 @@ final class GenUITests: XCTestCase {
         XCTAssertTrue(engine.snapshot().hierarchy.contains("Second state"))
     }
 
+    func testAssistCardRoutesToEnvironmentSurfaceID() throws {
+        let engine = GenUIEngine()
+        var actions: [GenUIAction] = []
+        engine.onAction = { actions.append($0) }
+        let context = GenUICatalogContext()
+        context.engine = engine
+        context.surfaceID = "browser-assist-first"
+        let node = Node(
+            id: "root",
+            type: "sevn_AssistCard",
+            properties: ["prompt": "Continue in browser"]
+        )
+        let card = SevnAssistCardView(node: node, context: context)
+            .environment(\.sevnSurfaceID, "browser-assist-second")
+        let host = NSHostingView(rootView: card.frame(width: 300, height: 120))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.orderOut(nil) }
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        func clickButton(_ view: NSView) -> Bool {
+            if let button = view as? NSButton {
+                button.performClick(nil)
+                return true
+            }
+            for sub in view.subviews where clickButton(sub) { return true }
+            return false
+        }
+        XCTAssertTrue(clickButton(host))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(actions.first?.surfaceID, "browser-assist-second")
+        XCTAssertEqual(actions.first?.data["assist_id"]?.stringValue, "second")
+    }
+
     func testSignInCardShowsCode() throws {
         let messages = windowMessages(component: [
             "id": .string("root"),

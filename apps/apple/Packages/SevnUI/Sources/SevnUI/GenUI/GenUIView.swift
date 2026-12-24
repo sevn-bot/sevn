@@ -15,6 +15,7 @@ public struct GenUIView: View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
             ForEach(engine.surfaceModels, id: \.surfaceID) { model in
                 Surface(viewModel: model, catalog: engine.catalog)
+                    .environment(\.sevnSurfaceID, model.surfaceID)
             }
             ForEach(engine.unsupported, id: \.self) { name in
                 Text("Unsupported: \(name)")

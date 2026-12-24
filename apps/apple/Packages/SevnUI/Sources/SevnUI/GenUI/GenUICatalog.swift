@@ -36,6 +36,17 @@ enum SevnNames {
     ]
 }
 
+private struct SevnSurfaceIDKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var sevnSurfaceID: String {
+        get { self[SevnSurfaceIDKey.self] }
+        set { self[SevnSurfaceIDKey.self] = newValue }
+    }
+}
+
 @MainActor
 public final class GenUICatalogContext {
     weak var engine: GenUIEngine?
@@ -120,10 +131,15 @@ public enum SevnCatalog {
 struct SevnSecretFieldView: View {
     let node: Node
     let context: GenUICatalogContext
+    @Environment(\.sevnSurfaceID) private var environmentSurfaceID
     @State private var saved = false
     @State private var removed = false
     @State private var replacing = false
     @State private var rotationRequestID: String?
+
+    private var surfaceID: String {
+        environmentSurfaceID.isEmpty ? context.surfaceID : environmentSurfaceID
+    }
 
     var body: some View {
         if removed {
@@ -143,7 +159,7 @@ struct SevnSecretFieldView: View {
                         ?? node.string(for: "requestId")
                         ?? node.string(for: "request_id")
                     let ok = await context.engine?.submitSecret(
-                        surfaceID: context.surfaceID,
+                        surfaceID: surfaceID,
                         name: name,
                         value: value,
                         requestID: requestID
@@ -195,8 +211,13 @@ struct SevnSecretFieldView: View {
 struct SevnApprovalCardView: View {
     let node: Node
     let context: GenUICatalogContext
+    @Environment(\.sevnSurfaceID) private var environmentSurfaceID
     @State private var draftName: String = ""
     @State private var draftTitle: String = ""
+
+    private var surfaceID: String {
+        environmentSurfaceID.isEmpty ? context.surfaceID : environmentSurfaceID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
@@ -227,13 +248,13 @@ struct SevnApprovalCardView: View {
                         if let scope = profile.scope { data["scope"] = .string(scope) }
                     }
                     context.engine?.emit(
-                        surfaceID: context.surfaceID,
+                        surfaceID: surfaceID,
                         action: "approve",
                         data: data
                     )
                 }
                 Button("Deny") {
-                    context.engine?.emit(surfaceID: context.surfaceID, action: "deny", data: [:])
+                    context.engine?.emit(surfaceID: surfaceID, action: "deny", data: [:])
                 }
             }
         }
@@ -268,6 +289,11 @@ struct SevnApprovalCardView: View {
 struct SevnAssistCardView: View {
     let node: Node
     let context: GenUICatalogContext
+    @Environment(\.sevnSurfaceID) private var environmentSurfaceID
+
+    private var surfaceID: String {
+        environmentSurfaceID.isEmpty ? context.surfaceID : environmentSurfaceID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
@@ -276,7 +302,7 @@ struct SevnAssistCardView: View {
             if let assistID {
                 Button("Done") {
                     context.engine?.emit(
-                        surfaceID: context.surfaceID,
+                        surfaceID: surfaceID,
                         action: "browser.assist.done",
                         data: ["assist_id": .string(assistID)]
                     )
@@ -285,7 +311,7 @@ struct SevnAssistCardView: View {
             } else {
                 Button("Open Computer panel") {
                     context.engine?.emit(
-                        surfaceID: context.surfaceID,
+                        surfaceID: surfaceID,
                         action: "open_computer",
                         data: [:]
                     )
@@ -299,8 +325,8 @@ struct SevnAssistCardView: View {
 
     private var assistID: String? {
         let prefix = "browser-assist-"
-        guard context.surfaceID.hasPrefix(prefix) else { return nil }
-        let id = String(context.surfaceID.dropFirst(prefix.count))
+        guard surfaceID.hasPrefix(prefix) else { return nil }
+        let id = String(surfaceID.dropFirst(prefix.count))
         return id.isEmpty ? nil : id
     }
 }
@@ -341,7 +367,12 @@ struct SevnFileCardView: View {
 struct SevnBotPickerView: View {
     let node: Node
     let context: GenUICatalogContext
+    @Environment(\.sevnSurfaceID) private var environmentSurfaceID
     @State private var selection: String = ""
+
+    private var surfaceID: String {
+        environmentSurfaceID.isEmpty ? context.surfaceID : environmentSurfaceID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -356,7 +387,7 @@ struct SevnBotPickerView: View {
             .onChange(of: selection) { _, next in
                 guard !next.isEmpty else { return }
                 context.engine?.emit(
-                    surfaceID: context.surfaceID,
+                    surfaceID: surfaceID,
                     action: "select_bot",
                     data: ["bot_id": .string(next)]
                 )
