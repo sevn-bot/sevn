@@ -47,6 +47,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     private var sessionIsResetting = false
     private let hotKey = GlobalHotKey()
     private let updates = UpdateController()
+    private let screenIndicator = ScreenIndicatorController()
     private var quickPromptWindow: NSWindow?
 
     init() {
@@ -141,6 +142,13 @@ final class MacAppModel: ObservableObject, HostMessageSending {
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     self?.updateRunningAgents()
+                }
+                .store(in: &sessionCancellables)
+            session.$screenSessions
+                .receive(on: RunLoop.main)
+                .sink { [weak self, weak session] sessions in
+                    guard let self, let session else { return }
+                    self.screenIndicator.update(sessions: sessions, session: session)
                 }
                 .store(in: &sessionCancellables)
             chat.$selectedBotID

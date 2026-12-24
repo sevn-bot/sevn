@@ -59,7 +59,15 @@ public final class Session: ObservableObject {
     @Published public private(set) var secretReceipts: [String: String] = [:]
     @Published public private(set) var notifications: [SevnNotification] = []
     @Published public private(set) var waitingQuestions: [FleetWaiting] = []
+    /// Latest ``computer.action`` event payload per bot (plan 0075 D7).
+    @Published public private(set) var computerActivity: [String: JSONObject] = [:]
+    /// Open ``screen.session`` payloads by session id (plan 0075 D6 indicator).
+    @Published public private(set) var screenSessions: [String: JSONObject] = [:]
     public var onNotification: ((SevnNotification) -> Void)?
+
+    public var computerActivityPublisher: AnyPublisher<[String: JSONObject], Never> {
+        $computerActivity.eraseToAnyPublisher()
+    }
 
     private let clock: () -> Date
     private let replayTimeout: Duration
@@ -923,6 +931,18 @@ public final class Session: ObservableObject {
             if let name = data["name"]?.stringValue {
                 let status = data["status"]?.stringValue ?? "saved"
                 secretReceipts[name] = status
+            }
+        case "computer.action":
+            if let botID = data["bot_id"]?.stringValue {
+                computerActivity[botID] = data
+            }
+        case "screen.session":
+            if let sessionID = data["session_id"]?.stringValue {
+                if data["open"]?.boolValue == false {
+                    screenSessions.removeValue(forKey: sessionID)
+                } else {
+                    screenSessions[sessionID] = data
+                }
             }
         case "notify":
             let notification = SevnNotification(

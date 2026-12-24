@@ -285,6 +285,18 @@ Known limits:
 - A `cua-driver` you configure outside sevn, such as an MCP entry in your own Codex, OpenCode or Cursor configuration, or a shell command that runs `cua-driver`, bypasses sevn's switches, approvals and action log.
 - On Claude, a failed driver call reaches the model as a fixed notice without the driver's own error text.
 
+## Computer panel
+
+The right panel's **Computer** tab in the web app (and the **Computer** tab in the macOS app's bot Settings) shows the screen a bot is using. It has three sources:
+
+- **Host** — the Mac's display captured by sevn-link as H.264 video (ScreenCaptureKit and VideoToolbox when the host has permission; the deterministic test pattern is available for development with `[screen] test_pattern = true` or `SEVN_SCREEN__TEST_PATTERN=1`), or the Linux desktop captured from X11/Xvfb. On a Wayland desktop the source is view-only unless the desktop portal offers control.
+- **Browser** — the bot's browser tab from the browser screencast (`browser.view.open`).
+- **Desktop** — the X11 display in a container or on Linux, including the Docker image's `Xvfb :99`.
+
+While the panel is collapsed it polls a small JPEG thumbnail at 1 fps (`screen.snapshot`); pressing **Expand** starts the live video track (`screen.open`) and the macOS app opens it in a separate window. **Take control** moves pointer, keyboard, scroll and paste input over the DataChannel (normalized 0–1 frame coordinates; text and paste are capped at 64 KiB) and is only available to an owner-scoped session. Every input message re-checks owner scope. Taking control sets `computer.paused[bot_id]`, so computer-use calls from Pydantic AI, Claude, Codex, ACP and the MCP bridge return `paused_by_user` until control is released — including a call that was already waiting for approval. **Stop bot** cancels the driving turn (`turns.cancel`) and releases control.
+
+Each session is stored in `screen_sessions` with an audit row and `audit`/`screen.session` events at start and end. The indicator window is shown on the host while a session is open where the platform supports it. A revoked device, a dropped link or a closed session ends its sessions, releases held keys and buttons, and clears the pause. Typed or pasted text is never written to the audit log or logger records. Permissions are never prompted silently: if the host reports `needs_permission` for Screen Recording, the panel shows the permissions guide instead of video. Grant **Screen Recording** (for viewing) and **Accessibility** (for control) to the host app in System Settings → Privacy & Security. Host screen capture is off when `[screen] enabled = false`.
+
 ## Observability
 
 The host exports OpenTelemetry traces, logs and metrics to Logfire, a Datadog Agent, Datadog's agentless intake, or any OTLP collector. Each message is one trace, from the `job` span through routing and the turn to each tool call. Export is off until you set `[observability] exporter` in `$SEVN_HOME/config.toml` or store a Logfire token with `sevn secret set logfire/token`. Header values are `secret://` references, secrets are scrubbed from every span and log record, and message text is recorded as size and hash only unless `capture_content` is on. `sevn doctor --check` sends a test export, and `sevn traces test` sends one span with a redacted canary and prints its trace id. Setup recipes, the trace shape and the failure policy are in [docs/observability.md](docs/observability.md).
