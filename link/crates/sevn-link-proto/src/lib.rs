@@ -1,5 +1,7 @@
 //! Framing codec shared by sevn-link and the Unix-socket bridge (plan 0065 D2).
 
+pub mod handshake;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};

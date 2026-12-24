@@ -753,6 +753,12 @@ export type MethodParams = PanelParams & {
   "devices.list": Record<string, never>;
   "devices.rename": { id: string; name: string; op_id?: string };
   "devices.revoke": { id: string; op_id?: string };
+  "push.register": {
+    pubkey_x25519?: string | null;
+    token?: string | null;
+    platform?: string;
+    op_id?: string;
+  };
   "devices.self": Record<string, never>;
   "device_grants.list": { device_id?: string; bot_id?: string };
   "device_grants.grant": {
@@ -901,6 +907,7 @@ export type MethodResult = PanelMethods & {
   "devices.list": { devices: DeviceRecord[] };
   "devices.rename": DeviceRecord;
   "devices.revoke": DeviceRecord;
+  "push.register": { device_id: string; registered: boolean };
   "devices.self": DeviceRecord;
   "device_grants.list": { grants: DeviceGrantRecord[] };
   "device_grants.grant": DeviceGrantRecord;

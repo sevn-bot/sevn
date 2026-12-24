@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
 
+pub mod edge;
 pub mod peer;
 pub mod video_rx;
 
