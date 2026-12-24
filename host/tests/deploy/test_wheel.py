@@ -127,6 +127,22 @@ def test_release_workflow_publishes_wheel_and_sums_on_tags() -> None:
                 assert step.get("with", {}).get("package-manager-cache") is False, step
 
 
+def test_release_workflows_disable_dependency_caches() -> None:
+    paths = sorted((_ROOT / ".github" / "workflows").glob("release*.yml"))
+    assert paths
+    for path in paths:
+        workflow = _yaml(path)
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                uses = str(step.get("uses", ""))
+                inputs = step.get("with", {})
+                if uses.startswith("astral-sh/setup-uv@"):
+                    assert inputs.get("enable-cache") is False, (path.name, step)
+                if uses.startswith("actions/setup-node@"):
+                    assert inputs.get("package-manager-cache") is False, (path.name, step)
+                    assert "cache" not in inputs, (path.name, step)
+
+
 # --- CI jobs (D12) -----------------------------------------------------------
 
 
