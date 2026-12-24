@@ -176,6 +176,7 @@ public actor WebSocketConnection: Connection {
     private var pending: [String: CheckedContinuation<JSONObject, Error>] = [:]
     private var handshakeWaiters: [CheckedContinuation<Void, Error>] = []
     private var welcomeCont: CheckedContinuation<Void, Error>?
+    private var receiveFailure: ConnectionError?
     private var runTask: Task<Void, Never>?
     private var currentTransport: (any FrameTransport)?
     private var shouldRun = false
@@ -322,6 +323,7 @@ public actor WebSocketConnection: Connection {
         currentTransport = nil
         finishHandshake(.closed)
         failPending(ConnectionError.closed)
+        receiveFailure = nil
         if let continuation = welcomeCont {
             welcomeCont = nil
             continuation.resume(throwing: ConnectionError.closed)
@@ -399,6 +401,7 @@ public actor WebSocketConnection: Connection {
             currentTransport = transport
             welcomed = false
             lastCloseCode = nil
+            receiveFailure = nil
             let recvTask = Task { [weak self] in
                 await self?.receiveLoop(transport)
             }
@@ -467,7 +470,16 @@ public actor WebSocketConnection: Connection {
 
     private func waitForWelcome() async throws {
         if welcomed { return }
+        if let receiveFailure { throw receiveFailure }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if welcomed {
+                continuation.resume()
+                return
+            }
+            if let receiveFailure {
+                continuation.resume(throwing: receiveFailure)
+                return
+            }
             welcomeCont = continuation
         }
     }
@@ -489,9 +501,13 @@ public actor WebSocketConnection: Connection {
         if let closed = error as? TransportClosed {
             lastCloseCode = closed.code
         }
+        let mapped = Self.mappedHandshakeError(error)
+        if !welcomed {
+            receiveFailure = mapped
+        }
         if let continuation = welcomeCont {
             welcomeCont = nil
-            continuation.resume(throwing: Self.mappedHandshakeError(error))
+            continuation.resume(throwing: mapped)
         }
         failPending(error)
     }

@@ -7,10 +7,16 @@ import XCTest
 final class FakeServer: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [FakeTransport] = []
+    private let failFirstTransportAfterSendCount: Int?
+
+    init(failFirstTransportAfterSendCount: Int? = nil) {
+        self.failFirstTransportAfterSendCount = failFirstTransportAfterSendCount
+    }
 
     func make(_ url: URL) -> any FrameTransport {
-        let transport = FakeTransport()
         lock.lock()
+        let shouldFail = stored.isEmpty ? failFirstTransportAfterSendCount : nil
+        let transport = FakeTransport(failAfterSendCount: shouldFail)
         stored.append(transport)
         lock.unlock()
         return transport
@@ -64,6 +70,11 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     private var waiters: [CheckedContinuation<String, Error>] = []
     private var failure: Error?
     private var closed = false
+    private let failAfterSendCount: Int?
+
+    init(failAfterSendCount: Int? = nil) {
+        self.failAfterSendCount = failAfterSendCount
+    }
 
     private func withLock<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
@@ -72,11 +83,16 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     }
 
     func send(_ text: String) async throws {
-        try withLock {
+        let shouldFail: Bool = try withLock {
             if closed {
                 throw TransportClosed(code: 1000, reason: "closed")
             }
             sent.append(text)
+            return failAfterSendCount == sent.count
+        }
+        if shouldFail {
+            fail(TransportClosed(code: nil, reason: "host closed before welcome"))
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
 
@@ -721,6 +737,37 @@ final class ConnectionTests: XCTestCase {
         XCTAssertFalse(first === second)
         let sent = await server.waitForSent(2)
         XCTAssertEqual(sent.count, 2)
+        try second.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await task.value
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        await connection.close()
+    }
+
+    func testCloseAfterAuthBeforeWelcomeRetriesInsteadOfHanging() async throws {
+        let server = FakeServer(failFirstTransportAfterSendCount: 2)
+        let connection = WebSocketConnection(
+            url: URL(string: "ws://127.0.0.1:8787/ws")!,
+            token: "t",
+            transportFactory: server.make,
+            reconnectBaseMillis: 5,
+            reconnectMaxMillis: 10
+        )
+        let task = Task { try await connection.connect() }
+        let maybeFirst = await server.waitForTransport()
+        let first = try XCTUnwrap(maybeFirst)
+        _ = await server.waitForSent(2)
+        first.fail(TransportClosed(code: nil, reason: "host closed before welcome"))
+
+        let retried = await server.waitForCount(2)
+        guard retried else {
+            await connection.close()
+            task.cancel()
+            return XCTFail("handshake close before waitForWelcome must retry")
+        }
+        let maybeSecond = await server.latest
+        let second = try XCTUnwrap(maybeSecond)
+        _ = await server.waitForSent(2)
         try second.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
         try await task.value
         let status = await connection.status()
