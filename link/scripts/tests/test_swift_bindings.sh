@@ -3,10 +3,15 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
-tmp="$root/link/target/bindings-check"
+target_dir="${CARGO_TARGET_DIR:-$root/link/target}"
+case "$target_dir" in
+  /*) ;;
+  *) target_dir="$PWD/$target_dir" ;;
+esac
+tmp="$target_dir/bindings-check"
 rm -rf "$tmp"
 mkdir -p "$tmp"
-"$root/link/scripts/generate_swift_bindings.sh" "$tmp"
+CARGO_TARGET_DIR="$target_dir" "$root/link/scripts/generate_swift_bindings.sh" "$tmp"
 committed="$root/apps/apple/Packages/SevnLink/Sources/SevnLink/SevnLink.swift"
 if [ ! -f "$committed" ]; then
   echo "missing generated Swift: $committed" >&2
