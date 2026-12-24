@@ -424,11 +424,21 @@ public final class HostManager: ObservableObject {
     }
 
     /// "Use the app's host": uninstall the CLI agent and register the bundled one.
-    public func useAppHost() async {
+    /// Returns false without starting the session if the CLI host could not be replaced.
+    @discardableResult
+    public func useAppHost() async -> Bool {
         let result = await serviceRunner(["service", "uninstall"])
         if result.0 != 0 && !result.1.contains("not-installed") {
-            lastError = result.1.trimmingCharacters(in: .whitespacesAndNewlines)
-            return
+            let detail = result.1.trimmingCharacters(in: .whitespacesAndNewlines)
+            managesAgent = false
+            health = .unknown
+            lastError = detail.isEmpty ? "Could not uninstall CLI host" : detail
+            status = .failed(
+                detail.isEmpty
+                    ? "Could not uninstall CLI host"
+                    : "Could not uninstall CLI host: \(detail)"
+            )
+            return false
         }
         cliHostRunning = false
         // launchctl unload is asynchronous; wait for the CLI-owned process to release the
@@ -446,13 +456,15 @@ public final class HostManager: ObservableObject {
             try? await Task.sleep(for: stopPollInterval)
         }
         guard released else {
+            managesAgent = false
             health = .running
             status = .failed("CLI host still answers /health after uninstall")
             lastError = "CLI host still answers /health after uninstall"
-            return
+            return false
         }
         managesAgent = true
         await start()
+        return true
     }
 
     /// "Connect to the running host": manage nothing and use the existing local host.

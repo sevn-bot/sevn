@@ -554,23 +554,55 @@ public final class Session: ObservableObject {
         barrier.continuation.resume()
     }
 
+    private static func applyBotUpdate(_ data: JSONObject, to bot: inout BotRecord) {
+        if let value = data["name"]?.stringValue { bot.name = value }
+        if let value = data["title"]?.stringValue { bot.title = value }
+        if let value = data["scope"]?.stringValue { bot.scope = value }
+        if let value = data["instructions"]?.stringValue { bot.instructions = value }
+        if let value = data["avatar"]?.stringValue { bot.avatar = value }
+        if let value = data["runtime"]?.stringValue { bot.runtime = value }
+        if let value = data["model"]?.stringValue { bot.model = value }
+        if let value = data["updated_at"]?.stringValue { bot.updated_at = value }
+        if let value = data["workspace_path"]?.stringValue { bot.workspace_path = value }
+        applyOptionalString(data["effort"], to: &bot.effort)
+        applyOptionalString(data["folder_id"], to: &bot.folder_id)
+        applyOptionalString(data["backup_model"], to: &bot.backup_model)
+        applyOptionalString(data["backup_runtime"], to: &bot.backup_runtime)
+        applyEnum(data["access"], to: &bot.access)
+        applyEnum(data["approval_policy"], to: &bot.approval_policy)
+        applyEnum(data["network"], to: &bot.network)
+        if let value = data["paused"]?.boolValue { bot.paused = value }
+        if let value = data["can_create_bots"]?.boolValue { bot.can_create_bots = value }
+        if let value = data["notifications"]?.boolValue { bot.notifications = value }
+        if let value = data["reply_aloud"]?.boolValue { bot.reply_aloud = value }
+        if let value = data["computer_use"]?.boolValue { bot.computer_use = value }
+        if let value = data["browser_enabled"]?.boolValue { bot.browser_enabled = value }
+    }
+
+    private static func applyOptionalString(_ raw: JSONValue?, to field: inout String?) {
+        guard let raw else { return }
+        if raw == .null {
+            field = nil
+        } else if let value = raw.stringValue {
+            field = value
+        }
+    }
+
+    private static func applyEnum<T: RawRepresentable>(
+        _ raw: JSONValue?,
+        to field: inout T
+    ) where T.RawValue == String {
+        guard let value = raw?.stringValue, let parsed = T(rawValue: value) else { return }
+        field = parsed
+    }
+
     private func applyProjection(kind: String, data: JSONObject) async {
         switch kind {
         case "bot.updated":
             guard let botID = data["bot_id"]?.stringValue else { return }
             if let index = bots.firstIndex(where: { $0.id == botID }) {
                 var bot = bots[index]
-                if let value = data["name"]?.stringValue { bot.name = value }
-                if let value = data["title"]?.stringValue { bot.title = value }
-                if let value = data["runtime"]?.stringValue { bot.runtime = value }
-                if let value = data["model"]?.stringValue { bot.model = value }
-                if let value = data["access"]?.stringValue, let parsed = AccessName(rawValue: value) {
-                    bot.access = parsed
-                }
-                if let value = data["approval_policy"]?.stringValue,
-                   let parsed = ApprovalPolicy(rawValue: value) {
-                    bot.approval_policy = parsed
-                }
+                Self.applyBotUpdate(data, to: &bot)
                 bots[index] = bot
                 try? eventLog.upsertBot(bot)
             } else if let fetched = try? await calls.botsGet(botID: botID) {

@@ -197,7 +197,10 @@ final class MacAppModel: ObservableObject, HostMessageSending {
     }
 
     func useAppHost() async {
-        await hostManager.useAppHost()
+        guard await hostManager.useAppHost() else {
+            errorMessage = hostManager.lastError
+            return
+        }
         showCLIChoice = false
         await startSessionIfNeeded()
     }
@@ -297,7 +300,11 @@ struct MacRootView: View {
             Button("Connect to the running host") { model.connectToRunningHost() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("A CLI-installed sevn host is serving the port. Choose which host the app manages.")
+            if case .failed(let reason) = model.hostManager.status {
+                Text(reason)
+            } else {
+                Text("A CLI-installed sevn host is serving the port. Choose which host the app manages.")
+            }
         }
     }
 

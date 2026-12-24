@@ -302,6 +302,93 @@ final class ConnectionTests: XCTestCase {
         await session.stop()
     }
 
+    func testBotUpdatedProjectionAppliesAllChangedFields() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let connection = FakeConnection(handler: snapshotHandler(bots: [bot], agents: [agent]))
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "bot.updated",
+            data: [
+                "bot_id": .string("bot_1"),
+                "name": .string("Renamed"),
+                "title": .string("New title"),
+                "scope": .string("team"),
+                "instructions": .string("New instructions"),
+                "avatar": .string("avatar-new"),
+                "runtime": .string("codex"),
+                "model": .string("gpt-5"),
+                "effort": .string("high"),
+                "access": .string("full"),
+                "approval_policy": .string("auto"),
+                "folder_id": .string("folder_2"),
+                "paused": .bool(true),
+                "can_create_bots": .bool(false),
+                "notifications": .bool(true),
+                "reply_aloud": .bool(true),
+                "network": .string("on"),
+                "computer_use": .bool(true),
+                "browser_enabled": .bool(false),
+                "backup_runtime": .string("claude_code"),
+                "backup_model": .string("claude"),
+            ]
+        )
+        let updated = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(updated)
+        var expected = bot
+        expected.name = "Renamed"
+        expected.title = "New title"
+        expected.scope = "team"
+        expected.instructions = "New instructions"
+        expected.avatar = "avatar-new"
+        expected.runtime = "codex"
+        expected.model = "gpt-5"
+        expected.effort = "high"
+        expected.access = .full
+        expected.approval_policy = .auto
+        expected.folder_id = "folder_2"
+        expected.paused = true
+        expected.can_create_bots = false
+        expected.notifications = true
+        expected.reply_aloud = true
+        expected.network = .on
+        expected.computer_use = true
+        expected.browser_enabled = false
+        expected.backup_runtime = "claude_code"
+        expected.backup_model = "claude"
+        let inMemory = await MainActor.run { session.bots.first }
+        XCTAssertEqual(inMemory, expected)
+        XCTAssertEqual(try log.bots().first, expected)
+
+        await connection.emitEvent(
+            seq: 2,
+            kind: "bot.updated",
+            data: [
+                "bot_id": .string("bot_1"),
+                "paused": .bool(false),
+                "effort": .null,
+                "folder_id": .null,
+                "backup_runtime": .null,
+                "backup_model": .null,
+            ]
+        )
+        let cleared = await waitUntil { session.lastSeq == 2 && session.bots.first?.paused == false }
+        XCTAssertTrue(cleared)
+        expected.paused = false
+        expected.effort = nil
+        expected.folder_id = nil
+        expected.backup_runtime = nil
+        expected.backup_model = nil
+        let clearedMemory = await MainActor.run { session.bots.first }
+        XCTAssertEqual(clearedMemory, expected)
+        XCTAssertEqual(try log.bots().first, expected)
+        await session.stop()
+    }
+
     func testRouteCorrectedMovesMessageAndFetchesTargetAgent() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }

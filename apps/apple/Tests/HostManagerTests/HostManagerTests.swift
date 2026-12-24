@@ -620,7 +620,8 @@ final class HostManagerTests: XCTestCase {
         await manager.detectCLIInstall()
         XCTAssertTrue(manager.cliHostRunning)
         XCTAssertEqual(launcher.registerCount, 0, "detecting a CLI host must not start the app agent")
-        await manager.useAppHost()
+        let usedAppHost = await manager.useAppHost()
+        XCTAssertTrue(usedAppHost)
         XCTAssertEqual(runner.calls, [
             ["service", "status", "--json"],
             ["service", "uninstall"],
@@ -712,11 +713,33 @@ final class HostManagerTests: XCTestCase {
             defaults: defaults(),
             serviceRunner: { arguments in await runner.run(arguments) }
         )
-        await manager.useAppHost()
+        let usedAppHost = await manager.useAppHost()
+        XCTAssertFalse(usedAppHost)
         XCTAssertEqual(manager.status, .failed("CLI host still answers /health after uninstall"))
         XCTAssertEqual(manager.health, .running)
         XCTAssertEqual(manager.lastError, "CLI host still answers /health after uninstall")
+        XCTAssertFalse(manager.managesAgent)
         XCTAssertEqual(launcher.registerCount, 0)
+    }
+
+    func testUseAppHostFailsVisiblyWhenUninstallFails() async throws {
+        let launcher = FakeLaunchAgent()
+        let checker = FakeHealthChecker([true])
+        let runner = FakeServiceRunner([(1, "uninstall denied")])
+        let manager = makeManager(
+            launcher: launcher,
+            checker: checker,
+            defaults: defaults(),
+            serviceRunner: { arguments in await runner.run(arguments) }
+        )
+        let usedAppHost = await manager.useAppHost()
+        XCTAssertFalse(usedAppHost)
+        XCTAssertEqual(manager.status, .failed("Could not uninstall CLI host: uninstall denied"))
+        XCTAssertEqual(manager.health, .unknown)
+        XCTAssertEqual(manager.lastError, "uninstall denied")
+        XCTAssertFalse(manager.managesAgent)
+        XCTAssertEqual(launcher.registerCount, 0)
+        XCTAssertEqual(checker.checkCount, 0)
     }
 
     func testConnectToRunningHostManagesNothing() async throws {
