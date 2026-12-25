@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Remote access: pairing with scopes, end-to-end WebRTC via edge (Cloudflare or self-hosted), multi-host clients, fly.io hosts via TURN, authenticated push envelopes; the container images ship the `sevn-link` sidecar under `/opt/sevn/runtimes/sevn-link/` for edge-connected hosts.
+- Send `sevn-link` messages as soon as they are queued. The host sidecar and the Apple client both waited for the next timer, which delayed each message by up to 200 ms.
 - Fix a flaky browser test: the end-to-end suite now waits for each test host to exit before deleting its folder.
 - Stop the macOS app offering to connect to a running sevn install that does not report its home folder: the app signed in with its own token and was rejected. It now asks for an upgrade or to use the app's host.
 - Fix the macOS CI job hanging on `test`: the Apple tests' fake transport left a receive that started after close waiting forever. The job now also stops after 90 minutes.
