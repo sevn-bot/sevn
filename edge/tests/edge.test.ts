@@ -638,3 +638,25 @@ test("public POST bodies are capped while streaming", async () => {
     expect(response.status).toBe(413);
   }
 });
+
+test("captured host hello cannot replay to evict the active host", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const ts = Math.floor(Date.now() / 1000);
+  const hello = {
+    t: "hello",
+    host_id: HOST_ID,
+    ts,
+    sig: await signEd25519(key.privateKey, hostHelloMessage(HOST_ID, ts)),
+  };
+  const active = await openSocket(env, `/v1/host/${HOST_ID}`);
+  active.send(hello);
+  await active.waitFor((message) => message.t === "hello.ok");
+  const replay = await openSocket(env, `/v1/host/${HOST_ID}`);
+  replay.send(hello);
+  expect((await replay.waitClosed(3000)).code).toBe(4001);
+  await sleep(20);
+  expect(active.closed()).toBeNull();
+  active.close();
+});

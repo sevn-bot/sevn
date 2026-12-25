@@ -63,6 +63,7 @@ class EdgeServer:
         self.turn_secret = turn_secret
         self.http = f"http://127.0.0.1:{port}"
         self.ws = f"ws://127.0.0.1:{port}"
+        self.hello_ts = 0
 
     def register_host(self, host_id: str, pubkey_b64: str) -> None:
         from store import HostStore
@@ -129,7 +130,8 @@ def recv_until(
 
 def hello_host(edge: EdgeServer, host_id: str, key: Ed25519PrivateKey) -> ClientConnection:
     ws = connect(f"{edge.ws}/v1/host/{host_id}")
-    ts = int(time.time())
+    ts = max(int(time.time()), edge.hello_ts + 1)
+    edge.hello_ts = ts
     ws.send(
         json.dumps(
             {
@@ -796,3 +798,27 @@ def test_create_app_configures_edge_logging(tmp_path: Path) -> None:
     finally:
         logger.handlers = previous_handlers
         logger.setLevel(previous_level)
+
+
+def test_captured_host_hello_cannot_replay_to_evict_active_host(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        ts = max(int(time.time()), edge.hello_ts + 1)
+        edge.hello_ts = ts
+        hello = {
+            "t": "hello",
+            "host_id": HOST_ID,
+            "ts": ts,
+            "sig": sign(key, f"sevn-v1|edge|{HOST_ID}{ts}".encode()),
+        }
+        active = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+        active.send(json.dumps(hello))
+        assert recv_json(active)["t"] == "hello.ok"
+        replay = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+        replay.send(json.dumps(hello))
+        assert close_code(replay) == 4001
+        time.sleep(0.05)
+        peer = open_peer(edge, HOST_ID, "dev_phone", active, key)
+        active.close()
+        peer.close()

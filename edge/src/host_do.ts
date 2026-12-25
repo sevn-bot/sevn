@@ -106,11 +106,19 @@ function wsResponse(client: WebSocket): Response {
 }
 
 export class HostDO {
+  private readonly ctx: DurableObjectState;
   private readonly env: EdgeEnv;
   private host: Host | null = null;
+  private lastHostHelloTs: number | null = null;
+  private readonly hostHelloLoaded: Promise<void>;
 
-  constructor(_ctx: DurableObjectState, env: EdgeEnv) {
+  constructor(ctx: DurableObjectState, env: EdgeEnv) {
+    this.ctx = ctx;
     this.env = env;
+    this.hostHelloLoaded = ctx.blockConcurrencyWhile(async () => {
+      const stored = await ctx.storage.get<number>("host_last_ts");
+      this.lastHostHelloTs = typeof stored === "number" ? stored : null;
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -302,11 +310,22 @@ export class HostDO {
         closeSocket(host.ws, 4001, "unauthorized");
         return;
       }
+      await this.hostHelloLoaded;
+      if (this.lastHostHelloTs !== null && ts <= this.lastHostHelloTs) {
+        closeSocket(host.ws, 4001, "unauthorized");
+        return;
+      }
       const ok = await verifyHostHello(this.env, host.hostId, ts, frame.sig);
       if (!ok) {
         closeSocket(host.ws, 4001, "unauthorized");
         return;
       }
+      if (this.lastHostHelloTs !== null && ts <= this.lastHostHelloTs) {
+        closeSocket(host.ws, 4001, "unauthorized");
+        return;
+      }
+      this.lastHostHelloTs = ts;
+      await this.ctx.storage.put("host_last_ts", ts);
       host.authed = true;
       if (host.authTimer !== undefined) {
         clearTimeout(host.authTimer);

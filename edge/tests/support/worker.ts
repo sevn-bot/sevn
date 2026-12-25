@@ -259,13 +259,17 @@ export async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const lastHostHelloTs = new WeakMap<EdgeEnv, number>();
+
 export async function connectHost(
   env: EdgeEnv,
   hostId: string,
   key: KeyPair,
 ): Promise<Socket> {
   const socket = await openSocket(env, `/v1/host/${hostId}`);
-  const ts = Math.floor(Date.now() / 1000);
+  const previous = lastHostHelloTs.get(env) ?? 0;
+  const ts = Math.max(Math.floor(Date.now() / 1000), previous + 1);
+  lastHostHelloTs.set(env, ts);
   socket.send({
     t: "hello",
     host_id: hostId,

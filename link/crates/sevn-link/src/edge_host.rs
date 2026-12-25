@@ -36,8 +36,11 @@ pub async fn run_edge_socket(
     };
     let mut backoff = Duration::from_millis(200);
     let max_backoff = Duration::from_secs(5);
+    let mut last_ts = 0_i64;
     loop {
-        match session(&url, &config, &events_tx, &mut out_rx).await {
+        let ts = unix_now().max(last_ts + 1);
+        last_ts = ts;
+        match session(&url, &config, &events_tx, &mut out_rx, ts).await {
             Ok(()) => {
                 backoff = Duration::from_millis(200);
             }
@@ -56,9 +59,9 @@ async fn session(
     config: &EdgeConfig,
     events_tx: &mpsc::Sender<EdgeEvent>,
     out_rx: &mut mpsc::UnboundedReceiver<Value>,
+    ts: i64,
 ) -> Result<(), String> {
     let (mut ws, _) = connect_async(url).await.map_err(|err| err.to_string())?;
-    let ts = unix_now();
     let hello = json!({
         "t": "hello",
         "host_id": config.host_id,

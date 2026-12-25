@@ -401,6 +401,9 @@ def create_app(
             ):
                 await _safe_close(websocket, 4001, "unauthorized")
                 return
+            if not await asyncio.to_thread(store.accept_hello_ts, host_id, ts):
+                await _safe_close(websocket, 4001, "unauthorized")
+                return
             await hub.register(host)
             log_event("host.authenticated", host_id=host_id)
             await host.send({"t": "hello.ok"})
