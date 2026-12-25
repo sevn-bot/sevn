@@ -593,7 +593,8 @@ class TurnRunner:
         judged_silent = job.routine_silence and await assess_silence(outcome.text)
         finished_at = utcnow()
         async with open_session() as session:
-            if await _is_cancelled(session, turn_id):
+            stored_status = await _status(session, turn_id)
+            if stored_status == "cancelled":
                 await MemoryStore().rollback(turn_id)
                 return
             await MemoryStore().write(session, turn_id)
@@ -648,6 +649,14 @@ class TurnRunner:
             for event in events:
                 session.add(event)
             await drop_locks(session, agent.id)
+            if stored_status != "done" and self._cancel_flagged(turn_id):
+                # The worker flags a cancel, then waits for this task before storing
+                # it. Committing now would leave a done turn, and the cancel lost.
+                await session.rollback()
+                await self._persist_cancelled(
+                    turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
+                )
+                return
             await session.commit()
             if job.origin != EVAL_ORIGIN:
                 maybe_sample(turn_id)
@@ -665,6 +674,9 @@ class TurnRunner:
         )
         await complete_peer_job(job.id, agent.id, bot.id, outcome.text)
 
+    def _cancel_flagged(self, turn_id: str) -> bool:
+        return self._watch is not None and self._watch.cancelled(turn_id)
+
     async def _persist_paused(
         self,
         turn_id: str,
@@ -681,19 +693,10 @@ class TurnRunner:
 
         The answer has usually marked such a turn ``done`` and committed its
         memory, so a cancel comes too late and the turn still gets its reply. The
-        answer leaves a turn that also had an approval open; a cancel wins there.
+        answer leaves a turn that also had an approval open; ``_persist_done``
+        stores a cancel there.
         """
         if await self._persist_waiting(turn_id, started, job, agent, bot, outcome, stored=stored):
-            return
-        if (
-            self._watch is not None
-            and self._watch.cancelled(turn_id)
-            and not await _is_done(turn_id)
-        ):
-            await MemoryStore().rollback(turn_id)
-            await self._persist_cancelled(
-                turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
-            )
             return
         await self._persist_done(
             turn_id, started, job, agent, bot, outcome, stored=stored, noted=noted
@@ -1023,15 +1026,12 @@ async def _bind_turn(
     return row
 
 
+async def _status(session: AsyncSession, turn_id: str) -> str | None:
+    return await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
+
+
 async def _is_cancelled(session: AsyncSession, turn_id: str) -> bool:
-    status = await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
-    return status == "cancelled"
-
-
-async def _is_done(turn_id: str) -> bool:
-    async with open_session() as session:
-        status = await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
-    return status == "done"
+    return await _status(session, turn_id) == "cancelled"
 
 
 async def _queued_turn_id(job_id: str) -> str | None:

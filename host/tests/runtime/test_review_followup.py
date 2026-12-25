@@ -298,7 +298,16 @@ async def test_answer_that_beats_the_waiting_write_still_runs(
         use_model(None)
 
 
-@pytest.mark.parametrize("stop", ["cancel", "cancel_still_open", "cancel_in_fallback", "shutdown"])
+@pytest.mark.parametrize(
+    "stop",
+    [
+        "cancel",
+        "cancel_still_open",
+        "cancel_still_open_in_fallback",
+        "cancel_in_fallback",
+        "shutdown",
+    ],
+)
 async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
@@ -309,12 +318,15 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
     (``cancel_still_open``); a cancel then applies and drops the staged memory.
     """
     from fakes.models import function_model
+    from sevn.runtime import turn as turns
     from sevn.runtime import worker as workers
     from sevn.runtime.turn import TurnRunner
 
+    still_open = stop.startswith("cancel_still_open")
+    in_fallback_stop = stop.endswith("in_fallback")
     about_to_store, release = asyncio.Event(), asyncio.Event()
     in_fallback, finish_fallback = asyncio.Event(), asyncio.Event()
-    persist_waiting, persist_done = TurnRunner._persist_waiting, TurnRunner._persist_done
+    persist_waiting, finish_job = TurnRunner._persist_waiting, turns.finish_job
 
     async def late_persist(self: TurnRunner, *args: Any, **kwargs: Any) -> Any:
         if args[5].approvals:
@@ -323,21 +335,23 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
         await release.wait()
         return await persist_waiting(self, *args, **kwargs)
 
-    async def late_done(self: TurnRunner, *args: Any, **kwargs: Any) -> None:
-        in_fallback.set()
-        if stop == "cancel_in_fallback":
-            await finish_fallback.wait()
-        await persist_done(self, *args, **kwargs)
+    async def late_finish(session: Any, job_id: str, status: str, when: Any) -> None:
+        # The fallback has written the memory by now, but has not committed.
+        if status == "done":
+            in_fallback.set()
+            if in_fallback_stop:
+                await finish_fallback.wait()
+        await finish_job(session, job_id, status, when)
 
     monkeypatch.setattr(TurnRunner, "_persist_waiting", late_persist)
-    monkeypatch.setattr(TurnRunner, "_persist_done", late_done)
+    monkeypatch.setattr(turns, "finish_job", late_finish)
     arm_configured(monkeypatch, tmp_path)
     await upgrade_home(tmp_path)
     bot = await BotService().create("Proof", access="full")
     question = {"kind": "tool", "name": "user.ask", "args": {"question": "Which day?"}}
     save = {"kind": "tool", "name": "memory.save", "args": {"text": "books on Tuesdays"}}
     stages = [[save, question], [{"kind": "text", "text": "ok"}]]
-    if stop == "cancel_still_open":
+    if still_open:
         stages.insert(0, [{"kind": "tool", "name": "shell", "args": {"command": "echo hi"}}])
     use_model(function_model(stages))
     load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
@@ -346,7 +360,7 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
             bind(host.hub)
             send = {"bot_id": bot.id, "text": "book it", "op_id": mint_id("op_")}
             first = ok((await request(client, "messages.send", send))[0])
-            if stop == "cancel_still_open":
+            if still_open:
                 rows = await poll_rows(
                     tmp_path,
                     "SELECT id FROM pending_requests WHERE kind='approval' AND status='waiting'",
@@ -383,19 +397,21 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
 
             monkeypatch.setattr(worker, "_choose", late_choose)
             stopping: asyncio.Task[Any] | None = None
-            if stop != "shutdown":
+            if stop in ("cancel", "cancel_still_open", "cancel_in_fallback"):
                 stopping = asyncio.create_task(worker.cancel(turn["id"]))
                 await asyncio.wait_for(read.wait(), 10)
             send = {"bot_id": bot.id, "text": "Tuesday", "op_id": mint_id("op_")}
             answer = ok((await request(client, "messages.send", send))[0])
             assert answer["agent_id"] == first["agent_id"]
             (row,) = fetch_all(tmp_path, "SELECT status FROM turns WHERE id=?", (turn["id"],))
-            assert (row["status"] == "done") is (stop != "cancel_still_open")
+            assert (row["status"] == "done") is (not still_open)
 
-            if stop == "cancel_in_fallback":
+            if in_fallback_stop:
                 release.set()
                 await asyncio.wait_for(in_fallback.wait(), 10)
             go.set()
+            if stop == "cancel_still_open_in_fallback":
+                stopping = asyncio.create_task(worker.cancel(turn["id"]))
             if stopping is None:
                 stopping = asyncio.create_task(worker.aclose())
                 await asyncio.sleep(0)
@@ -415,7 +431,7 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
                 (turn["id"],),
             )
             memories = fetch_all(tmp_path, "SELECT id FROM memories", ())
-            if stop == "cancel_still_open":
+            if still_open:
                 assert row["status"] == "cancelled"
                 assert memories == []
             else:
