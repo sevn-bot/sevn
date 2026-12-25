@@ -1,5 +1,9 @@
 name: merge-source
 
+# pull_request_target loads this workflow from the base branch (main). The first
+# promotion that adds this file to main will not run it until main contains it;
+# merge this workflow via test first, then enable the required check on main.
+
 on:
   pull_request_target: # zizmor: ignore[dangerous-triggers]
     branches: [main]
