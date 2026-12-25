@@ -215,19 +215,46 @@ impl Bridge {
         format!("ctl_{}", self.control_seq)
     }
 
-    fn retire_edge_conn(&mut self, conn_id: &str) {
-        let Some(info) = self.edge_peers.remove(conn_id) else {
-            return;
-        };
-        if self
-            .edge_peer_conn
-            .get(&info.peer_id)
-            .is_some_and(|current| current == conn_id)
+    async fn close_peer(
+        &mut self,
+        conn_id: &str,
+        code: u16,
+        reason: &str,
+        notify_host: bool,
+        forget_edge: bool,
+    ) -> Result<(), BridgeError> {
+        let sender = self.peers.remove(conn_id);
+        let edge = self.edge_peers.remove(conn_id);
+        let active = sender.is_some() || edge.is_some();
+        if let Some(info) = &edge
+            && forget_edge
+            && self
+                .edge_peer_conn
+                .get(&info.peer_id)
+                .is_some_and(|current| current == conn_id)
         {
             self.edge_peer_conn.remove(&info.peer_id);
             self.edge_devices.remove(&info.peer_id);
             self.edge_turn.remove(&info.peer_id);
         }
+        self.metrics.remove(conn_id);
+        if let Some(tx) = sender {
+            let _ = tx
+                .send(PeerCommand::Close {
+                    code,
+                    reason: reason.to_owned(),
+                })
+                .await;
+        }
+        if notify_host && active {
+            self.write(&Frame::ConnClose {
+                conn_id: conn_id.to_owned(),
+                code,
+                reason: reason.to_owned(),
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     async fn handle_frame(&mut self, frame: Frame) -> Result<(), BridgeError> {
@@ -286,16 +313,8 @@ impl Bridge {
                 }
             }
             Frame::ConnClose { conn_id, .. } => {
-                if let Some(tx) = self.peers.remove(&conn_id) {
-                    let _ = tx
-                        .send(PeerCommand::Close {
-                            code: 1000,
-                            reason: "closed".into(),
-                        })
-                        .await;
-                }
-                self.retire_edge_conn(&conn_id);
-                self.metrics.remove(&conn_id);
+                self.close_peer(&conn_id, 1000, "closed", false, true)
+                    .await?;
             }
             Frame::EdgeResponse { id, kind, payload } => {
                 self.handle_edge_response(&id, &kind, payload).await?;
@@ -376,17 +395,10 @@ impl Bridge {
     async fn handle_edge_event(&mut self, event: EdgeEvent) -> Result<(), BridgeError> {
         match event {
             EdgeEvent::Disconnected => {
-                let connections: Vec<(String, EdgePeer)> = self.edge_peers.drain().collect();
-                for (conn_id, _info) in connections {
-                    if let Some(tx) = self.peers.remove(&conn_id) {
-                        let _ = tx
-                            .send(PeerCommand::Close {
-                                code: 1011,
-                                reason: "edge disconnected".into(),
-                            })
-                            .await;
-                    }
-                    self.metrics.remove(&conn_id);
+                let connections: Vec<String> = self.edge_peers.keys().cloned().collect();
+                for conn_id in connections {
+                    self.close_peer(&conn_id, 1011, "edge disconnected", true, true)
+                        .await?;
                 }
                 self.edge_peer_conn.clear();
                 self.edge_devices.clear();
@@ -430,18 +442,11 @@ impl Bridge {
                         let Some(peer) = value.get("peer").and_then(Value::as_str) else {
                             return Ok(());
                         };
-                        if let Some(conn_id) = self.edge_peer_conn.remove(peer) {
-                            if let Some(tx) = self.peers.remove(&conn_id) {
-                                let _ = tx
-                                    .send(PeerCommand::Close {
-                                        code: 1000,
-                                        reason: "peer gone".into(),
-                                    })
-                                    .await;
-                            }
-                            self.edge_peers.remove(&conn_id);
-                            self.metrics.remove(&conn_id);
+                        if let Some(conn_id) = self.edge_peer_conn.get(peer).cloned() {
+                            self.close_peer(&conn_id, 1000, "peer gone", true, true)
+                                .await?;
                         }
+                        self.edge_peer_conn.remove(peer);
                         self.edge_devices.remove(peer);
                         self.edge_turn.remove(peer);
                         self.pending.retain(|_, pending| {
@@ -523,19 +528,12 @@ impl Bridge {
                             let Some(turn) = self.edge_turn.get(peer).cloned() else {
                                 return Ok(());
                             };
-                            if let Some(existing) = self.edge_peer_conn.remove(peer) {
-                                if let Some(tx) = self.peers.remove(&existing) {
-                                    let _ = tx
-                                        .send(PeerCommand::Close {
-                                            code: 1000,
-                                            reason: "replaced".into(),
-                                        })
-                                        .await;
-                                }
-                                self.edge_peers.remove(&existing);
-                                self.metrics.remove(&existing);
+                            if let Some(existing) = self.edge_peer_conn.get(peer).cloned() {
+                                self.close_peer(&existing, 1000, "replaced", true, false)
+                                    .await?;
+                                self.edge_peer_conn.remove(peer);
                             }
-                            let conn_id = format!("edge_{peer}");
+                            let conn_id = format!("edge_{peer}_{}", self.next_control_id());
                             let (cmd_tx, cmd_rx) = mpsc::channel(64);
                             self.peers.insert(conn_id.clone(), cmd_tx);
                             self.metrics.insert(conn_id.clone(), conn_metrics(&conn_id));
@@ -683,14 +681,7 @@ impl Bridge {
                 .await?;
             }
             PeerEvent::Close { code, reason } => {
-                self.metrics.remove(&conn_id);
-                self.retire_edge_conn(&conn_id);
-                self.write(&Frame::ConnClose {
-                    conn_id,
-                    code,
-                    reason,
-                })
-                .await?;
+                self.close_peer(&conn_id, code, &reason, true, true).await?;
             }
             PeerEvent::Sent { bytes } => {
                 if let Some(item) = self.metrics.get_mut(&conn_id) {

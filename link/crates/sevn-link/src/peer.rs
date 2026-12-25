@@ -295,12 +295,32 @@ async fn run_peer(
                     NetInput::Relay(data) => {
                         take_relay(&mut net, &mut rtc, &data).await?;
                     }
-                    NetInput::Closed => return Ok(()),
+                    NetInput::Closed => {
+                        if !local_close {
+                            let _ = event_tx
+                                .send(PeerEvent::Close {
+                                    code: 1000,
+                                    reason: "closed".into(),
+                                })
+                                .await;
+                        }
+                        return Ok(());
+                    }
                 }
             }
             command = cmd_rx.recv() => {
                 match command {
-                    None => return Ok(()),
+                    None => {
+                        if !local_close {
+                            let _ = event_tx
+                                .send(PeerEvent::Close {
+                                    code: 1000,
+                                    reason: "closed".into(),
+                                })
+                                .await;
+                        }
+                        return Ok(());
+                    }
                     Some(PeerCommand::Signal(value)) => {
                         handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, event_tx).await?;
                     }

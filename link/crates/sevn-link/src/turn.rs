@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use rtc_shared::error::Error as TurnError;
 use rtc_shared::turn_framing::TurnStreamDecoder;
 use rtc_shared::{TransportContext, TransportMessage, TransportProtocol};
@@ -27,7 +28,9 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 pub const MAX_TTL_S: u64 = 3600;
-const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
+/// Total allocation budget shared by every TURN URL and resolved address, below the browser's
+/// 15 second edge ICE/handshake timer.
+const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CredentialsError {
@@ -390,7 +393,8 @@ impl TurnSide {
     }
 }
 
-/// Allocate one relay using the edge credentials, trying each URL in order until one works.
+/// Allocate one relay using the edge credentials. Every URL and resolved address races within
+/// one shared, bounded deadline.
 pub async fn allocate(
     credentials: &TurnCredentials,
     prefer: Option<TurnEndpoint>,
@@ -402,40 +406,73 @@ pub async fn allocate(
     if endpoints.is_empty() {
         return Err(CredentialsError::Invalid("no usable urls".into()));
     }
-    let mut last_error = CredentialsError::Failed("relay allocation failed".into());
+    let deadline = Instant::now() + ALLOCATION_TIMEOUT;
+    let mut attempts = FuturesUnordered::new();
     for endpoint in endpoints {
+        attempts.push(allocate_endpoint(
+            endpoint,
+            credentials.username.clone(),
+            credentials.credential.clone(),
+            deadline,
+        ));
+    }
+    let mut last_error = CredentialsError::Failed("relay allocation failed".into());
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, attempts.next()).await {
+            Ok(Some(Ok(bringup))) => return Ok(bringup),
+            Ok(Some(Err(error))) => last_error = error,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    Err(last_error)
+}
+
+async fn allocate_endpoint(
+    endpoint: TurnEndpoint,
+    username: String,
+    password: String,
+    deadline: Instant,
+) -> Result<RelayBringup, CredentialsError> {
+    let target = Target {
+        host: endpoint.host.clone(),
+        port: endpoint.port,
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(CredentialsError::Failed("relay allocation failed".into()));
+    }
+    let addresses = tokio::time::timeout(remaining, resolve(&target))
+        .await
+        .map_err(|_| CredentialsError::Failed("relay dns failed".into()))??;
+    let mut attempts = FuturesUnordered::new();
+    for server in addresses {
         let target = Target {
-            host: endpoint.host.clone(),
-            port: endpoint.port,
+            host: target.host.clone(),
+            port: target.port,
         };
-        let result = match endpoint.transport {
-            TransportProtocolKind::Tls => {
-                allocate_stream(
-                    &target,
-                    credentials.username.clone(),
-                    credentials.credential.clone(),
-                    true,
-                )
-                .await
+        let username = username.clone();
+        let password = password.clone();
+        let transport = endpoint.transport;
+        attempts.push(async move {
+            match transport {
+                TransportProtocolKind::Tls => {
+                    allocate_stream(&target, username, password, true, server, deadline).await
+                }
+                TransportProtocolKind::Tcp => {
+                    allocate_stream(&target, username, password, false, server, deadline).await
+                }
+                TransportProtocolKind::Udp => {
+                    allocate_udp(username, password, server, deadline).await
+                }
             }
-            TransportProtocolKind::Tcp => {
-                allocate_stream(
-                    &target,
-                    credentials.username.clone(),
-                    credentials.credential.clone(),
-                    false,
-                )
-                .await
-            }
-            TransportProtocolKind::Udp => {
-                allocate_udp(
-                    &target,
-                    credentials.username.clone(),
-                    credentials.credential.clone(),
-                )
-                .await
-            }
-        };
+        });
+    }
+    let mut last_error = CredentialsError::Failed("relay allocation failed".into());
+    while let Some(result) = attempts.next().await {
         match result {
             Ok(bringup) => return Ok(bringup),
             Err(error) => last_error = error,
@@ -445,11 +482,11 @@ pub async fn allocate(
 }
 
 async fn allocate_udp(
-    target: &Target,
     username: String,
     password: String,
+    server: SocketAddr,
+    deadline: Instant,
 ) -> Result<RelayBringup, CredentialsError> {
-    let server = resolve(target).await?;
     let bind_addr = if server.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -469,7 +506,7 @@ async fn allocate_udp(
         .allocate(Instant::now())
         .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
     let sock = Arc::new(sock);
-    let relayed = wait_udp(&mut client, &sock, local, server).await?;
+    let relayed = wait_udp(&mut client, &sock, local, server, deadline).await?;
     let (tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
     drop(tx);
     Ok(RelayBringup {
@@ -494,8 +531,8 @@ async fn wait_udp(
     sock: &UdpSocket,
     local: SocketAddr,
     server: SocketAddr,
+    deadline: Instant,
 ) -> Result<SocketAddr, CredentialsError> {
-    let deadline = Instant::now() + ALLOCATION_TIMEOUT;
     let mut buf = vec![0_u8; 2048];
     loop {
         let packets = drain_writes(client);
@@ -529,9 +566,9 @@ async fn allocate_stream(
     username: String,
     password: String,
     secure: bool,
+    server: SocketAddr,
+    deadline: Instant,
 ) -> Result<RelayBringup, CredentialsError> {
-    let deadline = Instant::now() + ALLOCATION_TIMEOUT;
-    let server = resolve(target).await?;
     let connect_left = deadline.saturating_duration_since(Instant::now());
     if connect_left.is_zero() {
         return Err(CredentialsError::Failed("relay allocation failed".into()));
@@ -751,23 +788,21 @@ fn ingest_raw(
     .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))
 }
 
-async fn resolve(target: &Target) -> Result<SocketAddr, CredentialsError> {
+async fn resolve(target: &Target) -> Result<Vec<SocketAddr>, CredentialsError> {
     let addrs = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
         .map_err(|_| CredentialsError::Failed("relay dns failed".into()))?;
-    let mut ipv6 = None;
+    let mut resolved = Vec::new();
     for addr in addrs {
-        if addr.ip().is_unspecified() {
+        if addr.ip().is_unspecified() || resolved.contains(&addr) {
             continue;
         }
-        if addr.is_ipv4() {
-            return Ok(addr);
-        }
-        if ipv6.is_none() {
-            ipv6 = Some(addr);
-        }
+        resolved.push(addr);
     }
-    ipv6.ok_or_else(|| CredentialsError::Failed("relay dns failed".into()))
+    if resolved.is_empty() {
+        return Err(CredentialsError::Failed("relay dns failed".into()));
+    }
+    Ok(resolved)
 }
 
 fn tls_config() -> Result<rustls::ClientConfig, CredentialsError> {
