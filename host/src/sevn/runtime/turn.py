@@ -679,12 +679,17 @@ class TurnRunner:
     ) -> None:
         """Store a turn that paused, or finish it when its answer already arrived.
 
-        The answer has marked such a turn ``done``, so the worker's own cancel
-        would leave it alone: a cancel must be stored here.
+        The answer has usually marked such a turn ``done`` and committed its
+        memory, so a cancel comes too late and the turn still gets its reply. The
+        answer leaves a turn that also had an approval open; a cancel wins there.
         """
         if await self._persist_waiting(turn_id, started, job, agent, bot, outcome, stored=stored):
             return
-        if self._watch is not None and self._watch.cancelled(turn_id):
+        if (
+            self._watch is not None
+            and self._watch.cancelled(turn_id)
+            and not await _is_done(turn_id)
+        ):
             await MemoryStore().rollback(turn_id)
             await self._persist_cancelled(
                 turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
@@ -1021,6 +1026,12 @@ async def _bind_turn(
 async def _is_cancelled(session: AsyncSession, turn_id: str) -> bool:
     status = await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
     return status == "cancelled"
+
+
+async def _is_done(turn_id: str) -> bool:
+    async with open_session() as session:
+        status = await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
+    return status == "done"
 
 
 async def _queued_turn_id(job_id: str) -> str | None:

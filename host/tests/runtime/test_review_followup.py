@@ -298,11 +298,16 @@ async def test_answer_that_beats_the_waiting_write_still_runs(
         use_model(None)
 
 
-@pytest.mark.parametrize("stop", ["cancel", "cancel_in_fallback", "shutdown"])
+@pytest.mark.parametrize("stop", ["cancel", "cancel_still_open", "cancel_in_fallback", "shutdown"])
 async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
-    """The answer closed the turn, then a stop lands while the turn is being stored."""
+    """A stop lands while a turn whose question was just answered is being stored.
+
+    The answer closed the turn and committed its memory, so the turn stays done
+    and gets its reply. An earlier approval keeps the turn open past the answer
+    (``cancel_still_open``); a cancel then applies and drops the staged memory.
+    """
     from fakes.models import function_model
     from sevn.runtime import worker as workers
     from sevn.runtime.turn import TurnRunner
@@ -312,6 +317,8 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
     persist_waiting, persist_done = TurnRunner._persist_waiting, TurnRunner._persist_done
 
     async def late_persist(self: TurnRunner, *args: Any, **kwargs: Any) -> Any:
+        if args[5].approvals:
+            return await persist_waiting(self, *args, **kwargs)
         about_to_store.set()
         await release.wait()
         return await persist_waiting(self, *args, **kwargs)
@@ -328,13 +335,26 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
     await upgrade_home(tmp_path)
     bot = await BotService().create("Proof", access="full")
     question = {"kind": "tool", "name": "user.ask", "args": {"question": "Which day?"}}
-    use_model(function_model([[question], [{"kind": "text", "text": "ok"}]]))
+    save = {"kind": "tool", "name": "memory.save", "args": {"text": "books on Tuesdays"}}
+    stages = [[save, question], [{"kind": "text", "text": "ok"}]]
+    if stop == "cancel_still_open":
+        stages.insert(0, [{"kind": "tool", "name": "shell", "args": {"command": "echo hi"}}])
+    use_model(function_model(stages))
     load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
     try:
         async with connected(tmp_path, monkeypatch) as (host, client):
             bind(host.hub)
             send = {"bot_id": bot.id, "text": "book it", "op_id": mint_id("op_")}
             first = ok((await request(client, "messages.send", send))[0])
+            if stop == "cancel_still_open":
+                rows = await poll_rows(
+                    tmp_path,
+                    "SELECT id FROM pending_requests WHERE kind='approval' AND status='waiting'",
+                    (),
+                    bool,
+                )
+                params = {"pending_id": rows[0]["id"], "answer": "deny", "op_id": mint_id("op_")}
+                ok((await request(client, "pending.answer", params))[0])
             await asyncio.wait_for(about_to_store.wait(), 10)
             worker = workers.current()
             assert worker is not None
@@ -343,38 +363,45 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
             assert task is not None
 
             # The cancel reads the turn as still open, then the answer closes it.
-            read, go = asyncio.Event(), asyncio.Event()
+            read, go, interrupted = asyncio.Event(), asyncio.Event(), asyncio.Event()
             choose = worker._choose
 
             async def late_choose(agent_id: str) -> Any:
+                runtime = await choose(agent_id)
                 if asyncio.current_task() is stopping:
+                    interrupt = runtime.interrupt
+
+                    async def watched(live: str) -> None:
+                        # The worker cancels the task in the same step as this returns.
+                        await interrupt(live)
+                        interrupted.set()
+
+                    monkeypatch.setattr(runtime, "interrupt", watched)
                     read.set()
                     await go.wait()
-                return await choose(agent_id)
+                return runtime
 
             monkeypatch.setattr(worker, "_choose", late_choose)
             stopping: asyncio.Task[Any] | None = None
             if stop != "shutdown":
                 stopping = asyncio.create_task(worker.cancel(turn["id"]))
                 await asyncio.wait_for(read.wait(), 10)
-                if stop == "cancel_in_fallback":
-                    # Reach the fallback before the cancel is flagged.
-                    worker._board._cancelled.discard(turn["id"])
             send = {"bot_id": bot.id, "text": "Tuesday", "op_id": mint_id("op_")}
             answer = ok((await request(client, "messages.send", send))[0])
             assert answer["agent_id"] == first["agent_id"]
             (row,) = fetch_all(tmp_path, "SELECT status FROM turns WHERE id=?", (turn["id"],))
-            assert row["status"] == "done"
+            assert (row["status"] == "done") is (stop != "cancel_still_open")
 
             if stop == "cancel_in_fallback":
                 release.set()
                 await asyncio.wait_for(in_fallback.wait(), 10)
+            go.set()
             if stopping is None:
                 stopping = asyncio.create_task(worker.aclose())
-            go.set()
-            async with asyncio.timeout(10):
-                while not task.cancelling():  # noqa: ASYNC110 — a task has no event for this
-                    await asyncio.sleep(0)
+                await asyncio.sleep(0)
+            else:
+                await asyncio.wait_for(interrupted.wait(), 10)
+            assert task.cancelling()
             release.set()
             finish_fallback.set()
             await asyncio.wait_for(stopping, 10)
@@ -387,9 +414,12 @@ async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
                 "SELECT id FROM messages WHERE turn_id=? AND role='assistant'",
                 (turn["id"],),
             )
-            if stop == "cancel":
+            memories = fetch_all(tmp_path, "SELECT id FROM memories", ())
+            if stop == "cancel_still_open":
                 assert row["status"] == "cancelled"
+                assert memories == []
             else:
+                assert len(memories) == 1
                 assert row["status"] == "done"
                 assert row["model_messages"] not in (None, "null")
                 assert len(replies) == 1
