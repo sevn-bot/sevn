@@ -240,12 +240,16 @@ def test_child_endpoint_drops_credentials_in_the_collector_url(
 ) -> None:
     """K-CANARY: a CLI gets only the scheme, host and port of a loopback collector."""
     _ = span_exporter
+    arm_observability(
+        monkeypatch,
+        tmp_path,
+        otlp_section("http://127.0.0.1:4318") if source == "config" else 'exporter = "otlp"',
+    )
     with canary() as probe:
         url = template.format(value=probe.value)
         if source == "config":
-            arm_observability(monkeypatch, tmp_path, otlp_section(url))
+            write_observability_config(tmp_path, otlp_section(url))
         else:
-            arm_observability(monkeypatch, tmp_path, 'exporter = "otlp"')
             monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", url)
         span = _span()
         try:
