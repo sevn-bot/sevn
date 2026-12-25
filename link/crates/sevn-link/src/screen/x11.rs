@@ -11,6 +11,9 @@ pub fn even_dimensions(width: u32, height: u32) -> (u32, u32) {
 mod xlib {
     use std::ffi::c_void;
     use std::os::raw::{c_char, c_int, c_uint, c_ulong};
+    use std::sync::OnceLock;
+
+    use libloading::Library;
 
     pub type Display = c_void;
     pub type Drawable = c_ulong;
@@ -46,36 +49,80 @@ mod xlib {
         pub funcs: XImageFuncs,
     }
 
-    #[link(name = "X11")]
-    unsafe extern "C" {
-        pub fn XOpenDisplay(name: *const c_char) -> *mut Display;
-        pub fn XCloseDisplay(display: *mut Display) -> c_int;
-        pub fn XDefaultRootWindow(display: *mut Display) -> Drawable;
-        pub fn XGetGeometry(
-            display: *mut Display,
-            drawable: Drawable,
-            root: *mut Drawable,
-            x: *mut c_int,
-            y: *mut c_int,
-            width: *mut c_uint,
-            height: *mut c_uint,
-            border_width: *mut c_uint,
-            depth: *mut c_uint,
-        ) -> c_int;
-        pub fn XGetImage(
-            display: *mut Display,
-            drawable: Drawable,
-            x: c_int,
-            y: c_int,
-            width: c_uint,
-            height: c_uint,
-            plane_mask: c_ulong,
-            format: c_int,
-        ) -> *mut XImage;
-        pub fn XGetPixel(image: *mut XImage, x: c_int, y: c_int) -> c_ulong;
+    pub type OpenDisplay = unsafe extern "C" fn(*const c_char) -> *mut Display;
+    pub type CloseDisplay = unsafe extern "C" fn(*mut Display) -> c_int;
+    pub type DefaultRootWindow = unsafe extern "C" fn(*mut Display) -> Drawable;
+    pub type GetGeometry = unsafe extern "C" fn(
+        *mut Display,
+        Drawable,
+        *mut Drawable,
+        *mut c_int,
+        *mut c_int,
+        *mut c_uint,
+        *mut c_uint,
+        *mut c_uint,
+        *mut c_uint,
+    ) -> c_int;
+    pub type GetImage = unsafe extern "C" fn(
+        *mut Display,
+        Drawable,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        c_ulong,
+        c_int,
+    ) -> *mut XImage;
+    pub type GetPixel = unsafe extern "C" fn(*mut XImage, c_int, c_int) -> c_ulong;
+
+    pub struct Xlib {
+        _library: Library,
+        pub open_display: OpenDisplay,
+        pub close_display: CloseDisplay,
+        pub default_root_window: DefaultRootWindow,
+        pub get_geometry: GetGeometry,
+        pub get_image: GetImage,
+        pub get_pixel: GetPixel,
+    }
+
+    fn resolve<T: Copy>(library: &Library, name: &str) -> Result<T, String> {
+        let symbol = format!("{name}\0");
+        // SAFETY: T is the C function-pointer type matching this libX11 symbol.
+        unsafe {
+            library
+                .get::<T>(symbol.as_bytes())
+                .map(|found| *found)
+                .map_err(|_| format!("X11 capture requires libX11.so.6 with {name}"))
+        }
+    }
+
+    impl Xlib {
+        fn load() -> Result<Self, String> {
+            // SAFETY: libX11 is loaded at run time; every symbol below is called with
+            // the C ABI declared in its function-pointer type.
+            let library = unsafe { Library::new("libX11.so.6") }.map_err(|_| {
+                "X11 capture requires libX11.so.6, which is not installed".to_owned()
+            })?;
+            Ok(Self {
+                open_display: resolve(&library, "XOpenDisplay")?,
+                close_display: resolve(&library, "XCloseDisplay")?,
+                default_root_window: resolve(&library, "XDefaultRootWindow")?,
+                get_geometry: resolve(&library, "XGetGeometry")?,
+                get_image: resolve(&library, "XGetImage")?,
+                get_pixel: resolve(&library, "XGetPixel")?,
+                _library: library,
+            })
+        }
+    }
+
+    pub fn loaded() -> Result<&'static Xlib, String> {
+        static XLIB: OnceLock<Result<Xlib, String>> = OnceLock::new();
+        match XLIB.get_or_init(Xlib::load) {
+            Ok(library) => Ok(library),
+            Err(message) => Err(message.clone()),
+        }
     }
 }
-
 #[cfg(target_os = "linux")]
 pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
     use super::ScreenError;
@@ -91,15 +138,19 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
             "no X11 DISPLAY to capture".to_owned(),
         ));
     }
+    let xlib = match xlib::loaded() {
+        Ok(library) => library,
+        Err(message) => return Err(ScreenError::Unsupported(message)),
+    };
     // SAFETY: Xlib calls use the display returned by XOpenDisplay and are released below.
     unsafe {
-        let display = xlib::XOpenDisplay(ptr::null());
+        let display = (xlib.open_display)(ptr::null());
         if display.is_null() {
             return Err(ScreenError::Capture(
                 "could not open the X11 display".to_owned(),
             ));
         }
-        let root = xlib::XDefaultRootWindow(display);
+        let root = (xlib.default_root_window)(display);
         let mut root_return = 0;
         let mut x = 0;
         let mut y = 0;
@@ -107,7 +158,7 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
         let mut height = 0;
         let mut border = 0;
         let mut depth = 0;
-        let geometry = xlib::XGetGeometry(
+        let geometry = (xlib.get_geometry)(
             display,
             root,
             &mut root_return,
@@ -119,21 +170,21 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
             &mut depth,
         );
         if geometry == 0 || width == 0 || height == 0 {
-            xlib::XCloseDisplay(display);
+            (xlib.close_display)(display);
             return Err(ScreenError::Capture(
                 "could not read the X11 root geometry".to_owned(),
             ));
         }
         let (frame_width, frame_height) = even_dimensions(width, height);
         if frame_width == 0 || frame_height == 0 {
-            xlib::XCloseDisplay(display);
+            (xlib.close_display)(display);
             return Err(ScreenError::Capture(
                 "the X11 display is too small to capture".to_owned(),
             ));
         }
-        let image = xlib::XGetImage(display, root, 0, 0, frame_width, frame_height, !0, 2);
+        let image = (xlib.get_image)(display, root, 0, 0, frame_width, frame_height, !0, 2);
         if image.is_null() {
-            xlib::XCloseDisplay(display);
+            (xlib.close_display)(display);
             return Err(ScreenError::Capture(
                 "could not capture the X11 root window".to_owned(),
             ));
@@ -143,7 +194,7 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
         let mut rgb = vec![0_u8; width_usize * height_usize * 3];
         for row in 0..height_usize {
             for column in 0..width_usize {
-                let pixel = xlib::XGetPixel(image, column as i32, row as i32);
+                let pixel = (xlib.get_pixel)(image, column as i32, row as i32);
                 let index = (row * width_usize + column) * 3;
                 rgb[index] = ((pixel >> 16) & 0xff) as u8;
                 rgb[index + 1] = ((pixel >> 8) & 0xff) as u8;
@@ -154,7 +205,7 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
         if let Some(destroy) = (*image).funcs.destroy_image {
             destroy(image);
         }
-        xlib::XCloseDisplay(display);
+        (xlib.close_display)(display);
         Ok(Frame::new(frame_width, frame_height, timestamp_us, rgb))
     }
 }
