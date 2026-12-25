@@ -38,6 +38,20 @@ export class HostIdentityChanged extends Error {
   }
 }
 
+/**
+ * Pairing a host that already has a profile must ask before replacing it (plan 0080 D8).
+ * The existing profile and its keys stay until the caller confirms.
+ */
+export class AlreadyPaired extends Error {
+  readonly hostId: string;
+
+  constructor(hostId: string) {
+    super(`Host ${hostId} is already paired — confirm replacing it`);
+    this.name = "AlreadyPaired";
+    this.hostId = hostId;
+  }
+}
+
 /** Why the client-side network check (plan 0055 D7) refused a direct URL. */
 export type DirectUrlReason = "scheme" | "hostname_over_ws" | "not_private";
 

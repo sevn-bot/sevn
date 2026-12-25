@@ -59,25 +59,29 @@ export function ComputerPanel({
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const sessionRef = useRef<string | null>(null);
+  const openEpochRef = useRef(0);
 
-  useEffect(() => {
-    sessionRef.current = sessionId;
-  }, [sessionId]);
-
-  useEffect(
-    () => () => {
-      const active = sessionRef.current;
-      if (active !== null) {
-        void host
-          .call("screen.close", { session_id: active })
-          .catch(() =>
-            host
-              .call("screen.stop_bot", { bot_id: botId, session_id: active })
-              .catch(() => undefined),
-          );
+  const closeHostSession = useCallback(
+    async (target: string) => {
+      try {
+        await host.call("screen.close", { session_id: target });
+      } catch {
+        await host
+          .call("screen.stop_bot", { bot_id: botId, session_id: target })
+          .catch(() => undefined);
       }
     },
     [host, botId],
+  );
+
+  useEffect(
+    () => () => {
+      openEpochRef.current += 1;
+      const active = sessionRef.current;
+      sessionRef.current = null;
+      if (active !== null) void closeHostSession(active);
+    },
+    [closeHostSession],
   );
 
   const initialSourceRef = useRef(initialSource);
@@ -178,31 +182,42 @@ export function ComputerPanel({
 
   const openView = useCallback(
     async (chosen: ScreenSourceName) => {
+      const epoch = openEpochRef.current + 1;
+      openEpochRef.current = epoch;
       setError(null);
       setBusy(true);
       try {
         await host.enableScreenVideo?.();
+        if (openEpochRef.current !== epoch) return;
         const opened = await host.call("screen.open", {
           bot_id: botId,
           source: chosen,
           mode: "view",
         });
+        if (openEpochRef.current !== epoch) {
+          await closeHostSession(opened.session_id);
+          return;
+        }
+        sessionRef.current = opened.session_id;
         setSessionId(opened.session_id);
         setExpanded(true);
         setSnapshotError(null);
       } catch (reason) {
+        if (openEpochRef.current !== epoch) return;
+        sessionRef.current = null;
         setExpanded(false);
         setSessionId(null);
         setError(messageOf(reason, "Could not start the screen view."));
       } finally {
-        setBusy(false);
+        if (openEpochRef.current === epoch) setBusy(false);
       }
     },
-    [host, botId],
+    [closeHostSession, host, botId],
   );
 
   const closeView = useCallback(async (): Promise<boolean> => {
     const active = sessionId;
+    openEpochRef.current += 1;
     setError(null);
     if (active !== null) {
       setBusy(true);
@@ -224,6 +239,7 @@ export function ComputerPanel({
         setBusy(false);
       }
     }
+    sessionRef.current = null;
     setExpanded(false);
     setSessionId(null);
     setControl(false);
@@ -235,6 +251,8 @@ export function ComputerPanel({
   useEffect(() => {
     const previous = previousInitial.current;
     if (initialSource === undefined || initialSource === previous) return;
+    openEpochRef.current += 1;
+    setBusy(false);
     if (expanded) {
       let cancelled = false;
       void closeView().then((closed) => {
@@ -263,6 +281,8 @@ export function ComputerPanel({
   const selectSource = useCallback(
     async (next: ScreenSourceName) => {
       if (next === source) return;
+      openEpochRef.current += 1;
+      setBusy(false);
       if (expanded) {
         const closed = await closeView();
         if (!closed) return;
@@ -304,6 +324,7 @@ export function ComputerPanel({
   );
 
   const stopBot = useCallback(async () => {
+    openEpochRef.current += 1;
     setBusy(true);
     setError(null);
     try {
@@ -312,6 +333,7 @@ export function ComputerPanel({
         ...(sessionId === null ? {} : { session_id: sessionId }),
       });
       setActivity(null);
+      sessionRef.current = null;
       setExpanded(false);
       setSessionId(null);
       setControl(false);

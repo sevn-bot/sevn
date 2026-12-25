@@ -32,6 +32,12 @@ def _server_error(exc: ComputerError) -> ProtocolError:
     return ProtocolError(screen_service.error_code(exc.code), exc.message)
 
 
+def _require_owner(ctx: Ctx) -> None:
+    """Screen access is owner-only even though member currently maps to owner elsewhere."""
+    if ctx.scope != "owner":
+        raise ProtocolError("forbidden", "screen access requires the owner scope")
+
+
 @method(
     "screen.sources",
     params=ScreenSourcesParams,
@@ -39,7 +45,8 @@ def _server_error(exc: ComputerError) -> ProtocolError:
     mutating=False,
     scope="owner",
 )
-async def screen_sources(_ctx: Ctx, params: ScreenSourcesParams) -> ScreenSourcesResult:
+async def screen_sources(ctx: Ctx, params: ScreenSourcesParams) -> ScreenSourcesResult:
+    _require_owner(ctx)
     try:
         found = await screen_service.sources(params.bot_id)
     except DomainError as exc:
@@ -118,7 +125,8 @@ async def screen_close(ctx: Ctx, params: ScreenCloseParams) -> ScreenCloseResult
     mutating=False,
     scope="owner",
 )
-async def screen_snapshot(_ctx: Ctx, params: ScreenSnapshotParams) -> ScreenSnapshotResult:
+async def screen_snapshot(ctx: Ctx, params: ScreenSnapshotParams) -> ScreenSnapshotResult:
+    _require_owner(ctx)
     try:
         frame = await screen_service.snapshot(params.bot_id, params.source)
     except DomainError as exc:

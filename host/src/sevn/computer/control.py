@@ -817,7 +817,7 @@ async def release_held(
                 width,
                 height,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — one failed button must not skip the rest
             logger.warning("releasing held screen button failed")
 
 

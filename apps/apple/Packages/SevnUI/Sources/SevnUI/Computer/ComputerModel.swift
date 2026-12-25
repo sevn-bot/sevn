@@ -35,6 +35,8 @@ public final class ComputerModel: ObservableObject {
     @Published public var liveVideoUnavailableMessage: String?
     @Published public var latestFrame: ScreenVideoFrame?
 
+    private var openGeneration = 0
+
     public init(
         session: Session,
         botID: String,
@@ -89,6 +91,7 @@ public final class ComputerModel: ObservableObject {
 
     public func select(_ source: ScreenSourceName) async {
         if source == selectedSource { return }
+        openGeneration &+= 1
         if expanded {
             let closed = await collapse()
             if !closed { return }
@@ -120,13 +123,32 @@ public final class ComputerModel: ObservableObject {
         }
     }
 
+    private func closeLateSession(_ sessionID: String) async {
+        do {
+            _ = try await session.calls.screenClose(sessionID: sessionID)
+        } catch {
+            _ = try? await session.calls.screenStopBot(
+                botID: botID,
+                sessionID: sessionID
+            )
+        }
+    }
+
     public func expand() async {
         guard let current = currentSource, current.available else { return }
-        if selectedSource == .browser {
+        let source = selectedSource
+        if source == .browser {
             errorMessage = "Browser source is shown on the web panel."
             return
         }
+        openGeneration &+= 1
+        let generation = openGeneration
         await refreshTransportAvailability()
+        guard openGeneration == generation,
+              selectedSource == source,
+              !Task.isCancelled else {
+            return
+        }
         if let reason = liveVideoUnavailableMessage {
             errorMessage = reason
             return
@@ -134,9 +156,15 @@ public final class ComputerModel: ObservableObject {
         do {
             let opened = try await session.calls.screenOpen(
                 botID: botID,
-                source: selectedSource,
+                source: source,
                 mode: .view
             )
+            guard openGeneration == generation,
+                  selectedSource == source,
+                  !Task.isCancelled else {
+                await closeLateSession(opened.session_id)
+                return
+            }
             sessionID = opened.session_id
             expanded = true
             errorMessage = nil
@@ -146,6 +174,7 @@ public final class ComputerModel: ObservableObject {
                 }
             }
         } catch {
+            guard openGeneration == generation else { return }
             errorMessage = error.localizedDescription
             expanded = false
             sessionID = nil
@@ -154,6 +183,7 @@ public final class ComputerModel: ObservableObject {
 
     @discardableResult
     public func collapse() async -> Bool {
+        openGeneration &+= 1
         guard let openID = sessionID else {
             expanded = false
             controlOn = false
@@ -207,6 +237,7 @@ public final class ComputerModel: ObservableObject {
     }
 
     public func stopBot() async {
+        openGeneration &+= 1
         do {
             _ = try await session.calls.screenStopBot(
                 botID: botID,

@@ -609,6 +609,100 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testCollapseWhileExpandInFlightClosesLateSession() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.open" {
+                    startedContinuation.yield()
+                    var iterator = release.makeAsyncIterator()
+                    _ = await iterator.next()
+                    return encodedObject(
+                        ScreenOpenResult(
+                            session_id: "scr_late",
+                            signal: ScreenSignal(
+                                mode: .view,
+                                session_id: "scr_late",
+                                source: .host
+                            )
+                        )
+                    )
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        let expanding = Task { await model.expand() }
+        var iterator = started.makeAsyncIterator()
+        let began = await iterator.next()
+        XCTAssertNotNil(began)
+        let closed = await model.collapse()
+        XCTAssertTrue(closed)
+        releaseContinuation.yield()
+        await expanding.value
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.count, 1)
+        XCTAssertEqual(closes.first?.params["session_id"]?.stringValue, "scr_late")
+        XCTAssertFalse(model.expanded)
+        XCTAssertNil(model.sessionID)
+        XCTAssertFalse(media.started)
+        await session.stop()
+    }
+
+    func testSourceSwitchWhileExpandInFlightClosesLateSession() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.open" {
+                    startedContinuation.yield()
+                    var iterator = release.makeAsyncIterator()
+                    _ = await iterator.next()
+                    return encodedObject(
+                        ScreenOpenResult(
+                            session_id: "scr_late",
+                            signal: ScreenSignal(
+                                mode: .view,
+                                session_id: "scr_late",
+                                source: .host
+                            )
+                        )
+                    )
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        let expanding = Task { await model.expand() }
+        var iterator = started.makeAsyncIterator()
+        let began = await iterator.next()
+        XCTAssertNotNil(began)
+        await model.select(.browser)
+        XCTAssertEqual(model.selectedSource, .browser)
+        releaseContinuation.yield()
+        await expanding.value
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.count, 1)
+        XCTAssertEqual(closes.first?.params["session_id"]?.stringValue, "scr_late")
+        XCTAssertFalse(model.expanded)
+        XCTAssertNil(model.sessionID)
+        XCTAssertFalse(media.started)
+        await session.stop()
+    }
+
     func testPermissionsFallback() async throws {
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(

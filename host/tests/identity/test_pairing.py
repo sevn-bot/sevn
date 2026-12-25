@@ -473,6 +473,24 @@ def test_cli_pair_prints_uri_and_code(tmp_path: Path, monkeypatch: pytest.Monkey
     asyncio.run(_with_host(tmp_path, monkeypatch, _complete))
 
 
+def test_cli_pair_includes_configured_edge_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    asyncio.run(_with_host(tmp_path, monkeypatch, lambda _host: _noop()))
+    with (tmp_path / "config.toml").open("a", encoding="utf-8") as handle:
+        handle.write('\n[edge]\nurl = "https://edge.example"\n')
+    from sevn.cli import app
+
+    result = CliRunner().invoke(app, ["pair", "--scope", "member", "--home", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    uri = re.search(r"sevn://pair\?\S+", result.output)
+    assert uri is not None, result.output
+    query = parse_qs(urlsplit(uri.group(0)).query)
+    assert query["e"] == ["https://edge.example"]
+
+
 async def _noop() -> None:
     return None
 

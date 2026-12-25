@@ -849,6 +849,72 @@ test("collapsed snapshot polling does not overlap a slow host request", async ()
   expect(maxActive).toBe(1);
 });
 
+test("unmount while screen.open is in flight closes the late session", async () => {
+  let resolveOpen: ((value: unknown) => void) | undefined;
+  const fake = fakeHost({
+    "screen.open": () =>
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+      }),
+  });
+  const mounted = await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() => expect(resolveOpen).toBeDefined());
+  mounted.unmount();
+  resolveOpen?.({
+    session_id: "scr_late",
+    signal: {
+      kind: "screen",
+      session_id: "scr_late",
+      source: "host",
+      mode: "view",
+    },
+  });
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.close" &&
+          call.params.session_id === "scr_late",
+      ),
+    ).toBe(true),
+  );
+});
+
+test("source change while screen.open is in flight closes the late session", async () => {
+  let resolveOpen: ((value: unknown) => void) | undefined;
+  const fake = fakeHost({
+    "screen.open": () =>
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+      }),
+    "browser.view.open": { view_id: "bv_1", assist: null },
+  });
+  await mountPanel(fake.host, { initialSource: "host" });
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() => expect(resolveOpen).toBeDefined());
+  fireEvent.click(screen.getByRole("button", { name: "Browser" }));
+  resolveOpen?.({
+    session_id: "scr_late",
+    signal: {
+      kind: "screen",
+      session_id: "scr_late",
+      source: "host",
+      mode: "view",
+    },
+  });
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.close" &&
+          call.params.session_id === "scr_late",
+      ),
+    ).toBe(true),
+  );
+  expect(screen.queryByLabelText("Live screen")).toBeNull();
+});
+
 test("initial source change falls back to stop_bot when close fails", async () => {
   const fake = fakeHost({
     "screen.close": () => {

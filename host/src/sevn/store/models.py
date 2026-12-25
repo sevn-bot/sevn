@@ -708,6 +708,27 @@ class Device(Base):
     caps: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), nullable=True)
 
 
+class PushRegistration(Base):
+    """A device's push registration with the host (plan 0080 D7, W2.1).
+
+    Holds the device's independent X25519 push key and optional APNs token (never logged).
+    One live registration per device; the row is updated in place on re-registration.
+    """
+
+    __tablename__ = "push_registrations"
+    __table_args__ = (Index("ix_push_registrations_device_id", "device_id", unique=True),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), nullable=False
+    )
+    pubkey_x25519: Mapped[str | None] = mapped_column(String, nullable=True)
+    token: Mapped[str | None] = mapped_column(String, nullable=True)
+    platform: Mapped[str] = mapped_column(String, nullable=False, default="web")
+    created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
+
+
 class DeviceGrant(Base):
     """An owner grant letting one bot use one device capability (plan 0085 D3).
 

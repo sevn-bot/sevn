@@ -378,6 +378,10 @@ async def _link_screen_attach(owner: object, attach: bool) -> None:
 
     supervisor = link_transport.active()
     if supervisor is None or not supervisor.enabled:
+        if attach:
+            raise _protocol_error(
+                "not_available", "screen video requires an active sevn-link transport"
+            )
         return
     try:
         await supervisor.screen_attach(cast("Session", owner), attach)
@@ -386,7 +390,7 @@ async def _link_screen_attach(owner: object, attach: bool) -> None:
             logger.warning("screen link detach failed: {code}", code=exc.code)
             return
         raise _protocol_error(error_code(exc.code), exc.message) from None
-    except Exception:  # noqa: BLE001 — fail closed; capture start must not leak a session
+    except Exception:  # noqa: BLE001 — attach fails closed; raw transport errors are hidden
         if not attach:
             logger.warning("screen link detach failed")
             return
@@ -851,43 +855,15 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
             turn_id = found.id
     status = "idle"
     if turn_id is not None:
-        from sevn.runtime.worker import current
+        from sevn.runtime.worker import cancel_turn
 
-        worker = current()
-        if worker is not None:
-            try:
-                status = await worker.cancel(turn_id)
-            except Exception as exc:  # noqa: BLE001 — fall back to the durable cancel
-                logger.warning(
-                    "screen stop_bot worker cancel failed: {kind}",
-                    kind=type(exc).__name__,
-                )
-                status = ""
-        if status in {"", "running"}:
-            from sevn.runtime.turn_end import (
-                persist_queued_cancel,
-                persist_running_cancel,
+        try:
+            status = await cancel_turn(ctx.hub, turn_id)
+        except Exception as exc:  # noqa: BLE001 — keep releasing screen control on cancel failure
+            logger.warning(
+                "screen stop_bot cancel failed: {kind}",
+                kind=type(exc).__name__,
             )
-
-            hub = ctx.hub
-            try:
-                if await persist_running_cancel(hub, turn_id) or await persist_queued_cancel(
-                    hub, turn_id
-                ):
-                    status = "cancelled"
-            except Exception as exc:  # noqa: BLE001 — incomplete fixtures or a live turn
-                logger.warning(
-                    "screen stop_bot durable cancel failed: {kind}",
-                    kind=type(exc).__name__,
-                )
-            if status != "cancelled":
-                async with db_session() as session:
-                    row = await session.get(TurnRow, turn_id)
-                    if row is not None and row.status in {"running", "waiting", "queued"}:
-                        row.status = "cancelled"
-                        row.finished_at = utcnow()
-                        await session.commit()
-                        status = "cancelled"
     for live in list(_sessions.values()):
         if live.bot_id != bot_id:
             continue

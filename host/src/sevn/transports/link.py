@@ -15,12 +15,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 import sevn
-from sevn.config import LinkSettings, Settings
+from sevn.config import Settings
 from sevn.log import logger
 from sevn.paths import Paths
 from sevn.protocol.errors import Scope
 from sevn.protocol.session import Session
+from sevn.runtime.installs import runtimes_root
 from sevn.transports.base import ConnectionClosed
+from sevn.transports.edge import (
+    accept_edge_hook,
+    fetch_turn_credentials,
+    verify_peer_hello,
+    verify_presence,
+)
 
 if TYPE_CHECKING:
     from sevn.protocol.hub import Hub
@@ -33,6 +40,8 @@ KIND_CONN_BINARY = 0x03
 KIND_CONN_CLOSE = 0x04
 KIND_SIGNAL = 0x10
 KIND_METRICS = 0x20
+KIND_EDGE_REQUEST = 0x30
+KIND_EDGE_RESPONSE = 0x31
 KIND_HELLO = 0x7F
 
 RESTART_MIN_S = 0.5
@@ -94,21 +103,22 @@ async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, dict[str, obje
 
 def binary_path(settings: Settings) -> Path | None:
     """The configured or managed sevn-link binary for screenshot/capture probes."""
-    return _resolve_binary(settings.link, Paths.from_env())
+    return _resolve_binary(settings, Paths.from_env())
 
 
-def _resolve_binary(settings: LinkSettings, paths: Paths) -> Path | None:
-    if settings.binary is not None:
-        return settings.binary
+def _resolve_binary(settings: Settings, paths: Paths) -> Path | None:
+    if settings.link.binary is not None:
+        return settings.link.binary
     env_binary = os.environ.get("SEVN_LINK__BINARY")
     if env_binary:
         return Path(env_binary)
-    home_candidate = paths.home / "runtimes" / "sevn-link" / "sevn-link"
-    if home_candidate.is_file():
-        return home_candidate
-    package_candidate = Path(sevn.__file__).resolve().parent / "sevn-link"
-    if package_candidate.is_file():
-        return package_candidate
+    for candidate in (
+        runtimes_root(settings) / "sevn-link" / "sevn-link",
+        paths.home / "runtimes" / "sevn-link" / "sevn-link",
+        Path(sevn.__file__).resolve().parent / "sevn-link",
+    ):
+        if candidate.is_file():
+            return candidate
     return None
 
 
@@ -242,7 +252,7 @@ class LinkSupervisor:
         self.hub = hub
         self.settings = settings
         self.socket_path = paths.run / "link.sock"
-        self.binary = _resolve_binary(settings.link, paths)
+        self.binary = _resolve_binary(settings, paths)
         if settings.link.enabled is not None:
             self.enabled = settings.link.enabled
         else:
@@ -261,9 +271,14 @@ class LinkSupervisor:
         self._offers: dict[str, _PendingOffer] = {}
         self._screen_requests: dict[str, asyncio.Future[dict[str, object]]] = {}
         self._connections: dict[str, _ConnectionRecord] = {}
+        self._edge_url = settings.edge.url
+        self._edge_key_path: Path | None = (
+            paths.run / "link-edge.key" if settings.edge.url else None
+        )
         self._session_conn: dict[int, str] = {}
         self._metrics: dict[str, dict[str, object]] = {}
         self._client_tasks: set[asyncio.Task[None]] = set()
+        self._edge_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def ready(self) -> bool:
@@ -296,6 +311,12 @@ class LinkSupervisor:
             return
         self._stopping = False
         await asyncio.to_thread(self._bind_socket)
+        stale_key = self.paths.run / "link-edge.key"
+        if self._edge_key_path is not None:
+            await asyncio.to_thread(self._write_edge_key, self._edge_key_path)
+        elif stale_key.exists():
+            with suppress(FileNotFoundError):
+                stale_key.unlink()
         raw_socket = self._raw_socket
         if raw_socket is None:
             raise LinkError("link socket was not bound")
@@ -350,6 +371,11 @@ class LinkSupervisor:
                 with suppress(asyncio.CancelledError, Exception):
                     await record.task
             await record.session.close(1000, "shutdown")
+        for task in list(self._edge_tasks):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self._edge_tasks.clear()
         self._connections.clear()
         for offer in list(self._offers.values()):
             if not offer.future.done():
@@ -358,6 +384,19 @@ class LinkSupervisor:
         with suppress(FileNotFoundError):
             if self.socket_path.exists() and stat.S_ISSOCK(self.socket_path.lstat().st_mode):
                 self.socket_path.unlink()
+        if self._edge_key_path is not None:
+            with suppress(FileNotFoundError):
+                self._edge_key_path.unlink()
+
+    def _write_edge_key(self, path: Path) -> None:
+        """Write the host signing seed for the supervised edge client (0600, run dir 0700)."""
+        payload = (self.hub.identity.signing_seed_hex() + "\n").encode("ascii")
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(descriptor, payload)
+        finally:
+            os.close(descriptor)
+        os.chmod(path, 0o600)
 
     async def _stop_process(self) -> None:
         process = self._process
@@ -379,14 +418,30 @@ class LinkSupervisor:
             if self.binary is None:
                 return
             started = asyncio.get_running_loop().time()
-            command = [str(self.binary), "--sock", str(self.socket_path), "--log-json"]
+            args = [
+                str(self.binary),
+                "--sock",
+                str(self.socket_path),
+                "--log-json",
+            ]
             if self.settings.screen.enabled is False:
-                command.extend(["--screen-source", "none"])
+                args.extend(["--screen-source", "none"])
             elif self.settings.screen.test_pattern:
-                command.extend(["--screen-source", "test-pattern"])
+                args.extend(["--screen-source", "test-pattern"])
+            if self._edge_url is not None and self._edge_key_path is not None:
+                args.extend(
+                    [
+                        "--edge-url",
+                        self._edge_url,
+                        "--host-id",
+                        self.hub.identity.host_id,
+                        "--host-key-file",
+                        str(self._edge_key_path),
+                    ]
+                )
             try:
                 process = await asyncio.create_subprocess_exec(
-                    *command,
+                    *args,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.PIPE,
@@ -519,6 +574,9 @@ class LinkSupervisor:
             for record in list(self._connections.values()):
                 record.connection.feed_close(1006, "link gone")
             self._metrics.clear()
+            for edge_task in list(self._edge_tasks):
+                edge_task.cancel()
+            self._edge_tasks.clear()
             if task is not None:
                 self._client_tasks.discard(task)
             writer.close()
@@ -590,7 +648,13 @@ class LinkSupervisor:
         :class:`ScreenAttachError` when capture cannot start (permission, asleep
         display, unsupported source or a dead peer).
         """
-        if session.scope != "owner" or self.settings.screen.enabled is False:
+        if session.scope != "owner":
+            if attach:
+                raise ScreenAttachError("forbidden", "screen access requires the owner scope")
+            return
+        if self.settings.screen.enabled is False:
+            if attach:
+                raise ScreenAttachError("not_available", "screen capture is turned off")
             return
         conn_id = self._session_conn.get(id(session))
         if conn_id is None:
@@ -599,6 +663,10 @@ class LinkSupervisor:
                 None,
             )
         if conn_id is None:
+            if attach:
+                raise ScreenAttachError(
+                    "not_available", "screen video requires an active sevn-link connection"
+                )
             return
         if not attach:
             with suppress(LinkError):
@@ -730,7 +798,7 @@ class LinkSupervisor:
                         waiter.set_result(body)
             return
         if kind == KIND_CONN_OPEN:
-            await self._on_conn_open(conn_id)
+            await self._on_conn_open(conn_id, payload)
             return
         if kind == KIND_CONN_TEXT:
             record = self._connections.get(conn_id)
@@ -770,8 +838,87 @@ class LinkSupervisor:
                             if isinstance(key, str):
                                 self._metrics[key] = dict(entry)
             return
+        if kind == KIND_EDGE_REQUEST:
+            task = asyncio.create_task(self._on_edge_request(payload))
+            self._edge_tasks.add(task)
+            task.add_done_callback(self._edge_tasks.discard)
+            return
 
-    async def _on_conn_open(self, conn_id: str) -> None:
+    async def _on_edge_request(self, payload: dict[str, object]) -> None:
+        """Validate/relay one edge control request and answer the sidecar."""
+        request_id = payload.get("id")
+        kind = payload.get("kind")
+        body = payload.get("payload")
+        if (
+            not isinstance(request_id, str)
+            or not isinstance(kind, str)
+            or not isinstance(body, dict)
+        ):
+            return
+        request = cast("dict[str, object]", body)
+        host_id = self.hub.identity.host_id
+        response: dict[str, object]
+        if kind == "peer.hello":
+            hello_value = request.get("hello")
+            peer = request.get("peer")
+            hello = (
+                cast("dict[str, object]", hello_value) if isinstance(hello_value, dict) else None
+            )
+            valid = (
+                isinstance(peer, str)
+                and bool(peer)
+                and hello is not None
+                and await verify_peer_hello(host_id, hello)
+            )
+            turn: dict[str, object] | None = None
+            if valid and self._edge_url is not None:
+                turn = await fetch_turn_credentials(self.hub.identity, self._edge_url)
+            response = (
+                {"accept": True, "turn": turn} if valid and turn is not None else {"accept": False}
+            )
+        elif kind == "hook":
+            route_id = request.get("route_id")
+            headers_value = request.get("headers")
+            raw_body = request.get("body")
+            headers = (
+                cast("dict[str, object]", headers_value) if isinstance(headers_value, dict) else {}
+            )
+            if not isinstance(route_id, str) or not isinstance(raw_body, str):
+                response = {
+                    "status": 400,
+                    "body": '{"error":"invalid_params"}',
+                }
+            else:
+                response = await accept_edge_hook(self.hub, route_id, headers, raw_body)
+        elif kind == "presence.query":
+            device_id = request.get("device_id")
+            ts = request.get("ts")
+            sig = request.get("sig")
+            online = (
+                await verify_presence(
+                    host_id,
+                    device_id,
+                    ts,
+                    sig,
+                )
+                if isinstance(device_id, str) and isinstance(sig, str)
+                else False
+            )
+            response = {"online": online}
+        else:
+            return
+        try:
+            await self._send_frame(
+                KIND_EDGE_RESPONSE,
+                {"id": request_id, "kind": kind, "payload": response},
+            )
+        except LinkUnavailable:
+            return
+
+    async def _on_conn_open(self, conn_id: str, payload: dict[str, object]) -> None:
+        if payload.get("transport") in {"webrtc-edge", "edge"}:
+            await self._on_edge_conn_open(conn_id, payload)
+            return
         offer = self._offers.pop(conn_id, None)
         if offer is None:
             return
@@ -802,6 +949,37 @@ class LinkSupervisor:
         self._session_conn[id(adopted)] = conn_id
         adopted.on_close(lambda: self._forget_connection(conn_id))
         record.task = asyncio.create_task(adopted.run_adopted())
+
+    async def _on_edge_conn_open(self, conn_id: str, payload: dict[str, object]) -> None:
+        """Plan 0080 D3: a WebRTC edge peer opens a non-loopback session with DTLS bindings."""
+        client_fp = payload.get("client_fp")
+        host_fp = payload.get("host_fp")
+        if not isinstance(client_fp, str) or not isinstance(host_fp, str):
+            with suppress(LinkError):
+                await self._send_frame(
+                    KIND_CONN_CLOSE,
+                    {"conn_id": conn_id, "code": 4001, "reason": "unauthorized"},
+                )
+            return
+        existing = self._connections.pop(conn_id, None)
+        if existing is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await existing.session.close(1000, "replaced")
+        connection = LinkConnection(conn_id, self)
+        session = Session(
+            connection,
+            self.hub,
+            token="",
+            queue_limit=self.settings.protocol.session_queue_limit,
+            loopback=False,
+            allowed_hosts=sorted(self.settings.http.merged_allowed_hosts()),
+            dtls_fingerprints=(client_fp, host_fp),
+        )
+        record = _ConnectionRecord(connection=connection, session=session, owner_id=0)
+        self._connections[conn_id] = record
+        self._session_conn[id(session)] = conn_id
+        session.on_close(lambda: self._forget_connection(conn_id))
+        record.task = asyncio.create_task(session.run())
 
     async def _forget_connection(self, conn_id: str) -> None:
         self._connections.pop(conn_id, None)

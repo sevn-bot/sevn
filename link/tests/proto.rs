@@ -16,11 +16,15 @@ fn frame_roundtrip_each_kind() {
             conn_id: "c1".into(),
             transport: "webrtc".into(),
             device: Some("dev_1".into()),
+            client_fp: None,
+            host_fp: None,
         },
         Frame::ConnOpen {
             conn_id: "c2".into(),
             transport: "webrtc".into(),
             device: None,
+            client_fp: None,
+            host_fp: None,
         },
         Frame::ConnText {
             conn_id: "c1".into(),
@@ -47,6 +51,16 @@ fn frame_roundtrip_each_kind() {
         },
         Frame::Metrics {
             json: json!({"connections": []}),
+        },
+        Frame::EdgeRequest {
+            id: "ctl_1".into(),
+            kind: "peer.hello".into(),
+            payload: json!({"peer": "peer_1"}),
+        },
+        Frame::EdgeResponse {
+            id: "ctl_1".into(),
+            kind: "peer.hello".into(),
+            payload: json!({"accept": false}),
         },
         Frame::Hello {
             version: HELLO_VERSION,

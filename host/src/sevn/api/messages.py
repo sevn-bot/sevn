@@ -105,11 +105,10 @@ async def turns_snapshot(_ctx: Ctx, params: TurnsSnapshotParams) -> TurnsSnapsho
     scope="owner",
 )
 async def turns_cancel(_ctx: Ctx, params: TurnsCancelParams) -> TurnsCancelResult:
-    worker = current()
-    if worker is None:
-        raise_protocol(DomainError("not_found", "turn not found"))
+    from sevn.runtime.worker import cancel_turn
+
     try:
-        status = await worker.cancel(params.turn_id)
+        status = await cancel_turn(_ctx.hub, params.turn_id)
     except DomainError as exc:
         raise_protocol(exc)
     return TurnsCancelResult(turn_id=params.turn_id, status=status)

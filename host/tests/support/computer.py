@@ -24,7 +24,16 @@ import pytest
 
 from support.botcore import arm_configured, upgrade_home
 from support.canary import note_model_request
-from support.chat import connected, fetch_all, insert_turn, load_modules, mint_id, ok, request
+from support.chat import (
+    connected,
+    fetch_all,
+    insert_job,
+    insert_turn,
+    load_modules,
+    mint_id,
+    ok,
+    request,
+)
 from support.cua import FakeDriver
 
 type Call = tuple[str, dict[str, Any]]
@@ -244,11 +253,19 @@ async def computer_host(
         record, agent = await computer_bot(home, monkeypatch, driver, **bot)
         turn_id = ""
         if running_turn:
+            job_id = await insert_job(
+                home,
+                bot_id=record.id,
+                agent_id=agent.id,
+                text="fixture turn",
+                status="started",
+                job_id=mint_id("job_"),
+            )
             turn_id = await insert_turn(
                 home,
                 agent_id=agent.id,
                 thread_id=agent.thread_id,
-                job_id=mint_id("job_"),
+                job_id=job_id,
                 status="running",
             )
         try:

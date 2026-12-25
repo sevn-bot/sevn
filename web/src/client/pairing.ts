@@ -8,12 +8,14 @@
  * profile is stored only then, and the device reconnects with the D3 handshake.
  */
 import {
+  AlreadyPaired,
   AppOriginRefused,
   CspBlocked,
   DirectUrlRefused,
   HostIdentityChanged,
   Unauthorized,
 } from "./errors.ts";
+import { exportRawPublicKey, generateX25519Key } from "./identity.ts";
 import { fingerprint } from "./keys.ts";
 import { platform } from "./platform.ts";
 import {
@@ -22,6 +24,7 @@ import {
   type HostProfile,
   isLoopbackHost,
   type ProfileStore,
+  sameProfileOrigin,
   saveProfile,
 } from "./profiles.ts";
 
@@ -30,11 +33,12 @@ export type PairLink = {
   host_pubkey_fp: string;
   ticket: string;
   direct_url: string | null;
+  edge_url?: string | null;
 };
 
 const NOT_A_LINK = "not a sevn pairing link";
 
-/** Read `sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>[&d=<direct_url>]`. */
+/** Read `sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>[&d=<direct_url>][&e=<edge_url>]`. */
 export function parsePairUri(uri: string): PairLink {
   let parsed: URL;
   try {
@@ -57,11 +61,13 @@ export function parsePairUri(uri: string): PairLink {
     throw new Error(NOT_A_LINK);
   }
   const direct = params.get("d");
+  const edge = params.get("e");
   return {
     host_id: hostId,
     host_pubkey_fp: fp,
     ticket,
     direct_url: direct === null || direct === "" ? null : direct,
+    ...(edge === null || edge === "" ? {} : { edge_url: edge }),
   };
 }
 
@@ -79,9 +85,27 @@ export type PairOptions = {
   expectedHostId?: string;
   allowPlainWs?: boolean;
   privateNetworks?: string[];
+  /** Plan 0080 D2/D8: the edge base URL (`e=` of the QR); makes the profile `transport: "edge"`. */
+  edgeUrl?: string;
+  /** Asked before replacing an existing profile for the same host_id (plan 0080 D8). */
+  confirmReplace?: (existing: HostProfile) => boolean | Promise<boolean>;
   /** How long to wait for `paired` (default 15 s). */
   timeoutMs?: number;
 };
+
+function cleanEdgeUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  if (cleaned === "") {
+    return undefined;
+  }
+  if (!cleaned.startsWith("https://") && !cleaned.startsWith("http://")) {
+    throw new Error("edge URL must be an https:// or http:// URL");
+  }
+  return cleaned;
+}
 
 const SCOPES: ReadonlySet<string> = new Set(["owner", "member", "read_only"]);
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -91,6 +115,7 @@ type PairedFrame = {
   host_id: string;
   host_pubkey: string;
   scope: DeviceScope;
+  host_push_pubkey: string | null;
 };
 
 /**
@@ -113,12 +138,19 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
       "this page is not a secure context: open it over https:// or on localhost to pair",
     );
   }
+  const edgeUrl = cleanEdgeUrl(options.edgeUrl);
   const device = platform();
   const { key, pubkey: devicePubkey } = await device.keys.create();
+  // Platforms without push support (the Linux app) pair with Ed25519 only; they do not
+  // generate or claim an X25519 push key (MC-5a715a).
+  const x25519 = device.push ? await generateX25519Key() : null;
+  const x25519Pubkey =
+    x25519 === null ? null : await exportRawPublicKey(x25519.publicKey);
   try {
     const paired = await exchange(url, {
       ticket: options.ticket,
       device_pubkey_ed25519: devicePubkey,
+      ...(x25519Pubkey === null ? {} : { device_pubkey_x25519: x25519Pubkey }),
       device_name: options.deviceName,
       platform: options.platform ?? "web",
       timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -135,18 +167,48 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
     ) {
       throw new HostIdentityChanged();
     }
+    const existing = await options.store.get(paired.host_id);
+    if (existing !== undefined) {
+      if (
+        existing.host_pubkey !== paired.host_pubkey ||
+        !sameProfileOrigin(existing, {
+          ...existing,
+          direct_url: url,
+        })
+      ) {
+        throw new HostIdentityChanged(
+          "Host identity conflicts with an existing profile; forget that profile before replacing it",
+        );
+      }
+      const confirmed =
+        options.confirmReplace !== undefined
+          ? await options.confirmReplace(existing)
+          : false;
+      if (!confirmed) {
+        throw new AlreadyPaired(paired.host_id);
+      }
+    }
     const profile: HostProfile = {
       host_id: paired.host_id,
       name: hostName(url),
       host_pubkey: paired.host_pubkey,
       host_pubkey_fp: hostFp,
-      transport: "direct",
+      transport: edgeUrl === undefined ? "direct" : "edge",
       direct_url: url,
       allow_plain_ws: options.allowPlainWs === true,
       device_id: paired.device_id,
       device_key: key,
       scope: paired.scope,
     };
+    if (x25519 !== null) {
+      profile.device_key_x25519 = x25519.privateKey;
+    }
+    if (edgeUrl !== undefined) {
+      profile.edge_url = edgeUrl;
+    }
+    if (paired.host_push_pubkey !== null) {
+      profile.host_push_pubkey = paired.host_push_pubkey;
+    }
     if (options.privateNetworks !== undefined) {
       profile.private_networks = [...options.privateNetworks];
     }
@@ -162,6 +224,7 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
 type Complete = {
   ticket: string;
   device_pubkey_ed25519: string;
+  device_pubkey_x25519?: string;
   device_name: string;
   platform: string;
   timeoutMs: number;
@@ -243,6 +306,9 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
           t: "pair.complete",
           ticket: complete.ticket,
           device_pubkey_ed25519: complete.device_pubkey_ed25519,
+          ...(complete.device_pubkey_x25519 === undefined
+            ? {}
+            : { device_pubkey_x25519: complete.device_pubkey_x25519 }),
           device_name: complete.device_name,
           platform: complete.platform,
         }),
@@ -289,7 +355,7 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
 }
 
 function pairedFrame(frame: Record<string, unknown>): PairedFrame | null {
-  const { device_id, host_id, host_pubkey, scope } = frame;
+  const { device_id, host_id, host_pubkey, scope, host_push_pubkey } = frame;
   if (
     typeof device_id !== "string" ||
     typeof host_id !== "string" ||
@@ -299,7 +365,16 @@ function pairedFrame(frame: Record<string, unknown>): PairedFrame | null {
   ) {
     return null;
   }
-  return { device_id, host_id, host_pubkey, scope: scope as DeviceScope };
+  return {
+    device_id,
+    host_id,
+    host_pubkey,
+    scope: scope as DeviceScope,
+    host_push_pubkey:
+      typeof host_push_pubkey === "string" && host_push_pubkey !== ""
+        ? host_push_pubkey
+        : null,
+  };
 }
 
 function parseFrame(event: Event): Record<string, unknown> | null {

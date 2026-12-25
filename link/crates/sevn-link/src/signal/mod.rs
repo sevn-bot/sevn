@@ -9,6 +9,7 @@ use str0m::Rtc;
 use str0m::channel::ChannelId;
 use thiserror::Error;
 
+pub mod edge;
 pub mod local;
 pub mod media;
 

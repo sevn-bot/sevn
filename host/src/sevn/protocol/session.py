@@ -97,7 +97,9 @@ class Session:
         cookie: str | None = None,
         loopback: bool = False,
         allowed_hosts: Iterable[str] = (),
+        allowed_origins: Iterable[str] = (),
         mcp_callback_url: str | None = None,
+        dtls_fingerprints: tuple[str, str] | None = None,
     ) -> None:
         self._connection = connection
         self.hub = hub
@@ -111,11 +113,16 @@ class Session:
         self._allowed_hosts = frozenset(
             entry.strip().lower() for entry in allowed_hosts if entry.strip()
         )
+        self._allowed_origins = frozenset(
+            entry.strip().rstrip("/") for entry in allowed_origins if entry.strip()
+        )
         self._claimed_device = ""
         # Plan 0085 D2: ``hello.caps`` of a non-loopback session, stored only after device auth.
         self._hello_caps: list[str] = []
         self._device_caps: tuple[str, ...] = ()
         self._origin = ""
+        # Plan 0080 D3: (client_fp, host_fp) from the DTLS stack for WebRTC edge sessions.
+        self._dtls_fps = dtls_fingerprints
         self._nonce = b""
         # Set when ``hello.origin`` is missing or not allowed: every answer is refused.
         self._origin_refused = False
@@ -168,6 +175,8 @@ class Session:
         session._closed = False
         session._attached = False
         session._close_hooks = []
+        session._dtls_fps = None
+        session._allowed_origins = frozenset[str]()
         return session
 
     @classmethod
@@ -433,9 +442,32 @@ class Session:
         await self._enter_ready()
 
     async def _challenge(self, hello: Hello) -> None:
-        """D3: sign a fresh nonce and the dialled origin; the device answers next."""
+        """D3: sign a fresh nonce and the transport binding; the device answers next."""
+        if self._dtls_fps is not None:
+            nonce = handshake.new_nonce()
+            if len(nonce) != handshake.NONCE_BYTES or not self.hub.claim_nonce(nonce):
+                logger.warning("handshake nonce reused; refusing the session")
+                await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
+                return
+            self._claimed_device = hello.device
+            self._hello_caps = list(hello.caps)
+            self._nonce = nonce
+            client_fp, host_fp = self._dtls_fps
+            identity = self.hub.identity
+            message = handshake.dtls_challenge_message(nonce, client_fp, host_fp)
+            challenge = Challenge(
+                t="challenge",
+                nonce=handshake.b64u(nonce),
+                host=identity.host_id,
+                host_sig=handshake.b64u(identity.sign(message)),
+            )
+            self._phase = _Phase.AUTH
+            self.enqueue(dump(challenge))
+            return
         origin = hello.origin
-        if origin is None or not _origin_allowed(origin, self._allowed_hosts):
+        if origin is None or not _origin_allowed(
+            origin, self._allowed_hosts, self._allowed_origins
+        ):
             # Every non-loopback session gets a challenge (plan 0055 D4), but the host signs
             # nothing for an origin it does not serve: the signature is random bytes, and the
             # answer, whatever it is, closes with 4001.
@@ -478,13 +510,23 @@ class Session:
             await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
             return
         try:
-            handshake.verify_auth(
-                device.pubkey_ed25519,
-                self._nonce,
-                self._origin,
-                self.hub.identity.host_pubkey_fp,
-                device_sig,
-            )
+            if self._dtls_fps is not None:
+                client_fp, host_fp = self._dtls_fps
+                handshake.verify_dtls_auth(
+                    device.pubkey_ed25519,
+                    self._nonce,
+                    host_fp,
+                    client_fp,
+                    device_sig,
+                )
+            else:
+                handshake.verify_auth(
+                    device.pubkey_ed25519,
+                    self._nonce,
+                    self._origin,
+                    self.hub.identity.host_pubkey_fp,
+                    device_sig,
+                )
         except handshake.BadSignature:
             await self.close(CLOSE_UNAUTHORIZED, REASON_UNAUTHORIZED)
             return
@@ -658,11 +700,16 @@ def _compatible(proto: list[int]) -> bool:
     return low <= PROTOCOL_VERSION <= high
 
 
-def _origin_allowed(origin: str, allowed_hosts: frozenset[str]) -> bool:
-    """D3: a bare ``ws``/``wss`` origin whose host (and port, if any) is an allowed host.
-
-    The match is exact: no suffix match, and a port must match the entry's port.
+def _origin_allowed(
+    origin: str,
+    allowed_hosts: frozenset[str],
+    allowed_origins: frozenset[str] = frozenset(),
+) -> bool:
+    """D3: a bare ``ws``/``wss`` origin whose host (and port, if any) is an allowed host,
+    or an exact ``http.allowed_origins`` entry (a SPA served from another host).
     """
+    if origin.strip().rstrip("/") in allowed_origins:
+        return True
     try:
         parts = urlsplit(origin)
     except ValueError:

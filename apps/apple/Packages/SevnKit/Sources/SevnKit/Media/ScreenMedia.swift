@@ -34,6 +34,7 @@ public final class LinkScreenMedia: ScreenVideoMedia, @unchecked Sendable {
     public let video: LinkVideo
     private let lock = NSLock()
     private var task: Task<Void, Never>?
+    private var streamID: UUID?
 
     public init(video: LinkVideo = LinkVideo()) {
         self.video = video
@@ -41,7 +42,7 @@ public final class LinkScreenMedia: ScreenVideoMedia, @unchecked Sendable {
 
     public func start(onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
         stop()
-        let stream = video.frames
+        let (stream, id) = video.newFrameStream()
         let task = Task {
             for await frame in stream {
                 if Task.isCancelled { break }
@@ -50,18 +51,29 @@ public final class LinkScreenMedia: ScreenVideoMedia, @unchecked Sendable {
         }
         lock.lock()
         self.task = task
+        self.streamID = id
         lock.unlock()
     }
 
     public func stop() {
         lock.lock()
         let running = task
+        let id = streamID
         task = nil
+        streamID = nil
         lock.unlock()
         running?.cancel()
+        if let id {
+            video.finishFrameStream(id)
+        }
     }
 
     deinit {
-        task?.cancel()
+        let running = task
+        let id = streamID
+        running?.cancel()
+        if let id {
+            video.finishFrameStream(id)
+        }
     }
 }

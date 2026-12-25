@@ -1,6 +1,7 @@
 """Notification events are limited to enabled, useful outcomes."""
 
 from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -21,9 +22,13 @@ async def test_priority_event_and_silent_suppression(
     silent: bool,
     priority: str,
     delivered: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     notify = import_module("sevn.notify")
     hub = AsyncMock()
+    hub.emit.return_value = SimpleNamespace(seq=42)
+    push = AsyncMock(return_value=1)
+    monkeypatch.setattr(notify, "dispatch_notifications", push)
     judge = AsyncMock(return_value=priority)
     await notify.publish_turn_notification(
         hub,
@@ -35,8 +40,10 @@ async def test_priority_event_and_silent_suppression(
         silent=silent,
         judge=judge,
     )
+    await notify.flush_push_dispatches()
     if delivered is None:
         hub.emit.assert_not_awaited()
+        push.assert_not_awaited()
     else:
         hub.emit.assert_awaited_once_with(
             "notify",
@@ -48,4 +55,12 @@ async def test_priority_event_and_silent_suppression(
                 "body": "Done.",
                 "priority": delivered,
             },
+        )
+        push.assert_awaited_once_with(
+            hub,
+            bot_id="bot_fixture",
+            agent_id="agent_fixture",
+            title="Routine check",
+            body="Done.",
+            seq=42,
         )

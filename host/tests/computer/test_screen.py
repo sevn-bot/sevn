@@ -24,6 +24,16 @@ async def _bot(client: Any) -> dict[str, Any]:
     return ok(created)
 
 
+def _stub_screen_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    class StubLink:
+        enabled = True
+
+        async def screen_attach(self, session: object, attach: bool) -> None:
+            return None
+
+    monkeypatch.setattr("sevn.transports.link.active", lambda: StubLink())
+
+
 async def test_sources_reflect_capabilities(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,6 +395,149 @@ async def test_stop_bot_cancels_driving_turn(
             assert is_paused(host.bot.id) is False
     finally:
         driver.cleanup()
+
+
+@pytest.mark.parametrize("status", ["running", "waiting", "queued"])
+async def test_stop_bot_cancels_turns_without_a_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sevn.domain.agents import AgentService
+    from sevn.domain.session import open_session
+    from sevn.memory.store import MemoryStore
+    from sevn.runtime import worker as worker_module
+    from sevn.store.models import (
+        AgentLock,
+        Job,
+        PendingRequest,
+        Turn,
+    )
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        agent = await AgentService().spawn(str(bot["id"]))
+        turn_id = mint_id("turn_")
+        job_id = mint_id("job_")
+        pending_id = mint_id("pnd_")
+        now = datetime.now(UTC)
+        async with open_session() as session:
+            session.add(
+                Job(
+                    id=job_id,
+                    to_bot_id=bot["id"],
+                    agent_id=agent.id,
+                    route_decision_id=None,
+                    origin="user",
+                    text="stop this turn",
+                    attachments=[],
+                    reply_to=None,
+                    expects_reply=False,
+                    hop=0,
+                    status="started" if status == "running" else "queued",
+                    created_at=now,
+                    started_at=now if status == "running" else None,
+                    finished_at=None,
+                )
+            )
+            session.add(
+                Turn(
+                    id=turn_id,
+                    agent_id=agent.id,
+                    thread_id=agent.thread_id,
+                    job_ids=[job_id],
+                    status=status,
+                    model="test",
+                    usage={},
+                    model_messages=None,
+                    started_at=now,
+                    finished_at=None,
+                )
+            )
+            if status in {"running", "waiting"}:
+                session.add(
+                    AgentLock(
+                        path=f"shared/{turn_id}.txt",
+                        agent_id=agent.id,
+                        acquired_at=now,
+                        expires_at=now + timedelta(minutes=10),
+                    )
+                )
+            await session.flush()
+            if status == "waiting":
+                session.add(
+                    PendingRequest(
+                        id=pending_id,
+                        turn_id=turn_id,
+                        agent_id=agent.id,
+                        kind="approval",
+                        tool_call_id="call_1",
+                        payload={"name": "shell", "args": {"command": "echo hi"}},
+                        status="waiting",
+                        created_at=now,
+                    )
+                )
+            await session.commit()
+        assert worker_module.current() is None
+        if status == "waiting":
+            await MemoryStore().save(
+                str(bot["id"]),
+                "staged memory from the cancelled wait",
+                tier="pinned",
+                origin="bot",
+                turn_id=turn_id,
+            )
+
+        stopped, _ = await request(client, "screen.stop_bot", {"bot_id": bot["id"]})
+        result = ok(stopped)
+        assert result == {
+            "turn_id": turn_id,
+            "status": "cancelled",
+            "cancelled": True,
+        }
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            turn_row = db.execute(
+                "SELECT status, finished_at FROM turns WHERE id = ?", (turn_id,)
+            ).fetchone()
+            job_row = db.execute(
+                "SELECT status, finished_at FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            locks = db.execute(
+                "SELECT COUNT(*) FROM agent_locks WHERE agent_id = ?", (agent.id,)
+            ).fetchone()
+            events = [
+                json.loads(payload)
+                for (payload,) in db.execute(
+                    "SELECT payload FROM events WHERE type = 'turn.finished'"
+                )
+            ]
+            pending = (
+                db.execute(
+                    "SELECT status, answer FROM pending_requests WHERE id = ?",
+                    (pending_id,),
+                ).fetchone()
+                if status == "waiting"
+                else None
+            )
+        assert turn_row is not None and turn_row[0] == "cancelled"
+        assert turn_row[1] is not None
+        assert job_row is not None and job_row[0] == "cancelled"
+        assert job_row[1] is not None
+        if status in {"running", "waiting"}:
+            assert locks is not None and locks[0] == 0
+        assert any(
+            item.get("turn_id") == turn_id or item.get("id") == turn_id for item in events
+        ), "cancelling must emit turn.finished"
+        if pending is not None:
+            assert pending[0] == "resolved"
+            assert pending[1] is not None and "failed" in str(pending[1])
+        await MemoryStore().commit(turn_id)
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            memories = db.execute(
+                "SELECT COUNT(*) FROM memories WHERE bot_id = ?", (bot["id"],)
+            ).fetchone()
+        assert memories is not None and memories[0] == 0
 
 
 async def test_screen_errors_use_declared_protocol_codes(
@@ -1020,6 +1173,56 @@ async def test_screen_input_scopes_wheel_state_to_its_session_and_clears_on_clos
         control._x11_wheel_remaining.clear()
 
 
+@pytest.mark.parametrize("failure", ["missing", "disabled", "no_connection"])
+async def test_open_screen_requires_active_video_transport_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    load_modules("sevn.http")
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (1280, 720))
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        if failure == "missing":
+            monkeypatch.setattr(link_transport, "active", lambda: None)
+        else:
+            supervisor = link_transport.LinkSupervisor(
+                paths=Paths.from_env(), hub=host.hub, settings=Settings()
+            )
+            supervisor.enabled = failure != "disabled"
+            monkeypatch.setattr(link_transport, "active", lambda: supervisor)
+        bot = await _bot(client)
+        resp, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "control"},
+        )
+        error = error_body(resp)
+        assert error["code"] == "not_available"
+        if failure == "no_connection":
+            assert "sevn-link connection" in error["message"]
+        else:
+            assert "sevn-link" in error["message"]
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert not any(item.get("session_id") for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
+            actions = [
+                json.loads(value)
+                for (value,) in db.execute("SELECT payload FROM events WHERE type = 'audit'")
+            ]
+        assert rows and all(row[0] is not None for row in rows)
+        assert any(item.get("action") == "screen.close" for item in actions)
+
+
 @pytest.mark.parametrize(
     ("code", "message"),
     [
@@ -1251,6 +1454,7 @@ async def test_live_dimensions_refresh_after_macos_display_resize(
     monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
     monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (size[0], size[1]))
     monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    _stub_screen_link(monkeypatch)
     async with connected(tmp_path, monkeypatch) as (_, client):
         bot = await _bot(client)
         opened, _ = await request(
@@ -1303,6 +1507,7 @@ async def test_live_dimensions_refresh_after_x11_display_resize(
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.setattr(screen_service, "_x11_display_size", x11_size)
     monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    _stub_screen_link(monkeypatch)
     async with connected(tmp_path, monkeypatch) as (_, client):
         bot = await _bot(client)
         opened, _ = await request(

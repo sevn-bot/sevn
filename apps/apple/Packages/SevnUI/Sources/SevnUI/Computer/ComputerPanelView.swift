@@ -122,6 +122,11 @@ public struct ComputerPanelView: View {
         .onReceive(model.session.computerActivityPublisher) { activity in
             model.updateActivity(activity[model.botID])
         }
+        .onDisappear {
+            Task { @MainActor in
+                _ = await model.collapse()
+            }
+        }
     }
 
     private var snapshotPollID: String {

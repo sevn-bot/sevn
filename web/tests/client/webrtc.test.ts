@@ -62,6 +62,10 @@ class FakePeerConnection {
   onicecandidate: ((event: { candidate: unknown }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   ondatachannel: ((event: { channel: FakeChannel }) => void) | null = null;
+  ontrack:
+    | ((event: { track: { kind: string }; streams?: MediaStream[] }) => void)
+    | null = null;
+  addedTransceivers: Array<{ kind: string; direction?: string }> = [];
   connectionState = "new";
   closed = false;
   constructor() {
@@ -71,6 +75,13 @@ class FakePeerConnection {
     const channel = new FakeChannel(label, options?.id);
     this.channels.push(channel);
     return channel;
+  }
+  addTransceiver(
+    kind: string,
+    init?: { direction?: string },
+  ): Record<string, never> {
+    this.addedTransceivers.push({ kind, direction: init?.direction });
+    return {};
   }
   async createOffer() {
     return { type: "offer", sdp: "v=0 offer" };
@@ -480,4 +491,119 @@ test("enableScreenVideo rejects when the WebRTC link falls back", async () => {
     server.stop();
     vi.unstubAllGlobals();
   }
+});
+
+test("edge transport refuses welcome before a verified challenge", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  let opened = false;
+  const fallbacks: string[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onOpen: () => {
+      opened = true;
+    },
+    onFallback: (reason) => fallbacks.push(reason),
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  rpc.open();
+  rpc.onmessage?.({
+    data: JSON.stringify({
+      t: "welcome",
+      proto: 1,
+      host_seq: 0,
+      caps: [],
+    }),
+  });
+  expect(opened).toBe(false);
+  expect(fallbacks).toEqual(["identity_changed"]);
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport negotiates screen video and delivers the remote track", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const tracks: MediaStream[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    withVideo: true,
+    onFrame: () => undefined,
+    onVideoTrack: (stream) => tracks.push(stream),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  expect(pc.addedTransceivers).toEqual([
+    { kind: "video", direction: "recvonly" },
+  ]);
+  const stream = { id: "edge-video" } as unknown as MediaStream;
+  pc.ontrack?.({ track: { kind: "video" }, streams: [stream] });
+  expect(tracks).toEqual([stream]);
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport routes in-band stream channels to onBinary", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const chunks: ArrayBuffer[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onBinary: (data) => chunks.push(data),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  expect(pc.ondatachannel).not.toBeNull();
+  const dynamic = new FakeChannel("stream:edge", undefined);
+  pc.ondatachannel?.({ channel: dynamic });
+  expect(dynamic.binaryType).toBe("arraybuffer");
+  const bytes = new Uint8Array([9, 8, 7]);
+  dynamic.onmessage?.({ data: bytes.buffer });
+  expect(chunks).toHaveLength(1);
+  expect(new Uint8Array(chunks[0])).toEqual(bytes);
+  const finished = new FakeChannel("stream:done", undefined);
+  pc.ondatachannel?.({ channel: finished });
+  finished.onclose?.({});
+  transport.close();
+  expect(dynamic.closed).toBe(true);
+  expect(finished.closed).toBe(false);
+  vi.unstubAllGlobals();
 });

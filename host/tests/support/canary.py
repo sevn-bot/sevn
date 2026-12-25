@@ -27,11 +27,26 @@ CAPTURES: tuple[str, ...] = (
     "second_session",
     "otlp",
     "audit_log",
+    # Plan 0080: the Cloudflare/self-hosted edge variant (Miniflare logs, push request).
+    "edge_logs",
+    "edge_request",
 )
 
 _model_requests: list[dict[str, object]] = []
 _claude_requests: list[str] = []
 _otlp_payloads: list[bytes] = []
+_edge_logs: list[str] = []
+_edge_requests: list[str] = []
+
+
+def note_edge_log(payload: str) -> None:
+    """Record one captured Worker/selfhost log line (plan 0080 K-CANARY edge variant)."""
+    _edge_logs.append(str(payload))
+
+
+def note_edge_request(payload: str) -> None:
+    """Record one captured outbound edge request (plan 0080 push plaintext check)."""
+    _edge_requests.append(str(payload))
 
 
 def note_model_request(payload: Mapping[str, object]) -> None:
@@ -72,6 +87,8 @@ class Canary:
         self._model_start = 0
         self._claude_start = 0
         self._otlp_start = 0
+        self._edge_log_start = 0
+        self._edge_request_start = 0
         self._closed = False
 
     def __enter__(self) -> Canary:
@@ -104,6 +121,14 @@ class Canary:
     def note_frame(self, frame: str) -> None:
         if not self._closed:
             self._frames.append(frame)
+
+    def note_edge_log(self, payload: str) -> None:
+        """Record one captured edge log line (plan 0080 K-CANARY edge variant)."""
+        note_edge_log(payload)
+
+    def note_edge_request(self, payload: str) -> None:
+        """Record one captured outbound edge request (plan 0080 push canary)."""
+        note_edge_request(payload)
 
     def assert_absent(self, value: str, *, skip: tuple[str, ...] = ()) -> None:
         """Fail when ``value`` appears in any capture, or in any not named in ``skip``."""
@@ -143,6 +168,8 @@ class Canary:
         self._model_start = len(_model_requests)
         self._claude_start = len(_claude_requests)
         self._otlp_start = len(_otlp_payloads)
+        self._edge_log_start = len(_edge_logs)
+        self._edge_request_start = len(_edge_requests)
         self._install_log_sink()
         self._install_fanout_hook()
 
@@ -196,6 +223,8 @@ class Canary:
         otlp_blob = "\n".join(item.decode("latin-1") for item in _otlp_payloads[self._otlp_start :])
         frames = "\n".join(self._frames)
         logs = "\n".join(self._logs)
+        edge_logs = "\n".join(_edge_logs[self._edge_log_start :])
+        edge_requests = "\n".join(_edge_requests[self._edge_request_start :])
         bodies = {
             "logs": logs,
             "events": tables["events"],
@@ -207,6 +236,8 @@ class Canary:
             "second_session": frames,
             "otlp": otlp_blob,
             "audit_log": tables["audit_log"],
+            "edge_logs": edge_logs,
+            "edge_request": edge_requests,
         }
         found: list[tuple[str, str]] = []
         for name in CAPTURES:

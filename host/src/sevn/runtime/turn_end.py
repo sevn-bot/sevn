@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.pending import blocks_turn, latest_response_tool_call_ids
 from sevn.domain.session import open_session
@@ -378,6 +379,22 @@ async def cancel_persisted_waiting(hub: Hub, turn_id: str) -> bool:
         for event in events:
             await hub.relay(event)
     return True
+
+
+async def cancel_persisted(hub: Hub, turn_id: str) -> str:
+    """Cancel a stored waiting, queued or running turn through its durable path."""
+    changed = (
+        await cancel_persisted_waiting(hub, turn_id)
+        or await persist_queued_cancel(hub, turn_id)
+        or await persist_running_cancel(hub, turn_id)
+    )
+    if changed:
+        return "cancelled"
+    async with open_session() as session:
+        row = await session.get(TurnRow, turn_id)
+        if row is None:
+            raise DomainError("not_found", "turn not found")
+        return row.status
 
 
 async def _sync_agent_status(

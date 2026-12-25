@@ -102,6 +102,35 @@ def _installed_packages(lines: list[str]) -> set[str]:
 
 
 @pytest.mark.parametrize("name", _IMAGES)
+def test_image_builds_and_installs_sevn_link_sidecar(name: str) -> None:
+    """Plan 0080 D4/D9: Fly/edge hosts need the Rust sidecar outside the /data volume."""
+    text = _dockerfile(name)
+    stages = _stages(text)
+    link_stages = [
+        (head, lines) for head, lines in stages if re.search(r"(?i)\sAS\s+link\s*$", head)
+    ]
+    assert len(link_stages) == 1, [head for head, _lines in stages]
+    head, lines = link_stages[0]
+    assert "rust:1.98.1-slim-bookworm" in head, head
+    assert any(
+        "cargo build --release --locked" in line and "--bin sevn-link" in line for line in lines
+    ), lines
+    _from, final = _final(text)
+    copies = [line for line in final if re.match(r"(?i)^COPY\s+(--\S+\s+)*--from=link\b", line)]
+    assert copies == [
+        "COPY --from=link /src/link/target/release/sevn-link /opt/sevn/runtimes/sevn-link/sevn-link"
+    ], copies
+    assert re.search(
+        r"(?m)^ENV\s+.*SEVN_RUNTIMES_DIR=[\"']?/opt/sevn/runtimes\b", "\n".join(final)
+    ), "the final image must resolve the sidecar through SEVN_RUNTIMES_DIR"
+
+
+def test_dockerignore_excludes_link_build_output() -> None:
+    ignored = (repo_root() / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "link/target" in [line.strip() for line in ignored]
+
+
+@pytest.mark.parametrize("name", _IMAGES)
 def test_images_install_bubblewrap_git_and_certificates(name: str) -> None:
     _from, lines = _final(_dockerfile(name))
     packages = _installed_packages(lines)
@@ -248,6 +277,26 @@ def test_live_image_builds_and_serves_health(name: str) -> None:
         body = json.loads(listed.stdout)
         for runtime in ("claude", "opencode", "codex", "cursor-agent"):
             assert body[runtime]["used"] == "managed", runtime
+        sidecar = subprocess.run(  # noqa: S603 — checks the image this test started
+            ["docker", "exec", container, "test", "-x", "/opt/sevn/runtimes/sevn-link/sevn-link"],  # noqa: S607 — docker from PATH, as the Makefile and CI run it
+            check=False,
+        )
+        assert sidecar.returncode == 0, "the image must ship the sevn-link sidecar"
+        resolved = subprocess.run(  # noqa: S603 — asks the image this test started
+            [  # noqa: S607 — docker from PATH, as the Makefile and CI run it
+                "docker",
+                "exec",
+                container,
+                "/app/.venv/bin/python",
+                "-c",
+                "from sevn.config import Settings; "
+                "from sevn.paths import Paths; "
+                "from sevn.transports.link import _resolve_binary; "
+                "assert _resolve_binary(Settings(), Paths.from_env()) is not None",
+            ],
+            check=False,
+        )
+        assert resolved.returncode == 0, "the host must resolve sevn-link in the image"
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", container], check=False)  # noqa: S603, S607 — removes the container this test started, docker from PATH
 

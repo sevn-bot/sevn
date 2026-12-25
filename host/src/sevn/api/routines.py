@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable
 
 from sevn.api.errors import raise_protocol
+from sevn.config import Settings
 from sevn.contracts.methods import (
     RoutineIdParams,
     RoutineRunRecord,
@@ -58,7 +59,24 @@ async def routines_create(ctx: Ctx, params: RoutinesCreateParams) -> RoutinesCre
         except DomainError as exc:
             raise_protocol(exc)
         await ctx.hub.emit("routine.updated", record.id, routine_event(record))
-        return RoutinesCreateResult(**record.model_dump(), secret=secret)
+        settings = Settings.load()
+        route_id = record.route_id
+        hook_url = (
+            f"http://{settings.http.host}:{settings.http.port}/hooks/{route_id}"
+            if route_id
+            else None
+        )
+        hook_public_url = (
+            f"{settings.edge.url.rstrip('/')}/v1/hooks/{ctx.hub.identity.host_id}/{route_id}"
+            if route_id and settings.edge.url
+            else None
+        )
+        return RoutinesCreateResult(
+            **record.model_dump(),
+            secret=secret,
+            hook_url=hook_url,
+            hook_public_url=hook_public_url,
+        )
     record = await _changed(
         ctx,
         RoutineService().create(

@@ -667,7 +667,13 @@ async def _pair_ticket(settings: Settings, scope: Scope, name: str | None) -> Ti
 
     await _store_ready()
     identity = load_or_create(open_backend(settings, Paths.from_env()))
-    return await start(identity=identity, http=settings.http, scope=scope, name=name)
+    return await start(
+        identity=identity,
+        http=settings.http,
+        scope=scope,
+        name=name,
+        edge_url=settings.edge.url,
+    )
 
 
 async def _devices_list() -> list[DeviceRecord]:
