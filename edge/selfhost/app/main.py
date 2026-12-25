@@ -360,6 +360,7 @@ def create_app(
         and apns_config.get("team_id")
         and apns_config.get("topic")
     )
+    configure_logging()
     app = FastAPI()
     app.state.store = store
     app.state.hub = hub

@@ -776,3 +776,23 @@ async def test_compose_renders_coturn_external_ip() -> None:
     output = stdout.decode()
     assert process.returncode == 0, stderr.decode()
     assert "--external-ip=203.0.113.10" in output
+
+
+def test_create_app_configures_edge_logging(tmp_path: Path) -> None:
+    import logging
+
+    import main as selfhost_main
+
+    logger = logging.getLogger("sevn_edge")
+    previous_handlers = list(logger.handlers)
+    previous_level = logger.level
+    try:
+        selfhost_main.create_app(
+            db_path=tmp_path / "logging.sqlite",
+            turn_secret=secrets.token_urlsafe(16),
+        )
+        assert logger.level == logging.INFO
+        assert logger.handlers
+    finally:
+        logger.handlers = previous_handlers
+        logger.setLevel(previous_level)

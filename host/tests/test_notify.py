@@ -40,6 +40,7 @@ async def test_priority_event_and_silent_suppression(
         silent=silent,
         judge=judge,
     )
+    await notify.flush_push_dispatches()
     if delivered is None:
         hub.emit.assert_not_awaited()
         push.assert_not_awaited()

@@ -390,6 +390,7 @@ async def test_turn_notification_dispatches_sealed_push_request(
             silent=False,
             judge=judge,
         )
+        await notify.flush_push_dispatches()
         # Web/Linux pairing creates a token-less registration; nothing is sent to the edge.
         assert seen == []
         push_token = secrets.token_urlsafe(16)
@@ -404,6 +405,7 @@ async def test_turn_notification_dispatches_sealed_push_request(
             silent=False,
             judge=judge,
         )
+        await notify.flush_push_dispatches()
         assert len(seen) == 1
         request = seen[0]
         assert str(request.url) == "https://edge.example/v1/push"
@@ -547,6 +549,7 @@ async def test_dispatch_isolates_bad_recipient_and_skips_tokenless(
             silent=False,
             judge=judge,
         )
+        await notify.flush_push_dispatches()
         assert len(seen) == 1
         payload = json.loads(seen[0].content)
         assert payload["device_id"] == good_id
