@@ -7,6 +7,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import socket
@@ -678,24 +679,34 @@ def test_apns_dispatch_uses_sealed_envelope_with_fake_endpoint(tmp_path: Path) -
                 {"device_id": "dev_phone", "token": "apns-token-1", "envelope": envelope}
             )
             ts = int(time.time())
-            response = httpx.post(
-                f"{edge.http}/v1/push",
-                content=body,
-                headers={
-                    "X-Sevn-Host": HOST_ID,
-                    "X-Sevn-Ts": str(ts),
-                    "X-Sevn-Sig": sign(
-                        host_key,
-                        f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
-                    ),
-                },
-                timeout=5.0,
-            )
-            assert response.status_code == 202, response.text
+
+            def send_push() -> httpx.Response:
+                return httpx.post(
+                    f"{edge.http}/v1/push",
+                    content=body,
+                    headers={
+                        "X-Sevn-Host": HOST_ID,
+                        "X-Sevn-Ts": str(ts),
+                        "X-Sevn-Sig": sign(
+                            host_key,
+                            f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
+                        ),
+                    },
+                    timeout=5.0,
+                )
+
+            assert send_push().status_code == 202
             deadline = time.monotonic() + 3
-            while not requests and time.monotonic() < deadline:
+            while len(requests) < 1 and time.monotonic() < deadline:
                 time.sleep(0.01)
-            assert len(requests) == 1
+            assert send_push().status_code == 202
+            deadline = time.monotonic() + 3
+            while len(requests) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(requests) == 2
+            assert (
+                requests[1]["headers"]["authorization"] == requests[0]["headers"]["authorization"]
+            )
             sent = requests[0]
             assert sent["path"] == "/3/device/apns-token-1"
             assert sent["headers"]["apns-topic"] == "app.sevn.test"
@@ -710,3 +721,58 @@ def test_apns_dispatch_uses_sealed_envelope_with_fake_endpoint(tmp_path: Path) -
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_apns_provider_jwt_is_cached_and_refreshed() -> None:
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from main import APNS_JWT_REFRESH_S, _apns_jwt
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    config = {
+        "key_p8": pem,
+        "key_id": "cache-key",
+        "team_id": "cache-team",
+        "topic": "app.sevn.test",
+    }
+    issue = 1_900_000_000
+    first = _apns_jwt(config, now=issue)
+    reused = _apns_jwt(config, now=issue + APNS_JWT_REFRESH_S - 1)
+    refreshed = _apns_jwt(config, now=issue + APNS_JWT_REFRESH_S)
+    assert reused == first
+    assert refreshed != first
+    payload = json.loads(unbase64_url(refreshed.split(".")[1]))
+    assert payload["iat"] == issue + APNS_JWT_REFRESH_S
+
+
+def unbase64_url(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+async def test_compose_renders_coturn_external_ip() -> None:
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not available for compose config")
+    env = {
+        **os.environ,
+        "SEVN_PUBLIC_IP": "203.0.113.10",
+        "TURN_SECRET": "test-turn-secret",
+    }
+    process = await asyncio.create_subprocess_exec(
+        docker,
+        "compose",
+        "-f",
+        str(ROOT / "edge" / "selfhost" / "compose.yaml"),
+        "config",
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
+    output = stdout.decode()
+    assert process.returncode == 0, stderr.decode()
+    assert "--external-ip=203.0.113.10" in output

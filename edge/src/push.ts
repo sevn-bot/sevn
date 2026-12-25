@@ -111,13 +111,34 @@ function pemToDer(pem: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(raw, (char) => char.charCodeAt(0));
 }
 
-/** Mint the ES256 APNs provider token from the operator's .p8 key (D7). */
+const JWT_REFRESH_S = 40 * 60;
+type CachedApnsJwt = {
+  keyId: string;
+  teamId: string;
+  p8: string;
+  iat: number;
+  token: string;
+};
+let cachedApnsJwt: CachedApnsJwt | null = null;
+
+/** Mint or reuse the ES256 APNs provider token from the operator's .p8 key (D7). */
 export async function apnsJwt(
   env: EdgeEnv,
   now = Math.floor(Date.now() / 1000),
 ): Promise<string> {
   if (!env.APNS_KEY_P8 || !env.APNS_KEY_ID || !env.APNS_TEAM_ID) {
     throw new Error("apns_not_configured");
+  }
+  const cached = cachedApnsJwt;
+  if (
+    cached !== null &&
+    cached.keyId === env.APNS_KEY_ID &&
+    cached.teamId === env.APNS_TEAM_ID &&
+    cached.p8 === env.APNS_KEY_P8 &&
+    now >= cached.iat &&
+    now - cached.iat < JWT_REFRESH_S
+  ) {
+    return cached.token;
   }
   const key = await crypto.subtle.importKey(
     "pkcs8",
@@ -140,7 +161,15 @@ export async function apnsJwt(
       encoder.encode(signingInput),
     ),
   );
-  return `${signingInput}.${b64u(signature)}`;
+  const token = `${signingInput}.${b64u(signature)}`;
+  cachedApnsJwt = {
+    keyId: env.APNS_KEY_ID,
+    teamId: env.APNS_TEAM_ID,
+    p8: env.APNS_KEY_P8,
+    iat: now,
+    token,
+  };
+  return token;
 }
 
 /** Send one sealed envelope through APNs using the operator's key (D7). */

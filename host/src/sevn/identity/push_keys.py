@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from nacl.bindings import crypto_box, crypto_box_open
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from nacl.bindings import crypto_box, crypto_box_open, crypto_scalarmult
 from nacl.exceptions import CryptoError
 
 from sevn.identity.handshake import b64u, unb64u
@@ -39,6 +39,7 @@ __all__ = [
     "load_or_create_push",
     "open_envelope",
     "public_key_bytes",
+    "validate_public_key",
 ]
 
 ENVELOPE_VERSION = 1
@@ -171,12 +172,24 @@ def _b64u_decode(text: str) -> bytes:
         raise EnvelopeError("bad envelope") from exc
 
 
-def _x25519_public(raw: bytes) -> bytes:
+_LOW_ORDER_PROBE = bytes([1]) * 32
+
+
+def validate_public_key(raw: bytes) -> bytes:
+    """Reject malformed and low-order X25519 public keys (all-zero shared secret)."""
     if len(raw) != 32:
         raise ValueError("X25519 public key must be 32 bytes")
-    # Parsing validates the raw point shape via the public key class.
-    X25519PublicKey.from_public_bytes(raw)
+    try:
+        shared = crypto_scalarmult(_LOW_ORDER_PROBE, raw)
+    except (CryptoError, RuntimeError) as exc:
+        raise ValueError("low-order X25519 public key") from exc
+    if len(shared) != 32 or not any(shared):
+        raise ValueError("low-order X25519 public key")
     return raw
+
+
+def _x25519_public(raw: bytes) -> bytes:
+    return validate_public_key(raw)
 
 
 def build_envelope(

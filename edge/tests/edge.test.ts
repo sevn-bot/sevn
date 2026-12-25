@@ -518,6 +518,16 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     failNext = true;
     const failed = await send();
     expect(failed.status).toBe(502);
+    const secondStarted = Date.now();
+    while (requests.length < 2) {
+      if (Date.now() - secondStarted > 3000) {
+        throw new Error("fake APNs server received no second request");
+      }
+      await sleep(10);
+    }
+    expect(requests[1]?.headers.authorization).toBe(
+      received?.headers.authorization,
+    );
   } finally {
     await env.close();
     env = null;
@@ -571,4 +581,60 @@ test("pending peer frames are capped before host acceptance", async () => {
   }
   expect((await peer.waitClosed(2000)).code).toBe(4001);
   host.close();
+});
+
+test("APNs provider JWT is cached inside Apple's refresh window", async () => {
+  const { apnsJwt } = await import("../src/push.ts");
+  const pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const b64 = Buffer.from(pkcs8).toString("base64");
+  const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n-----END PRIVATE KEY-----\n`;
+  const bindings = {
+    APNS_KEY_P8: pem,
+    APNS_KEY_ID: "cache-key",
+    APNS_TEAM_ID: "cache-team",
+    APNS_TOPIC: "app.sevn.test",
+    APNS_BASE_URL: "https://api.push.apple.com",
+  } as unknown as import("../src/env.ts").EdgeEnv;
+  const issue = 1_900_000_000;
+  const first = await apnsJwt(bindings, issue);
+  const reused = await apnsJwt(bindings, issue + 39 * 60);
+  const refreshed = await apnsJwt(bindings, issue + 40 * 60);
+  expect(reused).toBe(first);
+  expect(refreshed).not.toBe(first);
+});
+
+test("public POST bodies are capped while streaming", async () => {
+  env = await createEdgeEnv();
+  const oversized: [string, number][] = [
+    ["/v1/turn", 64 * 1024 + 1],
+    ["/v1/push", 256 * 1024 + 1],
+    [`/v1/hooks/${HOST_ID}/route_1`, 1024 * 1024 + 1],
+  ];
+  for (const [path, size] of oversized) {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(size));
+        controller.close();
+      },
+    });
+    const mf = env.mf;
+    const init = {
+      method: "POST",
+      headers: {
+        // No Content-Length: chunked streaming traffic must still be capped.
+        "content-type": "application/json",
+      },
+      body,
+      duplex: "half",
+    } as unknown as Parameters<typeof mf.dispatchFetch>[1];
+    const response = await mf.dispatchFetch(`http://edge.example${path}`, init);
+    expect(response.status).toBe(413);
+  }
 });

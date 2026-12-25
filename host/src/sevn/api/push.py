@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from nacl.exceptions import CryptoError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -98,9 +99,7 @@ def sign_push_headers(
 def _x25519_public(encoded: str) -> bytes:
     try:
         raw = unb64u(encoded)
-        if len(raw) != 32:
-            raise ValueError("bad length")
-        return raw
+        return push_keys.validate_public_key(raw)
     except ValueError as exc:
         raise PushError("invalid_params", "invalid x25519 key") from exc
 
@@ -248,10 +247,15 @@ async def dispatch_notifications(
     except SQLAlchemyError:
         logger.warning("push recipients lookup failed")
         return 0
+    # Web/Linux clients have no APNs token; only token-capable clients (iOS, plan 0090)
+    # register one through push.register. Never send a token-less registration to the edge.
     recipients = [
         (row.device_id, row.pubkey_x25519, row.token)
         for row in rows
-        if isinstance(row.pubkey_x25519, str) and row.pubkey_x25519
+        if isinstance(row.pubkey_x25519, str)
+        and row.pubkey_x25519
+        and isinstance(row.token, str)
+        and row.token != ""
     ]
     if not recipients:
         return 0
@@ -281,7 +285,7 @@ async def dispatch_notifications(
                     plaintext=plaintext,
                 )
             )
-        except (PushError, ValueError):
+        except (PushError, ValueError, CryptoError):
             continue
     if not deliveries:
         return 0

@@ -56,6 +56,8 @@ DEFAULT_TURN_URLS = (
     "turn:turn.example:3478?transport=tcp",
 )
 _HEX = re.compile(r"^[0-9a-f]{64}$")
+APNS_JWT_REFRESH_S = 40 * 60
+_APNS_JWT_CACHE: dict[str, tuple[int, str]] = {}
 _ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
 
 
@@ -277,6 +279,13 @@ async def _safe_close(ws: WebSocket, code: int, reason: str) -> None:
 
 def _apns_jwt(config: dict[str, str], now: int | None = None) -> str:
     issue = unix_now() if now is None else now
+    cache_key = (
+        f"{config['team_id']}:{config['key_id']}:"
+        f"{hashlib.sha256(config['key_p8'].encode()).hexdigest()}"
+    )
+    cached = _APNS_JWT_CACHE.get(cache_key)
+    if cached is not None and issue >= cached[0] and issue - cached[0] < APNS_JWT_REFRESH_S:
+        return cached[1]
     key = serialization.load_pem_private_key(config["key_p8"].encode(), password=None)
     if not isinstance(key, ec.EllipticCurvePrivateKey):
         raise ValueError("APNS_KEY_P8 is not an EC private key")
@@ -286,7 +295,11 @@ def _apns_jwt(config: dict[str, str], now: int | None = None) -> str:
     der = key.sign(signing_input.encode(), ec.ECDSA(hashes.SHA256()))
     r, s = decode_dss_signature(der)
     raw = r.to_bytes(32, "big") + s.to_bytes(32, "big")
-    return f"{signing_input}.{b64u(raw)}"
+    token = f"{signing_input}.{b64u(raw)}"
+    if len(_APNS_JWT_CACHE) >= 16:
+        _APNS_JWT_CACHE.clear()
+    _APNS_JWT_CACHE[cache_key] = (issue, token)
+    return token
 
 
 def _b64u_json(value: dict[str, object]) -> str:

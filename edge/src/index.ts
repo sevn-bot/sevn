@@ -3,7 +3,9 @@
  * `/v1/host/<host_id>`, `/v1/peer/<host_id>`, `/v1/turn`, `/v1/hooks/<host_id>/<route_id>`,
  * `/v1/push`, `/v1/presence/<host_id>`, `/health`. Bodies and credentials are never logged.
  */
+import { BodyTooLarge, readLimitedBody } from "./body.ts";
 import type { EdgeEnv } from "./env.ts";
+import { MAX_HOOK_BODY } from "./hooks.ts";
 import { HostDO } from "./host_do.ts";
 import { log } from "./log.ts";
 import { parsePushRequest, sendApns } from "./push.ts";
@@ -12,7 +14,8 @@ import { mintCredentials } from "./turn.ts";
 
 export { HostDO };
 
-const MAX_HOOK_BODY = 1024 * 1024;
+const MAX_TURN_BODY = 64 * 1024;
+const MAX_PUSH_BODY = 256 * 1024;
 
 function json(value: Record<string, unknown>, status = 200): Response {
   return Response.json(value, { status });
@@ -48,12 +51,17 @@ function forwardToDo(
 }
 
 async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
-  const raw = await request.text();
-  const hostAuth = await verifyHostHttp(
-    env,
-    request.headers,
-    new TextEncoder().encode(raw),
-  );
+  let rawBytes: Uint8Array<ArrayBuffer>;
+  try {
+    rawBytes = await readLimitedBody(request, MAX_TURN_BODY);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return cors(json({ error: "body_too_large" }, 413));
+    }
+    throw error;
+  }
+  const raw = new TextDecoder().decode(rawBytes);
+  const hostAuth = await verifyHostHttp(env, request.headers, rawBytes);
   if (hostAuth !== null) {
     try {
       const credentials = await mintCredentials(env, hostAuth.hostId, "host");
@@ -99,7 +107,15 @@ async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
 }
 
 async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
-  const raw = new Uint8Array(await request.arrayBuffer());
+  let raw: Uint8Array<ArrayBuffer>;
+  try {
+    raw = await readLimitedBody(request, MAX_PUSH_BODY);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return json({ error: "body_too_large" }, 413);
+    }
+    throw error;
+  }
   const hostAuth = await verifyHostHttp(env, request.headers, raw);
   if (hostAuth === null) {
     return json({ error: "unauthorized" }, 401);
@@ -146,15 +162,24 @@ async function handleHooks(
   hostId: string,
   routeId: string,
 ): Promise<Response> {
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(length) && length > MAX_HOOK_BODY) {
-    return json({ error: "body_too_large" }, 413);
+  let raw: Uint8Array<ArrayBuffer>;
+  try {
+    raw = await readLimitedBody(request, MAX_HOOK_BODY);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return json({ error: "body_too_large" }, 413);
+    }
+    throw error;
   }
   const url = new URL(request.url);
   url.pathname = `/v1/hooks/${encodeURIComponent(hostId)}/${encodeURIComponent(routeId)}`;
   url.hostname = "do.internal";
   const response = await stubFor(env, hostId).fetch(
-    new Request(url.toString(), request),
+    new Request(url.toString(), {
+      method: "POST",
+      headers: request.headers,
+      body: raw,
+    }),
   );
   log("hook.forwarded", {
     host_id: hostId,

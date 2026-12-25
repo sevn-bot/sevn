@@ -28,7 +28,6 @@ from typing import Any, cast
 from urllib.parse import urlencode
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +39,7 @@ from sevn.domain.session import open_session
 from sevn.identity.devices import PLATFORM_LIMIT, clean_name
 from sevn.identity.handshake import b64u, unb64u
 from sevn.identity.keys import HostIdentity
+from sevn.identity.push_keys import validate_public_key
 from sevn.log import logger
 from sevn.protocol.errors import Scope
 from sevn.secrets.errors import SecretBackendReadOnly, SecretNotFound, SecretsBackendError
@@ -311,9 +311,7 @@ def _device_key(encoded: str) -> bytes:
 def _device_x25519(encoded: str) -> bytes:
     try:
         raw = unb64u(encoded)
-        if len(raw) != 32:
-            raise ValueError("invalid X25519 key length")
-        X25519PublicKey.from_public_bytes(raw)
+        validate_public_key(raw)
     except ValueError as exc:
         raise PairingError("invalid_params", "invalid x25519 key") from exc
     return raw

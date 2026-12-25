@@ -57,6 +57,7 @@ services:
       - /etc/coturn/turnserver.conf
       - --static-auth-secret=${TURN_SECRET:-}
       - --realm=${SEVN_EDGE_DOMAIN:-edge.example}
+      - --external-ip=${SEVN_PUBLIC_IP:?set SEVN_PUBLIC_IP to the host public IP}
     restart: unless-stopped
 
 volumes:

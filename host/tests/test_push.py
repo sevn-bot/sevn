@@ -346,6 +346,20 @@ async def test_turn_notification_dispatches_sealed_push_request(
             silent=False,
             judge=judge,
         )
+        # Web/Linux pairing creates a token-less registration; nothing is sent to the edge.
+        assert seen == []
+        push_token = secrets.token_urlsafe(16)
+        await push_api.register(device_id, token=push_token, platform="ios")
+        await notify.publish_turn_notification(
+            host.hub,
+            bot_id="bot_1",
+            agent_id="agent_1",
+            title="Builder",
+            body="The build finished.",
+            enabled=True,
+            silent=False,
+            judge=judge,
+        )
         assert len(seen) == 1
         request = seen[0]
         assert str(request.url) == "https://edge.example/v1/push"
@@ -354,7 +368,7 @@ async def test_turn_notification_dispatches_sealed_push_request(
         assert request.headers["x-sevn-sig"]
         payload = json.loads(request.content)
         assert payload["device_id"] == device_id
-        assert payload["token"] is None
+        assert payload["token"] == push_token
         assert "The build finished" not in request.content.decode()
         host_key = push_api.push_key_from_settings()
         opened, _ts = push_keys.open_envelope(
@@ -372,3 +386,125 @@ async def test_turn_notification_dispatches_sealed_push_request(
             "seq": opened["seq"],
         }
         assert isinstance(opened["seq"], int) and opened["seq"] > 0
+
+
+async def test_low_order_x25519_keys_rejected_at_pairing_and_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.api import push as push_api
+    from sevn.identity import push_keys
+    from sevn.identity.pairing import PairingError
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    low_order = push_keys.b64u(bytes(32))
+    async with memory_host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        frame = complete_frame(started["ticket"], new_device())
+        frame["device_pubkey_x25519"] = low_order
+        with pytest.raises(PairingError) as pairing_exc:
+            await complete(host, frame)
+        assert pairing_exc.value.code == "invalid_params"
+
+        started2 = await start_pairing(owner, scope="member")
+        device = new_device()
+        _sk, device_pk = _x25519_keypair()
+        frame2 = complete_frame(started2["ticket"], device)
+        frame2["device_pubkey_x25519"] = push_keys.b64u(device_pk)
+        paired = await complete(host, frame2)
+        with pytest.raises(push_api.PushError) as register_exc:
+            await push_api.register(paired.device_id, pubkey_x25519=low_order)
+        assert register_exc.value.code == "invalid_params"
+        with pytest.raises(ValueError, match="low-order"):
+            push_keys.validate_public_key(bytes(32))
+
+
+async def test_dispatch_isolates_bad_recipient_and_skips_tokenless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from sevn import notify
+    from sevn.api import push as push_api
+    from sevn.domain.session import open_session
+    from sevn.identity import push_keys
+    from sevn.store.models import PushRegistration
+    from sqlalchemy import update
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+
+        async def pair_x25519(token: str | None) -> str:
+            started = await start_pairing(owner, scope="member")
+            device = new_device()
+            _sk, pk = _x25519_keypair()
+            frame = complete_frame(started["ticket"], device)
+            frame["device_pubkey_x25519"] = push_keys.b64u(pk)
+            paired = await complete(host, frame)
+            if token is not None:
+                await push_api.register(paired.device_id, token=token, platform="ios")
+            return paired.device_id
+
+        tokenless_id = await pair_x25519(None)
+        bad_token = secrets.token_urlsafe(16)
+        good_token = secrets.token_urlsafe(16)
+        bad_id = await pair_x25519(bad_token)
+        good_id = await pair_x25519(good_token)
+        async with open_session() as session:
+            await session.execute(
+                update(PushRegistration)
+                .where(PushRegistration.device_id == bad_id)
+                .values(pubkey_x25519=push_keys.b64u(bytes(32)))
+            )
+            await session.commit()
+
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        real_dispatch = notify.dispatch_notifications
+
+        async def dispatch_with_mock_edge(hub: Any, **kwargs: Any) -> int:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await real_dispatch(hub, client=client, **kwargs)
+
+        monkeypatch.setattr(notify, "dispatch_notifications", dispatch_with_mock_edge)
+
+        async def judge(_body: str) -> Literal["normal"]:
+            return "normal"
+
+        await notify.publish_turn_notification(
+            host.hub,
+            bot_id="bot_1",
+            agent_id="agent_1",
+            title="Builder",
+            body="The build finished.",
+            enabled=True,
+            silent=False,
+            judge=judge,
+        )
+        assert len(seen) == 1
+        payload = json.loads(seen[0].content)
+        assert payload["device_id"] == good_id
+        assert payload["token"] == good_token
+        assert tokenless_id not in {json.loads(item.content)["device_id"] for item in seen}
