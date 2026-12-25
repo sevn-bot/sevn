@@ -116,8 +116,23 @@ jobs:
           enable-cache: true
           python-version: "3.13"
 
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
       - name: Setup
-        run: uv sync --all-packages --all-groups --python 3.13
+        run: |
+          uv sync --all-packages --all-groups --python 3.13
+          pnpm --dir web install --frozen-lockfile
 
       - name: Install bubblewrap
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
