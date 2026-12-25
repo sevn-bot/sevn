@@ -99,7 +99,6 @@ test("renders a paired host attachment with the app sandbox and CSP", async ({
       { url: remote, method: "ui.action" },
     ]);
   } finally {
-    stopHost(a);
-    stopHost(b);
+    await Promise.all([stopHost(a), stopHost(b)]);
   }
 });

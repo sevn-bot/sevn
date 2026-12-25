@@ -30,9 +30,8 @@ test.describe("per-host chat", () => {
     probe(hostB, "bots.create", { name: "Beta on B", op_id: "op_chat_b" });
   });
 
-  test.afterAll(() => {
-    stopHost(hostA);
-    stopHost(hostB);
+  test.afterAll(async () => {
+    await Promise.all([stopHost(hostA), stopHost(hostB)]);
   });
 
   test("open a bot on the second host, chat with it, then chat on the first", async ({
