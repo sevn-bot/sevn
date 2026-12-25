@@ -8,6 +8,7 @@ here logs a token, plaintext body or envelope ciphertext.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -17,6 +18,7 @@ from typing import Any
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from sevn.config import Settings
 from sevn.contracts.errors import ProtocolError
@@ -28,7 +30,12 @@ from sevn.identity.devices import PLATFORM_LIMIT, clean_name
 from sevn.identity.handshake import b64u, unb64u
 from sevn.identity.keys import HostIdentity
 from sevn.identity.push_keys import HostPushKey
+from sevn.log import logger
+from sevn.paths import Paths
+from sevn.protocol.hub import Hub
 from sevn.protocol.registry import Ctx, method
+from sevn.secrets.backends import open_backend
+from sevn.secrets.errors import SecretsBackendError
 from sevn.store.db import utcnow
 from sevn.store.models import Device, PushRegistration
 
@@ -36,6 +43,7 @@ __all__ = [
     "PushDelivery",
     "PushError",
     "build_delivery",
+    "dispatch_notifications",
     "live_activity_payload",
     "push_signing_message",
     "register",
@@ -208,6 +216,96 @@ async def send_delivery(delivery: PushDelivery, *, client: httpx.AsyncClient | N
         return response.status_code
 
 
+async def dispatch_notifications(
+    hub: Hub,
+    *,
+    bot_id: str,
+    agent_id: str,
+    title: str,
+    body: str,
+    seq: int,
+    client: httpx.AsyncClient | None = None,
+) -> int:
+    """Push one finished notification to every live registered device (D7).
+
+    The notification event itself carries only redacted text; each delivery seals its own
+    envelope and POSTs it through the configured edge. Failures are logged by type/status only
+    and never keep the notification path from completing.
+    """
+    edge_url = Settings.load().edge.url
+    if edge_url is None:
+        return 0
+    try:
+        async with open_session() as session:
+            rows = list(
+                await session.scalars(
+                    select(PushRegistration)
+                    .join(Device, Device.id == PushRegistration.device_id)
+                    .where(Device.revoked_at.is_(None))
+                    .where(PushRegistration.pubkey_x25519.is_not(None))
+                )
+            )
+    except SQLAlchemyError:
+        logger.warning("push recipients lookup failed")
+        return 0
+    recipients = [
+        (row.device_id, row.pubkey_x25519, row.token)
+        for row in rows
+        if isinstance(row.pubkey_x25519, str) and row.pubkey_x25519
+    ]
+    if not recipients:
+        return 0
+    try:
+        host_key = await asyncio.to_thread(push_key_from_settings)
+    except (OSError, ValueError, SecretsBackendError):
+        logger.warning("push key unavailable; notification not pushed")
+        return 0
+    plaintext: dict[str, object] = {
+        "bot_id": bot_id,
+        "agent_id": agent_id,
+        "title": title,
+        "body": body,
+        "seq": seq,
+    }
+    deliveries: list[PushDelivery] = []
+    for device_id, pubkey_x25519, token in recipients:
+        try:
+            deliveries.append(
+                build_delivery(
+                    identity=hub.identity,
+                    host_key=host_key,
+                    edge_url=edge_url,
+                    device_id=device_id,
+                    device_pubkey_x25519=pubkey_x25519,
+                    apns_token=token,
+                    plaintext=plaintext,
+                )
+            )
+        except (PushError, ValueError):
+            continue
+    if not deliveries:
+        return 0
+    own_client = client is None
+    caller = client if client is not None else httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S)
+    try:
+        results: list[int | BaseException] = await asyncio.gather(
+            *(send_delivery(delivery, client=caller) for delivery in deliveries),
+            return_exceptions=True,
+        )
+    finally:
+        if own_client:
+            await caller.aclose()
+    delivered = 0
+    for result in results:
+        if isinstance(result, BaseException):
+            logger.warning("push delivery failed: {error}", error=type(result).__name__)
+        elif 200 <= result < 300:
+            delivered += 1
+        else:
+            logger.warning("push delivery failed: {error}", error=result)
+    return delivered
+
+
 def live_activity_payload(
     envelope: Mapping[str, object], state: Mapping[str, object]
 ) -> dict[str, object]:
@@ -257,7 +355,4 @@ def notification_payload(envelope: Mapping[str, object]) -> dict[str, object]:
 
 def push_key_from_settings() -> HostPushKey:
     """Load the host push key using the active settings (used by notification paths)."""
-    from sevn.paths import Paths
-    from sevn.secrets.backends import open_backend
-
     return push_keys.load_or_create_push(open_backend(Settings.load(), Paths.from_env()))

@@ -24,6 +24,8 @@ type Peer = {
   deviceId: string;
   accepted: boolean;
   pending: Record<string, unknown>[];
+  pendingBytes: number;
+  acceptTimer?: ReturnType<typeof setTimeout>;
 };
 
 type Host = {
@@ -37,6 +39,9 @@ type Host = {
 
 const PRESENCE_TIMEOUT_MS = 3_000;
 const PEER_AUTH_TIMEOUT_MS = 5_000;
+const PEER_ACCEPT_TIMEOUT_MS = 10_000;
+const MAX_PENDING_PEER_FRAMES = 16;
+const MAX_PENDING_PEER_BYTES = 64 * 1024;
 
 function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
@@ -206,7 +211,8 @@ export class HostDO {
       }
     }, PEER_AUTH_TIMEOUT_MS);
     server.addEventListener("message", (event: MessageEvent) => {
-      const frame = parseObject(textOf(event.data));
+      const rawText = textOf(event.data);
+      const frame = parseObject(rawText);
       if (frame === null) {
         return;
       }
@@ -231,6 +237,12 @@ export class HostDO {
           deviceId: frame.device_id,
           accepted: false,
           pending: [],
+          pendingBytes: 0,
+          acceptTimer: setTimeout(() => {
+            if (!created.accepted) {
+              closeSocket(server, 4001, "unauthorized");
+            }
+          }, PEER_ACCEPT_TIMEOUT_MS),
         };
         peer = created;
         host.peers.set(created.id, created);
@@ -242,6 +254,14 @@ export class HostDO {
         return;
       }
       if (!peer.accepted) {
+        peer.pendingBytes += rawText.length;
+        if (
+          peer.pending.length >= MAX_PENDING_PEER_FRAMES ||
+          peer.pendingBytes > MAX_PENDING_PEER_BYTES
+        ) {
+          closeSocket(server, 4001, "unauthorized");
+          return;
+        }
         peer.pending.push(frame);
         return;
       }
@@ -250,6 +270,10 @@ export class HostDO {
     server.addEventListener("close", () => {
       clearTimeout(authTimer);
       const host = this.host;
+      if (peer !== null && peer.acceptTimer !== undefined) {
+        clearTimeout(peer.acceptTimer);
+        peer.acceptTimer = undefined;
+      }
       if (host !== null && peer !== null) {
         host.peers.delete(peer.id);
         sendJson(host.ws, { t: "peer.gone", peer: peer.id });
@@ -298,6 +322,10 @@ export class HostDO {
       const peer = host.peers.get(peerId);
       if (peer === undefined) {
         return;
+      }
+      if (peer.acceptTimer !== undefined) {
+        clearTimeout(peer.acceptTimer);
+        peer.acceptTimer = undefined;
       }
       if (frame.t === "peer.accept") {
         peer.accepted = true;

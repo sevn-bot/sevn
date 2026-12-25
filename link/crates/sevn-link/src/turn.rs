@@ -27,6 +27,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 pub const MAX_TTL_S: u64 = 3600;
+const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CredentialsError {
@@ -494,7 +495,7 @@ async fn wait_udp(
     local: SocketAddr,
     server: SocketAddr,
 ) -> Result<SocketAddr, CredentialsError> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + ALLOCATION_TIMEOUT;
     let mut buf = vec![0_u8; 2048];
     loop {
         let packets = drain_writes(client);
@@ -529,9 +530,15 @@ async fn allocate_stream(
     password: String,
     secure: bool,
 ) -> Result<RelayBringup, CredentialsError> {
+    let deadline = Instant::now() + ALLOCATION_TIMEOUT;
     let server = resolve(target).await?;
-    let tcp = TcpStream::connect(server)
+    let connect_left = deadline.saturating_duration_since(Instant::now());
+    if connect_left.is_zero() {
+        return Err(CredentialsError::Failed("relay allocation failed".into()));
+    }
+    let tcp = tokio::time::timeout(connect_left, TcpStream::connect(server))
         .await
+        .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?
         .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
     tcp.set_nodelay(true)
         .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
@@ -542,12 +549,15 @@ async fn allocate_stream(
         let name = ServerName::try_from(target.host.clone())
             .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
         let connector = TlsConnector::from(Arc::new(tls_config()?));
-        RelayStream::Tls(Box::new(
-            connector
-                .connect(name, tcp)
-                .await
-                .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?,
-        ))
+        let handshake_left = deadline.saturating_duration_since(Instant::now());
+        if handshake_left.is_zero() {
+            return Err(CredentialsError::Failed("relay allocation failed".into()));
+        }
+        let tls = tokio::time::timeout(handshake_left, connector.connect(name, tcp))
+            .await
+            .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?
+            .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
+        RelayStream::Tls(Box::new(tls))
     } else {
         RelayStream::Tcp(tcp)
     };
@@ -558,7 +568,6 @@ async fn allocate_stream(
     let (mut read, mut write) = split(stream);
     let mut decoder = TurnStreamDecoder::new();
     let mut buf = vec![0_u8; 8192];
-    let deadline = Instant::now() + Duration::from_secs(15);
     let mut read_bytes = 0_usize;
     let relayed = loop {
         write_stream(&mut client, &mut write).await?;

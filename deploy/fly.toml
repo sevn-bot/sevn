@@ -12,6 +12,8 @@ dockerfile = "deploy/Dockerfile"
 SEVN_HOST_KIND = "vm"
 SEVN_ALLOWED_HOSTS = "sevn-host.fly.dev"
 SEVN_PUBLIC_MODE = "1"
+# Replace with the deployed edge endpoint; public mode refuses to start without it.
+SEVN_EDGE__URL = "https://edge.example"
 
 [[mounts]]
 source = "sevn_data"

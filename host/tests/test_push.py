@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -288,3 +288,83 @@ def test_live_activity_payload_has_only_non_sensitive_fields() -> None:
         push_api.live_activity_payload(envelope, {"running_count": True})
     with pytest.raises(ValueError):
         push_api.live_activity_payload(envelope, {})
+
+
+async def test_turn_notification_dispatches_sealed_push_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from sevn import notify
+    from sevn.api import push as push_api
+    from sevn.identity import push_keys
+    from support.memory import memory_host
+    from support.pairing import owner_client, pair_device
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        device = await pair_device(host, owner)
+        device_sk, device_pk = _x25519_keypair()
+        push_token = secrets.token_urlsafe(16)
+        await push_api.register(
+            device.id,
+            pubkey_x25519=push_keys.b64u(device_pk),
+            token=push_token,
+            platform="ios",
+        )
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        real_dispatch = notify.dispatch_notifications
+
+        async def dispatch_with_mock_edge(hub: Any, **kwargs: Any) -> int:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await real_dispatch(hub, client=client, **kwargs)
+
+        monkeypatch.setattr(notify, "dispatch_notifications", dispatch_with_mock_edge)
+
+        async def judge(_body: str) -> Literal["normal"]:
+            return "normal"
+
+        await notify.publish_turn_notification(
+            host.hub,
+            bot_id="bot_1",
+            agent_id="agent_1",
+            title="Builder",
+            body="The build finished.",
+            enabled=True,
+            silent=False,
+            judge=judge,
+        )
+        assert len(seen) == 1
+        request = seen[0]
+        assert str(request.url) == "https://edge.example/v1/push"
+        assert request.headers["x-sevn-host"] == host.hub.identity.host_id
+        assert request.headers["x-sevn-ts"]
+        assert request.headers["x-sevn-sig"]
+        payload = json.loads(request.content)
+        assert payload["device_id"] == device.id
+        assert payload["token"] == push_token
+        assert "The build finished" not in request.content.decode()
+        host_key = push_api.push_key_from_settings()
+        opened, _ts = push_keys.open_envelope(
+            device_sk,
+            payload["envelope"],
+            host_pubkey_x25519=host_key.public_key,
+            kid=device.id,
+            now=int(payload["envelope"]["ts"]) + 1,
+        )
+        assert opened == {
+            "bot_id": "bot_1",
+            "agent_id": "agent_1",
+            "title": "Builder",
+            "body": "The build finished.",
+            "seq": opened["seq"],
+        }
+        assert isinstance(opened["seq"], int) and opened["seq"] > 0

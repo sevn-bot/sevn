@@ -548,3 +548,27 @@ test("unauthenticated peer has a bounded first-frame timeout", async () => {
   expect(Date.now() - started).toBeLessThan(6500);
   host.close();
 }, 8000);
+
+test("pending peer frames are capped before host acceptance", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "hello",
+    device_id: "dev_pending",
+    ts: Math.floor(Date.now() / 1000),
+    sig: "unverified",
+  });
+  await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_pending",
+  );
+  for (let index = 0; index < 20; index += 1) {
+    peer.send({ type: "candidate", candidate: `candidate-${index}` });
+  }
+  expect((await peer.waitClosed(2000)).code).toBe(4001);
+  host.close();
+});

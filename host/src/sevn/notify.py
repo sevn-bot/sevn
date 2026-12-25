@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
+from sevn.api.push import dispatch_notifications
 from sevn.decisions.base import redact_text
 from sevn.decisions.jev import score_value
 from sevn.protocol.hub import Hub
@@ -48,7 +49,7 @@ async def publish_turn_notification(
         value = "normal"
     if value == "silent":
         return
-    await hub.emit(
+    event = await hub.emit(
         "notify",
         agent_id,
         {
@@ -58,4 +59,12 @@ async def publish_turn_notification(
             "body": safe_body,
             "priority": value,
         },
+    )
+    await dispatch_notifications(
+        hub,
+        bot_id=bot_id,
+        agent_id=agent_id,
+        title=safe_title,
+        body=safe_body,
+        seq=event.seq,
     )

@@ -332,7 +332,7 @@ The same routes and frames are available as a Compose stack in `edge/selfhost/` 
 
 ## fly.io
 
-`deploy/fly.toml` runs one machine with the `/data` volume and `SEVN_PUBLIC_MODE=1`, so the public HTTPS endpoint serves only `/health` and `/hooks/*` (everything else, including `/ws` and the SPA, is 404 at the app). fly's proxy terminates TLS, so public WSS to fly is neither end-to-end private nor used by clients. Like home hosts, fly.io hosts are reached **through the edge + TURN**: the machine needs only outbound UDP/TCP to the TURN relay. Set `SEVN_ALLOWED_HOSTS=<app>.fly.dev`, `fly secrets set` only the optional host identity backup, and deploy with `fly deploy` from the repository root. The machine's identity stays in the volume's age file unless the operator opts into the backup secret.
+`deploy/fly.toml` runs one machine with the `/data` volume and `SEVN_PUBLIC_MODE=1`, so the public HTTPS endpoint serves only `/health` and `/hooks/*` (everything else, including `/ws` and the SPA, is 404 at the app). fly's proxy terminates TLS, so public WSS to fly is neither end-to-end private nor used by clients. Like home hosts, fly.io hosts are reached **through the edge + TURN**: the machine needs only outbound UDP/TCP to the TURN relay. Set `SEVN_ALLOWED_HOSTS=<app>.fly.dev` and `SEVN_EDGE__URL=<https://edge…>` (public mode refuses to start without an edge URL), `fly secrets set` only the optional host identity backup, and deploy with `fly deploy` from the repository root. The machine's identity stays in the volume's age file unless the operator opts into the backup secret.
 
 ## Commands
 

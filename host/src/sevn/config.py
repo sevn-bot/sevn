@@ -7,7 +7,7 @@ import re
 import tomllib
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import (
@@ -363,6 +363,12 @@ class Settings(BaseSettings):
             env_settings,
             TomlConfigSettingsSource(settings_cls, toml_file=toml_file),
         )
+
+    @model_validator(mode="after")
+    def _public_mode_needs_edge(self) -> Self:
+        if self.public_mode and self.edge.url is None:
+            raise ValueError("public_mode requires edge.url (set SEVN_EDGE__URL or [edge] url)")
+        return self
 
     @classmethod
     def load(cls) -> Settings:

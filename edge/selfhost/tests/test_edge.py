@@ -502,6 +502,36 @@ def test_compose_passes_apns_environment() -> None:
         assert f"{name}=" in env_example
 
 
+def test_replaced_host_with_peer_closes_the_old_peer(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        old = hello_host(edge, HOST_ID, key)
+        peer = open_peer(edge, HOST_ID, "dev_phone", old, key)
+        replacement = hello_host(edge, HOST_ID, key)
+        assert close_code(old) == 1000
+        assert close_code(peer) in (1000, 1011, 1006)
+        replacement.close()
+
+
+def test_pending_peer_frames_are_capped_before_host_acceptance(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {"t": "hello", "device_id": "dev_pending", "ts": int(time.time()), "sig": "x"}
+            )
+        )
+        recv_until(host, lambda frame: frame.get("t") == "peer.hello")
+        for index in range(20):
+            peer.send(json.dumps({"type": "candidate", "candidate": f"candidate-{index}"}))
+        assert close_code(peer) == 4001
+        host.close()
+
+
 def test_smoke_script_covers_both_edges() -> None:
     smoke = (ROOT / "edge" / "scripts" / "smoke.ts").read_text(encoding="utf-8")
     for marker in ("host", "peer", "turn", "hooks", "push", "presence"):

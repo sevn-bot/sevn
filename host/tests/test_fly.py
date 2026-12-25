@@ -19,6 +19,9 @@ def test_fly_toml_volume_allowed_hosts_health() -> None:
     assert isinstance(app, str) and app and "<" not in app and ">" not in app
     env = doc.get("env", {})
     assert env.get("SEVN_ALLOWED_HOSTS") == f"{app}.fly.dev"
+    assert env.get("SEVN_PUBLIC_MODE") == "1"
+    edge_url = env.get("SEVN_EDGE__URL")
+    assert isinstance(edge_url, str) and edge_url.startswith("https://")
     mounts = doc.get("mounts")
     assert isinstance(mounts, list)
     assert any(
@@ -42,6 +45,7 @@ def test_public_mode_serves_only_health_and_hooks(
         encoding="utf-8",
     )
     monkeypatch.setenv("SEVN_PUBLIC_MODE", "1")
+    monkeypatch.setenv("SEVN_EDGE__URL", "https://edge.example")
     with running_app(tmp_path, monkeypatch) as (_app, _token, client):
         health = client.get("/health")
         assert health.status_code == 200
@@ -53,6 +57,17 @@ def test_public_mode_serves_only_health_and_hooks(
         hook = client.post("/hooks/unknown-route", content=b"{}")
         assert hook.status_code == 401
         assert hook.json() == {"error": "invalid_signature"}
+
+
+def test_public_mode_requires_an_edge_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sevn.config import Settings
+    from sevn.errors import ConfigError
+
+    monkeypatch.setenv("SEVN_HOME", str(tmp_path))
+    monkeypatch.setenv("SEVN_PUBLIC_MODE", "1")
+    monkeypatch.delenv("SEVN_EDGE__URL", raising=False)
+    with pytest.raises(ConfigError, match=r"public_mode requires edge\.url"):
+        Settings.load()
 
 
 def test_routines_return_public_hook_url_when_edge(

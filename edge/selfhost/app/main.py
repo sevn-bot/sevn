@@ -40,6 +40,9 @@ MAX_HOOK_BODY = 1024 * 1024
 HOOK_TIMEOUT_S = 10.0
 PRESENCE_TIMEOUT_S = 3.0
 HOST_AUTH_TIMEOUT_S = 5.0
+PEER_ACCEPT_TIMEOUT_S = 10.0
+MAX_PENDING_PEER_FRAMES = 16
+MAX_PENDING_PEER_BYTES = 64 * 1024
 TURN_TTL_S = 3600
 DEFAULT_TURN_URLS = (
     "turn:turn.example:3478?transport=udp",
@@ -177,6 +180,8 @@ class Peer:
     ws: WebSocket
     accepted: bool = False
     pending: list[dict[str, object]] = field(default_factory=list)
+    pending_bytes: int = 0
+    accept_task: asyncio.Task[None] | None = None
 
 
 @dataclass
@@ -203,9 +208,9 @@ class Hub:
             self.hosts[host.host_id] = host
         if old is not None:
             await _safe_close(old.ws, 1000, "replaced")
-            for peer in old.peers.values():
+            for peer in list(old.peers.values()):
                 await _safe_close(peer.ws, 1011, "host_replaced")
-            for future in old.pending.values():
+            for future in list(old.pending.values()):
                 if not future.done():
                     future.set_result({"t": "error"})
 
@@ -213,9 +218,9 @@ class Hub:
         async with self.lock:
             if self.hosts.get(host.host_id) is host:
                 self.hosts.pop(host.host_id, None)
-        for peer in host.peers.values():
+        for peer in list(host.peers.values()):
             await _safe_close(peer.ws, 1011, "host_closed")
-        for future in host.pending.values():
+        for future in list(host.pending.values()):
             if not future.done():
                 future.set_result({"t": "error"})
 
@@ -410,6 +415,13 @@ def create_app(
                 device_id=str(first["device_id"]),
                 ws=websocket,
             )
+
+            async def expire_pending() -> None:
+                await asyncio.sleep(PEER_ACCEPT_TIMEOUT_S)
+                if not peer.accepted:
+                    await _safe_close(websocket, 4001, "unauthorized")
+
+            peer.accept_task = asyncio.create_task(expire_pending())
             host.peers[peer.id] = peer
             await host.send({"t": "peer.hello", "peer": peer.id, "hello": first})
             while True:
@@ -418,12 +430,21 @@ def create_app(
                 if frame is None:
                     continue
                 if not peer.accepted:
+                    peer.pending_bytes += len(raw)
+                    if (
+                        len(peer.pending) >= MAX_PENDING_PEER_FRAMES
+                        or peer.pending_bytes > MAX_PENDING_PEER_BYTES
+                    ):
+                        await _safe_close(websocket, 4001, "unauthorized")
+                        return
                     peer.pending.append(frame)
                     continue
                 await host.send({"t": "signal", "peer": peer.id, "signal": frame})
         except WebSocketDisconnect:
             pass
         finally:
+            if peer is not None and peer.accept_task is not None:
+                peer.accept_task.cancel()
             if host is not None and peer is not None:
                 host.peers.pop(peer.id, None)
                 with suppress(Exception):
@@ -585,6 +606,9 @@ async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
         peer = host.peers.get(str(peer_id))
         if peer is None:
             return
+        if peer.accept_task is not None:
+            peer.accept_task.cancel()
+            peer.accept_task = None
         if kind == "peer.accept":
             peer.accepted = True
             with suppress(Exception):
