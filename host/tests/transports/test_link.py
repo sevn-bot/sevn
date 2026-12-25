@@ -600,6 +600,29 @@ async def test_link_is_not_ready_before_the_sidecar_hello(
     assert supervisor.ready
 
 
+def test_link_binary_resolves_from_sevn_runtimes_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports.link import LinkSupervisor, _resolve_binary
+
+    runtime_bin = tmp_path / "runtimes" / "sevn-link" / "sevn-link"
+    runtime_bin.parent.mkdir(parents=True)
+    runtime_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    runtime_bin.chmod(0o755)
+    monkeypatch.setenv("SEVN_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SEVN_RUNTIMES_DIR", str(tmp_path / "runtimes"))
+    monkeypatch.delenv("SEVN_LINK__BINARY", raising=False)
+    settings = Settings()
+    paths = Paths.from_env()
+    assert _resolve_binary(settings, paths) == runtime_bin
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=paths, hub=hub, settings=settings)
+    assert supervisor.binary == runtime_bin
+    assert supervisor.enabled
+
+
 def test_edge_config_supervises_link_with_key_file_and_cleans_up(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

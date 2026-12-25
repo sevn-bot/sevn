@@ -152,6 +152,7 @@ async fn edge_host_runtime_reconnects_and_signs_hello() {
         event_tx,
         out_rx,
     ));
+    let mut last_ts = 0_i64;
     for expected_ts in 0..2 {
         let hello = tokio::time::timeout(std::time::Duration::from_secs(3), hello_rx.recv())
             .await
@@ -161,8 +162,9 @@ async fn edge_host_runtime_reconnects_and_signs_hello() {
         assert_eq!(hello["host_id"], "host_edge");
         let ts = hello["ts"].as_i64().expect("ts");
         if expected_ts == 1 {
-            assert!(ts >= 0);
+            assert!(ts > last_ts, "reconnect hello timestamp must increase");
         }
+        last_ts = ts;
         let sig_bytes = b64u_decode(hello["sig"].as_str().expect("sig"));
         let sig = Signature::from_slice(&sig_bytes).expect("sig bytes");
         verifying
@@ -177,6 +179,92 @@ async fn edge_host_runtime_reconnects_and_signs_hello() {
             event,
             EdgeEvent::Frame(_) | EdgeEvent::Disconnected
         ));
+    }
+    task.abort();
+    server.abort();
+}
+
+#[tokio::test]
+async fn edge_host_rejections_back_off_without_timestamp_creep() {
+    use sevn_link::config::EdgeConfig;
+    use sevn_link::edge_host::run_edge_socket;
+    use sevn_link::signal::edge::unix_now;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let seed = [47_u8; 32];
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (hello_tx, mut hello_rx) = mpsc::unbounded_channel::<(usize, Value)>();
+    let server = tokio::spawn(async move {
+        for attempt in 0..4 {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = accept_async(stream).await.expect("ws accept");
+            let first = ws.next().await.expect("hello").expect("text");
+            let Message::Text(text) = first else {
+                panic!("expected text hello");
+            };
+            let hello: Value = serde_json::from_str(&text).expect("hello json");
+            hello_tx.send((attempt, hello)).expect("hello channel");
+            if attempt < 3 {
+                // A rejected host hello is a clean WebSocket close (the edge closes with 4001).
+                ws.close(Some(CloseFrame {
+                    code: CloseCode::Library(4001),
+                    reason: "unauthorized".into(),
+                }))
+                .await
+                .expect("reject close");
+            } else {
+                ws.send(Message::Text(json!({"t": "hello.ok"}).to_string().into()))
+                    .await
+                    .expect("ack");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                ws.close(None).await.expect("close");
+            }
+        }
+    });
+    let (event_tx, _event_rx) = mpsc::channel::<sevn_link::edge_host::EdgeEvent>(16);
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<Value>();
+    let _keep_out = out_tx;
+    let task = tokio::spawn(run_edge_socket(
+        EdgeConfig {
+            url: format!("ws://{addr}"),
+            host_id: "host_edge".into(),
+            host_seed: seed,
+        },
+        event_tx,
+        out_rx,
+    ));
+    let mut first_at = None;
+    let mut fourth_at = None;
+    let mut timestamps = Vec::new();
+    for _ in 0..4 {
+        let (attempt, hello) =
+            tokio::time::timeout(tokio::time::Duration::from_secs(5), hello_rx.recv())
+                .await
+                .expect("hello timeout")
+                .expect("hello");
+        let now = std::time::Instant::now();
+        if attempt == 0 {
+            first_at = Some(now);
+        }
+        if attempt == 3 {
+            fourth_at = Some(now);
+        }
+        assert_eq!(hello["t"], "hello");
+        timestamps.push(hello["ts"].as_i64().expect("ts"));
+    }
+    let elapsed = fourth_at.expect("fourth") - first_at.expect("first");
+    assert!(
+        elapsed >= tokio::time::Duration::from_millis(1000),
+        "rejected hellos must grow backoff, took {elapsed:?}"
+    );
+    let wall = unix_now();
+    for ts in timestamps {
+        assert!(
+            ts <= wall + 1,
+            "rejected hellos must not advance ts into the edge skew window: {ts} vs {wall}"
+        );
     }
     task.abort();
     server.abort();

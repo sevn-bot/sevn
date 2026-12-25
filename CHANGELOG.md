@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Remote access: pairing with scopes, end-to-end WebRTC via edge (Cloudflare or self-hosted), multi-host clients, fly.io hosts via TURN, authenticated push envelopes.
+- Remote access: pairing with scopes, end-to-end WebRTC via edge (Cloudflare or self-hosted), multi-host clients, fly.io hosts via TURN, authenticated push envelopes; the container images ship the `sevn-link` sidecar under `/opt/sevn/runtimes/sevn-link/` for edge-connected hosts.
 - Stop the macOS app offering to connect to a running sevn install that does not report its home folder: the app signed in with its own token and was rejected. It now asks for an upgrade or to use the app's host.
 - Fix the macOS CI job hanging on `test`: the Apple tests' fake transport left a receive that started after close waiting forever. The job now also stops after 90 minutes.
 - Add the macOS app (`apps/apple/`): chat, task lanes, agent UI, secret forms, host manager, persistent GRDB event log, menu-bar extra and permissions guide, Swift contracts codegen, and the ad-hoc bundle plus signed/notarized release workflow.

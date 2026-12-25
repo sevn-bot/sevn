@@ -1,6 +1,7 @@
 # Multi-stage image: node:22 builds the SPA, a runtimes stage downloads the
-# pinned CLI runtimes, then uv installs the host on python:3.13-slim. The
-# server runs as the non-root user sevn (uid 10001).
+# pinned CLI runtimes, a link stage builds the sevn-link sidecar, then uv
+# installs the host on python:3.13-slim. The server runs as the non-root user
+# sevn (uid 10001).
 #
 # SEVN_ALLOWED_HOSTS (D8): comma-separated Host values the Origin/Host guard
 # accepts in addition to 127.0.0.1:<port>, localhost:<port>, and [::1]:<port>.
@@ -30,12 +31,22 @@ WORKDIR /src/web
 
 RUN npm install -g pnpm@11.8.0
 
-COPY web/package.json web/pnpm-lock.yaml ./
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json web/vite.config.ts web/index.html ./
 COPY web/src ./src
 RUN pnpm run build
+
+# The sevn-link sidecar (plan 0080 D4/D9): the Rust edge/WebRTC host client.
+# The final image installs it under /opt/sevn/runtimes/sevn-link, outside the
+# /data volume, where the host resolves it through SEVN_RUNTIMES_DIR.
+FROM rust:1.98.1-slim-bookworm AS link
+
+WORKDIR /src
+
+COPY link link
+RUN cargo build --release --locked --manifest-path link/Cargo.toml --bin sevn-link
 
 # The runtimes stage only produces files, so deploy/Dockerfile.ubuntu uses the
 # same stage and the two builds share its cache.
@@ -90,6 +101,7 @@ RUN apt-get update \
     && chown sevn:sevn /data
 
 COPY --from=runtimes /opt/sevn/runtimes /opt/sevn/runtimes
+COPY --from=link /src/link/target/release/sevn-link /opt/sevn/runtimes/sevn-link/sevn-link
 ENV SEVN_RUNTIMES_DIR=/opt/sevn/runtimes
 RUN for name in claude opencode codex cursor-agent; do \
         ln -s "/opt/sevn/runtimes/$name/current/$name" "/usr/local/bin/$name"; \

@@ -39,18 +39,34 @@ pub async fn run_edge_socket(
     let mut last_ts = 0_i64;
     loop {
         let ts = unix_now().max(last_ts + 1);
-        last_ts = ts;
-        match session(&url, &config, &events_tx, &mut out_rx, ts).await {
-            Ok(()) => {
-                backoff = Duration::from_millis(200);
-            }
+        let mut authenticated = false;
+        match session(
+            &url,
+            &config,
+            &events_tx,
+            &mut out_rx,
+            ts,
+            &mut authenticated,
+        )
+        .await
+        {
+            Ok(()) => {}
             Err(err) => {
                 tracing::warn!(error = %err, "edge host socket closed; reconnecting");
             }
         }
+        if authenticated {
+            // Only an accepted hello advances the replay floor and resets backoff. A clean
+            // close without hello.ok (for example an edge 4001 refusal) must not make the
+            // reconnect loop spin at 200 ms or push ts ahead of the edge's skew window.
+            last_ts = ts;
+            backoff = Duration::from_millis(200);
+        }
         let _ = events_tx.send(EdgeEvent::Disconnected).await;
         tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(max_backoff);
+        if !authenticated {
+            backoff = (backoff * 2).min(max_backoff);
+        }
     }
 }
 
@@ -60,6 +76,7 @@ async fn session(
     events_tx: &mpsc::Sender<EdgeEvent>,
     out_rx: &mut mpsc::UnboundedReceiver<Value>,
     ts: i64,
+    authenticated: &mut bool,
 ) -> Result<(), String> {
     let (mut ws, _) = connect_async(url).await.map_err(|err| err.to_string())?;
     let hello = json!({
@@ -84,10 +101,13 @@ async fn session(
             incoming = ws.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if let Ok(value) = serde_json::from_str::<Value>(&text)
-                            && events_tx.send(EdgeEvent::Frame(value)).await.is_err()
-                        {
-                            return Ok(());
+                        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                            if value.get("t").and_then(Value::as_str) == Some("hello.ok") {
+                                *authenticated = true;
+                            }
+                            if events_tx.send(EdgeEvent::Frame(value)).await.is_err() {
+                                return Ok(());
+                            }
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {

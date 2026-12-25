@@ -15,11 +15,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 import sevn
-from sevn.config import LinkSettings, Settings
+from sevn.config import Settings
 from sevn.log import logger
 from sevn.paths import Paths
 from sevn.protocol.errors import Scope
 from sevn.protocol.session import Session
+from sevn.runtime.installs import runtimes_root
 from sevn.transports.base import ConnectionClosed
 from sevn.transports.edge import (
     accept_edge_hook,
@@ -91,18 +92,19 @@ async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, dict[str, obje
     return kind, cast("dict[str, object]", payload)
 
 
-def _resolve_binary(settings: LinkSettings, paths: Paths) -> Path | None:
-    if settings.binary is not None:
-        return settings.binary
+def _resolve_binary(settings: Settings, paths: Paths) -> Path | None:
+    if settings.link.binary is not None:
+        return settings.link.binary
     env_binary = os.environ.get("SEVN_LINK__BINARY")
     if env_binary:
         return Path(env_binary)
-    home_candidate = paths.home / "runtimes" / "sevn-link" / "sevn-link"
-    if home_candidate.is_file():
-        return home_candidate
-    package_candidate = Path(sevn.__file__).resolve().parent / "sevn-link"
-    if package_candidate.is_file():
-        return package_candidate
+    for candidate in (
+        runtimes_root(settings) / "sevn-link" / "sevn-link",
+        paths.home / "runtimes" / "sevn-link" / "sevn-link",
+        Path(sevn.__file__).resolve().parent / "sevn-link",
+    ):
+        if candidate.is_file():
+            return candidate
     return None
 
 
@@ -236,7 +238,7 @@ class LinkSupervisor:
         self.hub = hub
         self.settings = settings
         self.socket_path = paths.run / "link.sock"
-        self.binary = _resolve_binary(settings.link, paths)
+        self.binary = _resolve_binary(settings, paths)
         if settings.link.enabled is not None:
             self.enabled = settings.link.enabled
         else:
