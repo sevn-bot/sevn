@@ -51,7 +51,7 @@ test: test-host test-web test-link test-edge test-apple test-linux-app
 
 test-host:
 	@parallel=""; \
-	if uv run python -c "import xdist" 2>/dev/null; then parallel="-n auto"; fi; \
+	if [ -n "$$SEVN_PYTEST_XDIST" ] && uv run python -c "import xdist" 2>/dev/null; then parallel="-n auto --dist loadfile"; fi; \
 	status=0; \
 	uv run pytest $$parallel $(PYTEST_FLAGS) $(PYTEST_ARGS) || status=$$?; \
 	if [ $$status -eq 5 ]; then exit 0; fi; \

@@ -50,10 +50,14 @@ jobs:
             web:
               - 'web/**'
               - 'contracts/**'
+              - 'Makefile'
             link:
               - 'link/**'
+              - 'contracts/**'
+              - 'Makefile'
             edge:
               - 'edge/**'
+              - 'Makefile'
             deploy:
               - 'deploy/**'
               - 'host/**'
@@ -61,6 +65,7 @@ jobs:
               - 'skills/**'
               - '**/pyproject.toml'
               - 'uv.lock'
+              - '.dockerignore'
             apple:
               - 'apps/apple/**'
               - 'link/**'
@@ -69,6 +74,8 @@ jobs:
               - 'skills/**'
               - '**/pyproject.toml'
               - 'uv.lock'
+              - 'contracts/**'
+              - 'Makefile'
             linux-app:
               - 'apps/linux/**'
               - 'web/**'
@@ -76,6 +83,8 @@ jobs:
               - 'skills/**'
               - '**/pyproject.toml'
               - 'uv.lock'
+              - 'contracts/**'
+              - 'Makefile'
 
   lint-typecheck:
     runs-on: ubuntu-latest
@@ -176,6 +185,8 @@ jobs:
       - name: test-host
         env:
           SEVN_SKIP_LINUX_APP: "1"
+          SEVN_PYTEST_XDIST: "1"
+          PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
         run: make test-host
 
   test-web:
@@ -372,12 +383,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Create builder user
+        run: useradd --create-home --uid 1001 builder
+
       - name: Cache uv and pnpm deps
         uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
         with:
           path: |
             .venv
             web/node_modules
+            /home/builder/.cache/uv
+            /home/builder/.local/share/uv
+            /home/builder/.local/share/pnpm/store
           key: host-arch-${{ hashFiles('uv.lock', 'web/pnpm-lock.yaml') }}
           restore-keys: |
             host-arch-
@@ -395,7 +412,7 @@ jobs:
 
       - name: Host tests
         run: |
-          useradd --create-home --uid 1001 builder
+          chown -R builder /home/builder
           chown -R builder "$GITHUB_WORKSPACE"
           runuser -u builder -- env HOME=/home/builder sh -c \
             'pnpm --dir web install --frozen-lockfile && uv sync --all-packages --all-groups --python 3.13 && make test-host'
