@@ -25,9 +25,8 @@ test.describe("direct multi-host", () => {
     probe(hostB, "bots.create", { name: "Beta on B", op_id: "op_e2e_b" });
   });
 
-  test.afterAll(() => {
-    stopHost(hostA);
-    stopHost(hostB);
+  test.afterAll(async () => {
+    await Promise.all([stopHost(hostA), stopHost(hostB)]);
   });
 
   test("pair the second host from the first SPA, see both hosts' bots, revoke, see it drop", async ({

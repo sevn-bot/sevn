@@ -10,6 +10,7 @@ import {
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { stopProcessGroup } from "./stopgroup.ts";
 
 export const TEST_HOSTNAME = "host-b.sevn.test";
 export const RESOLVER_ARGS = [
@@ -150,29 +151,19 @@ async function startHost(
     host.token = await waitForHost(child, home, port);
     return host;
   } catch (error) {
-    stopHost(host);
+    await stopHost(host);
     throw error;
   }
 }
 
-export function stopHost(host: Host | undefined): void {
+export async function stopHost(host: Host | undefined): Promise<void> {
   if (host === undefined) {
     return;
   }
-  try {
-    if (host.child.pid !== undefined) {
-      process.kill(-host.child.pid, "SIGTERM");
-    }
-  } catch {
-    // Already gone.
+  if (host.child.pid !== undefined) {
+    await stopProcessGroup(host.child.pid);
   }
-  // The host can still close SQLite sidecars as its process group exits.
-  rmSync(host.home, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 100,
-  });
+  rmSync(host.home, { recursive: true, force: true });
 }
 
 export function sevn(host: Host, args: string[]): string {
@@ -220,8 +211,7 @@ export async function startTwoHosts(
       return { a, b };
     } catch (error) {
       failure = error;
-      stopHost(a);
-      stopHost(b);
+      await Promise.all([stopHost(a), stopHost(b)]);
     } finally {
       await reservedA.release();
       await reservedB.release();
