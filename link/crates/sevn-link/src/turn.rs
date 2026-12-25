@@ -3,8 +3,11 @@
 //! str0m 0.24.1 has no TURN client; this carries the spike's `rtc-turn` 0.21.1 adapter
 //! condition (verdict 0002) and the edge credential model (`turn:` UDP/TCP, `turns:` 443).
 
-use std::net::{IpAddr, SocketAddr};
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
@@ -16,7 +19,9 @@ use rustls::pki_types::ServerName;
 use sansio::Protocol;
 use serde_json::{Value, json};
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf, split};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf, split,
+};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -195,7 +200,6 @@ fn parse_endpoint(url: &str) -> Result<TurnEndpoint, CredentialsError> {
 // --- The spike's rtc-turn 0.21.1 adapter (verdict 0002 condition) ----------------------------
 
 struct Target {
-    secure: bool,
     host: String,
     port: u16,
 }
@@ -204,8 +208,59 @@ pub struct RelayBringup {
     pub side: TurnSide,
     pub sock: Arc<UdpSocket>,
     pub net_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
-    pub tls: bool,
+    /// True for stream transports (TURN over TCP or TLS) whose frames arrive on `net_rx`.
+    pub stream: bool,
 }
+
+enum RelayStream {
+    Tcp(TcpStream),
+    Tls(Box<TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for RelayStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            RelayStream::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+            RelayStream::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for RelayStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, io::Error>> {
+        match &mut *self {
+            RelayStream::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
+            RelayStream::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+        match &mut *self {
+            RelayStream::Tcp(stream) => Pin::new(stream).poll_flush(cx),
+            RelayStream::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), io::Error>> {
+        match &mut *self {
+            RelayStream::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+            RelayStream::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+type RelayWrite = WriteHalf<RelayStream>;
 
 pub struct TurnSide {
     client: Client,
@@ -213,7 +268,7 @@ pub struct TurnSide {
     server: SocketAddr,
     local: SocketAddr,
     udp: Option<Arc<UdpSocket>>,
-    tls_write: Option<WriteHalf<TlsStream<TcpStream>>>,
+    stream_write: Option<RelayWrite>,
     permitted: Vec<SocketAddr>,
     pending: Vec<SocketAddr>,
 }
@@ -277,7 +332,7 @@ impl TurnSide {
     }
 
     pub fn ingest(&mut self, data: &[u8]) -> Result<Vec<(SocketAddr, Vec<u8>)>, CredentialsError> {
-        let proto = if self.tls_write.is_some() {
+        let proto = if self.stream_write.is_some() {
             TransportProtocol::TCP
         } else {
             TransportProtocol::UDP
@@ -310,7 +365,7 @@ impl TurnSide {
     pub async fn flush(&mut self) -> Result<(), CredentialsError> {
         let _ = Protocol::handle_timeout(&mut self.client, Instant::now());
         let packets = drain_writes(&mut self.client);
-        if let Some(write) = &mut self.tls_write {
+        if let Some(write) = &mut self.stream_write {
             for packet in &packets {
                 write
                     .write_all(packet)
@@ -349,24 +404,36 @@ pub async fn allocate(
     let mut last_error = CredentialsError::Failed("relay allocation failed".into());
     for endpoint in endpoints {
         let target = Target {
-            secure: endpoint.secure,
             host: endpoint.host.clone(),
             port: endpoint.port,
         };
-        let result = if target.secure {
-            allocate_tls(
-                &target,
-                credentials.username.clone(),
-                credentials.credential.clone(),
-            )
-            .await
-        } else {
-            allocate_udp(
-                &target,
-                credentials.username.clone(),
-                credentials.credential.clone(),
-            )
-            .await
+        let result = match endpoint.transport {
+            TransportProtocolKind::Tls => {
+                allocate_stream(
+                    &target,
+                    credentials.username.clone(),
+                    credentials.credential.clone(),
+                    true,
+                )
+                .await
+            }
+            TransportProtocolKind::Tcp => {
+                allocate_stream(
+                    &target,
+                    credentials.username.clone(),
+                    credentials.credential.clone(),
+                    false,
+                )
+                .await
+            }
+            TransportProtocolKind::Udp => {
+                allocate_udp(
+                    &target,
+                    credentials.username.clone(),
+                    credentials.credential.clone(),
+                )
+                .await
+            }
         };
         match result {
             Ok(bringup) => return Ok(bringup),
@@ -382,7 +449,12 @@ async fn allocate_udp(
     password: String,
 ) -> Result<RelayBringup, CredentialsError> {
     let server = resolve(target).await?;
-    let sock = UdpSocket::bind("0.0.0.0:0")
+    let bind_addr = if server.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let sock = UdpSocket::bind(bind_addr)
         .await
         .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
     sock.connect(server)
@@ -406,13 +478,13 @@ async fn allocate_udp(
             server,
             local,
             udp: Some(Arc::clone(&sock)),
-            tls_write: None,
+            stream_write: None,
             permitted: Vec::new(),
             pending: Vec::new(),
         },
         sock,
         net_rx,
-        tls: false,
+        stream: false,
     })
 }
 
@@ -451,51 +523,58 @@ async fn wait_udp(
     }
 }
 
-async fn allocate_tls(
+async fn allocate_stream(
     target: &Target,
     username: String,
     password: String,
+    secure: bool,
 ) -> Result<RelayBringup, CredentialsError> {
     let server = resolve(target).await?;
     let tcp = TcpStream::connect(server)
         .await
-        .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
+        .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
     tcp.set_nodelay(true)
-        .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
+        .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
     let local = tcp
         .local_addr()
-        .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
-    let name = ServerName::try_from(target.host.clone())
-        .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
-    let connector = TlsConnector::from(Arc::new(tls_config()?));
-    let mut stream = connector
-        .connect(name, tcp)
-        .await
-        .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
+        .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
+    let stream = if secure {
+        let name = ServerName::try_from(target.host.clone())
+            .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?;
+        let connector = TlsConnector::from(Arc::new(tls_config()?));
+        RelayStream::Tls(Box::new(
+            connector
+                .connect(name, tcp)
+                .await
+                .map_err(|_| CredentialsError::Failed("relay tls failed".into()))?,
+        ))
+    } else {
+        RelayStream::Tcp(tcp)
+    };
     let mut client = make_client(local, server, username, password, TransportProtocol::TCP)?;
     client
         .allocate(Instant::now())
         .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
+    let (mut read, mut write) = split(stream);
     let mut decoder = TurnStreamDecoder::new();
     let mut buf = vec![0_u8; 8192];
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut read_bytes = 0_usize;
     let relayed = loop {
-        write_tls(&mut client, &mut stream).await?;
+        write_stream(&mut client, &mut write).await?;
         if let Some(addr) = poll_alloc(&mut client)? {
             break addr;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             let reason = if read_bytes == 0 {
-                "relay tls failed"
+                "relay stream failed"
             } else {
                 "relay allocation failed"
             };
             return Err(CredentialsError::Failed(reason.into()));
         }
-        match tokio::time::timeout(left.min(Duration::from_millis(200)), stream.read(&mut buf))
-            .await
+        match tokio::time::timeout(left.min(Duration::from_millis(200)), read.read(&mut buf)).await
         {
             Ok(Ok(0)) | Ok(Err(_)) => {
                 return Err(CredentialsError::Failed("relay allocation failed".into()));
@@ -515,11 +594,15 @@ async fn allocate_tls(
             }
         }
     };
-    let (read, write) = split(stream);
     let (tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(read_tls(read, decoder, tx));
+    tokio::spawn(read_stream(read, decoder, tx));
+    let sock_addr = if server.is_ipv4() {
+        "127.0.0.1:0"
+    } else {
+        "[::1]:0"
+    };
     let sock = Arc::new(
-        UdpSocket::bind("127.0.0.1:0")
+        UdpSocket::bind(sock_addr)
             .await
             .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?,
     );
@@ -530,19 +613,19 @@ async fn allocate_tls(
             server,
             local,
             udp: None,
-            tls_write: Some(write),
+            stream_write: Some(write),
             permitted: Vec::new(),
             pending: Vec::new(),
         },
         sock,
         net_rx,
-        tls: true,
+        stream: true,
     })
 }
 
-async fn write_tls(
+async fn write_stream<W: AsyncWrite + Unpin>(
     client: &mut Client,
-    stream: &mut TlsStream<TcpStream>,
+    stream: &mut W,
 ) -> Result<(), CredentialsError> {
     let packets = drain_writes(client);
     for packet in &packets {
@@ -560,8 +643,8 @@ async fn write_tls(
     Ok(())
 }
 
-async fn read_tls(
-    mut read: ReadHalf<TlsStream<TcpStream>>,
+async fn read_stream(
+    mut read: ReadHalf<RelayStream>,
     mut decoder: TurnStreamDecoder,
     tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
 ) {
@@ -663,15 +746,19 @@ async fn resolve(target: &Target) -> Result<SocketAddr, CredentialsError> {
     let addrs = tokio::net::lookup_host((target.host.as_str(), target.port))
         .await
         .map_err(|_| CredentialsError::Failed("relay dns failed".into()))?;
+    let mut ipv6 = None;
     for addr in addrs {
-        if addr.ip() == IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED) {
+        if addr.ip().is_unspecified() {
             continue;
         }
         if addr.is_ipv4() {
             return Ok(addr);
         }
+        if ipv6.is_none() {
+            ipv6 = Some(addr);
+        }
     }
-    Err(CredentialsError::Failed("relay dns failed".into()))
+    ipv6.ok_or_else(|| CredentialsError::Failed("relay dns failed".into()))
 }
 
 fn tls_config() -> Result<rustls::ClientConfig, CredentialsError> {

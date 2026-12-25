@@ -21,6 +21,11 @@ cp .env.example .env    # set TURN_SECRET, SEVN_EDGE_DOMAIN, TURN_URLS
 docker compose up -d
 ```
 
+Optional push dispatch: set `APNS_KEY_P8` (PEM text; put it in `.env`, never in git),
+`APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` and optionally `APNS_BASE_URL` in `.env`; the Compose
+stack passes them into the edge container. With them empty, `/v1/push` validates the sealed
+envelope and returns `202` queued without sending to APNs.
+
 The edge stores only `host_id → pubkey` in SQLite (`/data/edge.sqlite`). There is nothing else
 to back up; register a host's public key with:
 

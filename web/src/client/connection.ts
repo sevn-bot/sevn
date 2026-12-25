@@ -1177,6 +1177,7 @@ function edgeSocket(
     }
   };
   let readyState = 0;
+  let authenticated = false;
   const transport = new EdgeWebRtcTransport({
     edgeUrl: edge.edgeUrl,
     hostId: edge.hostId,
@@ -1199,6 +1200,7 @@ function edgeSocket(
     },
     onOpen: () => {
       if (readyState === 0) {
+        authenticated = true;
         readyState = 1;
         emit("open", {});
       }
@@ -1220,6 +1222,9 @@ function edgeSocket(
     },
     get bufferedAmount(): number {
       return transport.bufferedAmount;
+    },
+    get sevnEdgeVerified(): boolean {
+      return authenticated;
     },
     set binaryType(_value: string) {},
     addEventListener(type: string, listener: SocketListener): void {
@@ -1252,6 +1257,13 @@ function edgeSocket(
     void transport.start();
   });
   return adapter as unknown as WebSocket;
+}
+
+function edgeVerified(socket: WebSocket): boolean {
+  return (
+    (socket as WebSocket & { sevnEdgeVerified?: unknown }).sevnEdgeVerified ===
+    true
+  );
 }
 
 function start(
@@ -1296,8 +1308,9 @@ function start(
     options.onStatus === undefined ? [] : [options.onStatus];
   // D6: a paired device trusts a socket only once its challenge verified against the pinned
   // key. A loopback dial reaches this machine's own host, which skips the challenge (D4).
-  const challengeRequired =
-    edge === undefined && device !== undefined && !dialsLoopback(url);
+  // Edge sockets verify internally in EdgeWebRtcTransport; the adapter marker below keeps
+  // this outer welcome guard active for them as defense-in-depth too.
+  const challengeRequired = device !== undefined && !dialsLoopback(url);
   let verified: WebSocket | null = null;
   const tickHandlers = new Map<
     string,
@@ -1695,7 +1708,11 @@ function start(
       }
       return;
     }
-    if (challengeRequired && verified !== from) {
+    if (
+      challengeRequired &&
+      verified !== from &&
+      !(edge !== undefined && edgeVerified(from))
+    ) {
       if (frame.t === "welcome") {
         halt(new HostIdentityChanged(), "identity_changed");
       }

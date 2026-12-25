@@ -469,6 +469,39 @@ def test_replaced_host_socket_closes_the_old_host(tmp_path: Path) -> None:
         replacement.close()
 
 
+def test_peer_socket_first_frame_has_auth_timeout(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    key = Ed25519PrivateKey.generate()
+    previous = selfhost_main.HOST_AUTH_TIMEOUT_S
+    selfhost_main.HOST_AUTH_TIMEOUT_S = 0.2
+    try:
+        with running_edge(tmp_path) as edge:
+            edge.register_host(HOST_ID, b64u(raw_public(key)))
+            host = hello_host(edge, HOST_ID, key)
+            started = time.monotonic()
+            peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+            assert close_code(peer) == 4001
+            assert time.monotonic() - started < 2.0
+            host.close()
+    finally:
+        selfhost_main.HOST_AUTH_TIMEOUT_S = previous
+
+
+def test_compose_passes_apns_environment() -> None:
+    compose = (ROOT / "edge" / "selfhost" / "compose.yaml").read_text(encoding="utf-8")
+    env_example = (ROOT / "edge" / "selfhost" / ".env.example").read_text(encoding="utf-8")
+    for name in (
+        "APNS_KEY_P8",
+        "APNS_KEY_ID",
+        "APNS_TEAM_ID",
+        "APNS_TOPIC",
+        "APNS_BASE_URL",
+    ):
+        assert f"{name}: ${{{name}:-" in compose
+        assert f"{name}=" in env_example
+
+
 def test_smoke_script_covers_both_edges() -> None:
     smoke = (ROOT / "edge" / "scripts" / "smoke.ts").read_text(encoding="utf-8")
     for marker in ("host", "peer", "turn", "hooks", "push", "presence"):

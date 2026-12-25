@@ -388,7 +388,12 @@ def create_app(
         host = hub.host(host_id)
         peer: Peer | None = None
         try:
-            first_raw = await websocket.receive_text()
+            try:
+                async with asyncio.timeout(HOST_AUTH_TIMEOUT_S):
+                    first_raw = await websocket.receive_text()
+            except TimeoutError:
+                await _safe_close(websocket, 4001, "unauthorized")
+                return
             first = _parse_object(first_raw)
             if (
                 first is None

@@ -96,7 +96,7 @@ struct RelayNet {
     side: TurnSide,
     sock: Arc<UdpSocket>,
     net_rx: mpsc::UnboundedReceiver<Vec<u8>>,
-    tls: bool,
+    stream: bool,
     relayed: SocketAddr,
 }
 
@@ -184,7 +184,7 @@ async fn run_peer(
                 side: bringup.side,
                 sock: bringup.sock,
                 net_rx: bringup.net_rx,
-                tls: bringup.tls,
+                stream: bringup.stream,
                 relayed,
             })),
             candidates,
@@ -350,7 +350,7 @@ async fn next_input(net: &mut PeerNet) -> NetInput {
             None => NetInput::Closed,
         },
         PeerNet::Relay(relay) => {
-            if relay.tls {
+            if relay.stream {
                 match relay.net_rx.recv().await {
                     Some(frame) => NetInput::Relay(frame),
                     None => NetInput::Closed,

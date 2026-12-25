@@ -372,6 +372,7 @@ export class EdgeWebRtcTransport {
   private readonly options: EdgeTransportOptions;
   private readonly pc: RTCPeerConnection;
   private readonly channels: Map<string, RTCDataChannel>;
+  private readonly dynamicChannels = new Set<RTCDataChannel>();
   private readonly openChannels = new Set<string>();
   private readonly pendingLocalCandidates: PendingCandidate[] = [];
   private readonly pendingRemoteCandidates: RTCIceCandidateInit[] = [];
@@ -384,6 +385,8 @@ export class EdgeWebRtcTransport {
   private remoteDescriptionSet = false;
   private signalChain: Promise<void> = Promise.resolve();
   private accepted = false;
+  private challengeStarted = false;
+  private challengeVerified = false;
 
   constructor(options: EdgeTransportOptions) {
     this.options = options;
@@ -395,6 +398,9 @@ export class EdgeWebRtcTransport {
       iceTransportPolicy: options.iceTransportPolicy ?? "relay",
     });
     this.channels = new Map();
+    this.pc.ondatachannel = (event: RTCDataChannelEvent) => {
+      this.acceptDynamicChannel(event.channel);
+    };
     for (const label of ["rpc", "events", "files"] as const) {
       const id = label === "rpc" ? 0 : label === "events" ? 1 : 2;
       const channel = this.pc.createDataChannel(label, {
@@ -708,6 +714,20 @@ export class EdgeWebRtcTransport {
     );
   }
 
+  private acceptDynamicChannel(channel: RTCDataChannel): void {
+    if (!channel.label.startsWith("stream:")) {
+      return;
+    }
+    channel.binaryType = "arraybuffer";
+    channel.onmessage = (event: MessageEvent) => {
+      this.deliverBinary(event.data);
+    };
+    channel.onclose = () => {
+      this.dynamicChannels.delete(channel);
+    };
+    this.dynamicChannels.add(channel);
+  }
+
   private onRpc(text: string): void {
     if (this.opened) {
       this.options.onFrame("rpc", text);
@@ -724,11 +744,20 @@ export class EdgeWebRtcTransport {
       return;
     }
     if (frame.t === "challenge") {
+      if (this.challengeStarted || this.challengeVerified || this.opened) {
+        this.fail("identity_changed");
+        return;
+      }
+      this.challengeStarted = true;
       void this.answerChallenge(frame);
       return;
     }
     if (frame.t === "welcome") {
       if (this.opened || this.closed) {
+        return;
+      }
+      if (!this.challengeVerified) {
+        this.fail("identity_changed");
         return;
       }
       this.opened = true;
@@ -776,6 +805,7 @@ export class EdgeWebRtcTransport {
       if (this.closed) {
         return;
       }
+      this.challengeVerified = true;
       this.channels.get("rpc")?.send(JSON.stringify(auth));
     } catch (error) {
       if (error instanceof HandshakeRejected) {
@@ -855,13 +885,17 @@ export class EdgeWebRtcTransport {
   }
 
   private teardown(): void {
-    for (const channel of this.channels.values()) {
+    for (const channel of [
+      ...this.channels.values(),
+      ...this.dynamicChannels,
+    ]) {
       try {
         channel.close();
       } catch {
         // already closed
       }
     }
+    this.dynamicChannels.clear();
     try {
       this.pc.close();
     } catch {

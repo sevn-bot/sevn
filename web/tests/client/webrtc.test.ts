@@ -448,3 +448,84 @@ test("replies to device calls over the link rpc channel", async () => {
     vi.unstubAllGlobals();
   }
 });
+
+test("edge transport refuses welcome before a verified challenge", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  let opened = false;
+  const fallbacks: string[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onOpen: () => {
+      opened = true;
+    },
+    onFallback: (reason) => fallbacks.push(reason),
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  rpc.open();
+  rpc.onmessage?.({
+    data: JSON.stringify({
+      t: "welcome",
+      proto: 1,
+      host_seq: 0,
+      caps: [],
+    }),
+  });
+  expect(opened).toBe(false);
+  expect(fallbacks).toEqual(["identity_changed"]);
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport routes in-band stream channels to onBinary", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const chunks: ArrayBuffer[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onBinary: (data) => chunks.push(data),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  expect(pc.ondatachannel).not.toBeNull();
+  const dynamic = new FakeChannel("stream:edge", undefined);
+  pc.ondatachannel?.({ channel: dynamic });
+  expect(dynamic.binaryType).toBe("arraybuffer");
+  const bytes = new Uint8Array([9, 8, 7]);
+  dynamic.onmessage?.({ data: bytes.buffer });
+  expect(chunks).toHaveLength(1);
+  expect(new Uint8Array(chunks[0])).toEqual(bytes);
+  const finished = new FakeChannel("stream:done", undefined);
+  pc.ondatachannel?.({ channel: finished });
+  finished.onclose?.({});
+  transport.close();
+  expect(dynamic.closed).toBe(true);
+  expect(finished.closed).toBe(false);
+  vi.unstubAllGlobals();
+});

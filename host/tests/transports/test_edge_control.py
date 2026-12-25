@@ -6,13 +6,14 @@ import base64
 import time
 from contextlib import AsyncExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sevn.identity import devices as device_service
 from sevn.identity import handshake
+from sevn.protocol.hub import Hub
 from sevn.routines.webhooks import MAX_BODY, WebhookError
 from sevn.transports import edge
 from support.memory import memory_host
@@ -86,10 +87,11 @@ async def test_edge_hook_uses_signed_acceptance_and_status_mapping(
         return "job_1"
 
     monkeypatch.setattr(edge, "accept", fake_accept)
+    hub = cast("Hub", object())
     raw = b'{"event":"push"}'
     body = base64.b64encode(raw).decode("ascii")
     headers = {"x-sevn-delivery": "delivery-1", "X-Sevn-Signature": "sha256=" + "a" * 64}
-    result = await edge.accept_edge_hook(object(), "route_1", headers, body)  # type: ignore[arg-type]
+    result = await edge.accept_edge_hook(hub, "route_1", headers, body)
     assert result == {"status": 202, "body": '{"job_id":"job_1"}'}
     assert calls == [
         ("route_1", "a" * 64, "delivery-1", raw),
@@ -99,7 +101,7 @@ async def test_edge_hook_uses_signed_acceptance_and_status_mapping(
         return None
 
     monkeypatch.setattr(edge, "accept", duplicate)
-    assert await edge.accept_edge_hook(object(), "route_1", headers, body) == {  # type: ignore[arg-type]
+    assert await edge.accept_edge_hook(hub, "route_1", headers, body) == {
         "status": 200,
         "body": '{"duplicate":true}',
     }
@@ -108,20 +110,20 @@ async def test_edge_hook_uses_signed_acceptance_and_status_mapping(
         raise WebhookError(401, "invalid_signature")
 
     monkeypatch.setattr(edge, "accept", refused)
-    assert await edge.accept_edge_hook(object(), "route_1", headers, body) == {  # type: ignore[arg-type]
+    assert await edge.accept_edge_hook(hub, "route_1", headers, body) == {
         "status": 401,
         "body": '{"error":"invalid_signature"}',
     }
-    assert await edge.accept_edge_hook(object(), "", headers, body) == {  # type: ignore[arg-type]
+    assert await edge.accept_edge_hook(hub, "", headers, body) == {
         "status": 404,
         "body": '{"error":"not_found"}',
     }
-    assert await edge.accept_edge_hook(object(), "r", headers, "!!!") == {  # type: ignore[arg-type]
+    assert await edge.accept_edge_hook(hub, "r", headers, "!!!") == {
         "status": 400,
         "body": '{"error":"invalid_params"}',
     }
     oversized = base64.b64encode(b"x" * (MAX_BODY + 1)).decode("ascii")
-    assert await edge.accept_edge_hook(object(), "r", headers, oversized) == {  # type: ignore[arg-type]
+    assert await edge.accept_edge_hook(hub, "r", headers, oversized) == {
         "status": 413,
         "body": '{"error":"body_too_large"}',
     }

@@ -36,6 +36,7 @@ type Host = {
 };
 
 const PRESENCE_TIMEOUT_MS = 3_000;
+const PEER_AUTH_TIMEOUT_MS = 5_000;
 
 function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
@@ -199,6 +200,11 @@ export class HostDO {
     const server = pair[1];
     acceptSocket(server);
     let peer: Peer | null = null;
+    const authTimer = setTimeout(() => {
+      if (peer === null) {
+        closeSocket(server, 4001, "unauthorized");
+      }
+    }, PEER_AUTH_TIMEOUT_MS);
     server.addEventListener("message", (event: MessageEvent) => {
       const frame = parseObject(textOf(event.data));
       if (frame === null) {
@@ -218,6 +224,7 @@ export class HostDO {
           closeSocket(server, 4001, "unauthorized");
           return;
         }
+        clearTimeout(authTimer);
         const created: Peer = {
           id: randomId("peer"),
           ws: server,
@@ -241,6 +248,7 @@ export class HostDO {
       sendJson(host.ws, { t: "signal", peer: peer.id, signal: frame });
     });
     server.addEventListener("close", () => {
+      clearTimeout(authTimer);
       const host = this.host;
       if (host !== null && peer !== null) {
         host.peers.delete(peer.id);

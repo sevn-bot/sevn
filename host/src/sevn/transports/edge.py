@@ -12,6 +12,7 @@ import base64
 import binascii
 import json
 import time
+from collections.abc import Mapping
 from typing import cast
 
 import httpx
@@ -153,7 +154,7 @@ def _hook_error(status: int, code: str) -> dict[str, object]:
 
 
 async def accept_edge_hook(
-    hub: Hub, route_id: str, headers: dict[str, object], body: str
+    hub: Hub, route_id: str, headers: Mapping[str, object], body: str
 ) -> dict[str, object]:
     """Run one edge-forwarded webhook through the existing signed local acceptance path."""
     if not route_id:

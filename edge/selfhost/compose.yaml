@@ -12,6 +12,11 @@ services:
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_URLS: ${TURN_URLS:-turn:${SEVN_EDGE_DOMAIN:-edge.example}:3478?transport=udp,turn:${SEVN_EDGE_DOMAIN:-edge.example}:3478?transport=tcp}
       SEVN_EDGE_DB: /data/edge.sqlite
+      APNS_KEY_P8: ${APNS_KEY_P8:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_TOPIC: ${APNS_TOPIC:-}
+      APNS_BASE_URL: ${APNS_BASE_URL:-https://api.push.apple.com}
     volumes:
       - ./app:/app:ro
       - edge_data:/data

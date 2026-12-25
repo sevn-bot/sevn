@@ -535,3 +535,16 @@ function b64uLocal(bytes: Uint8Array): string {
     .replaceAll("/", "_")
     .replace(/=+$/, "");
 }
+
+test("unauthenticated peer has a bounded first-frame timeout", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  const started = Date.now();
+  const closed = await peer.waitClosed(6500);
+  expect(closed.code).toBe(4001);
+  expect(Date.now() - started).toBeLessThan(6500);
+  host.close();
+}, 8000);

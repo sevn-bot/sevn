@@ -7,7 +7,8 @@ use sevn_link::signal::edge::{EdgeHostClient, EdgeHostConfig, sign_host_hello};
 use sevn_link::turn::TurnCredentials;
 use sevn_link_proto::handshake::host_hello_message;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -534,12 +535,63 @@ fn xor_address(ip: [u8; 4], port: u16) -> Vec<u8> {
     out
 }
 
+fn fake_turn_reply(
+    request: &[u8],
+    peer: SocketAddr,
+    counter: &std::sync::atomic::AtomicUsize,
+) -> Option<Vec<u8>> {
+    if request.len() < 20 {
+        return None;
+    }
+    let (method, class) = decode_stun_type(u16::from_be_bytes([request[0], request[1]]));
+    if class != 0 {
+        return None;
+    }
+    match method {
+        0x003 => {
+            if has_stun_attr(request, 0x0006) {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let lifetime = 600_u32.to_be_bytes().to_vec();
+                Some(stun_response(
+                    request,
+                    method,
+                    2,
+                    &[
+                        (0x0016, xor_address([127, 0, 0, 1], 51000)),
+                        (
+                            0x0020,
+                            match peer.ip() {
+                                IpAddr::V4(ip) => xor_address(ip.octets(), peer.port()),
+                                IpAddr::V6(_) => {
+                                    xor_address(Ipv4Addr::LOCALHOST.octets(), peer.port())
+                                }
+                            },
+                        ),
+                        (0x000d, lifetime),
+                    ],
+                ))
+            } else {
+                Some(stun_response(
+                    request,
+                    method,
+                    3,
+                    &[
+                        (0x0009, vec![0, 0, 4, 1]),
+                        (0x0014, b"sevn".to_vec()),
+                        (0x0015, b"testnonce".to_vec()),
+                    ],
+                ))
+            }
+        }
+        0x008 | 0x004 => Some(stun_response(request, method, 2, &[])),
+        _ => None,
+    }
+}
+
 async fn spawn_fake_turn_server() -> (SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
-    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
-        .await
-        .expect("bind turn");
+    let sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind turn");
     let addr = sock.local_addr().expect("turn addr");
     let allocations = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&allocations);
@@ -549,57 +601,95 @@ async fn spawn_fake_turn_server() -> (SocketAddr, std::sync::Arc<std::sync::atom
             let Ok((size, peer)) = sock.recv_from(&mut buf).await else {
                 return;
             };
-            let request = &buf[..size];
-            if size < 20 {
-                continue;
+            if let Some(response) = fake_turn_reply(&buf[..size], peer, &counter) {
+                let _ = sock.send_to(&response, peer).await;
             }
-            let (method, class) = decode_stun_type(u16::from_be_bytes([request[0], request[1]]));
-            if class != 0 {
-                continue;
-            }
-            let response = match method {
-                0x003 => {
-                    if has_stun_attr(request, 0x0006) {
-                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let lifetime = 600_u32.to_be_bytes().to_vec();
-                        stun_response(
-                            request,
-                            method,
-                            2,
-                            &[
-                                (0x0016, xor_address([127, 0, 0, 1], 51000)),
-                                (
-                                    0x0020,
-                                    match peer.ip() {
-                                        IpAddr::V4(ip) => xor_address(ip.octets(), peer.port()),
-                                        IpAddr::V6(_) => {
-                                            xor_address(Ipv4Addr::LOCALHOST.octets(), peer.port())
-                                        }
-                                    },
-                                ),
-                                (0x000d, lifetime),
-                            ],
-                        )
-                    } else {
-                        stun_response(
-                            request,
-                            method,
-                            3,
-                            &[
-                                (0x0009, vec![0, 0, 4, 1]),
-                                (0x0014, b"sevn".to_vec()),
-                                (0x0015, b"testnonce".to_vec()),
-                            ],
-                        )
-                    }
-                }
-                0x008 | 0x004 => stun_response(request, method, 2, &[]),
-                _ => continue,
-            };
-            let _ = sock.send_to(&response, peer).await;
         }
     });
     (addr, allocations)
+}
+
+async fn spawn_fake_turn_tcp_server(
+    bind: &str,
+) -> (SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    let listener = TcpListener::bind(bind).await.expect("bind tcp turn");
+    let addr = listener.local_addr().expect("tcp turn addr");
+    let allocations = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&allocations);
+    tokio::spawn(async move {
+        let Ok((mut stream, peer)) = listener.accept().await else {
+            return;
+        };
+        loop {
+            let mut prefix = [0_u8; 4];
+            if stream.read_exact(&mut prefix).await.is_err() {
+                return;
+            }
+            let length = u16::from_be_bytes([prefix[2], prefix[3]]) as usize;
+            let total = if prefix[0] >> 6 == 0 {
+                20 + length
+            } else {
+                4 + length.next_multiple_of(4)
+            };
+            let mut request = vec![0_u8; total];
+            request[..4].copy_from_slice(&prefix);
+            if stream.read_exact(&mut request[4..]).await.is_err() {
+                return;
+            }
+            if let Some(response) = fake_turn_reply(&request, peer, &counter)
+                && stream.write_all(&response).await.is_err()
+            {
+                return;
+            }
+        }
+    });
+    (addr, allocations)
+}
+
+#[tokio::test]
+async fn turn_tcp_endpoint_allocates_over_tcp() {
+    let (addr, allocations) = spawn_fake_turn_tcp_server("127.0.0.1:0").await;
+    let credentials = TurnCredentials::from_json(&json!({
+        "urls": [format!("turn:127.0.0.1:{}?transport=tcp", addr.port())],
+        "username": "1:host_edge:host",
+        "credential": "cred",
+        "ttl": 3600
+    }))
+    .expect("credentials");
+    let bringup = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        sevn_link::turn::allocate(&credentials, None),
+    )
+    .await
+    .expect("tcp allocation timeout")
+    .expect("tcp allocation");
+    assert!(bringup.stream);
+    assert!(bringup.side.relayed().port() > 0);
+    assert!(allocations.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn turn_ipv6_endpoint_resolves_and_allocates() {
+    let (addr, allocations) = spawn_fake_turn_tcp_server("[::1]:0").await;
+    assert!(addr.is_ipv6());
+    let credentials = TurnCredentials::from_json(&json!({
+        "urls": [format!("turn:[::1]:{}?transport=tcp", addr.port())],
+        "username": "1:host_edge:host",
+        "credential": "cred",
+        "ttl": 3600
+    }))
+    .expect("credentials");
+    let bringup = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        sevn_link::turn::allocate(&credentials, None),
+    )
+    .await
+    .expect("ipv6 allocation timeout")
+    .expect("ipv6 allocation");
+    assert!(bringup.stream);
+    assert!(allocations.load(std::sync::atomic::Ordering::SeqCst) >= 1);
 }
 
 #[tokio::test]
