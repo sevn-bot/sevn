@@ -298,6 +298,42 @@ final class ComputerTests: XCTestCase {
         )
     }
 
+    func testControlPointerUsesFittedVideoRectAndIgnoresLetterbox() throws {
+        let view = ScreenControlView()
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+        view.videoAspectRatio = 16.0 / 9.0
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: x, y: y),
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+        }
+        // 400x400 fitted to 16:9 is 400x225 centered vertically at y 87.5...312.5.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 300, y: 200))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 300, y: 200))
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0]["t"]?.stringValue, "down")
+        XCTAssertEqual(events[0]["x"]?.doubleValue ?? -1, 0.75, accuracy: 0.001)
+        XCTAssertEqual(events[0]["y"]?.doubleValue ?? -1, 0.5, accuracy: 0.001)
+
+        // A click in the top letterbox bar must not reach the host.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 200, y: 390))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 200, y: 390))
+        XCTAssertEqual(events.count, 2)
+    }
+
     func testControlKeyDownDistinguishesForwardDeleteAndBackspace() throws {
         let view = ScreenControlView()
         view.enabled = true

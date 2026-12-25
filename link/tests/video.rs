@@ -335,3 +335,31 @@ fn closing_or_detaching_one_video_track_never_stops_another_viewers_capture() {
     drop(first);
     assert_eq!(probe.viewer_count(), 0);
 }
+
+#[test]
+fn videotoolbox_fill_honors_padded_row_stride() {
+    use sevn_link::encode::videotoolbox::fill_bgra_rows;
+    use sevn_link::screen::Frame;
+
+    let rgb = vec![
+        1, 2, 3, 4, 5, 6, // row 0: two pixels
+        7, 8, 9, 10, 11, 12, // row 1
+    ];
+    let frame = Frame::new(2, 2, 0, rgb);
+    // Two pixels are 8 bytes per row; IOSurface pads each row to 12 bytes.
+    let mut surface = vec![0xaa_u8; 24];
+    fill_bgra_rows(&frame, 12, &mut surface).expect("padded fill succeeds");
+    assert_eq!(
+        &surface[0..8],
+        &[3, 2, 1, 0xff, 6, 5, 4, 0xff],
+        "first row copied from its start"
+    );
+    assert_eq!(&surface[8..12], &[0xaa; 4], "row 0 padding untouched");
+    assert_eq!(
+        &surface[12..20],
+        &[9, 8, 7, 0xff, 12, 11, 10, 0xff],
+        "second row must start at the padded stride, not tightly packed offset"
+    );
+    assert_eq!(&surface[20..24], &[0xaa; 4], "row 1 padding untouched");
+    assert!(fill_bgra_rows(&frame, 7, &mut surface).is_err());
+}

@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import SevnContracts
 import SevnKit
@@ -45,6 +46,15 @@ public final class ComputerModel: ObservableObject {
 
     public var currentSource: ScreenSourceInfo? {
         sources.first { $0.source == selectedSource }
+    }
+
+    /// Width/height ratio of the rendered video frame, nil before the first frame.
+    public var videoAspectRatio: CGFloat? {
+        guard let frame = latestFrame else { return nil }
+        let width = CVPixelBufferGetWidth(frame.pixelBuffer)
+        let height = CVPixelBufferGetHeight(frame.pixelBuffer)
+        guard width > 0, height > 0 else { return nil }
+        return CGFloat(width) / CGFloat(height)
     }
 
     public var permissionMessage: String? {

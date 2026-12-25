@@ -418,3 +418,46 @@ fn capture_jpeg_selftest_returns_a_decodable_jpeg() {
     assert!(report.get("width").and_then(Value::as_u64).unwrap_or(0) > 0);
     assert!(report.get("height").and_then(Value::as_u64).unwrap_or(0) > 0);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn x11_capture_crops_odd_desktop_to_even_frame() {
+    let output = Command::new("xvfb-run")
+        .args([
+            "-a",
+            "-s",
+            "-screen 0 1365x768x24",
+            env!("CARGO_BIN_EXE_sevn-link"),
+            "selftest",
+            "capture-once",
+            "--screen-source",
+            "desktop",
+        ])
+        .output()
+        .expect("run odd-sized x11 capture under xvfb");
+    assert!(
+        output.status.success(),
+        "odd x11 capture selftest failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("capture json");
+    assert_eq!(report.get("width").and_then(Value::as_u64), Some(1364));
+    assert_eq!(report.get("height").and_then(Value::as_u64), Some(768));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+#[ignore = "linux only"]
+fn x11_capture_crops_odd_desktop_to_even_frame() {}
+
+#[test]
+fn x11_dimensions_crop_to_positive_even_frame() {
+    assert_eq!(
+        sevn_link::screen::x11::even_dimensions(1365, 768),
+        (1364, 768)
+    );
+    assert_eq!(
+        sevn_link::screen::x11::even_dimensions(1280, 1023),
+        (1280, 1022)
+    );
+}

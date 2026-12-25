@@ -2,6 +2,11 @@
 
 use super::{Frame, ScreenError};
 
+/// Crop dimensions to the largest positive even rectangle the encoders accept.
+pub fn even_dimensions(width: u32, height: u32) -> (u32, u32) {
+    (width & !1, height & !1)
+}
+
 #[cfg(target_os = "linux")]
 mod xlib {
     use std::ffi::c_void;
@@ -119,15 +124,22 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
                 "could not read the X11 root geometry".to_owned(),
             ));
         }
-        let image = xlib::XGetImage(display, root, 0, 0, width, height, !0, 2);
+        let (frame_width, frame_height) = even_dimensions(width, height);
+        if frame_width == 0 || frame_height == 0 {
+            xlib::XCloseDisplay(display);
+            return Err(ScreenError::Capture(
+                "the X11 display is too small to capture".to_owned(),
+            ));
+        }
+        let image = xlib::XGetImage(display, root, 0, 0, frame_width, frame_height, !0, 2);
         if image.is_null() {
             xlib::XCloseDisplay(display);
             return Err(ScreenError::Capture(
                 "could not capture the X11 root window".to_owned(),
             ));
         }
-        let width_usize = width as usize;
-        let height_usize = height as usize;
+        let width_usize = frame_width as usize;
+        let height_usize = frame_height as usize;
         let mut rgb = vec![0_u8; width_usize * height_usize * 3];
         for row in 0..height_usize {
             for column in 0..width_usize {
@@ -143,7 +155,7 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
             destroy(image);
         }
         xlib::XCloseDisplay(display);
-        Ok(Frame::new(width, height, timestamp_us, rgb))
+        Ok(Frame::new(frame_width, frame_height, timestamp_us, rgb))
     }
 }
 

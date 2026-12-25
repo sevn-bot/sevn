@@ -9,6 +9,44 @@
 use super::{EncodeError, EncodedFrame, VideoEncoder};
 use crate::screen::Frame;
 
+/// Convert packed RGB8 rows into a BGRA surface with an explicit row stride.
+///
+/// IOSurface byte-per-row is often padded beyond `width * 4`; every output row
+/// must start at `row * stride`, and the padding bytes are left untouched.
+pub fn fill_bgra_rows(frame: &Frame, stride: usize, bytes: &mut [u8]) -> Result<(), EncodeError> {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let row_bytes = width
+        .checked_mul(4)
+        .ok_or_else(|| EncodeError::Encoder("frame row is too large".to_owned()))?;
+    let needed = stride
+        .checked_mul(height)
+        .ok_or_else(|| EncodeError::Encoder("IOSurface size overflow".to_owned()))?;
+    if width == 0 || height == 0 || stride < row_bytes || bytes.len() < needed {
+        return Err(EncodeError::Encoder(
+            "IOSurface layout does not fit the frame".to_owned(),
+        ));
+    }
+    if frame.rgb.len() != width * height * 3 {
+        return Err(EncodeError::Encoder(
+            "RGB buffer does not match frame dimensions".to_owned(),
+        ));
+    }
+    for row in 0..height {
+        let source = &frame.rgb[row * width * 3..(row + 1) * width * 3];
+        let target = &mut bytes[row * stride..row * stride + row_bytes];
+        let (samples, _) = source.as_chunks::<3>();
+        let (pixels, _) = target.as_chunks_mut::<4>();
+        for (rgb, pixel) in samples.iter().zip(pixels.iter_mut()) {
+            pixel[0] = rgb[2];
+            pixel[1] = rgb[1];
+            pixel[2] = rgb[0];
+            pixel[3] = 0xff;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use apple_cf::cm::CMTime;
@@ -16,6 +54,7 @@ mod imp {
     use videotoolbox::prelude::{Codec, CompressionSession, FrameProperties, ProfileLevel};
 
     use super::{EncodeError, EncodedFrame, Frame, VideoEncoder};
+    use crate::encode::videotoolbox::fill_bgra_rows;
 
     pub fn hardware_available() -> bool {
         true
@@ -72,19 +111,12 @@ mod imp {
             let mut guard = surface.lock(IOSurfaceLockOptions::NONE).map_err(|status| {
                 EncodeError::Encoder(format!("IOSurface lock failed: {status}"))
             })?;
+            let stride = guard.bytes_per_row();
             // SAFETY: the freshly filled surface is not shared with another writer.
             let bytes = unsafe { guard.as_slice_mut() }.ok_or_else(|| {
                 EncodeError::Encoder("IOSurface buffer is unavailable".to_owned())
             })?;
-            let (pixels, _) = bytes.as_chunks_mut::<4>();
-            let (samples, _) = frame.rgb.as_chunks::<3>();
-            for (rgb, pixel) in samples.iter().zip(pixels.iter_mut()) {
-                pixel[0] = rgb[2];
-                pixel[1] = rgb[1];
-                pixel[2] = rgb[0];
-                pixel[3] = 0xff;
-            }
-            Ok(())
+            fill_bgra_rows(frame, stride, bytes)
         }
     }
 

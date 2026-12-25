@@ -160,6 +160,7 @@ public struct ScreenControlSurface: NSViewRepresentable {
     public func updateNSView(_ nsView: ScreenControlView, context: Context) {
         nsView.enabled = model.controlOn
         nsView.controlOn = model.controlOn
+        nsView.videoAspectRatio = model.videoAspectRatio
         if model.controlOn {
             nsView.window?.makeFirstResponder(nsView)
         }
@@ -169,7 +170,9 @@ public struct ScreenControlSurface: NSViewRepresentable {
 public final class ScreenControlView: NSView {
     var enabled = false
     var controlOn = false
+    var videoAspectRatio: CGFloat?
     var onInput: ((JSONObject) -> Void)?
+    private var pressedButtons = Set<Int>()
 
     override public var acceptsFirstResponder: Bool { true }
 
@@ -178,13 +181,42 @@ public final class ScreenControlView: NSView {
         window?.acceptsMouseMovedEvents = true
     }
 
-    private func normalized(_ event: NSEvent) -> (Double, Double) {
+    private func fittedRect(in bounds: CGRect) -> CGRect {
+        guard let aspect = videoAspectRatio, aspect > 0,
+              bounds.width > 0, bounds.height > 0 else {
+            return bounds
+        }
+        if bounds.width / bounds.height > aspect {
+            let fittedWidth = bounds.height * aspect
+            return CGRect(
+                x: bounds.minX + (bounds.width - fittedWidth) / 2,
+                y: bounds.minY,
+                width: fittedWidth,
+                height: bounds.height
+            )
+        }
+        let fittedHeight = bounds.width / aspect
+        return CGRect(
+            x: bounds.minX,
+            y: bounds.minY + (bounds.height - fittedHeight) / 2,
+            width: bounds.width,
+            height: fittedHeight
+        )
+    }
+
+    private func normalized(
+        _ event: NSEvent,
+        clamp: Bool = false
+    ) -> (Double, Double)? {
         let point = convert(event.locationInWindow, from: nil)
-        let width = max(bounds.width, 1)
-        let height = max(bounds.height, 1)
-        let x = min(1, max(0, Double(point.x / width)))
-        let y = min(1, max(0, 1 - Double(point.y / height)))
-        return (x, y)
+        let rect = fittedRect(in: bounds)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        let rawX = Double((point.x - rect.minX) / rect.width)
+        let rawY = 1.0 - Double((point.y - rect.minY) / rect.height)
+        guard clamp || (0...1).contains(rawX) && (0...1).contains(rawY) else {
+            return nil
+        }
+        return (min(1, max(0, rawX)), min(1, max(0, rawY)))
     }
 
     /// Translate AppKit's `buttonNumber` (left 0, right 1, other/middle 2) to DOM button ids.
@@ -206,8 +238,7 @@ public final class ScreenControlView: NSView {
         }
     }
 
-    private func emit(_ kind: String, event: NSEvent, button: Int? = nil) {
-        let (x, y) = normalized(event)
+    private func send(_ kind: String, x: Double, y: Double, button: Int? = nil) {
         var payload: JSONObject = [
             "t": .string(kind),
             "x": .double(x),
@@ -219,8 +250,33 @@ public final class ScreenControlView: NSView {
         onInput?(payload)
     }
 
-    private func emitButton(_ kind: String, event: NSEvent) {
-        emit(kind, event: event, button: domButton(for: event))
+    private func emit(_ kind: String, event: NSEvent, button: Int? = nil) {
+        guard let (x, y) = normalized(event) else { return }
+        send(kind, x: x, y: y, button: button)
+    }
+
+    private func pointerDown(_ event: NSEvent) {
+        guard enabled else { return }
+        let button = domButton(for: event)
+        guard let (x, y) = normalized(event) else { return }
+        pressedButtons.insert(button)
+        send("down", x: x, y: y, button: button)
+    }
+
+    private func pointerUp(_ event: NSEvent) {
+        guard enabled else { return }
+        let button = domButton(for: event)
+        guard pressedButtons.remove(button) != nil else { return }
+        guard let (x, y) = normalized(event, clamp: true) else { return }
+        send("up", x: x, y: y, button: button)
+    }
+
+    private func pointerDragged(_ event: NSEvent) {
+        guard enabled else { return }
+        let button = domButton(for: event)
+        guard pressedButtons.contains(button) else { return }
+        guard let (x, y) = normalized(event, clamp: true) else { return }
+        send("move", x: x, y: y, button: button)
     }
 
     override public func mouseMoved(with event: NSEvent) {
@@ -229,53 +285,43 @@ public final class ScreenControlView: NSView {
     }
 
     override public func mouseDragged(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("move", event: event)
+        pointerDragged(event)
     }
 
     override public func rightMouseDragged(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("move", event: event)
+        pointerDragged(event)
     }
 
     override public func otherMouseDragged(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("move", event: event)
+        pointerDragged(event)
     }
 
     override public func mouseDown(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("down", event: event)
+        pointerDown(event)
     }
 
     override public func mouseUp(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("up", event: event)
+        pointerUp(event)
     }
 
     override public func rightMouseDown(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("down", event: event)
+        pointerDown(event)
     }
 
     override public func rightMouseUp(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("up", event: event)
+        pointerUp(event)
     }
 
     override public func otherMouseDown(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("down", event: event)
+        pointerDown(event)
     }
 
     override public func otherMouseUp(with event: NSEvent) {
-        guard enabled else { return }
-        emitButton("up", event: event)
+        pointerUp(event)
     }
 
     override public func scrollWheel(with event: NSEvent) {
-        guard enabled else { return }
-        let (x, y) = normalized(event)
+        guard enabled, let (x, y) = normalized(event) else { return }
         onInput?([
             "t": .string("wheel"), "x": .double(x), "y": .double(y),
             "dx": .double(Double(event.scrollingDeltaX)),
