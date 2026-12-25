@@ -735,6 +735,11 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
     ):
         control._inject_macos(event, 0.2, 0.3, 100, 100)
         assert mouse_events[-1] == (phase, button), event
+    for raw_button, phase, button in (("2", 4, 1), ("1", 26, 2)):
+        control._inject_macos(
+            {"t": "up", "x": 0.2, "y": 0.3, "button": raw_button}, 0.2, 0.3, 100, 100
+        )
+        assert mouse_events[-1] == (phase, button), raw_button
     for key, keycode in (("Delete", 117), ("Backspace", 51)):
         control._inject_macos({"t": "key", "key": key}, 0.0, 0.0, 100, 100)
         assert key_events[-2:] == [(keycode, True), (keycode, False)], key
@@ -796,6 +801,10 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
     control._inject_x11({"t": "down", "x": 0.5, "y": 0.5, "button": 1}, 0.5, 0.5, 100, 100)
     control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": 1}, 0.5, 0.5, 100, 100)
     assert buttons[-2:] == [(2, 1), (2, 0)], "DOM middle button maps to X11 button 2"
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": "2"}, 0.5, 0.5, 100, 100)
+    assert buttons[-1] == (3, 0), "canonical held-button string releases right"
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": "1"}, 0.5, 0.5, 100, 100)
+    assert buttons[-1] == (2, 0), "canonical held-button string releases middle"
     control._inject_x11({"t": "key", "key": "Delete"}, 0.0, 0.0, 100, 100)
     assert key_events[-2:] == [(0xFF, 1), (0xFF, 0)]
     control._inject_x11({"t": "key", "key": "Backspace"}, 0.0, 0.0, 100, 100)
@@ -838,3 +847,47 @@ async def test_snapshot_leaves_a_live_session_and_control_untouched(
         closed, _ = await request(client, "screen.close", {"session_id": session_id})
         assert ok(closed)["closed"] is True
         assert is_paused(bot["id"]) is False
+
+
+async def test_close_releases_dragged_right_button_at_last_drag_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    released: list[dict[str, object]] = []
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        released.append({**event, "_source": source, "_width": width, "_height": height})
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "down", "x": 0.1, "y": 0.2, "button": 2},
+            },
+        )
+        await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "move", "x": 0.7, "y": 0.8, "button": 2},
+            },
+        )
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        ups = [event for event in released if event.get("t") == "up"]
+        assert len(ups) == 1, released
+        assert ups[0]["button"] == "2", "right button identity survives to release"
+        assert ups[0]["x"] == 0.7 and ups[0]["y"] == 0.8, "release uses the last drag point"

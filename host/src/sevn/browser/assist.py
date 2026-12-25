@@ -39,7 +39,9 @@ ASSIST_TIMEOUT_S: float = 30 * 60
 ASSIST_TICK: Final[str] = "browser.assist"
 SURFACE_PREFIX: Final[str] = "browser-assist-"
 REASON_LIMIT: Final[int] = 300
-TEXT_LIMIT: Final[int] = 4096
+# Screen control text/paste shares the 64 KiB input contract; browser.input itself keeps its
+# 4096-character schema cap.
+TEXT_LIMIT: Final[int] = 64 * 1024
 KEY_LIMIT: Final[int] = 32
 COORDINATE_LIMIT: Final[float] = 100_000.0
 # Job origins that run without a user at the screen.

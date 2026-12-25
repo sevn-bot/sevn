@@ -48,10 +48,12 @@ public final class ComputerModel: ObservableObject {
     }
 
     public var permissionMessage: String? {
-        guard let current = currentSource else { return nil }
-        guard current.status == .needsPermission || !current.available else { return nil }
-        let reason = current.reason ?? "Screen Recording permission is needed."
-        return "\(reason) Open System Settings → Privacy & Security → Screen Recording and turn on sevn."
+        guard let current = currentSource, !current.available else { return nil }
+        if current.status == .needsPermission {
+            let reason = current.reason ?? "Screen Recording permission is needed."
+            return "\(reason) Open System Settings → Privacy & Security → Screen Recording and turn on sevn."
+        }
+        return current.reason ?? "This source is unavailable."
     }
 
     public func loadSources() async {

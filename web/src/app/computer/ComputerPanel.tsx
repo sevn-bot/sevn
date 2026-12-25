@@ -199,6 +199,14 @@ export function ComputerPanel({
     }
   }, [host, sessionId]);
 
+  const previousInitial = useRef(initialSource);
+  useEffect(() => {
+    const previous = previousInitial.current;
+    previousInitial.current = initialSource;
+    if (initialSource === previous) return;
+    if (expanded) void closeView();
+  }, [closeView, expanded, initialSource]);
+
   const selectSource = useCallback(
     (next: ScreenSourceName) => {
       if (next === source) return;
@@ -260,10 +268,18 @@ export function ComputerPanel({
 
   const permissions =
     info !== undefined && !info.available ? (
-      <section aria-label="Permissions needed" className="space-y-1 text-sm">
+      <section
+        aria-label={
+          info.status === "needs_permission"
+            ? "Permissions needed"
+            : "Source unavailable"
+        }
+        className="space-y-1 text-sm"
+      >
         <p>
-          {info.reason ?? "Screen Recording permission is needed."} Open System
-          Settings → Privacy & Security → Screen Recording and turn on sevn.
+          {info.status === "needs_permission"
+            ? `${info.reason ?? "Screen Recording permission is needed."} Open System Settings → Privacy & Security → Screen Recording and turn on sevn.`
+            : (info.reason ?? "This source is unavailable.")}
         </p>
       </section>
     ) : null;

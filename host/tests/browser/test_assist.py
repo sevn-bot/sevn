@@ -296,3 +296,18 @@ async def test_assist_tool_is_registered_deferred(
     [browser] = [item for item in toolsets_for(bot) if item.name == "browser"]
     assert {"browser.assist", "browser.fill_secret"} <= browser.deferred
     assert set(browser_tools(bot.id, "agent_unused")) >= {"browser.assist", "browser.fill_secret"}
+
+
+async def test_screen_text_and_paste_support_64k(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.assist import dispatch_input
+    from sevn.browser.cdp import CDPConnection, CDPSession
+
+    payload = "x" * (64 * 1024)
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    try:
+        await dispatch_input(CDPSession(conn, "S1"), {"type": "text", "text": payload})
+        sent = fake_cdp.sent("Input.insertText")
+        assert len(sent) == 1
+        assert len(sent[0]["params"]["text"]) == 64 * 1024
+    finally:
+        await conn.close()

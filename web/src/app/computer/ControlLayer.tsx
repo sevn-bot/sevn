@@ -39,9 +39,12 @@ export function ControlLayer({
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const pressed = useRef<Set<number>>(new Set());
+  const lastPoint = useRef({ x: 0, y: 0 });
 
   function point(event: MouseEvent<HTMLDivElement>): { x: number; y: number } {
-    return pointAt(event.currentTarget, event.clientX, event.clientY);
+    const next = pointAt(event.currentTarget, event.clientX, event.clientY);
+    lastPoint.current = next;
+    return next;
   }
 
   useEffect(() => {
@@ -53,8 +56,9 @@ export function ControlLayer({
       if (!pressed.current.delete(event.button)) return;
       const element = rootRef.current;
       if (element === null) return;
-      const { x, y } = pointAt(element, event.clientX, event.clientY);
-      onInput({ t: "up", x, y, button: event.button });
+      const next = pointAt(element, event.clientX, event.clientY);
+      lastPoint.current = next;
+      onInput({ t: "up", x: next.x, y: next.y, button: event.button });
     };
     const dragMove = (event: globalThis.MouseEvent) => {
       if (pressed.current.size === 0) return;
@@ -63,17 +67,23 @@ export function ControlLayer({
       if (event.target instanceof Node && element.contains(event.target)) {
         return;
       }
-      const { x, y } = pointAt(element, event.clientX, event.clientY);
+      const next = pointAt(element, event.clientX, event.clientY);
+      lastPoint.current = next;
       const buttons = Array.from(pressed.current);
       onInput({
         t: "move",
-        x,
-        y,
+        x: next.x,
+        y: next.y,
         button: buttons[buttons.length - 1],
       });
     };
     const cancel = () => {
+      const buttons = Array.from(pressed.current);
       pressed.current.clear();
+      const { x, y } = lastPoint.current;
+      for (const button of buttons) {
+        onInput({ t: "up", x, y, button });
+      }
     };
     window.addEventListener("mouseup", release);
     window.addEventListener("mousemove", dragMove);

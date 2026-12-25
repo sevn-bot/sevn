@@ -7,6 +7,7 @@
  * the computer action.
  */
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -147,4 +148,36 @@ test("other assist cards keep the computer action and leave the panel alone", as
     ]),
   );
   expect(rightPanel()).toBeNull();
+});
+
+test("a repeated browser-assist event switches the panel back from Host", async () => {
+  localStorage.setItem(`sevn.right-panel:${route}`, "open");
+  mount("browser-assist-asst_1");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open browser view" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Browser" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Host" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Host" }).getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  const { openBrowserView } = await import("../../src/app/browser/openView.ts");
+  await act(async () => {
+    openBrowserView();
+  });
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Browser" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
 });

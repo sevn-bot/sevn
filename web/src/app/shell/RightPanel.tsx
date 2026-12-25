@@ -54,10 +54,12 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
   const [computerSource, setComputerSource] = useState<
     ScreenSourceName | undefined
   >();
+  const [computerRequest, setComputerRequest] = useState(0);
   useOpenBrowserView(
     useCallback((source?: ScreenSourceName) => {
       setTab("Computer");
       setComputerSource(source ?? "browser");
+      setComputerRequest((value) => value + 1);
     }, []),
   );
   const host = useHostClient();
@@ -116,7 +118,11 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       ) : null}
       {tab === "Library" ? <FilesTab list={list} read={read} /> : null}
       {tab === "Computer" ? (
-        <ComputerPanel botId={botId} initialSource={computerSource} />
+        <ComputerPanel
+          key={`${botId}:${computerRequest}`}
+          botId={botId}
+          initialSource={computerSource}
+        />
       ) : null}
     </div>
   );

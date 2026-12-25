@@ -408,16 +408,31 @@ def _mac_keycode(key: str) -> tuple[int, int] | None:
     return None
 
 
+def _button_id(value: object) -> int:
+    """Normalize a DOM button id or button name to its DOM button id."""
+    if isinstance(value, str):
+        name = value.strip().lower()
+        if name == "right":
+            return 2
+        if name == "middle":
+            return 1
+        if name == "left":
+            return 0
+        if name == "back":
+            return 3
+        if name == "forward":
+            return 4
+        if name.isdigit():
+            return int(name)
+        return 0
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return 0
+
+
 def _mac_button(value: object) -> tuple[int, int, int]:
     """Return (CGMouseButton, downEventType, upEventType) for a DOM button id."""
-    if isinstance(value, str):
-        name = value.lower()
-        if name == "right":
-            return 1, 3, 4
-        if name == "middle":
-            return 2, 25, 26
-        return 0, 1, 2
-    number = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    number = _button_id(value)
     if number == 2:
         return 1, 3, 4
     if number == 1:
@@ -688,14 +703,7 @@ def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height
         if kind in {"move", "down", "up", "wheel"}:
             xtst.XTestFakeMotionEvent(display, -1, px, py, 0)
         if kind in {"down", "up"}:
-            raw_button = event.get("button")
-            if isinstance(raw_button, str):
-                names = {"left": 1, "middle": 2, "right": 3}
-                button = names.get(raw_button.lower(), 1)
-            elif isinstance(raw_button, int) and not isinstance(raw_button, bool):
-                button = raw_button + 1
-            else:
-                button = 1
+            button = _button_id(event.get("button")) + 1
             xtst.XTestFakeButtonEvent(display, max(1, button), 1 if kind == "down" else 0, 0)
         elif kind == "wheel":
             dy = cast("float", event.get("dy", 0.0))
@@ -776,12 +784,22 @@ def remember_held(session_id: str, event: dict[str, object]) -> None:
     if kind == "key":
         _remember(session_id, "keys", cast("str", event["key"]))
     elif kind == "down":
-        button = str(event.get("button", 0))
+        button = str(_button_id(event.get("button", 0)))
         _remember(session_id, "buttons", button)
         _held_points.setdefault(session_id, {})[button] = (
             cast("float", event.get("x", 0.0)),
             cast("float", event.get("y", 0.0)),
         )
+    elif kind == "move":
+        held_buttons = _held.get(session_id, {}).get("buttons")
+        if held_buttons:
+            point = (
+                cast("float", event.get("x", 0.0)),
+                cast("float", event.get("y", 0.0)),
+            )
+            points = _held_points.setdefault(session_id, {})
+            for button in held_buttons:
+                points[button] = point
 
 
 def mark_held_for_release(session_id: str, event: dict[str, object]) -> None:
@@ -789,6 +807,6 @@ def mark_held_for_release(session_id: str, event: dict[str, object]) -> None:
     if kind == "key":
         _held.get(session_id, {}).get("keys", set()).discard(cast("str", event["key"]))
     elif kind == "up":
-        button = str(event.get("button", 0))
+        button = str(_button_id(event.get("button", 0)))
         _held.get(session_id, {}).get("buttons", set()).discard(button)
         _held_points.get(session_id, {}).pop(button, None)

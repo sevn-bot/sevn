@@ -351,6 +351,31 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testNonPermissionUnavailableShowsPlainReason() async throws {
+        let bot = sampleBot()
+        let (session, _, directory) = try await makeSession(bots: [bot])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ComputerModel(session: session, botID: bot.id)
+        model.sources = [
+            ScreenSourceInfo(
+                available: false,
+                control: false,
+                reason: "screen capture is turned off",
+                source: .host,
+                status: .unavailable
+            ),
+            ScreenSourceInfo(
+                available: true,
+                control: true,
+                reason: nil,
+                source: .browser,
+                status: .available
+            ),
+        ]
+        XCTAssertEqual(model.permissionMessage, "screen capture is turned off")
+        await session.stop()
+    }
+
     func testPermissionsFallback() async throws {
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(

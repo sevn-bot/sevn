@@ -544,3 +544,103 @@ test("permissions fallback shown", async () => {
   );
   expect(screen.queryByLabelText("Live screen")).toBeNull();
 });
+
+test("changing initial source while expanded and controlling closes the host session", async () => {
+  const fake = fakeHost({
+    "browser.view.open": { view_id: "bv_1", assist: null },
+  });
+  const { HostClientContext } = await import("../../src/client/hooks.ts");
+  const { ComputerPanel } = await import(
+    "../../src/app/computer/ComputerPanel.tsx"
+  );
+  const view = render(
+    <HostClientContext.Provider value={fake.host as never}>
+      <ComputerPanel botId="bot_a" pollMs={40} initialSource="host" />
+    </HostClientContext.Provider>,
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Host" })).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  expect(screen.getByLabelText("Live screen")).toBeTruthy();
+
+  view.rerender(
+    <HostClientContext.Provider value={fake.host as never}>
+      <ComputerPanel botId="bot_a" pollMs={40} initialSource="browser" />
+    </HostClientContext.Provider>,
+  );
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.close" && call.params.session_id === "scr_1",
+      ),
+    ).toBe(true),
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByRole("region", { name: "Browser view" })).toBeTruthy(),
+  );
+  expect(screen.queryByLabelText("Live screen")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Release control" })).toBeNull();
+});
+
+test("unavailable non-permission source shows plain reason without macOS guide", async () => {
+  const fake = fakeHost({
+    "screen.sources": {
+      sources: [
+        {
+          source: "host",
+          available: false,
+          status: "unavailable",
+          control: false,
+          reason: "screen capture is turned off",
+        },
+        {
+          source: "browser",
+          available: true,
+          status: "available",
+          control: true,
+        },
+      ],
+    },
+  });
+  await mountPanel(fake.host);
+  await vi.waitFor(() =>
+    expect(screen.getByText("screen capture is turned off")).toBeTruthy(),
+  );
+  expect(screen.queryByText(/System Settings/)).toBeNull();
+});
+
+test("window blur releases held buttons at the last pointer position", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.mouseDown(layer, { clientX: 100, clientY: 100, button: 2 });
+  fireEvent.mouseMove(layer, { clientX: 320, clientY: 200, button: 2 });
+  await act(async () => {
+    window.dispatchEvent(new Event("blur"));
+  });
+  await vi.waitFor(() => {
+    const ups = fake.calls.filter(
+      (call) =>
+        call.method === "screen.input" &&
+        (call.params.event as Record<string, unknown>).t === "up",
+    );
+    expect(ups).toHaveLength(1);
+    const event = ups[0]?.params.event as Record<string, unknown>;
+    expect(event.button).toBe(2);
+    expect(event.x).toBeCloseTo(0.5, 2);
+    expect(event.y).toBeCloseTo(0.5, 2);
+  });
+});
