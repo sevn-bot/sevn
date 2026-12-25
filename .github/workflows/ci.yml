@@ -284,7 +284,7 @@ jobs:
 
       - name: test-edge (skipped)
         if: steps.edge_present.outputs.present != 'true'
-        run: echo "skip: edge not present"
+        run: echo 'skip — edge not present'
 
   e2e:
     needs: changes
