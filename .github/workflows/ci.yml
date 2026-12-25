@@ -43,6 +43,9 @@ jobs:
               - '**/pyproject.toml'
               - 'uv.lock'
               - 'Makefile'
+              - '.github/workflows/**'
+              - 'contracts/**'
+              - 'deploy/**'
             web:
               - 'web/**'
             link:
@@ -51,11 +54,21 @@ jobs:
               - 'edge/**'
             deploy:
               - 'deploy/**'
+              - 'host/**'
+              - 'web/**'
+              - 'skills/**'
+              - '**/pyproject.toml'
+              - 'uv.lock'
             apple:
               - 'apps/apple/**'
               - 'link/**'
+              - 'host/**'
+              - 'web/**'
+              - 'skills/**'
             linux-app:
               - 'apps/linux/**'
+              - 'web/**'
+              - 'host/**'
 
   lint-typecheck:
     runs-on: ubuntu-latest
@@ -93,7 +106,7 @@ jobs:
           rustup default 1.98.1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: link
 
@@ -141,6 +154,17 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@1bd1e32a3bdc45362cf1a4726c08c461c824bcb0 # v4.2.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-test-host-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            playwright-test-host-
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir web exec playwright install --with-deps chromium
 
       - name: test-host
         env:
@@ -192,7 +216,7 @@ jobs:
           rustup default 1.98.1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: link
 
@@ -232,7 +256,7 @@ jobs:
     needs: changes
     if: >-
       (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true')
+      && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -270,7 +294,7 @@ jobs:
           rustup default 1.98.1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: link
 
@@ -341,30 +365,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache uv and pnpm deps
+        uses: actions/cache@1bd1e32a3bdc45362cf1a4726c08c461c824bcb0 # v4.2.0
+        with:
+          path: |
+            .venv
+            web/node_modules
+          key: host-arch-${{ hashFiles('uv.lock', 'web/pnpm-lock.yaml') }}
+          restore-keys: |
+            host-arch-
+
       - name: Install pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11.8.0
           run_install: false
+          # Outside root's home: the tests below run as an unprivileged user.
           dest: /opt/pnpm
-
-      - name: Cache uv
-        uses: actions/cache@1bd1e32a3bdc45362cf1a4726c08c461c824bcb0 # v4.2.0
-        with:
-          path: |
-            /root/.cache/uv
-            /root/.local/share/uv
-          key: uv-host-arch-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            uv-host-arch-
-
-      - name: Cache pnpm store
-        uses: actions/cache@1bd1e32a3bdc45362cf1a4726c08c461c824bcb0 # v4.2.0
-        with:
-          path: /root/.local/share/pnpm/store
-          key: pnpm-host-arch-${{ hashFiles('web/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-host-arch-
 
       - name: Allow unprivileged user namespaces
         run: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -512,7 +529,7 @@ jobs:
           rustup default 1.98.1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/linux/src-tauri
 
@@ -575,7 +592,7 @@ jobs:
           cargo install tauri-driver --version 2.2.0 --locked
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/linux/src-tauri
 
@@ -648,7 +665,7 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: link
 
@@ -681,17 +698,41 @@ jobs:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Setup
+        run: make setup
+
       - name: Install Rust 1.98.1
         run: |
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: link
 
       - name: Test the macOS app (SWIFT + bundle)
+        env:
+          SEVN_XCFRAMEWORK_READY: "1"
         run: make test-apple
 
   apple-test-link-ios:
@@ -713,7 +754,28 @@ jobs:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Setup host
+        run: uv sync --all-packages --all-groups --python 3.13
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
       - name: Test the SevnLink client on the iOS Simulator
+        env:
+          SEVN_XCFRAMEWORK_READY: "1"
         run: make test-link-ios
 
   apple-build-macos:

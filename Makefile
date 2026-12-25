@@ -132,8 +132,8 @@ build-link:
 build-xcframework:
 	@if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: xcframework needs macOS"; exit 0; fi; \
 	xcframework="apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework"; \
-	if [ "$${SEVN_FORCE_XCFRAMEWORK:-}" != "1" ] && [ -d "$$xcframework" ]; then \
-		echo "skip: xcframework already present ($$xcframework)"; exit 0; \
+	if [ "$${SEVN_FORCE_XCFRAMEWORK:-}" != "1" ] && [ "$${SEVN_XCFRAMEWORK_READY:-}" = "1" ] && [ -d "$$xcframework" ]; then \
+		echo "skip: xcframework artifact ready ($$xcframework)"; exit 0; \
 	fi; \
 	link/scripts/build_xcframework.sh
 
