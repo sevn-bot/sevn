@@ -540,6 +540,92 @@ async def test_stop_bot_cancels_turns_without_a_worker(
         assert memories is not None and memories[0] == 0
 
 
+@pytest.mark.parametrize(
+    ("failure", "code", "message"),
+    [
+        (
+            "runtime",
+            "internal",
+            "could not stop the bot; its turn may still be running",
+        ),
+        ("domain", "not_found", "turn not found"),
+    ],
+)
+async def test_stop_bot_cancel_failure_releases_control_and_returns_typed_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    code: str,
+    message: str,
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer.control import is_paused
+    from sevn.domain.agents import AgentService
+    from sevn.domain.errors import DomainError
+    from sevn.runtime import worker as worker_module
+    from support.chat import insert_job, insert_turn
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        agent = await AgentService().spawn(str(bot["id"]))
+        job_id = await insert_job(
+            tmp_path,
+            bot_id=str(bot["id"]),
+            agent_id=agent.id,
+            text="stop me",
+            status="started",
+        )
+        turn_id = await insert_turn(
+            tmp_path,
+            agent_id=agent.id,
+            thread_id=agent.thread_id,
+            job_id=job_id,
+            status="running",
+        )
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        assert is_paused(bot["id"]) is True
+        assert any(item["session_id"] == session_id for item in indicator.active())
+
+        async def failing_cancel(_hub: object, _turn_id: str) -> str:
+            if failure == "domain":
+                raise DomainError("not_found", message)
+            raise RuntimeError("worker exploded")
+
+        monkeypatch.setattr(worker_module, "cancel_turn", failing_cancel)
+        stopped, _ = await request(
+            client,
+            "screen.stop_bot",
+            {"bot_id": bot["id"], "session_id": session_id},
+        )
+        body = error_body(stopped)
+        assert body["code"] == code
+        assert body["message"] == message
+
+        assert is_paused(bot["id"]) is False
+        assert not any(item.get("session_id") == session_id for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            session_row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            turn_row = db.execute("SELECT status FROM turns WHERE id = ?", (turn_id,)).fetchone()
+            audit_rows = [
+                json.loads(payload)
+                for (payload,) in db.execute("SELECT payload FROM events WHERE type = 'audit'")
+            ]
+        assert session_row is not None and session_row[0] is not None
+        assert turn_row is not None and turn_row[0] == "running"
+        assert any(
+            item.get("action") == "screen.close" and item.get("session_id") == session_id
+            for item in audit_rows
+        )
+
+
 async def test_screen_errors_use_declared_protocol_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

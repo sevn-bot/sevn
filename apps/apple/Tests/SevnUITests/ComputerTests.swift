@@ -412,6 +412,42 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testStopBotFailureShowsTypedReason() async throws {
+        let bot = sampleBot()
+        let message = "could not stop the bot; its turn may still be running"
+        let base = sourcesHandler()
+        let (session, _, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.stop_bot" {
+                    throw ProtocolRPCError(code: "internal", message: message)
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        model.activity = ComputerActivity(
+            tool: "click",
+            targetApp: "Finder",
+            targetWindow: "Desktop",
+            status: "ok"
+        )
+        await model.stopBot()
+        XCTAssertEqual(model.errorMessage, message)
+        XCTAssertNotNil(model.activity)
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(text: message))
+        let expanded = ComputerExpandedView(model: model)
+        XCTAssertNoThrow(try expanded.inspect().find(text: message))
+        await session.stop()
+    }
+
     func testCollapseFallsBackToStopBotWhenCloseFails() async throws {
         let bot = sampleBot()
         let base = sourcesHandler()

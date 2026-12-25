@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Load `libX11.so.6` at run time for Linux screen capture so headless hosts without libX11 keep remote access.
+- Report Stop bot cancellation failures instead of claiming the bot is idle.
 - Add the Computer panel on web and macOS: live screen video through sevn-link (macOS VideoToolbox or OpenH264, Linux X11/Xvfb and Docker display, the bot browser source, and a deterministic test pattern), 1 fps snapshot thumbnails, Expand in a separate window, owner-only Take control over normalized pointer/keyboard/scroll/paste input, a bot activity overlay with Stop bot, an indicator window, durable `screen_sessions` audit rows/events, and Screen Recording/Accessibility permission fallbacks. Taking control pauses computer-use calls across Pydantic AI, Claude, Codex, ACP and the MCP bridge with `paused_by_user`, including calls already waiting for approval; typed text is never audited or logged and sessions release held input and control when their connection ends.
 - Remote access: pairing with scopes, end-to-end WebRTC via edge (Cloudflare or self-hosted), multi-host clients, fly.io hosts via TURN, authenticated push envelopes; the container images ship the `sevn-link` sidecar under `/opt/sevn/runtimes/sevn-link/` for edge-connected hosts.
 - Fix a flaky browser test: the end-to-end suite now waits for each test host to exit before deleting its folder.

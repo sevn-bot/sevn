@@ -854,15 +854,27 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
         if found is not None:
             turn_id = found.id
     status = "idle"
+    cancel_failure: Exception | None = None
     if turn_id is not None:
+        from sevn.domain.errors import DomainError
         from sevn.runtime.worker import cancel_turn
 
         try:
             status = await cancel_turn(ctx.hub, turn_id)
-        except Exception as exc:  # noqa: BLE001 — keep releasing screen control on cancel failure
+        except DomainError as exc:
+            logger.warning(
+                "screen stop_bot cancel failed: {code}",
+                code=exc.code,
+            )
+            cancel_failure = exc
+        except Exception as exc:  # noqa: BLE001 — release control before reporting the failure
             logger.warning(
                 "screen stop_bot cancel failed: {kind}",
                 kind=type(exc).__name__,
+            )
+            cancel_failure = _protocol_error(
+                "internal",
+                "could not stop the bot; its turn may still be running",
             )
     for live in list(_sessions.values()):
         if live.bot_id != bot_id:
@@ -877,6 +889,8 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
             await _finish(live.session_id, reason="stopped")
     still_controlled = any(item.control_on and item.bot_id == bot_id for item in _sessions.values())
     control.set_paused(bot_id, still_controlled)
+    if cancel_failure is not None:
+        raise cancel_failure
     return {
         "turn_id": turn_id,
         "status": status,

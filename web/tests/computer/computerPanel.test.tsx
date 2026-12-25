@@ -491,6 +491,41 @@ test("bot activity overlay and Stop bot", async () => {
   );
 });
 
+test("stop bot failure shows the typed reason and keeps the activity", async () => {
+  const message = "could not stop the bot; its turn may still be running";
+  const fake = fakeHost({
+    "screen.stop_bot": () => {
+      throw new Error(message);
+    },
+  });
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  await act(async () => {
+    fake.emit({
+      s: 1,
+      k: "computer.action",
+      d: {
+        action_id: "act_1",
+        bot_id: "bot_a",
+        agent_id: "agent_1",
+        tool: "click",
+        target_app: "Finder",
+        target_window: "Desktop",
+        result_status: "ok",
+      },
+    });
+  });
+  await vi.waitFor(() => expect(screen.getByText("Bot activity")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "Stop bot" }));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain(message),
+  );
+  expect(screen.getByText("Bot activity")).toBeTruthy();
+});
+
 test("assist card opens panel on browser source", async () => {
   const { startHarness, requestParams } = await import("../chat/host.ts");
   const { A2UISurface } = await import("../../src/app/genui/A2UISurface.tsx");
