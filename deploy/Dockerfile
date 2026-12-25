@@ -45,6 +45,12 @@ FROM rust:1.98.1-slim-bookworm AS link
 
 WORKDIR /src
 
+# openh264-sys2 builds the bundled H.264 encoder with a C++ compiler; X11
+# capture links against libX11.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends g++ libx11-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY link link
 RUN cargo build --release --locked --manifest-path link/Cargo.toml --bin sevn-link
 

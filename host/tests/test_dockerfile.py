@@ -115,6 +115,7 @@ def test_image_builds_and_installs_sevn_link_sidecar(name: str) -> None:
     assert any(
         "cargo build --release --locked" in line and "--bin sevn-link" in line for line in lines
     ), lines
+    assert {"g++", "libx11-dev"} <= _installed_packages(lines), lines
     _from, final = _final(text)
     copies = [line for line in final if re.match(r"(?i)^COPY\s+(--\S+\s+)*--from=link\b", line)]
     assert copies == [
