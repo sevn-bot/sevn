@@ -361,7 +361,8 @@ final class LinkConnectionTests: XCTestCase {
         let host = try await LinkTestHost.start()
         let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
         try await signaling.connect()
-        let link = LinkConnection(signaling: signaling)
+        // Hosted simulators can stall for longer than the 10 s product default.
+        let link = LinkConnection(signaling: signaling, handshakeTimeout: .seconds(60))
         let (log, directory) = try temporaryEventLog()
         defer {
             try? FileManager.default.removeItem(at: directory)
@@ -372,19 +373,27 @@ final class LinkConnectionTests: XCTestCase {
             }
         }
         let session = await MainActor.run { Session(connection: link, eventLog: log) }
-        try await session.start()
+        try await startTimed(session, label: "first start")
         let connected = await waitUntil { session.status == .connected }
         XCTAssertTrue(connected, "Session must start over LinkConnection")
         await session.stop()
         let stopped = await MainActor.run { session.status == .closed }
         XCTAssertTrue(stopped)
-        try await session.start()
+        try await startTimed(session, label: "restart")
         let restarted = await waitUntil { session.status == .connected }
         XCTAssertTrue(restarted, "Session must restart over the same LinkConnection")
         await session.stop()
         await link.close()
         await signaling.close()
         await host.stop()
+    }
+
+    /// Logs how long a start took, also when it throws, so a CI timeout names the start that failed.
+    private func startTimed(_ session: Session, label: String) async throws {
+        let clock = ContinuousClock()
+        let began = clock.now
+        defer { print("LinkConnectionTests: \(label) took \(clock.now - began)") }
+        try await session.start()
     }
 
     func testTerminalAndHandshakeTimeoutErrors() async throws {
