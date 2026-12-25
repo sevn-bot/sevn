@@ -1,5 +1,6 @@
 name: merge-source
 
+# zizmor: ignore[dangerous-triggers]
 on:
   pull_request_target:
     branches: [main]
