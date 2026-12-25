@@ -246,12 +246,20 @@ public struct SettingsView: View {
     public let bot: BotRecord
     @StateObject private var library: LibraryModel
     @StateObject private var secrets: SecretsModel
+    @StateObject private var computer: ComputerModel
 
-    public init(session: Session, bot: BotRecord) {
+    public init(
+        session: Session,
+        bot: BotRecord,
+        media: (any ScreenVideoMedia)? = nil
+    ) {
         self.session = session
         self.bot = bot
         _library = StateObject(wrappedValue: LibraryModel(session: session, botID: bot.id))
         _secrets = StateObject(wrappedValue: SecretsModel(session: session))
+        _computer = StateObject(
+            wrappedValue: ComputerModel(session: session, botID: bot.id, media: media)
+        )
     }
 
     public var body: some View {
@@ -267,6 +275,8 @@ public struct SettingsView: View {
                 .tabItem { Label("Library", systemImage: "books.vertical") }
             SecretsSettingsView(model: secrets)
                 .tabItem { Label("Secrets", systemImage: "lock") }
+            ComputerPanelView(model: computer)
+                .tabItem { Label("Computer", systemImage: "display") }
         }
         .padding(SevnBrand.Spacing.sm)
     }

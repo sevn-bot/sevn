@@ -3,7 +3,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -14,8 +15,9 @@ use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{UdpSocket, UnixListener, UnixStream};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 const RPC: u16 = 0;
@@ -44,13 +46,13 @@ fn temp_sock() -> PathBuf {
     ))
 }
 
-async fn send_frame(stream: &mut UnixStream, frame: &Frame) {
+async fn send_frame<W: AsyncWrite + Unpin>(stream: &mut W, frame: &Frame) {
     let bytes = encode_frame(frame).expect("encode frame");
     stream.write_all(&bytes).await.expect("write frame");
     stream.flush().await.expect("flush");
 }
 
-async fn read_raw(stream: &mut UnixStream) -> Frame {
+async fn read_raw<R: AsyncRead + Unpin>(stream: &mut R) -> Frame {
     let mut prefix = [0_u8; 4];
     timeout(Duration::from_secs(5), stream.read_exact(&mut prefix))
         .await
@@ -113,10 +115,15 @@ async fn read_frame_pumping(
 }
 
 async fn start_link() -> (ChildGuard, UnixStream) {
+    start_link_with(&[]).await
+}
+
+async fn start_link_with(extra_args: &[&str]) -> (ChildGuard, UnixStream) {
     let path = temp_sock();
     let listener = UnixListener::bind(&path).expect("bind unix listener");
     let child = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
         .args(["--sock", path.to_str().expect("path"), "--log-json"])
+        .args(extra_args)
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -592,4 +599,177 @@ async fn finished_streams_close_their_channels() {
     })
     .await;
     assert!(matches!(frame, Frame::ConnText { .. }), "the link closed");
+}
+
+#[tokio::test]
+async fn command_flood_does_not_starve_inbound_peer_packets() {
+    let (_guard, mut stream) = start_link().await;
+    let mut peer = open_peer(&mut stream, "conn-fair-a").await;
+    let (mut reader, mut writer) = stream.into_split();
+    let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<Frame>();
+    let reader_task = tokio::spawn(async move {
+        loop {
+            let frame = read_raw(&mut reader).await;
+            if frame_tx.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
+    let flood = tokio::spawn(async move {
+        let mut index = 0_u64;
+        while !stop_flag.load(Ordering::Relaxed) {
+            let frame = Frame::Signal {
+                conn_id: "conn-fair-a".into(),
+                json: json!({"kind": "screen", "attach": false}),
+            };
+            send_frame(&mut writer, &frame).await;
+            index = index.wrapping_add(1);
+            if index.is_multiple_of(64) {
+                tokio::task::yield_now().await;
+            }
+        }
+    });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    peer.write_text(RPC, "inbound-under-command-flood").await;
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(2);
+    let mut saw = false;
+    while Instant::now() < deadline {
+        peer.step().await;
+        while let Ok(frame) = frame_rx.try_recv() {
+            if matches!(frame, Frame::ConnText { text, .. } if text == "inbound-under-command-flood")
+            {
+                saw = true;
+                break;
+            }
+        }
+        if saw {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    stop.store(true, Ordering::Relaxed);
+    flood.abort();
+    reader_task.abort();
+    assert!(
+        saw,
+        "an inbound peer packet was starved while host commands flooded"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "inbound packet waited for the whole command flood"
+    );
+}
+
+#[tokio::test]
+async fn packet_flood_does_not_starve_host_commands() {
+    let (_guard, mut stream) = start_link().await;
+    let mut peer = open_peer(&mut stream, "conn-fair-b").await;
+    let (mut reader, mut writer) = stream.into_split();
+    let drain = tokio::spawn(async move {
+        loop {
+            let _ = read_raw(&mut reader).await;
+        }
+    });
+    let marker = "host-command-under-packet-flood";
+    let started = Instant::now();
+    let mut queued = 0_usize;
+    let prefill = started + Duration::from_millis(100);
+    while Instant::now() < prefill {
+        peer.step().await;
+        let id = peer.channel_id(RPC);
+        if let Some(mut channel) = peer.rtc.channel(id) {
+            for _ in 0..32 {
+                if channel
+                    .write(false, b"packet-flood-message")
+                    .expect("channel write")
+                {
+                    queued += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    send_frame(
+        &mut writer,
+        &Frame::ConnText {
+            conn_id: "conn-fair-b".into(),
+            text: marker.into(),
+        },
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut received = false;
+    while Instant::now() < deadline {
+        peer.step().await;
+        if peer
+            .received
+            .iter()
+            .any(|(id, bytes)| *id == RPC && bytes == marker.as_bytes())
+        {
+            received = true;
+            break;
+        }
+        let id = peer.channel_id(RPC);
+        if let Some(mut channel) = peer.rtc.channel(id) {
+            for _ in 0..32 {
+                if channel
+                    .write(false, b"packet-flood-message")
+                    .expect("channel write")
+                {
+                    queued += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    drain.abort();
+    assert!(
+        received,
+        "a host command was starved by inbound packets ({queued} queued)"
+    );
+}
+
+#[tokio::test]
+async fn screen_attach_failure_is_reported_over_the_bridge() {
+    let (_guard, mut stream) = start_link_with(&["--screen-source", "none"]).await;
+    let _peer = open_peer(&mut stream, "conn-screen-fail").await;
+    send_frame(
+        &mut stream,
+        &Frame::Signal {
+            conn_id: "conn-screen-fail".into(),
+            json: json!({"kind": "screen", "attach": true, "request_id": "fail-1"}),
+        },
+    )
+    .await;
+    let response = read_until(&mut stream, |frame| match frame {
+        Frame::Signal { conn_id, json } => {
+            conn_id == "conn-screen-fail"
+                && json.get("kind").and_then(Value::as_str) == Some("screen")
+                && json.get("request_id").and_then(Value::as_str) == Some("fail-1")
+        }
+        _ => false,
+    })
+    .await;
+    let Frame::Signal { json, .. } = response else {
+        unreachable!();
+    };
+    assert_eq!(json.get("ok").and_then(Value::as_bool), Some(false));
+    let error = json.get("error").and_then(Value::as_object).expect("error");
+    assert_eq!(
+        error.get("code").and_then(Value::as_str),
+        Some("not_available")
+    );
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        message.contains("unavailable") || message.contains("disabled"),
+        "{message}"
+    );
 }

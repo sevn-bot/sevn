@@ -4,10 +4,13 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::screen::CaptureSource;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub sock: PathBuf,
     pub log_json: bool,
+    pub screen_source: CaptureSource,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -16,12 +19,15 @@ pub enum ConfigError {
     MissingSock,
     #[error("unknown argument: {0}")]
     UnknownArgument(String),
+    #[error("unknown screen source: {0}")]
+    InvalidScreenSource(String),
 }
 
 impl Config {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, ConfigError> {
         let mut sock: Option<PathBuf> = None;
         let mut log_json = false;
+        let mut screen_source = CaptureSource::default_for_platform();
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
@@ -29,9 +35,19 @@ impl Config {
                     let value = iter.next().ok_or(ConfigError::MissingSock)?;
                     sock = Some(PathBuf::from(value));
                 }
+                "--screen-source" => {
+                    let value = iter.next().ok_or(ConfigError::MissingSock)?;
+                    screen_source = CaptureSource::from_name(&value)
+                        .ok_or(ConfigError::InvalidScreenSource(value))?;
+                }
                 "--log-json" => log_json = true,
                 other if other.starts_with("--sock=") => {
                     sock = Some(PathBuf::from(&other["--sock=".len()..]));
+                }
+                other if other.starts_with("--screen-source=") => {
+                    let value = &other["--screen-source=".len()..];
+                    screen_source = CaptureSource::from_name(value)
+                        .ok_or_else(|| ConfigError::InvalidScreenSource(value.to_owned()))?;
                 }
                 other => return Err(ConfigError::UnknownArgument(other.to_owned())),
             }
@@ -39,6 +55,7 @@ impl Config {
         Ok(Self {
             sock: sock.ok_or(ConfigError::MissingSock)?,
             log_json,
+            screen_source,
         })
     }
 }

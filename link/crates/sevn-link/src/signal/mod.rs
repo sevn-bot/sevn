@@ -10,6 +10,7 @@ use str0m::channel::ChannelId;
 use thiserror::Error;
 
 pub mod local;
+pub mod media;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

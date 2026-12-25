@@ -14,6 +14,7 @@ type Connection = {
     }) => void,
   ) => void;
   onStatus: (handler: (status: string) => void) => void;
+  enableScreenVideo?: () => Promise<void>;
   close: () => void;
 };
 
@@ -442,6 +443,38 @@ test("replies to device calls over the link rpc channel", async () => {
         JSON.stringify(frame).includes("device.result"),
       ),
     ).toBe(false);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("enableScreenVideo rejects without the link capability", async () => {
+  const { connect } = await loadClient();
+  const { server } = await setupHost([]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    await expect(connection.enableScreenVideo?.()).rejects.toThrow(/sevn-link/);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("enableScreenVideo rejects when the WebRTC link falls back", async () => {
+  const { connect } = await loadClient();
+  const { server } = await setupHost(["link"]);
+  try {
+    const connection = await connect({
+      url,
+      token: "tok",
+      iceTimeoutMs: 25,
+    });
+    await expect(connection.enableScreenVideo?.()).rejects.toThrow(
+      /video link unavailable/i,
+    );
     connection.close();
   } finally {
     server.stop();

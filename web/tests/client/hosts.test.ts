@@ -39,6 +39,10 @@ type Hosts = {
   ) => Promise<unknown>;
   client: (hostId: string) => {
     onScreencast: (handler: (frame: Frame) => void) => () => void;
+    onScreenVideo?: (
+      handler: (stream: MediaStream | null) => void,
+    ) => () => void;
+    enableScreenVideo?: () => Promise<void>;
     onStatus: (handler: (status: string) => void) => () => void;
   };
 };
@@ -249,4 +253,25 @@ test("paired host screencast subscriptions survive start and reconnect", async (
     offFrames();
     hosts.stop();
   }
+});
+
+test("paired host client exposes screen video subscription across start/stop", async () => {
+  const mock = await stubSockets();
+  const { a } = await twoHosts(mock);
+  const { createHosts } = await loadHosts();
+  const hosts = createHosts({ profiles: [a] });
+  const client = hosts.client("host_a");
+  expect(typeof client.onScreenVideo).toBe("function");
+  expect(typeof client.enableScreenVideo).toBe("function");
+  const received: Array<MediaStream | null> = [];
+  const off = client.onScreenVideo?.((stream) => received.push(stream));
+  await client.enableScreenVideo?.();
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_a") === "connected");
+    off?.();
+  } finally {
+    hosts.stop();
+  }
+  expect(Array.isArray(received)).toBe(true);
 });

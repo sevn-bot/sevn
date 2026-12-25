@@ -6760,6 +6760,402 @@
       ],
       "type": "string"
     },
+    "ScreenCloseParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "ScreenCloseParams",
+      "type": "object"
+    },
+    "ScreenCloseResult": {
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "title": "Closed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "title": "ScreenCloseResult",
+      "type": "object"
+    },
+    "ScreenControlParams": {
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "on"
+      ],
+      "title": "ScreenControlParams",
+      "type": "object"
+    },
+    "ScreenControlResult": {
+      "additionalProperties": false,
+      "properties": {
+        "control": {
+          "title": "Control",
+          "type": "boolean"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "paused": {
+          "title": "Paused",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok",
+        "control",
+        "paused"
+      ],
+      "title": "ScreenControlResult",
+      "type": "object"
+    },
+    "ScreenInputParams": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "session_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "event"
+      ],
+      "title": "ScreenInputParams",
+      "type": "object"
+    },
+    "ScreenInputResult": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "ScreenInputResult",
+      "type": "object"
+    },
+    "ScreenMode": {
+      "enum": [
+        "view",
+        "control"
+      ],
+      "type": "string"
+    },
+    "ScreenOpenParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/ScreenMode",
+          "default": "view"
+        },
+        "source": {
+          "$ref": "#/$defs/ScreenSourceName"
+        }
+      },
+      "required": [
+        "bot_id",
+        "source"
+      ],
+      "title": "ScreenOpenParams",
+      "type": "object"
+    },
+    "ScreenOpenResult": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "signal": {
+          "$ref": "#/$defs/ScreenSignal"
+        }
+      },
+      "required": [
+        "session_id",
+        "signal"
+      ],
+      "title": "ScreenOpenResult",
+      "type": "object"
+    },
+    "ScreenSignal": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "screen",
+          "default": "screen",
+          "title": "Kind",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/ScreenMode"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ScreenSourceName"
+        }
+      },
+      "required": [
+        "session_id",
+        "source",
+        "mode"
+      ],
+      "title": "ScreenSignal",
+      "type": "object"
+    },
+    "ScreenSnapshotParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ScreenSourceName",
+          "default": "host"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "ScreenSnapshotParams",
+      "type": "object"
+    },
+    "ScreenSnapshotResult": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "title": "Data",
+          "type": "string"
+        },
+        "height": {
+          "title": "Height",
+          "type": "integer"
+        },
+        "mime": {
+          "title": "Mime",
+          "type": "string"
+        },
+        "width": {
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "mime",
+        "data",
+        "width",
+        "height"
+      ],
+      "title": "ScreenSnapshotResult",
+      "type": "object"
+    },
+    "ScreenSourceInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "title": "Available",
+          "type": "boolean"
+        },
+        "control": {
+          "title": "Control",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "source": {
+          "$ref": "#/$defs/ScreenSourceName"
+        },
+        "status": {
+          "$ref": "#/$defs/ScreenSourceStatus"
+        }
+      },
+      "required": [
+        "source",
+        "available",
+        "status",
+        "control"
+      ],
+      "title": "ScreenSourceInfo",
+      "type": "object"
+    },
+    "ScreenSourceName": {
+      "enum": [
+        "host",
+        "browser",
+        "desktop"
+      ],
+      "type": "string"
+    },
+    "ScreenSourceStatus": {
+      "enum": [
+        "available",
+        "needs_permission",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "ScreenSourcesParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "ScreenSourcesParams",
+      "type": "object"
+    },
+    "ScreenSourcesResult": {
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ScreenSourceInfo"
+          },
+          "title": "Sources",
+          "type": "array"
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "title": "ScreenSourcesResult",
+      "type": "object"
+    },
+    "ScreenStopBotParams": {
+      "additionalProperties": false,
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Id"
+        }
+      },
+      "required": [
+        "bot_id"
+      ],
+      "title": "ScreenStopBotParams",
+      "type": "object"
+    },
+    "ScreenStopBotResult": {
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": {
+          "title": "Cancelled",
+          "type": "boolean"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Turn Id"
+        }
+      },
+      "required": [
+        "turn_id",
+        "status",
+        "cancelled"
+      ],
+      "title": "ScreenStopBotResult",
+      "type": "object"
+    },
     "SecretMetadata": {
       "additionalProperties": false,
       "properties": {
@@ -8130,6 +8526,9 @@
     "routine.updated": {
       "durable": true
     },
+    "screen.session": {
+      "durable": true
+    },
     "secret.saved": {
       "durable": true
     },
@@ -8511,6 +8910,41 @@
       "mutating": false,
       "params": "RuntimeSigninStatusParams",
       "result": "RuntimeSigninResult"
+    },
+    "screen.close": {
+      "mutating": false,
+      "params": "ScreenCloseParams",
+      "result": "ScreenCloseResult"
+    },
+    "screen.control": {
+      "mutating": false,
+      "params": "ScreenControlParams",
+      "result": "ScreenControlResult"
+    },
+    "screen.input": {
+      "mutating": false,
+      "params": "ScreenInputParams",
+      "result": "ScreenInputResult"
+    },
+    "screen.open": {
+      "mutating": false,
+      "params": "ScreenOpenParams",
+      "result": "ScreenOpenResult"
+    },
+    "screen.snapshot": {
+      "mutating": false,
+      "params": "ScreenSnapshotParams",
+      "result": "ScreenSnapshotResult"
+    },
+    "screen.sources": {
+      "mutating": false,
+      "params": "ScreenSourcesParams",
+      "result": "ScreenSourcesResult"
+    },
+    "screen.stop_bot": {
+      "mutating": false,
+      "params": "ScreenStopBotParams",
+      "result": "ScreenStopBotResult"
     },
     "secret.submit": {
       "mutating": true,

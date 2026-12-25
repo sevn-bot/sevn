@@ -26,7 +26,8 @@ test("the right panel shows the bot's browser view with take control", async ({
     await toggle.click();
   const panel = page.getByRole("complementary", { name: "Right panel" });
   await expect(panel).toBeVisible();
-  await panel.getByRole("tab", { name: "Browser" }).click();
+  await panel.getByRole("tab", { name: "Computer" }).click();
+  await panel.getByRole("button", { name: "Browser" }).click();
   const view = panel.getByRole("region", { name: "Browser view" });
   await expect(view).toBeVisible();
   await expect(view.locator("canvas")).toHaveCount(1);

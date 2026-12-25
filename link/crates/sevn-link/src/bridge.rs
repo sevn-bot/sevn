@@ -15,6 +15,7 @@ use tracing::{debug, warn};
 use crate::config::Config;
 use crate::metrics::{ConnMetrics, MetricsReport};
 use crate::peer::{PeerCommand, PeerEnvelope, PeerEvent};
+use crate::screen::CaptureSource;
 
 const METRICS_EVERY: Duration = Duration::from_secs(10);
 
@@ -65,6 +66,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
 
 /// Connect to the host socket, exchange `hello`, and serve frames until disconnect.
 pub async fn run(config: Config) -> Result<(), BridgeError> {
+    let screen_source = config.screen_source.clone();
     let stream = UnixStream::connect(&config.sock).await?;
     let (mut reader, mut writer) = stream.into_split();
     write_frame(
@@ -109,7 +111,7 @@ pub async fn run(config: Config) -> Result<(), BridgeError> {
         tokio::select! {
             frame = frame_rx.recv() => {
                 let Some(frame) = frame else { break Ok(()); };
-                if let Err(err) = handle_frame(frame, &mut peers, &mut metrics, &event_tx).await {
+                if let Err(err) = handle_frame(frame, &mut peers, &mut metrics, &event_tx, &screen_source).await {
                     break Err(err);
                 }
             }
@@ -140,6 +142,7 @@ async fn handle_frame(
     peers: &mut HashMap<String, mpsc::Sender<PeerCommand>>,
     metrics: &mut HashMap<String, ConnMetrics>,
     event_tx: &mpsc::Sender<PeerEnvelope>,
+    screen_source: &CaptureSource,
 ) -> Result<(), BridgeError> {
     match frame {
         Frame::Signal {
@@ -151,6 +154,41 @@ async fn handle_frame(
                 .and_then(|item| item.as_str())
                 .unwrap_or("")
                 .to_owned();
+            if kind == "screen" {
+                let attach = value
+                    .get("attach")
+                    .and_then(|item| item.as_bool())
+                    .unwrap_or(false);
+                let request_id = value
+                    .get("request_id")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_owned);
+                let delivered = if let Some(tx) = peers.get(&conn_id) {
+                    tx.send(PeerCommand::Screen {
+                        attach,
+                        request_id: request_id.clone(),
+                    })
+                    .await
+                    .is_ok()
+                } else {
+                    false
+                };
+                if !delivered && let Some(request_id) = request_id {
+                    let _ = event_tx
+                        .send(PeerEnvelope {
+                            conn_id,
+                            event: PeerEvent::Screen {
+                                request_id,
+                                error: Some((
+                                    "link_unavailable".to_owned(),
+                                    "the screen video link is not connected".to_owned(),
+                                )),
+                            },
+                        })
+                        .await;
+                }
+                return Ok(());
+            }
             if let Some(tx) = peers.get(&conn_id) {
                 let command = if kind == "close" {
                     PeerCommand::Close {
@@ -170,7 +208,13 @@ async fn handle_frame(
                 let (cmd_tx, cmd_rx) = mpsc::channel(64);
                 peers.insert(conn_id.clone(), cmd_tx);
                 metrics.insert(conn_id.clone(), conn_metrics(&conn_id));
-                crate::peer::spawn(conn_id, value, cmd_rx, event_tx.clone());
+                crate::peer::spawn(
+                    conn_id,
+                    value,
+                    cmd_rx,
+                    event_tx.clone(),
+                    Some(screen_source.clone()),
+                );
             }
         }
         Frame::ConnText { conn_id, text } => {
@@ -270,6 +314,17 @@ async fn handle_event(
             if let Some(item) = metrics.get_mut(&conn_id) {
                 item.rtt_ms = Some(ms);
             }
+        }
+        PeerEvent::Screen { request_id, error } => {
+            let mut json = json!({
+                "kind": "screen",
+                "request_id": request_id,
+                "ok": error.is_none(),
+            });
+            if let Some((code, message)) = error {
+                json["error"] = json!({"code": code, "message": message});
+            }
+            write_frame(writer, &Frame::Signal { conn_id, json }).await?;
         }
     }
     Ok(())

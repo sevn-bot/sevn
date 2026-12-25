@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the Computer panel on web and macOS: live screen video through sevn-link (macOS VideoToolbox or OpenH264, Linux X11/Xvfb and Docker display, the bot browser source, and a deterministic test pattern), 1 fps snapshot thumbnails, Expand in a separate window, owner-only Take control over normalized pointer/keyboard/scroll/paste input, a bot activity overlay with Stop bot, an indicator window, durable `screen_sessions` audit rows/events, and Screen Recording/Accessibility permission fallbacks. Taking control pauses computer-use calls across Pydantic AI, Claude, Codex, ACP and the MCP bridge with `paused_by_user`, including calls already waiting for approval; typed text is never audited or logged and sessions release held input and control when their connection ends.
 - Stop the macOS app offering to connect to a running sevn install that does not report its home folder: the app signed in with its own token and was rejected. It now asks for an upgrade or to use the app's host.
 - Fix the macOS CI job hanging on `test`: the Apple tests' fake transport left a receive that started after close waiting forever. The job now also stops after 90 minutes.
 - Add the macOS app (`apps/apple/`): chat, task lanes, agent UI, secret forms, host manager, persistent GRDB event log, menu-bar extra and permissions guide, Swift contracts codegen, and the ad-hoc bundle plus signed/notarized release workflow.

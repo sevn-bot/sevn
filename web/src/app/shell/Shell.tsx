@@ -57,7 +57,7 @@ export function Shell({
     setPanelOpen(true);
     if (mobile) setSidebarOpen(false);
   }, [mobile]);
-  useOpenBrowserView(showPanel);
+  useOpenBrowserView(useCallback(() => showPanel(), [showPanel]));
 
   useEffect(() => {
     const update = () => {

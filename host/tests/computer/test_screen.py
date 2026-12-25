@@ -1,0 +1,1293 @@
+"""Computer panel host contracts (plan 0075 W1.2)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from support.chat import connected, error_body, load_modules, mint_id, ok, request
+from support.computer import SEARCH, computer_host, eventually, places_holding, run_turn
+from support.cua import fake_driver
+from support.migrations import down_revision_of, revision_ending, script_head
+from support.repo import repo_root
+
+
+async def _bot(client: Any) -> dict[str, Any]:
+    created, _ = await request(
+        client, "bots.create", {"name": "Screen fixture", "op_id": mint_id("op_")}
+    )
+    return ok(created)
+
+
+async def test_sources_reflect_capabilities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "darwin")
+        monkeypatch.setattr("sevn.computer.screen.screen_recording_allowed", lambda: False)
+        mac, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
+        sources = {item["source"]: item for item in ok(mac)["sources"]}
+        assert sources["host"]["status"] == "needs_permission"
+        assert sources["host"]["available"] is False
+        assert sources["host"]["control"] is False
+
+        monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "linux")
+        monkeypatch.setenv("DISPLAY", ":99")
+        monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr("sevn.computer.screen.screen_recording_allowed", lambda: True)
+        docker, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
+        docker_sources = {item["source"]: item for item in ok(docker)["sources"]}
+        assert {"desktop", "browser"} <= set(docker_sources)
+        assert docker_sources["desktop"]["available"] is True
+        assert docker_sources["desktop"]["status"] == "available"
+
+
+async def test_session_audit_start_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        result = ok(opened)
+        session_id = result["session_id"]
+        assert session_id
+        assert isinstance(result["signal"], dict)
+
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT bot_id, source, mode, started_at, ended_at FROM screen_sessions "
+                "WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        assert row is not None
+        assert row[:3] == (bot["id"], "browser", "view")
+        assert row[3] and row[4] is None
+
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            ended = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            events = [
+                json.loads(value)
+                for (value,) in db.execute(
+                    "SELECT payload FROM events WHERE type IN ('audit', 'screen.session') "
+                    "ORDER BY seq"
+                )
+            ]
+        assert ended is not None and ended[0] is not None
+        actions = [event for event in events if event.get("session_id") == session_id]
+        assert any(event.get("action") == "screen.open" for event in actions)
+        assert any(event.get("action") == "screen.close" for event in actions)
+
+
+async def test_control_requires_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sevn.contracts.frames import parse
+    from sevn.protocol.registry import dispatch
+    from sevn.protocol.session import Session
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        params = {"bot_id": bot["id"], "source": "browser", "mode": "control"}
+        req = parse(json.dumps({"t": "req", "id": "r1", "m": "screen.open", "p": params}))
+        read_only = Session.for_test(scope="read_only", hub=host.hub)
+        result = await dispatch(read_only, req)
+        assert result.e is not None
+        assert result.e.code == "forbidden"
+
+        member = Session.for_test(scope="member", hub=host.hub)
+        member_result = await dispatch(member, req)
+        assert member_result.e is not None
+        assert member_result.e.code == "forbidden"
+
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        session_id = ok(opened)["session_id"]
+        for method, payload in (
+            ("screen.control", {"session_id": session_id, "on": True}),
+            (
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+            ),
+        ):
+            denied = await dispatch(
+                member,
+                parse(json.dumps({"t": "req", "id": "r2", "m": method, "p": payload})),
+            )
+            assert denied.e is not None and denied.e.code == "forbidden"
+
+
+def test_input_contract_units_and_unicode_chunking() -> None:
+    from sevn.computer.control import _utf16_chunks, validate_event
+
+    wheel = validate_event({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 120, "dy": -240})
+    assert wheel["dx"] == 120.0 and wheel["dy"] == -240.0
+    key = validate_event({"t": "key", "key": "Enter", "mods": ["ctrl", "shift"]})
+    assert key == {"t": "key", "key": "Enter", "mods": ["ctrl", "shift"]}
+    text = "a" + "😀" * 11 + "z"
+    chunks = _utf16_chunks(text)
+    assert chunks and all(0 < len(chunk) <= 20 for chunk in chunks)
+    units = [unit for chunk in chunks for unit in chunk]
+    assert (
+        bytes(byte for unit in units for byte in unit.to_bytes(2, "little")).decode("utf-16-le")
+        == text
+    )
+    assert all(not (0xD800 <= chunk[-1] <= 0xDBFF) for chunk in chunks)
+
+
+def test_mac_display_size_uses_logical_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from sevn.computer import screen as screen_service
+
+    class Func:
+        restype: object = None
+        argtypes: object = None
+
+        def __call__(self, *_args: object) -> object:
+            return None
+
+    class MainId(Func):
+        def __call__(self, *_args: object) -> object:
+            return 1
+
+    class Bounds(Func):
+        def __call__(self, *_args: object) -> object:
+            return SimpleNamespace(size=SimpleNamespace(width=1512.0, height=982.0))
+
+    class FakeCG:
+        CGMainDisplayID = MainId()
+        CGDisplayBounds = Bounds()
+
+    monkeypatch.setattr(screen_service.ctypes, "CDLL", lambda _path: FakeCG())
+    assert screen_service._mac_display_size() == (1512, 982)
+
+
+async def test_stop_bot_keeps_pause_while_another_control_session_remains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        first, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        second, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        first_id = ok(first)["session_id"]
+        second_id = ok(second)["session_id"]
+        stopped, _ = await request(
+            client,
+            "screen.stop_bot",
+            {"bot_id": bot["id"], "session_id": first_id},
+        )
+        assert ok(stopped)["cancelled"] in {True, False}
+        from sevn.computer.control import is_paused
+
+        assert is_paused(bot["id"]) is True
+        await request(client, "screen.close", {"session_id": second_id})
+        assert is_paused(bot["id"]) is False
+
+
+async def test_key_tap_and_close_releases_held_buttons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    released: list[dict[str, object]] = []
+
+    async def fake_inject(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", fake_inject)
+    original_release = __import__("sevn.computer.control", fromlist=["release_held"]).release_held
+
+    async def record_release(
+        bot_id: str, source: str, session_id: str, width: int, height: int
+    ) -> None:
+        await original_release(bot_id, source, session_id, width, height)
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        released.append(dict(event))
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "key", "key": "c", "mods": ["meta"]}},
+        )
+        assert released == [{"t": "key", "key": "c", "mods": ["meta"]}]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "down", "x": 0.5, "y": 0.5, "button": 0}},
+        )
+        released.clear()
+        await request(client, "screen.close", {"session_id": session_id})
+        assert all(event.get("t") != "key" for event in released), "key taps are not held"
+        assert any(event.get("t") == "up" and event.get("x") == 0.5 for event in released)
+
+
+async def test_screen_session_rejects_other_owner_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.memory import handshake, recv_frame, send_req
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        other, _ = host.open()
+        await handshake(other, host.token)
+        attempts = (
+            ("other-control", "screen.control", {"session_id": session_id, "on": False}),
+            (
+                "other-input",
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+            ),
+            (
+                "other-stop",
+                "screen.stop_bot",
+                {"bot_id": bot["id"], "session_id": session_id},
+            ),
+            ("other-close", "screen.close", {"session_id": session_id}),
+        )
+        for req_id, method, params in attempts:
+            await send_req(other, req_id, method, params)
+            frame: dict[str, Any] | None = None
+            for _ in range(30):
+                candidate = await recv_frame(other)
+                if candidate.get("t") == "res" and candidate.get("id") == req_id:
+                    frame = candidate
+                    break
+            assert frame is not None, f"no response for {method}"
+            assert error_body(frame)["code"] == "forbidden"
+
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        assert row is not None and row[0] is None
+        from sevn.computer.control import is_paused
+
+        assert is_paused(bot["id"]) is True
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert is_paused(bot["id"]) is False
+
+
+async def test_control_pauses_cua_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        original_run = run_turn
+
+        async def run_target(host: Any, script: list[Any]) -> Any:
+            return await original_run(host.bot, host.agent, script)
+
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            session_id = ok(opened)["session_id"]
+            from sevn.computer.control import is_paused
+
+            assert is_paused(host.bot.id) is True
+
+            paused = await run_target(host, [SEARCH, ("list_windows", {})])
+            [value] = paused.returned("list_windows")
+            assert value["error"] == "paused_by_user"
+            assert driver.tool_calls() == []
+
+            released, _ = await request(
+                host.client,
+                "screen.control",
+                {"session_id": session_id, "on": False},
+            )
+            assert ok(released)["control"] is False
+            assert is_paused(host.bot.id) is False
+            resumed = await run_target(host, [SEARCH, ("list_windows", {})])
+            [value] = resumed.returned("list_windows")
+            assert "paused_by_user" not in json.dumps(value)
+            assert [call["tool"] for call in driver.tool_calls()] == ["list_windows"]
+    finally:
+        driver.cleanup()
+
+
+async def test_stop_bot_cancels_driving_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            session_id = ok(opened)["session_id"]
+            stopped, _ = await request(
+                host.client,
+                "screen.stop_bot",
+                {"bot_id": host.bot.id, "session_id": session_id},
+            )
+            result = ok(stopped)
+            assert result["cancelled"] is True
+            assert result["turn_id"] == host.turn_id
+            assert result["status"] == "cancelled"
+            with sqlite3.connect(host.home / "sevn.db") as db:
+                status = db.execute(
+                    "SELECT status FROM turns WHERE id = ?", (host.turn_id,)
+                ).fetchone()
+            assert status is not None and status[0] == "cancelled"
+            from sevn.computer.control import is_paused
+
+            assert is_paused(host.bot.id) is False
+    finally:
+        driver.cleanup()
+
+
+async def test_screen_errors_use_declared_protocol_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typing import get_args
+
+    from sevn.contracts.errors import ErrorCode
+
+    load_modules("sevn.http")
+    declared = set(get_args(ErrorCode.__value__))
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "darwin")
+        monkeypatch.setattr("sevn.computer.screen.screen_recording_allowed", lambda: False)
+        denied, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "view"},
+        )
+        body = error_body(denied)
+        assert body["code"] == "needs_permission"
+        assert body["code"] in declared
+        missing, _ = await request(
+            client,
+            "screen.input",
+            {
+                "session_id": "scr_missing",
+                "event": {"t": "move", "x": 0.5, "y": 0.5},
+            },
+        )
+        assert error_body(missing)["code"] == "not_found"
+        assert error_body(missing)["code"] in declared
+
+
+async def test_snapshot_fallback_jpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        frame, _ = await request(client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"})
+        result = ok(frame)
+        assert result["mime"] == "image/jpeg"
+        data = base64.b64decode(result["data"], validate=True)
+        assert data.startswith(b"\xff\xd8")
+        assert int(result["width"]) > 0 and int(result["height"]) > 0
+
+
+async def test_input_text_not_audited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    typed_text = "not-a-secret-typed-text-abcdef0123456789"
+    injected: list[dict[str, Any]] = []
+
+    async def fake_inject(*_args: Any, **_kwargs: Any) -> None:
+        injected.append({"ok": True})
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", fake_inject)
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            session_id = ok(opened)["session_id"]
+            sent, _ = await request(
+                host.client,
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "text", "text": typed_text}},
+            )
+            assert ok(sent)["ok"] is True
+            assert injected
+            assert places_holding(host.home, typed_text) == []
+    finally:
+        driver.cleanup()
+
+
+async def test_paste_limit_64k_and_normalized_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    injected: list[dict[str, Any]] = []
+
+    async def fake_inject(*_args: Any, **_kwargs: Any) -> None:
+        injected.append({"ok": True})
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", fake_inject)
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            session_id = ok(opened)["session_id"]
+            ok_text, _ = await request(
+                host.client,
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "paste", "text": "x" * 65536}},
+            )
+            ok(ok_text)
+            too_big, _ = await request(
+                host.client,
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "paste", "text": "x" * 65537}},
+            )
+            assert error_body(too_big)["code"] == "invalid_params"
+            outside, _ = await request(
+                host.client,
+                "screen.input",
+                {"session_id": session_id, "event": {"t": "move", "x": 1.5, "y": 0.5}},
+            )
+            assert error_body(outside)["code"] == "invalid_params"
+    finally:
+        driver.cleanup()
+
+
+async def test_session_ends_when_owner_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing the session or dropping the link releases held control and audits the end."""
+    from support.memory import handshake, recv_frame, send_req
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        second, second_session = host.open()
+        await handshake(second, host.token)
+        await send_req(
+            second,
+            "open-1",
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        response = await recv_frame(second)
+        session_id = ok(response)["session_id"]
+        from sevn.computer.control import is_paused
+
+        assert is_paused(bot["id"]) is True
+        await second_session.close(1000, "closed")
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            ended = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        assert ended is not None and ended[0] is not None
+        assert is_paused(bot["id"]) is False
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            events = [
+                json.loads(value)
+                for (value,) in db.execute(
+                    "SELECT payload FROM events WHERE type = 'audit' ORDER BY seq"
+                )
+            ]
+        assert any(
+            event.get("session_id") == session_id and event.get("action") == "screen.close"
+            for event in events
+        )
+
+
+async def test_pause_blocks_mcp_bridge_and_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.bridge import bridge_client
+
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            session_id = ok(opened)["session_id"]
+            async with bridge_client(host) as bridge:
+                failed, answer = await bridge.call("list_windows", {})
+            assert failed is True
+            assert answer["error"] == "paused_by_user"
+            assert driver.tool_calls() == []
+
+            freed, _ = await request(
+                host.client, "screen.control", {"session_id": session_id, "on": False}
+            )
+            assert ok(freed)["paused"] is False
+            async with bridge_client(host) as bridge:
+                failed, answer = await bridge.call("list_windows", {})
+            assert failed is False, answer
+            assert [call["tool"] for call in driver.tool_calls()] == ["list_windows"]
+    finally:
+        driver.cleanup()
+
+
+async def test_pause_blocks_claude_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from support.claude_turn import claude_turn, computer_call
+
+    load_modules("sevn.http")
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(
+            tmp_path / "home", monkeypatch, driver, runtime="claude", access="full"
+        ) as host:
+            opened, _ = await request(
+                host.client,
+                "screen.open",
+                {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+            )
+            assert ok(opened)["session_id"]
+            fake = await claude_turn(host, [computer_call("list_windows", {})])
+            [result] = fake.tool_results
+            assert result["is_error"]
+            assert driver.tool_calls() == []
+    finally:
+        driver.cleanup()
+
+
+async def test_pause_stops_call_waiting_for_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from support.bridge import bridge_client
+
+    load_modules("sevn.http")
+    monkeypatch.setattr("sevn.computer.approvals._WAIT_S", 5.0)
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            async with bridge_client(host) as bridge:
+                task = asyncio.create_task(bridge.call("kill_app", {"pid": 502}))
+
+                async def waiting_cards() -> list[dict[str, Any]]:
+                    return host.cards("waiting")
+
+                cards = await eventually(waiting_cards)
+                assert cards, "approval card was not shown"
+                opened, _ = await request(
+                    host.client,
+                    "screen.open",
+                    {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
+                )
+                assert ok(opened)["session_id"]
+                await host.answer(cards[0], "approve")
+                failed, answer = await asyncio.wait_for(task, timeout=5)
+            assert failed is True
+            assert answer["error"] == "paused_by_user"
+            assert driver.tool_calls("kill_app") == []
+    finally:
+        driver.cleanup()
+
+
+# --- K-MIG --------------------------------------------------------------------
+
+
+def test_migrations_single_head() -> None:
+    versions = repo_root() / "host" / "src" / "sevn" / "store" / "migrations" / "versions"
+    assert len(list(versions.glob("*_screen_sessions.py"))) == 1
+    ours = revision_ending("_screen_sessions")
+    assert script_head()
+    assert down_revision_of(ours) == "0019_browser_computer"
+
+
+def test_upgrade_from_previous_head(tmp_path: Path) -> None:
+    from alembic import command
+    from sevn.store.db import _alembic_config
+
+    path = tmp_path / "previous.db"
+    config = _alembic_config()
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{path}")
+    command.upgrade(config, "0019_browser_computer")
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """
+            INSERT INTO bots (id, name, title, scope, instructions, avatar, runtime,
+                model, access, approval_policy, workspace_path, paused, can_create_bots,
+                created_by, created_at, updated_at)
+            VALUES ('bot_fixture', 'Fixture', '', '', '', '', 'pydantic_ai', '', 'workspace',
+                'ask', 'workspace', 0, 0, 'owner',
+                '2026-01-01 09:00:00', '2026-01-01 09:00:00')
+            """
+        )
+        db.commit()
+    command.upgrade(config, "head")
+    with sqlite3.connect(path) as db:
+        kept = db.execute("SELECT id FROM bots").fetchall()
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+        columns = {item[1] for item in db.execute("PRAGMA table_info(screen_sessions)")}
+    assert kept == [("bot_fixture",)]
+    assert "screen_sessions" in tables
+    assert {"id", "bot_id", "device_id", "source", "mode", "started_at", "ended_at"} <= columns
+    command.downgrade(config, "0019_browser_computer")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT id FROM bots").fetchall() == [("bot_fixture",)]
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+    assert "screen_sessions" not in tables
+
+
+def test_input_contract_accepts_drag_button_and_dom_ids() -> None:
+    from sevn.computer.control import validate_event
+    from sevn.computer.errors import ComputerError
+
+    drag = validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": 2})
+    assert drag == {"t": "move", "x": 0.25, "y": 0.75, "button": 2}
+    plain = validate_event({"t": "move", "x": 0.25, "y": 0.75})
+    assert plain == {"t": "move", "x": 0.25, "y": 0.75}
+    with pytest.raises(ComputerError):
+        validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": True})
+
+
+def test_mac_injection_maps_drags_buttons_and_forward_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+
+    mouse_events: list[tuple[int, int]] = []
+    key_events: list[tuple[int, bool]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    def mouse_event(*args: object) -> object:
+        mouse_events.append((int(args[1]), int(args[3])))
+        return 1
+
+    def key_event(*args: object) -> object:
+        key_events.append((int(args[1]), bool(args[2])))
+        return 2
+
+    class FakeCG:
+        CGEventCreateMouseEvent = Fn(mouse_event)
+        CGEventPost = Fn()
+        CGEventCreateKeyboardEvent = Fn(key_event)
+        CGEventSetFlags = Fn()
+        CGEventKeyboardSetUnicodeString = Fn()
+        CFRelease = Fn()
+
+    monkeypatch.setattr(control.ctypes, "CDLL", lambda _path: FakeCG())
+    for event, phase, button in (
+        ({"t": "move", "x": 0.2, "y": 0.3, "button": 2}, 7, 1),
+        ({"t": "move", "x": 0.2, "y": 0.3, "button": 1}, 27, 2),
+        ({"t": "move", "x": 0.2, "y": 0.3}, 5, 0),
+        ({"t": "down", "x": 0.2, "y": 0.3, "button": 2}, 3, 1),
+        ({"t": "up", "x": 0.2, "y": 0.3, "button": 2}, 4, 1),
+        ({"t": "down", "x": 0.2, "y": 0.3, "button": 1}, 25, 2),
+        ({"t": "up", "x": 0.2, "y": 0.3, "button": 1}, 26, 2),
+    ):
+        control._inject_macos(event, 0.2, 0.3, 100, 100)
+        assert mouse_events[-1] == (phase, button), event
+    for raw_button, phase, button in (("2", 4, 1), ("1", 26, 2)):
+        control._inject_macos(
+            {"t": "up", "x": 0.2, "y": 0.3, "button": raw_button}, 0.2, 0.3, 100, 100
+        )
+        assert mouse_events[-1] == (phase, button), raw_button
+    for key, keycode in (("Delete", 117), ("Backspace", 51)):
+        control._inject_macos({"t": "key", "key": key}, 0.0, 0.0, 100, 100)
+        assert key_events[-2:] == [(keycode, True), (keycode, False)], key
+
+
+def test_x11_injection_maps_drags_buttons_and_forward_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+
+    buttons: list[tuple[int, int]] = []
+    motions: list[tuple[int, int]] = []
+    key_events: list[tuple[int, int]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    keysyms = {b"Delete": 0xFFFF, b"BackSpace": 0x08, b"Control_L": 0xE0}
+
+    class FakeX11:
+        def __init__(self) -> None:
+            self.XOpenDisplay = Fn(lambda *_args: 1)
+            self.XCloseDisplay = Fn()
+            self.XStringToKeysym = Fn(lambda name: keysyms.get(name, 0x1000 + len(name)))
+            self.XKeysymToKeycode = Fn(lambda _display, sym: int(sym) & 0xFF)
+            self.XFlush = Fn()
+
+    class FakeXtst:
+        def __init__(self) -> None:
+            self.XTestFakeMotionEvent = Fn(
+                lambda _d, _s, x, y, _delay: motions.append((int(x), int(y)))
+            )
+            self.XTestFakeButtonEvent = Fn(
+                lambda _d, button, press, _delay: buttons.append((int(button), int(press)))
+            )
+            self.XTestFakeKeyEvent = Fn(
+                lambda _d, code, press, _delay: key_events.append((int(code), int(press)))
+            )
+
+    x11 = FakeX11()
+    xtst = FakeXtst()
+    monkeypatch.setattr(
+        control.ctypes,
+        "CDLL",
+        lambda name: x11 if name == "libX11.so.6" else xtst,
+    )
+    control._inject_x11({"t": "move", "x": 0.5, "y": 0.5, "button": 2}, 0.5, 0.5, 100, 100)
+    assert motions[-1] == (50, 50)
+    assert buttons == []
+    control._inject_x11({"t": "down", "x": 0.5, "y": 0.5, "button": 2}, 0.5, 0.5, 100, 100)
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": 2}, 0.5, 0.5, 100, 100)
+    assert buttons[-2:] == [(3, 1), (3, 0)], "DOM right button maps to X11 button 3"
+    control._inject_x11({"t": "down", "x": 0.5, "y": 0.5, "button": 1}, 0.5, 0.5, 100, 100)
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": 1}, 0.5, 0.5, 100, 100)
+    assert buttons[-2:] == [(2, 1), (2, 0)], "DOM middle button maps to X11 button 2"
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": "2"}, 0.5, 0.5, 100, 100)
+    assert buttons[-1] == (3, 0), "canonical held-button string releases right"
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": "1"}, 0.5, 0.5, 100, 100)
+    assert buttons[-1] == (2, 0), "canonical held-button string releases middle"
+    control._inject_x11({"t": "key", "key": "Delete"}, 0.0, 0.0, 100, 100)
+    assert key_events[-2:] == [(0xFF, 1), (0xFF, 0)]
+    control._inject_x11({"t": "key", "key": "Backspace"}, 0.0, 0.0, 100, 100)
+    assert key_events[-2:] == [(0x08, 1), (0x08, 0)]
+    control.clear_x11_wheel("")
+    buttons.clear()
+    control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 80, "dy": -80}, 0.5, 0.5, 100, 100)
+    assert [button for button, press in buttons if press == 1] == [7, 7, 4, 4]
+    buttons.clear()
+    control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 20}, 0.5, 0.5, 100, 100)
+    assert buttons == [], "small pixel deltas accumulate before emitting a click"
+    control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 20}, 0.5, 0.5, 100, 100)
+    assert [button for button, press in buttons if press == 1] == [7, 5]
+
+
+def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+
+    buttons: list[tuple[int, int]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    class FakeX11:
+        def __init__(self) -> None:
+            self.XOpenDisplay = Fn(lambda *_args: 1)
+            self.XCloseDisplay = Fn()
+            self.XStringToKeysym = Fn(lambda name: 0x1000 + len(name))
+            self.XKeysymToKeycode = Fn(lambda _display, sym: int(sym) & 0xFF)
+            self.XFlush = Fn()
+
+    class FakeXtst:
+        def __init__(self) -> None:
+            self.XTestFakeMotionEvent = Fn()
+            self.XTestFakeButtonEvent = Fn(
+                lambda _d, button, press, _delay: buttons.append((int(button), int(press)))
+            )
+            self.XTestFakeKeyEvent = Fn()
+
+    x11 = FakeX11()
+    xtst = FakeXtst()
+    monkeypatch.setattr(
+        control.ctypes,
+        "CDLL",
+        lambda name: x11 if name == "libX11.so.6" else xtst,
+    )
+    control._x11_wheel_remaining.clear()
+    try:
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_a",
+        )
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_b",
+        )
+        assert buttons == [], "one session's partial delta must not complete another session's"
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_a",
+        )
+        assert [button for button, press in buttons if press == 1] == [7]
+        asyncio.run(control.release_held("bot_a", "desktop", "scr_a", 100, 100))
+        assert "scr_a" not in control._x11_wheel_remaining
+        assert "scr_b" in control._x11_wheel_remaining, "release clears only its session"
+        buttons.clear()
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_b",
+        )
+        assert [button for button, press in buttons if press == 1] == [7]
+        asyncio.run(control.release_held("bot_a", "desktop", "scr_b", 100, 100))
+        assert "scr_b" not in control._x11_wheel_remaining
+        control._x11_wheel_clicks("scr_c", "x", 20)
+        control.clear_bot("bot_a")
+        assert control._x11_wheel_remaining == {}
+    finally:
+        control._x11_wheel_remaining.clear()
+
+
+async def test_screen_input_scopes_wheel_state_to_its_session_and_clears_on_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+
+    load_modules("sevn.http")
+    seen: list[tuple[str, str]] = []
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        seen.append((str(event["t"]), control._wheel_session.get()))
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    control._x11_wheel_remaining.clear()
+    try:
+        async with connected(tmp_path, monkeypatch) as (_, client):
+            bot = await _bot(client)
+            first, _ = await request(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+            )
+            second, _ = await request(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+            )
+            first_id = ok(first)["session_id"]
+            second_id = ok(second)["session_id"]
+            for session_id in (first_id, second_id):
+                await request(
+                    client,
+                    "screen.input",
+                    {
+                        "session_id": session_id,
+                        "event": {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0},
+                    },
+                )
+            assert seen == [("wheel", first_id), ("wheel", second_id)]
+            control._x11_wheel_clicks(first_id, "x", 20)
+            control._x11_wheel_clicks(second_id, "x", 20)
+            closed, _ = await request(client, "screen.close", {"session_id": first_id})
+            assert ok(closed)["closed"] is True
+            assert first_id not in control._x11_wheel_remaining
+            assert second_id in control._x11_wheel_remaining
+            closed, _ = await request(client, "screen.close", {"session_id": second_id})
+            assert ok(closed)["closed"] is True
+            assert control._x11_wheel_remaining == {}
+    finally:
+        control._x11_wheel_remaining.clear()
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("needs_permission", "Screen Recording permission is needed to view this Mac"),
+        ("not_available", "the display is asleep"),
+    ],
+)
+async def test_open_screen_surfaces_link_capture_start_failure_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, message: str
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.transports import link as link_transport
+
+    load_modules("sevn.http")
+    calls: list[bool] = []
+
+    class RejectLink:
+        enabled = True
+
+        async def screen_attach(self, session: object, attach: bool) -> None:
+            calls.append(attach)
+            if attach:
+                raise link_transport.ScreenAttachError(code, message)
+
+    monkeypatch.setattr(link_transport, "active", lambda: RejectLink())
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (1280, 720))
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        resp, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "control"},
+        )
+        error = error_body(resp)
+        assert error["code"] == code
+        assert error["message"] == message
+        assert calls == [True, False], "a failed open detaches before returning"
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert not any(item.get("session_id") for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
+        assert rows and all(row[0] is not None for row in rows)
+
+
+async def test_snapshot_leaves_a_live_session_and_control_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+    fake_jpeg = {
+        "mime": "image/jpeg",
+        "data": base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii"),
+        "width": 2,
+        "height": 2,
+    }
+
+    async def fake_capture(*_args: object) -> dict[str, object]:
+        return fake_jpeg
+
+    monkeypatch.setattr(screen_service, "_capture_source_jpeg", fake_capture)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        snap, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "browser"}
+        )
+        assert ok(snap)["data"] == fake_jpeg["data"]
+        assert session_id in screen_service._sessions
+        assert screen_service._sessions[session_id].control_on is True
+        assert is_paused(bot["id"]) is True
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert is_paused(bot["id"]) is False
+
+
+async def test_close_releases_dragged_right_button_at_last_drag_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    released: list[dict[str, object]] = []
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        released.append({**event, "_source": source, "_width": width, "_height": height})
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "down", "x": 0.1, "y": 0.2, "button": 2},
+            },
+        )
+        await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "move", "x": 0.7, "y": 0.8, "button": 2},
+            },
+        )
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        ups = [event for event in released if event.get("t") == "up"]
+        assert len(ups) == 1, released
+        assert ups[0]["button"] == "2", "right button identity survives to release"
+        assert ups[0]["x"] == 0.7 and ups[0]["y"] == 0.8, "release uses the last drag point"
+
+
+async def test_pure_wayland_desktop_is_unavailable_with_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "linux")
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+        listed, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
+        sources = {item["source"]: item for item in ok(listed)["sources"]}
+        desktop = sources["desktop"]
+        assert desktop["available"] is False
+        assert desktop["status"] == "unavailable"
+        assert desktop["control"] is False
+        assert "portal" in desktop["reason"].lower()
+
+
+async def test_live_dimensions_refresh_after_browser_viewport_resize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+
+    load_modules("sevn.http")
+    size = [800, 600]
+    injected: list[tuple[dict[str, object], int, int]] = []
+
+    async def viewport(_bot_id: str) -> tuple[int, int]:
+        return size[0], size[1]
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        injected.append((dict(event), width, height))
+
+    monkeypatch.setattr(screen_service, "_browser_viewport", viewport)
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "down", "x": 0.5, "y": 0.5, "button": 0}},
+        )
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert injected[-1][1:] == (800, 600)
+        size[:] = [1280, 800]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert injected[-1][1:] == (1280, 800)
+        live = screen_service._sessions[session_id]
+        assert (live.width, live.height) == (1280, 800)
+        injected.clear()
+        size[:] = [1024, 768]
+        await request(client, "screen.close", {"session_id": session_id})
+        assert injected and injected[-1][1:] == (1024, 768), "release maps at current size"
+
+
+async def test_live_dimensions_refresh_after_macos_display_resize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+
+    load_modules("sevn.http")
+    size = [1440, 900]
+    injected: list[tuple[int, int]] = []
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        injected.append((width, height))
+
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (size[0], size[1]))
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert injected[-1] == (1440, 900)
+        size[:] = [1920, 1080]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert injected[-1] == (1920, 1080)
+        await request(client, "screen.close", {"session_id": session_id})
+
+
+async def test_live_dimensions_refresh_after_x11_display_resize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+
+    load_modules("sevn.http")
+    size = [1366, 768]
+    injected: list[tuple[int, int]] = []
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        injected.append((width, height))
+
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "linux")
+    monkeypatch.setenv("DISPLAY", ":99")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(screen_service, "_x11_display_size", lambda: (size[0], size[1]))
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "desktop", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert injected[-1] == (1366, 768)
+        size[:] = [1280, 1024]
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert injected[-1] == (1280, 1024)
+        await request(client, "screen.close", {"session_id": session_id})
+
+
+async def test_finish_releases_control_and_audits_when_db_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        assert is_paused(bot["id"]) is True
+        assert any(item["session_id"] == session_id for item in indicator.active())
+
+        def broken_db() -> object:
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(screen_service, "db_session", broken_db)
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert is_paused(bot["id"]) is False
+        assert not any(item["session_id"] == session_id for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            payloads = [
+                json.loads(payload)
+                for (payload,) in db.execute("SELECT payload FROM events WHERE type = 'audit'")
+            ]
+        assert any(
+            item.get("action") == "screen.close" and item.get("session_id") == session_id
+            for item in payloads
+        )

@@ -1,0 +1,516 @@
+import AppKit
+import SevnContracts
+import SevnKit
+@testable import SevnUI
+import ViewInspector
+import XCTest
+
+final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
+    private let lock = NSLock()
+    private var startCount = 0
+    private var stopCount = 0
+
+    var started: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return startCount > 0
+    }
+
+    var stopped: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return stopCount > 0
+    }
+
+    func start(onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
+        _ = onFrame
+        lock.lock()
+        startCount += 1
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopCount += 1
+        lock.unlock()
+    }
+}
+
+/// Plan 0075 W5: the macOS Computer panel contracts.
+@MainActor
+final class ComputerTests: XCTestCase {
+    private func makeSession(
+        bots: [BotRecord] = [sampleBot()],
+        override: FakeConnection.Handler? = nil
+    ) async throws -> (Session, FakeConnection, URL) {
+        let (log, directory) = try temporaryEventLog()
+        let base = snapshotHandler(bots: bots)
+        let handler: FakeConnection.Handler = { method, params in
+            if let override {
+                do {
+                    return try await override(method, params)
+                } catch let rpc as ProtocolRPCError where rpc.code == "method_not_found" {
+                    _ = rpc
+                }
+            }
+            return try await base(method, params)
+        }
+        let (session, connection) = makeTestSession(log: log, handler: handler)
+        try await session.start()
+        return (session, connection, directory)
+    }
+
+    private func sourcesHandler(hostStatus: ScreenSourceStatus = .available) -> FakeConnection.Handler {
+        { method, params in
+            switch method {
+            case "screen.sources":
+                return encodedObject(
+                    ScreenSourcesResult(sources: [
+                        ScreenSourceInfo(
+                            available: hostStatus == .available,
+                            control: hostStatus == .available,
+                            reason: hostStatus == .needsPermission
+                                ? "Screen Recording permission is needed."
+                                : nil,
+                            source: .host,
+                            status: hostStatus
+                        ),
+                        ScreenSourceInfo(
+                            available: true,
+                            control: true,
+                            reason: nil,
+                            source: .browser,
+                            status: .available
+                        ),
+                    ])
+                )
+            case "screen.snapshot":
+                return [
+                    "mime": .string("image/jpeg"),
+                    "data": .string(Data([0xff, 0xd8, 0xff]).base64EncodedString()),
+                    "width": .int(64),
+                    "height": .int(36),
+                ]
+            case "screen.open":
+                XCTAssertEqual(params["bot_id"]?.stringValue, "bot_1")
+                XCTAssertEqual(params["source"]?.stringValue, "host")
+                return encodedObject(
+                    ScreenOpenResult(
+                        session_id: "scr_1",
+                        signal: ScreenSignal(
+                            mode: .view,
+                            session_id: "scr_1",
+                            source: .host
+                        )
+                    )
+                )
+            case "screen.close":
+                return encodedObject(ScreenCloseResult(closed: true))
+            case "screen.control":
+                return encodedObject(
+                    ScreenControlResult(
+                        control: params["on"]?.boolValue ?? false,
+                        ok: true,
+                        paused: params["on"]?.boolValue ?? false
+                    )
+                )
+            case "screen.input":
+                return encodedObject(ScreenInputResult(ok: true))
+            case "screen.stop_bot":
+                return encodedObject(
+                    ScreenStopBotResult(cancelled: true, status: "cancelled", turn_id: "turn_1")
+                )
+            default:
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        }
+    }
+
+    func testInspectorComputerTab() async throws {
+        let bot = sampleBot()
+        let (session, _, directory) = try await makeSession(bots: [bot])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let view = SettingsView(session: session, bot: bot)
+        XCTAssertNoThrow(try view.inspect().find(text: "Computer"))
+        await session.stop()
+    }
+
+    func testExpandOpensWindow() async throws {
+        let bot = sampleBot()
+        let (session, _, directory) = try await makeSession(bots: [bot], override: { method, params in
+            if method == "screen.sources" {
+                return encodedObject(
+                    ScreenSourcesResult(sources: [
+                        ScreenSourceInfo(
+                            available: true,
+                            control: true,
+                            reason: nil,
+                            source: .host,
+                            status: .available
+                        )
+                    ])
+                )
+            }
+            if method == "screen.open" {
+                return encodedObject(
+                    ScreenOpenResult(
+                        session_id: "scr_1",
+                        signal: ScreenSignal(mode: .view, session_id: "scr_1", source: .host)
+                    )
+                )
+            }
+            throw ProtocolRPCError(code: "method_not_found", message: method)
+        })
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        XCTAssertEqual(model.selectedSource, .host)
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(button: "Expand"))
+        await model.expand()
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        XCTAssertTrue(media.started)
+        let expanded = ComputerExpandedView(model: model)
+        XCTAssertNoThrow(try expanded.inspect().find(text: "Take control"))
+        XCTAssertNoThrow(
+            try expanded.inspect().find(text: "Waiting for the screen video…")
+        )
+        await session.stop()
+    }
+
+    func testControlToggleSendsInput() async throws {
+        let bot = sampleBot()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: sourcesHandler()
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        await model.toggleControl()
+        XCTAssertTrue(model.controlOn)
+        await model.sendInput([
+            "t": .string("move"),
+            "x": .double(0.5),
+            "y": .double(0.25),
+        ])
+        let control = await connection.requests.filter { $0.method == "screen.control" }
+        XCTAssertEqual(control.count, 1)
+        XCTAssertEqual(control.first?.params["on"]?.boolValue, true)
+        let inputs = await connection.requests.filter { $0.method == "screen.input" }
+        XCTAssertEqual(inputs.count, 1)
+        let event = inputs.first?.params["event"]?.objectValue
+        XCTAssertEqual(event?["x"]?.doubleValue, 0.5)
+        XCTAssertEqual(event?["y"]?.doubleValue, 0.25)
+        await model.collapse()
+        XCTAssertFalse(model.expanded)
+        XCTAssertTrue(media.stopped)
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.count, 1)
+        await session.stop()
+    }
+
+    func testControlKeyDownMapsNamesAndModifiers() throws {
+        let view = ScreenControlView()
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        let chord = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command, .shift],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "C",
+                charactersIgnoringModifiers: "c",
+                isARepeat: false,
+                keyCode: 8
+            )
+        )
+        view.keyDown(with: chord)
+        let enter = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+            )
+        )
+        view.keyDown(with: enter)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0]["t"]?.stringValue, "key")
+        XCTAssertEqual(events[0]["key"]?.stringValue, "c")
+        XCTAssertEqual(
+            events[0]["mods"]?.arrayValue?.compactMap(\.stringValue).sorted(),
+            ["meta", "shift"]
+        )
+        XCTAssertEqual(events[1]["t"]?.stringValue, "key")
+        XCTAssertEqual(events[1]["key"]?.stringValue, "Enter")
+    }
+
+    func testControlPointerDragsAndButtonsUseDomIds() throws {
+        let view = ScreenControlView()
+        view.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: x, y: y),
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+        }
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 50, y: 25))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 60, y: 25))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 60, y: 25))
+        view.rightMouseDown(with: try mouse(.rightMouseDown, x: 50, y: 25))
+        view.rightMouseDragged(with: try mouse(.rightMouseDragged, x: 60, y: 25))
+        view.rightMouseUp(with: try mouse(.rightMouseUp, x: 60, y: 25))
+        view.otherMouseDown(with: try mouse(.otherMouseDown, x: 50, y: 25))
+        view.otherMouseDragged(with: try mouse(.otherMouseDragged, x: 60, y: 25))
+        view.otherMouseUp(with: try mouse(.otherMouseUp, x: 60, y: 25))
+        XCTAssertEqual(
+            events.map { "\($0["t"]?.stringValue ?? ""):\($0["button"]?.intValue ?? -1)" },
+            [
+                "down:0", "move:0", "up:0",
+                "down:2", "move:2", "up:2",
+                "down:1", "move:1", "up:1",
+            ]
+        )
+    }
+
+    func testControlPointerUsesFittedVideoRectAndIgnoresLetterbox() throws {
+        let view = ScreenControlView()
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+        view.videoAspectRatio = 16.0 / 9.0
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: x, y: y),
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+        }
+        // 400x400 fitted to 16:9 is 400x225 centered vertically at y 87.5...312.5.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 300, y: 200))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 300, y: 200))
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0]["t"]?.stringValue, "down")
+        XCTAssertEqual(events[0]["x"]?.doubleValue ?? -1, 0.75, accuracy: 0.001)
+        XCTAssertEqual(events[0]["y"]?.doubleValue ?? -1, 0.5, accuracy: 0.001)
+
+        // A click in the top letterbox bar must not reach the host.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 200, y: 390))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 200, y: 390))
+        XCTAssertEqual(events.count, 2)
+    }
+
+    func testControlKeyDownDistinguishesForwardDeleteAndBackspace() throws {
+        let view = ScreenControlView()
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        func key(_ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: code == 117 ? "\u{7f}" : "\u{8}",
+                    charactersIgnoringModifiers: code == 117 ? "\u{7f}" : "\u{8}",
+                    isARepeat: false,
+                    keyCode: code
+                )
+            )
+        }
+        view.keyDown(with: try key(117))
+        view.keyDown(with: try key(51))
+        XCTAssertEqual(events.map { $0["key"]?.stringValue }, ["Delete", "Backspace"])
+        XCTAssertEqual(events.map { $0["t"]?.stringValue }, ["key", "key"])
+    }
+
+    func testClosingComputerWindowCollapsesScreenSession() async throws {
+        let bot = sampleBot()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: sourcesHandler()
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        let presenter = ComputerWindowPresenter()
+        presenter.show(model: model)
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "Computer" })
+        window.close()
+        let collapsed = await waitUntil {
+            !model.expanded && model.sessionID == nil && media.stopped
+        }
+        XCTAssertTrue(collapsed, "closing the Computer window must collapse the session")
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.count, 1)
+        await session.stop()
+    }
+
+    func testNonPermissionUnavailableShowsPlainReason() async throws {
+        let bot = sampleBot()
+        let (session, _, directory) = try await makeSession(bots: [bot])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ComputerModel(session: session, botID: bot.id)
+        model.sources = [
+            ScreenSourceInfo(
+                available: false,
+                control: false,
+                reason: "screen capture is turned off",
+                source: .host,
+                status: .unavailable
+            ),
+            ScreenSourceInfo(
+                available: true,
+                control: true,
+                reason: nil,
+                source: .browser,
+                status: .available
+            ),
+        ]
+        XCTAssertEqual(model.permissionMessage, "screen capture is turned off")
+        await session.stop()
+    }
+
+    func testCollapseFallsBackToStopBotWhenCloseFails() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.close" {
+                    throw ProtocolRPCError(code: "internal", message: "close failed")
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        await model.toggleControl()
+        let closed = await model.collapse()
+        XCTAssertTrue(closed)
+        XCTAssertFalse(model.expanded)
+        XCTAssertNil(model.sessionID)
+        XCTAssertFalse(model.controlOn)
+        XCTAssertTrue(media.stopped)
+        let stops = await connection.requests.filter { $0.method == "screen.stop_bot" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.params["session_id"]?.stringValue, "scr_1")
+        await session.stop()
+    }
+
+    func testCollapseKeepsSessionWhenCloseAndStopBotFail() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (session, _, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.close" || method == "screen.stop_bot" {
+                    throw ProtocolRPCError(code: "internal", message: "failed")
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        let closed = await model.collapse()
+        XCTAssertFalse(closed)
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        XCTAssertNotNil(model.errorMessage)
+        await session.stop()
+    }
+
+    func testExpandShowsCaptureStartFailureAndStaysCollapsed() async throws {
+        let bot = sampleBot()
+        for (code, message) in [
+            ("needs_permission", "Screen Recording permission is needed to view this Mac"),
+            ("not_available", "the display is asleep"),
+        ] {
+            let base = sourcesHandler()
+            let (session, _, directory) = try await makeSession(
+                bots: [bot],
+                override: { method, params in
+                    if method == "screen.open" {
+                        throw ProtocolRPCError(code: code, message: message)
+                    }
+                    return try await base(method, params)
+                }
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let media = MockScreenMedia()
+            let model = ComputerModel(session: session, botID: bot.id, media: media)
+            await model.loadSources()
+            let panel = ComputerPanelView(model: model)
+            await model.expand()
+            XCTAssertFalse(model.expanded)
+            XCTAssertNil(model.sessionID)
+            XCTAssertFalse(media.started)
+            XCTAssertEqual(model.errorMessage, message)
+            XCTAssertNoThrow(try panel.inspect().find(text: message))
+            await session.stop()
+        }
+    }
+
+    func testPermissionsFallback() async throws {
+        let bot = sampleBot()
+        let (session, _, directory) = try await makeSession(
+            bots: [bot],
+            override: sourcesHandler(hostStatus: .needsPermission)
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ComputerModel(session: session, botID: bot.id)
+        await model.loadSources()
+        let message = try XCTUnwrap(model.permissionMessage)
+        XCTAssertTrue(message.contains("Screen Recording permission"), message)
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(text: message))
+        await session.stop()
+    }
+}

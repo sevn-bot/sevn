@@ -2815,6 +2815,135 @@ final class ConnectionTests: XCTestCase {
         try await ConnectionConformance.run(connection: connection)
         await host.stop()
     }
+
+#if os(macOS)
+    private func fallbackProfile(_ host: TestHost) -> HostProfile {
+        HostProfile(
+            hostID: "fallback-\(UUID().uuidString)",
+            name: "Fallback Test",
+            url: host.websocketURL.absoluteString,
+            tokenSource: .tokenHome(host.home.path),
+            kind: .local
+        )
+    }
+
+    private func waitForStatus(
+        _ connection: any Connection,
+        _ expected: ConnectionStatus,
+        timeout: TimeInterval = 8
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await connection.status() == expected {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await connection.status() == expected
+    }
+
+    private func assertChatWorks(in session: Session) async throws {
+        let bot = try await session.createBot(name: "Fallback chat")
+        let sent = try await session.sendMessage(botID: bot.id, text: "hello over fallback")
+        XCTAssertFalse(sent.job_id.isEmpty, "chat message must reach the host over the fallback")
+        XCTAssertFalse(sent.agent_id.isEmpty)
+        let connected = await waitUntil {
+            session.status == .connected
+        }
+        XCTAssertTrue(connected, "app must stay connected after chat")
+    }
+
+    func testFallbackConnectionChatsWhenSevnLinkIsMissing() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let connection = FallbackConnection(
+            profile: fallbackProfile(host),
+            linkHandshakeTimeout: .milliseconds(150),
+            requestTimeout: .seconds(10)
+        )
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let started = await MainActor.run { session.status }
+        XCTAssertEqual(started, .connected)
+        try await assertChatWorks(in: session)
+        let connectionStatus = await connection.status()
+        XCTAssertEqual(connectionStatus, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionChatsWhenSevnLinkFailsToStart() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let primary = FakeConnection()
+        await primary.failNextConnect(ConnectionError.transport("sevn-link failed to start"))
+        let fallback = WebSocketConnection(
+            profile: fallbackProfile(host),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            requestTimeout: .seconds(10)
+        )
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let connects = await primary.connectCount
+        XCTAssertEqual(connects, 1)
+        let fallbackStatus = await fallback.status()
+        XCTAssertEqual(fallbackStatus, .connected)
+        try await assertChatWorks(in: session)
+        let connectionStatus = await connection.status()
+        XCTAssertEqual(connectionStatus, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionChatsAfterSevnLinkDrops() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let primary = FakeConnection(handler: snapshotHandler())
+        let fallback = WebSocketConnection(
+            profile: fallbackProfile(host),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            requestTimeout: .seconds(10)
+        )
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let started = await MainActor.run { session.status }
+        XCTAssertEqual(started, .connected)
+        await primary.emitStatus(.reconnecting)
+        let primaryClosed = await waitForStatus(primary, .closed)
+        XCTAssertTrue(primaryClosed, "link drop must switch away from the primary")
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected, "fallback WebSocket must connect after the link drops")
+        try await assertChatWorks(in: session)
+        let fallbackStatus = await fallback.status()
+        XCTAssertEqual(fallbackStatus, .connected)
+        let connectionStatus = await connection.status()
+        XCTAssertEqual(connectionStatus, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+#endif
 }
 
 actor ResyncOnce {

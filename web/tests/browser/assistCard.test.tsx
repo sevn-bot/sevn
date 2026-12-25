@@ -7,6 +7,7 @@
  * the computer action.
  */
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -29,6 +30,35 @@ beforeEach(async () => {
   harness = await startHarness({
     "browser.view.open": { view_id: null, assist: null },
     "ui.action": { status: "accepted" },
+    "system.info": {
+      caps: {
+        panel_methods: [
+          "screen.sources",
+          "screen.open",
+          "screen.control",
+          "screen.close",
+          "screen.snapshot",
+          "screen.input",
+          "screen.stop_bot",
+        ],
+      },
+    },
+    "bots.get": {
+      id: "bot_a",
+      name: "Alpha",
+      browser_enabled: true,
+    },
+    "screen.sources": {
+      sources: [
+        { source: "host", available: true, status: "available", control: true },
+        {
+          source: "browser",
+          available: true,
+          status: "available",
+          control: true,
+        },
+      ],
+    },
   });
 });
 
@@ -73,7 +103,7 @@ test.each([
   { state: "open", visible: true },
   { state: "closed", visible: false },
 ])(
-  "browser assist card opens the Browser tab when the panel is $state",
+  "browser assist card opens the Computer browser source when the panel is $state",
   async ({ state, visible }) => {
     localStorage.setItem(`sevn.right-panel:${route}`, state);
     mount("browser-assist-asst_1");
@@ -94,9 +124,16 @@ test.each([
     expect(rightPanel()).not.toBeNull();
     expect(
       screen
-        .getByRole("tab", { name: "Browser" })
+        .getByRole("tab", { name: "Computer" })
         .getAttribute("aria-selected"),
     ).toBe("true");
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Browser" })
+          .getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
     // The tab's own request left after the click on the same socket, so an action sent by the
     // click would have arrived before it.
     await waitFor(() =>
@@ -129,4 +166,36 @@ test("other assist cards keep the computer action and leave the panel alone", as
     ]),
   );
   expect(rightPanel()).toBeNull();
+});
+
+test("a repeated browser-assist event switches the panel back from Host", async () => {
+  localStorage.setItem(`sevn.right-panel:${route}`, "open");
+  mount("browser-assist-asst_1");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open browser view" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Browser" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Host" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Host" }).getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
+  const { openBrowserView } = await import("../../src/app/browser/openView.ts");
+  await act(async () => {
+    openBrowserView();
+  });
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "Browser" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true"),
+  );
 });

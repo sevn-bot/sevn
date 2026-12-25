@@ -273,4 +273,73 @@ public struct Calls: Sendable {
             as: FleetOverview.self
         )
     }
+    // MARK: - Screen / Computer panel
+
+    public func screenSources(botID: String) async throws -> [ScreenSourceInfo] {
+        let result = try await call(
+            "screen.sources",
+            ScreenSourcesParams(bot_id: botID),
+            as: ScreenSourcesResult.self
+        )
+        return result.sources
+    }
+
+    public func screenOpen(
+        botID: String,
+        source: ScreenSourceName,
+        mode: ScreenMode = .view
+    ) async throws -> ScreenOpenResult {
+        try await call(
+            "screen.open",
+            ScreenOpenParams(bot_id: botID, mode: mode, source: source),
+            as: ScreenOpenResult.self
+        )
+    }
+
+    public func screenControl(sessionID: String, on: Bool) async throws -> ScreenControlResult {
+        try await call(
+            "screen.control",
+            ScreenControlParams(on: on, session_id: sessionID),
+            as: ScreenControlResult.self
+        )
+    }
+
+    public func screenClose(sessionID: String) async throws -> ScreenCloseResult {
+        try await call(
+            "screen.close",
+            ScreenCloseParams(session_id: sessionID),
+            as: ScreenCloseResult.self
+        )
+    }
+
+    public func screenSnapshot(
+        botID: String,
+        source: ScreenSourceName
+    ) async throws -> ScreenSnapshotResult {
+        try await call(
+            "screen.snapshot",
+            ScreenSnapshotParams(bot_id: botID, source: source),
+            as: ScreenSnapshotResult.self
+        )
+    }
+
+    public func screenInput(sessionID: String, event: JSONObject) async throws -> ScreenInputResult {
+        try await call(
+            "screen.input",
+            ScreenInputParams(event: event, session_id: sessionID),
+            as: ScreenInputResult.self
+        )
+    }
+
+    public func screenStopBot(
+        botID: String,
+        sessionID: String? = nil
+    ) async throws -> ScreenStopBotResult {
+        try await call(
+            "screen.stop_bot",
+            ScreenStopBotParams(bot_id: botID, session_id: sessionID),
+            as: ScreenStopBotResult.self
+        )
+    }
+
 }

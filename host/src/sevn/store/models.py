@@ -932,3 +932,18 @@ class ComputerAction(Base):
     args_redacted: Mapped[str] = mapped_column(String, nullable=False)
     result_status: Mapped[str] = mapped_column(String, nullable=False)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ScreenSession(Base):
+    """One screen viewing or control session (plan 0075 D6)."""
+
+    __tablename__ = "screen_sessions"
+    __table_args__ = (Index("ix_screen_sessions_bot_id_started_at", "bot_id", "started_at"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    bot_id: Mapped[str] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
+    device_id: Mapped[str | None] = mapped_column(String)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    mode: Mapped[str] = mapped_column(String, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
