@@ -298,6 +298,114 @@ async def test_answer_that_beats_the_waiting_write_still_runs(
         use_model(None)
 
 
+@pytest.mark.parametrize("stop", ["cancel", "cancel_in_fallback", "shutdown"])
+async def test_stop_while_an_answered_question_is_saved_keeps_a_whole_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """The answer closed the turn, then a stop lands while the turn is being stored."""
+    from fakes.models import function_model
+    from sevn.runtime import worker as workers
+    from sevn.runtime.turn import TurnRunner
+
+    about_to_store, release = asyncio.Event(), asyncio.Event()
+    in_fallback, finish_fallback = asyncio.Event(), asyncio.Event()
+    persist_waiting, persist_done = TurnRunner._persist_waiting, TurnRunner._persist_done
+
+    async def late_persist(self: TurnRunner, *args: Any, **kwargs: Any) -> Any:
+        about_to_store.set()
+        await release.wait()
+        return await persist_waiting(self, *args, **kwargs)
+
+    async def late_done(self: TurnRunner, *args: Any, **kwargs: Any) -> None:
+        in_fallback.set()
+        if stop == "cancel_in_fallback":
+            await finish_fallback.wait()
+        await persist_done(self, *args, **kwargs)
+
+    monkeypatch.setattr(TurnRunner, "_persist_waiting", late_persist)
+    monkeypatch.setattr(TurnRunner, "_persist_done", late_done)
+    arm_configured(monkeypatch, tmp_path)
+    await upgrade_home(tmp_path)
+    bot = await BotService().create("Proof", access="full")
+    question = {"kind": "tool", "name": "user.ask", "args": {"question": "Which day?"}}
+    use_model(function_model([[question], [{"kind": "text", "text": "ok"}]]))
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            bind(host.hub)
+            send = {"bot_id": bot.id, "text": "book it", "op_id": mint_id("op_")}
+            first = ok((await request(client, "messages.send", send))[0])
+            await asyncio.wait_for(about_to_store.wait(), 10)
+            worker = workers.current()
+            assert worker is not None
+            (turn,) = fetch_all(tmp_path, "SELECT id FROM turns", ())
+            task = worker._board.task(turn["id"])
+            assert task is not None
+
+            # The cancel reads the turn as still open, then the answer closes it.
+            read, go = asyncio.Event(), asyncio.Event()
+            choose = worker._choose
+
+            async def late_choose(agent_id: str) -> Any:
+                if asyncio.current_task() is stopping:
+                    read.set()
+                    await go.wait()
+                return await choose(agent_id)
+
+            monkeypatch.setattr(worker, "_choose", late_choose)
+            stopping: asyncio.Task[Any] | None = None
+            if stop != "shutdown":
+                stopping = asyncio.create_task(worker.cancel(turn["id"]))
+                await asyncio.wait_for(read.wait(), 10)
+                if stop == "cancel_in_fallback":
+                    # Reach the fallback before the cancel is flagged.
+                    worker._board._cancelled.discard(turn["id"])
+            send = {"bot_id": bot.id, "text": "Tuesday", "op_id": mint_id("op_")}
+            answer = ok((await request(client, "messages.send", send))[0])
+            assert answer["agent_id"] == first["agent_id"]
+            (row,) = fetch_all(tmp_path, "SELECT status FROM turns WHERE id=?", (turn["id"],))
+            assert row["status"] == "done"
+
+            if stop == "cancel_in_fallback":
+                release.set()
+                await asyncio.wait_for(in_fallback.wait(), 10)
+            if stopping is None:
+                stopping = asyncio.create_task(worker.aclose())
+            go.set()
+            async with asyncio.timeout(10):
+                while not task.cancelling():  # noqa: ASYNC110 — a task has no event for this
+                    await asyncio.sleep(0)
+            release.set()
+            finish_fallback.set()
+            await asyncio.wait_for(stopping, 10)
+
+            (row,) = fetch_all(
+                tmp_path, "SELECT status, model_messages FROM turns WHERE id=?", (turn["id"],)
+            )
+            replies = fetch_all(
+                tmp_path,
+                "SELECT id FROM messages WHERE turn_id=? AND role='assistant'",
+                (turn["id"],),
+            )
+            if stop == "cancel":
+                assert row["status"] == "cancelled"
+            else:
+                assert row["status"] == "done"
+                assert row["model_messages"] not in (None, "null")
+                assert len(replies) == 1
+            if stop != "shutdown":
+                await poll_rows(
+                    tmp_path,
+                    "SELECT status FROM jobs WHERE id=?",
+                    (answer["job_id"],),
+                    lambda rows: bool(rows) and rows[0]["status"] == "done",
+                )
+    finally:
+        release.set()
+        finish_fallback.set()
+        use_model(None)
+
+
 @pytest.mark.parametrize("approval_first,sequential", [(False, False), (True, False), (True, True)])
 async def test_question_and_approval_complete_in_either_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approval_first: bool, sequential: bool

@@ -360,15 +360,14 @@ class TurnRunner:
                         turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
                     )
                     return
-                waiting = False
                 if outcome.approvals or await PendingService().has_waiting(turn_id):
                     # A question marks the turn waiting before this final write.
                     # If cancelled now, finish the transaction before the worker
                     # persists cancellation; interrupting a SQLite statement can
                     # leave its writer lock held until the cursor is collected.
                     saving = asyncio.create_task(
-                        self._persist_waiting(
-                            turn_id, started, job, agent, bot, outcome, stored=stored
+                        self._persist_paused(
+                            turn_id, started, job, agent, bot, outcome, stored=stored, noted=noted
                         )
                     )
                     cancelled = False
@@ -378,14 +377,14 @@ class TurnRunner:
                                 await asyncio.shield(saving)
                             except asyncio.CancelledError:
                                 cancelled = True
-                        waiting = saving.result()
+                        saving.result()
                     except Exception:
                         if not cancelled:
                             raise
                         logger.exception("waiting turn persistence failed during cancellation")
                     if cancelled:
                         raise asyncio.CancelledError
-                if not waiting:
+                else:
                     await self._persist_done(
                         turn_id,
                         started,
@@ -665,6 +664,35 @@ class TurnRunner:
             silent=hidden,
         )
         await complete_peer_job(job.id, agent.id, bot.id, outcome.text)
+
+    async def _persist_paused(
+        self,
+        turn_id: str,
+        started: datetime,
+        job: _Job,
+        agent: AgentRecord,
+        bot: BotRecord,
+        outcome: _Outcome,
+        *,
+        stored: bool,
+        noted: list[str],
+    ) -> None:
+        """Store a turn that paused, or finish it when its answer already arrived.
+
+        The answer has marked such a turn ``done``, so the worker's own cancel
+        would leave it alone: a cancel must be stored here.
+        """
+        if await self._persist_waiting(turn_id, started, job, agent, bot, outcome, stored=stored):
+            return
+        if self._watch is not None and self._watch.cancelled(turn_id):
+            await MemoryStore().rollback(turn_id)
+            await self._persist_cancelled(
+                turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
+            )
+            return
+        await self._persist_done(
+            turn_id, started, job, agent, bot, outcome, stored=stored, noted=noted
+        )
 
     async def _persist_waiting(
         self,
