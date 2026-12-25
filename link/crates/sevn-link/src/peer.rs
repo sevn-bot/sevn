@@ -170,7 +170,11 @@ async fn run_peer(
             }
         };
 
-        let _ = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
+        // A write only queues the message in str0m; poll again to put it on the wire now
+        // instead of after the idle timer.
+        if pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await? {
+            continue;
+        }
 
         if let Some(deadline) = close_deadline
             && Instant::now() >= deadline
