@@ -3139,6 +3139,151 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(seqs, [5, 7, 9], "events are neither lost nor repeated across switches")
         pump.cancel()
     }
+    func testFallbackConnectionDeliversSharedStandbyAndQueuedFallbackEventOnce() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 30,
+            retryMaxMillis: 60,
+            standbyEventLimit: 8
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.evt(let event)) = update {
+                    await collector.append(event.s)
+                }
+            }
+        }
+        try await connection.connect()
+        await primary.emitEvent(seq: 5, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawFive = await waitUntilAsync { await collector.seqs.contains(5) }
+        XCTAssertTrue(sawFive)
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("holding")]
+        )
+        let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(primaryStandby)
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        // The primary delivers event 7 while on standby, and the fallback has the
+        // same event queued but not yet handled when the switch happens.
+        await primary.emitEvent(seq: 7, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        await fallback.setHoldingEvents(true)
+        await fallback.emitEvent(seq: 7, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        try await Task.sleep(nanoseconds: 30_000_000)
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promoted = await waitUntilAsync {
+            let reason = await connection.liveVideoUnavailableReason()
+            if reason != nil { return false }
+            let seqs = await collector.seqs
+            return seqs.contains(7)
+        }
+        XCTAssertTrue(promoted)
+        await fallback.releaseHeldEvents()
+        try await Task.sleep(nanoseconds: 40_000_000)
+        let firstSeqs = await collector.seqs
+        XCTAssertEqual(firstSeqs, [5, 7], "the shared event must be received exactly once")
+
+        // If the fallback already delivered event 9 before promotion, the standby
+        // copy must not repeat it.
+        await fallback.setHoldingEvents(false)
+        await primary.emitStatus(.reconnecting)
+        let fallbackAgain = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackAgain)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("holding")]
+        )
+        let primaryStandbyAgain = await waitUntilAsync { await primary.connectCount >= 3 }
+        XCTAssertTrue(primaryStandbyAgain)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        await primary.emitEvent(seq: 9, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        await fallback.emitEvent(seq: 9, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawNine = await waitUntilAsync { await collector.seqs.contains(9) }
+        XCTAssertTrue(sawNine)
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promotedAgain = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promotedAgain)
+        try await Task.sleep(nanoseconds: 40_000_000)
+        let finalSeqs = await collector.seqs
+        XCTAssertEqual(finalSeqs, [5, 7, 9], "events must not repeat across the switch")
+        pump.cancel()
+    }
+
+    func testFallbackConnectionAbandonsStandbyAttemptWhenEventsOverflow() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 20,
+            retryMaxMillis: 40,
+            standbyEventLimit: 2
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.evt(let event)) = update {
+                    await collector.append(event.s)
+                }
+            }
+        }
+        try await connection.connect()
+        await primary.emitEvent(seq: 1, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawOne = await waitUntilAsync { await collector.seqs.contains(1) }
+        XCTAssertTrue(sawOne)
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("holding")]
+        )
+        let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(primaryStandby)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        for seq in 2...4 {
+            await primary.emitEvent(
+                seq: seq,
+                kind: "bot.updated",
+                data: ["bot_id": .string("bot_1")]
+            )
+        }
+        let retried = await waitUntilAsync { await primary.connectCount >= 3 }
+        XCTAssertTrue(retried, "overflow must abandon the standby attempt and retry")
+        let heldSeqs = await collector.seqs
+        XCTAssertEqual(heldSeqs, [1], "abandoned standby events must not be emitted")
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promoted = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promoted)
+        pump.cancel()
+    }
 #endif
 }
 

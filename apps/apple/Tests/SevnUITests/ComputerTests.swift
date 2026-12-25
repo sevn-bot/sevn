@@ -557,6 +557,58 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testExpandedPollingRefreshesTransportWithoutSnapshotRequests() async throws {
+        let bot = sampleBot()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: sourcesHandler()
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.refreshSnapshot()
+        let snapshotsCollapsed = await connection.requests.filter {
+            $0.method == "screen.snapshot"
+        }.count
+        XCTAssertGreaterThan(snapshotsCollapsed, 0, "collapsed panel polls thumbnails")
+
+        await model.expand()
+        XCTAssertTrue(model.expanded)
+        XCTAssertTrue(media.started)
+        let snapshotsBefore = await connection.requests.filter {
+            $0.method == "screen.snapshot"
+        }.count
+        await connection.setLiveVideoUnavailableReason("fallback while expanded")
+        for _ in 0..<3 {
+            await model.refreshSnapshot()
+        }
+        let snapshotsAfter = await connection.requests.filter {
+            $0.method == "screen.snapshot"
+        }.count
+        XCTAssertEqual(
+            snapshotsAfter,
+            snapshotsBefore,
+            "expanded live video must not request snapshots"
+        )
+        XCTAssertEqual(
+            model.liveVideoUnavailableMessage,
+            "fallback while expanded",
+            "expanded polling still refreshes transport availability"
+        )
+        await model.collapse()
+        await model.refreshSnapshot()
+        let snapshotsAfterCollapse = await connection.requests.filter {
+            $0.method == "screen.snapshot"
+        }.count
+        XCTAssertGreaterThan(
+            snapshotsAfterCollapse,
+            snapshotsAfter,
+            "thumbnail polling resumes after collapse"
+        )
+        await session.stop()
+    }
+
     func testPermissionsFallback() async throws {
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(

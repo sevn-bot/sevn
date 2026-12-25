@@ -22,6 +22,8 @@ actor FakeConnection: Connection {
     private var terminalErrorValue: ConnectionError?
     private var liveVideoReason: String?
     private var operationLog: [String] = []
+    private var holdingEvents = false
+    private var heldEvents: [(seq: Int, kind: String, data: JSONObject)] = []
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
@@ -125,7 +127,24 @@ actor FakeConnection: Connection {
         emit(.status(status))
     }
 
+    func setHoldingEvents(_ hold: Bool) {
+        holdingEvents = hold
+    }
+
+    func releaseHeldEvents() {
+        holdingEvents = false
+        let queued = heldEvents
+        heldEvents.removeAll()
+        for event in queued {
+            emit(.frame(.evt(Evt(d: event.data, k: event.kind, s: event.seq))))
+        }
+    }
+
     func emitEvent(seq: Int, kind: String, data: JSONObject) {
+        if holdingEvents {
+            heldEvents.append((seq, kind, data))
+            return
+        }
         emit(.frame(.evt(Evt(d: data, k: kind, s: seq))))
     }
 

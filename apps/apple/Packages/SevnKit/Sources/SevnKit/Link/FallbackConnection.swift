@@ -27,6 +27,7 @@ public actor FallbackConnection: Connection {
     private let fallback: any Connection
     private let retryBaseMillis: UInt64
     private let retryMaxMillis: UInt64
+    private let standbyEventLimit: Int
 
     private var mode: Mode = .primary
     private var currentStatus: ConnectionStatus = .idle
@@ -54,18 +55,22 @@ public actor FallbackConnection: Connection {
     private var primaryStandbyReady = false
     private var primaryStandbyFailed = false
     private var pendingPrimaryWelcome: ProtocolFrame?
+    private var standbyEvents: [(seq: Int, frame: ProtocolFrame)] = []
+    private var standbyWaiter: CheckedContinuation<Void, Never>?
 
     /// Test and embedding seam: drive any two `Connection`s with the same fallback policy.
     public init(
         primary: any Connection,
         fallback: any Connection,
         retryBaseMillis: UInt64 = 500,
-        retryMaxMillis: UInt64 = 10_000
+        retryMaxMillis: UInt64 = 10_000,
+        standbyEventLimit: Int = 256
     ) {
         self.primary = primary
         self.fallback = fallback
         self.retryBaseMillis = retryBaseMillis
         self.retryMaxMillis = max(retryBaseMillis, retryMaxMillis)
+        self.standbyEventLimit = max(1, standbyEventLimit)
     }
 
     /// The Mac app's production transport: `LinkConnection`, falling back to WebSocket.
@@ -77,7 +82,8 @@ public actor FallbackConnection: Connection {
         linkHandshakeTimeout: Duration = .seconds(2),
         requestTimeout: Duration = .seconds(30),
         retryBaseMillis: UInt64 = 500,
-        retryMaxMillis: UInt64 = 10_000
+        retryMaxMillis: UInt64 = 10_000,
+        standbyEventLimit: Int = 256
     ) {
         let sanitized = caps.filter { $0 != "agui_events" }
         self.primary = LinkConnection(
@@ -95,6 +101,7 @@ public actor FallbackConnection: Connection {
         )
         self.retryBaseMillis = retryBaseMillis
         self.retryMaxMillis = max(retryBaseMillis, retryMaxMillis)
+        self.standbyEventLimit = max(1, standbyEventLimit)
     }
 
     public func status() async -> ConnectionStatus {
@@ -182,6 +189,11 @@ public actor FallbackConnection: Connection {
         mode = .fallback
         unavailableReason = Self.fallbackVideoReason
         streamingKeys.removeAll()
+        standbyEvents.removeAll()
+        pendingPrimaryWelcome = nil
+        primaryStandbyReady = false
+        primaryStandbyReturned = false
+        primaryStandbyFailed = false
         invalidatePrimaryPump()
         let oldPrimary = primary
         let seq = lastSeq
@@ -248,7 +260,9 @@ public actor FallbackConnection: Connection {
 
     private func startPrimaryRetry() {
         retryTask?.cancel()
+        retryTask = nil
         retryGeneration += 1
+        signalStandbyWait()
         let generation = retryGeneration
         retryTask = Task { [weak self] in
             await self?.retryPrimaryLoop(generation: generation)
@@ -293,6 +307,7 @@ public actor FallbackConnection: Connection {
         primaryStandbyReady = false
         primaryStandbyFailed = false
         pendingPrimaryWelcome = nil
+        standbyEvents.removeAll()
         await startPump(for: .primary)
         guard mode == .fallback, !closing, retryGeneration == generation else {
             invalidatePrimaryPump()
@@ -306,7 +321,9 @@ public actor FallbackConnection: Connection {
         }
         guard mode == .fallback, !closing, retryGeneration == generation else { return false }
         primaryStandbyReturned = true
-        while mode == .fallback, !closing, retryGeneration == generation, !primaryStandbyFailed {
+        signalStandbyWait()
+        while !Task.isCancelled, mode == .fallback, !closing,
+              retryGeneration == generation, !primaryStandbyFailed {
             if primaryStandbyReady, pendingPrimaryWelcome != nil,
                inFlightOperations == 0, streamingKeys.isEmpty, !switching {
                 if await promoteToPrimary(generation: generation) {
@@ -314,10 +331,17 @@ public actor FallbackConnection: Connection {
                 }
                 return false
             }
-            do {
-                try await Task.sleep(nanoseconds: 5_000_000)
-            } catch {
-                return false
+            if Task.isCancelled { return false }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled {
+                        continuation.resume()
+                    } else {
+                        standbyWaiter = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.signalStandbyWait() }
             }
         }
         return mode == .primary
@@ -331,6 +355,8 @@ public actor FallbackConnection: Connection {
         }
         switching = true
         mode = .primary
+        let bufferedEvents = standbyEvents
+        standbyEvents.removeAll()
         pendingPrimaryWelcome = nil
         primaryStandbyReady = false
         primaryStandbyReturned = false
@@ -340,6 +366,7 @@ public actor FallbackConnection: Connection {
         retryTask = nil
         setStatus(.connected)
         emit(.frame(welcome))
+        emitStandbyEvents(bufferedEvents)
         await primary.setLastSeq(lastSeq)
         fallbackTask?.cancel()
         fallbackTask = nil
@@ -356,6 +383,15 @@ public actor FallbackConnection: Connection {
         return true
     }
 
+    private func emitStandbyEvents(_ buffered: [(seq: Int, frame: ProtocolFrame)]) {
+        for item in buffered.sorted(by: { $0.seq < $1.seq }) {
+            guard item.seq > lastSeq else { continue }
+            lastSeq = item.seq
+            noteStreaming(item.frame)
+            emit(.frame(item.frame))
+        }
+    }
+
     private func handleStandbyPrimary(_ update: ConnectionUpdate) {
         switch update {
         case .status(let next):
@@ -364,19 +400,42 @@ public actor FallbackConnection: Connection {
                 break
             case .reconnecting, .closed, .configuration, .unauthorized, .incompatible:
                 if primaryStandbyReturned || primaryStandbyReady, !switching {
-                    primaryStandbyFailed = true
-                    primaryStandbyReady = false
-                    pendingPrimaryWelcome = nil
+                    abandonStandbyAttempt()
                 }
             case .idle, .connecting:
                 break
             }
         case .frame(let frame):
-            if case .welcome = frame {
+            switch frame {
+            case .welcome:
                 pendingPrimaryWelcome = frame
                 primaryStandbyReady = true
+                signalStandbyWait()
+            case .evt(let event):
+                guard !primaryStandbyFailed, event.s > lastSeq else { return }
+                if standbyEvents.count >= standbyEventLimit {
+                    abandonStandbyAttempt()
+                    return
+                }
+                standbyEvents.append((event.s, frame))
+            default:
+                break
             }
         }
+    }
+
+    private func abandonStandbyAttempt() {
+        primaryStandbyFailed = true
+        primaryStandbyReady = false
+        pendingPrimaryWelcome = nil
+        standbyEvents.removeAll()
+        signalStandbyWait()
+    }
+
+    private func signalStandbyWait() {
+        guard let waiter = standbyWaiter else { return }
+        standbyWaiter = nil
+        waiter.resume()
     }
 
     private func noteStreaming(_ frame: ProtocolFrame) {
@@ -406,6 +465,7 @@ public actor FallbackConnection: Connection {
         default:
             break
         }
+        signalStandbyWait()
     }
 
     private static func streamKey(_ data: JSONObject) -> String {
@@ -530,6 +590,8 @@ public actor FallbackConnection: Connection {
         for waiter in waiters {
             waiter.resume()
         }
+        standbyEvents.removeAll()
+        abandonStandbyAttempt()
         let oldPrimary = primary
         let oldFallback = fallback
         await oldPrimary.close()
@@ -539,15 +601,22 @@ public actor FallbackConnection: Connection {
         setStatus(.closed)
     }
 
+    private func finishOperation() {
+        inFlightOperations = max(0, inFlightOperations - 1)
+        if inFlightOperations == 0 {
+            signalStandbyWait()
+        }
+    }
+
     public func send(_ frame: ProtocolFrame) async throws {
         await awaitNotSwitching()
         inFlightOperations += 1
         let connection = active
         do {
             try await connection.send(frame)
-            inFlightOperations -= 1
+            finishOperation()
         } catch {
-            inFlightOperations -= 1
+            finishOperation()
             throw error
         }
     }
@@ -562,10 +631,10 @@ public actor FallbackConnection: Connection {
         let connection = active
         do {
             let result = try await connection.request(method: method, params: params, opId: opId)
-            inFlightOperations -= 1
+            finishOperation()
             return result
         } catch {
-            inFlightOperations -= 1
+            finishOperation()
             throw error
         }
     }
