@@ -552,9 +552,10 @@ export class EdgeWebRtcTransport {
       return;
     }
     if (frame.t === "peer.retry") {
-      // The host's TURN credential fetch failed transiently; reconnect instead of
-      // treating the paired device as permanently unauthorized.
-      this.fail("turn_failed");
+      // The host's TURN credential fetch failed transiently; reconnect with the ordinary
+      // backoff instead of treating the paired device as permanently unauthorized or as a
+      // browser WebRTC block.
+      this.fail("peer_retry");
       return;
     }
     if (frame.type === "answer" && typeof frame.sdp === "string") {

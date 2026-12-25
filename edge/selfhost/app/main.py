@@ -11,11 +11,13 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import logging.config
 import os
 import re
+import socket
 import time
 import uuid
 from contextlib import suppress
@@ -50,8 +52,10 @@ HOST_AUTH_TIMEOUT_S = 5.0
 PEER_ACCEPT_TIMEOUT_S = 10.0
 MAX_PENDING_PEER_FRAMES = 16
 MAX_PENDING_PEER_BYTES = 64 * 1024
-MAX_PENDING_PEERS_PER_HOST = 8
-MAX_PEER_HELLOS_PER_WINDOW = 16
+MAX_PENDING_PEERS_PER_CLIENT = 8
+MAX_PENDING_PEERS_PER_HOST = 64
+MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16
+MAX_PEER_HELLOS_PER_HOST_WINDOW = 256
 PEER_HELLO_WINDOW_S = 10.0
 TURN_TTL_S = 3600
 DEFAULT_TURN_URLS = (
@@ -203,9 +207,39 @@ async def _read_limited_body(request: Request, limit: int) -> bytes:
     return bytes(body)
 
 
+def _trusted_proxy_addresses() -> set[str]:
+    raw = os.environ.get("SEVN_EDGE_TRUSTED_PROXY_IPS", "").strip()
+    if raw:
+        return {item.strip() for item in raw.split(",") if item.strip()}
+    try:
+        infos = socket.getaddrinfo("caddy", None, type=socket.SOCK_STREAM)
+    except OSError:
+        return set()
+    return {str(info[4][0]) for info in infos}
+
+
+def _client_address(websocket: WebSocket) -> str:
+    peer = websocket.client.host if websocket.client is not None else ""
+    if peer in _trusted_proxy_addresses():
+        forwarded = websocket.headers.get("x-forwarded-for", "")
+        candidate = forwarded.split(",")[-1].strip()
+        if candidate:
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+    return peer
+
+
+def _client_key(address: str) -> str:
+    # In-memory rate-limit key only; raw client addresses are never stored or logged.
+    return hashlib.sha256(address.encode("utf-8")).hexdigest()
+
+
 @dataclass
 class Peer:
     id: str
+    client_key: str
     device_id: str
     ws: WebSocket
     accepted: bool = False
@@ -221,21 +255,35 @@ class Host:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     peers: dict[str, Peer] = field(default_factory=dict)
     pending: dict[str, asyncio.Future[dict[str, object]]] = field(default_factory=dict)
-    peer_hello_window_start: float = 0.0
-    peer_hello_count: int = 0
+    host_hello_window_start: float = 0.0
+    host_hello_count: int = 0
+    peer_hello_windows: dict[str, tuple[float, int]] = field(default_factory=dict)
 
     async def send(self, frame: dict[str, object]) -> None:
         async with self.send_lock:
             await self.ws.send_text(json.dumps(frame))
 
-    def allow_peer_hello(self) -> bool:
+    def allow_peer_hello(self, client_key: str) -> bool:
         now = time.monotonic()
-        if now - self.peer_hello_window_start >= PEER_HELLO_WINDOW_S:
-            self.peer_hello_window_start = now
-            self.peer_hello_count = 0
-        if self.peer_hello_count >= MAX_PEER_HELLOS_PER_WINDOW:
+        if now - self.host_hello_window_start >= PEER_HELLO_WINDOW_S:
+            self.host_hello_window_start = now
+            self.host_hello_count = 0
+        if self.host_hello_count >= MAX_PEER_HELLOS_PER_HOST_WINDOW:
             return False
-        self.peer_hello_count += 1
+        window = self.peer_hello_windows.get(client_key)
+        if window is None or now - window[0] >= PEER_HELLO_WINDOW_S:
+            if len(self.peer_hello_windows) > 1024:
+                self.peer_hello_windows = {
+                    key: value
+                    for key, value in self.peer_hello_windows.items()
+                    if now - value[0] < PEER_HELLO_WINDOW_S
+                }
+            self.peer_hello_windows[client_key] = (now, 1)
+        else:
+            if window[1] >= MAX_PEER_HELLOS_PER_CLIENT_WINDOW:
+                return False
+            self.peer_hello_windows[client_key] = (window[0], window[1] + 1)
+        self.host_hello_count += 1
         return True
 
 
@@ -467,12 +515,19 @@ def create_app(
             if host is None:
                 await _safe_close(websocket, 1011, "host_offline")
                 return
-            pending = sum(1 for item in host.peers.values() if not item.accepted)
-            if pending >= MAX_PENDING_PEERS_PER_HOST or not host.allow_peer_hello():
+            client_key = _client_key(_client_address(websocket))
+            pending = [item for item in host.peers.values() if not item.accepted]
+            pending_for_client = sum(1 for item in pending if item.client_key == client_key)
+            if (
+                pending_for_client >= MAX_PENDING_PEERS_PER_CLIENT
+                or len(pending) >= MAX_PENDING_PEERS_PER_HOST
+                or not host.allow_peer_hello(client_key)
+            ):
                 await _safe_close(websocket, 1011, "busy")
                 return
             peer = Peer(
                 id=f"peer_{uuid.uuid4()}",
+                client_key=client_key,
                 device_id=str(first["device_id"]),
                 ws=websocket,
             )

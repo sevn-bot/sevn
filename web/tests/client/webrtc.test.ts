@@ -584,7 +584,7 @@ test("edge transport maps peer retry to retryable turn_failed and reject to unau
   const host = await newHostKey();
   vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
   for (const [frame, expected] of [
-    [{ t: "peer.retry" }, "turn_failed"],
+    [{ t: "peer.retry" }, "peer_retry"],
     [{ t: "peer.rejected" }, "unauthorized"],
   ] as const) {
     FakePeerConnection.instances = [];
@@ -668,6 +668,53 @@ test("edge WebRTC failures show the documented diagnosis and keep retrying", asy
       }
     });
     expect(statuses.at(-1)).toBe("edge_unreachable");
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("host peer.retry keeps ordinary reconnecting state and retries", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.open();
+    FakeEdgeSocket.instances[0]?.message({ t: "peer.retry" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("reconnecting")) {
+        throw new Error("waiting for reconnecting");
+      }
+    });
+    expect(statuses).not.toContain("edge_unreachable");
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length < 2) {
+        throw new Error("waiting for background retry");
+      }
+    });
+    expect(statuses.at(-1)).toBe("reconnecting");
   } finally {
     connection.close();
     vi.unstubAllGlobals();

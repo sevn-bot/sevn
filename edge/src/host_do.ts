@@ -21,6 +21,7 @@ type Pending = {
 type Peer = {
   id: string;
   ws: WebSocket;
+  clientKey: string;
   deviceId: string;
   accepted: boolean;
   pending: Record<string, unknown>[];
@@ -42,12 +43,26 @@ const PEER_AUTH_TIMEOUT_MS = 5_000;
 const PEER_ACCEPT_TIMEOUT_MS = 10_000;
 const MAX_PENDING_PEER_FRAMES = 16;
 const MAX_PENDING_PEER_BYTES = 64 * 1024;
-const MAX_PENDING_PEERS_PER_HOST = 8;
-const MAX_PEER_HELLOS_PER_WINDOW = 16;
+const MAX_PENDING_PEERS_PER_CLIENT = 8;
+const MAX_PENDING_PEERS_PER_HOST = 64;
+const MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16;
+const MAX_PEER_HELLOS_PER_HOST_WINDOW = 256;
 const PEER_HELLO_WINDOW_MS = 10_000;
 
 function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
+}
+
+/** In-memory rate-limit key only; raw client addresses are never stored or logged. */
+function addressKey(address: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let index = 0; index < address.length; index += 1) {
+    const code = address.charCodeAt(index);
+    a = Math.imul(a ^ code, 0x01000193);
+    b = Math.imul(b ^ code, 0x85ebca6b);
+  }
+  return `${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
 }
 
 function textOf(data: unknown): string {
@@ -113,8 +128,12 @@ export class HostDO {
   private readonly env: EdgeEnv;
   private host: Host | null = null;
   private lastHostHelloTs: number | null = null;
-  private peerHelloWindowStart = 0;
-  private peerHelloCount = 0;
+  private hostHelloWindowStart = 0;
+  private hostHelloCount = 0;
+  private readonly peerHelloWindows = new Map<
+    string,
+    { start: number; count: number }
+  >();
   private readonly hostHelloLoaded: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: EdgeEnv) {
@@ -149,7 +168,9 @@ export class HostDO {
       return this.openHost(hostId);
     }
     if (path.startsWith("/v1/peer/")) {
-      return this.openPeer();
+      return this.openPeer(
+        addressKey(request.headers.get("CF-Connecting-IP") ?? ""),
+      );
     }
     return Response.json({ error: "not_found" }, { status: 404 });
   }
@@ -212,20 +233,36 @@ export class HostDO {
     return wsResponse(client);
   }
 
-  private allowPeerHello(): boolean {
+  private allowPeerHello(clientKey: string): boolean {
     const now = Date.now();
-    if (now - this.peerHelloWindowStart >= PEER_HELLO_WINDOW_MS) {
-      this.peerHelloWindowStart = now;
-      this.peerHelloCount = 0;
+    if (now - this.hostHelloWindowStart >= PEER_HELLO_WINDOW_MS) {
+      this.hostHelloWindowStart = now;
+      this.hostHelloCount = 0;
     }
-    if (this.peerHelloCount >= MAX_PEER_HELLOS_PER_WINDOW) {
+    if (this.hostHelloCount >= MAX_PEER_HELLOS_PER_HOST_WINDOW) {
       return false;
     }
-    this.peerHelloCount += 1;
+    const window = this.peerHelloWindows.get(clientKey);
+    if (window === undefined || now - window.start >= PEER_HELLO_WINDOW_MS) {
+      if (this.peerHelloWindows.size > 1024) {
+        for (const [key, item] of this.peerHelloWindows) {
+          if (now - item.start >= PEER_HELLO_WINDOW_MS) {
+            this.peerHelloWindows.delete(key);
+          }
+        }
+      }
+      this.peerHelloWindows.set(clientKey, { start: now, count: 1 });
+    } else {
+      if (window.count >= MAX_PEER_HELLOS_PER_CLIENT_WINDOW) {
+        return false;
+      }
+      window.count += 1;
+    }
+    this.hostHelloCount += 1;
     return true;
   }
 
-  private openPeer(): Response {
+  private openPeer(clientKey: string): Response {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
@@ -258,8 +295,15 @@ export class HostDO {
         }
         const pending = [...host.peers.values()].filter(
           (item) => !item.accepted,
+        );
+        const pendingForClient = pending.filter(
+          (item) => item.clientKey === clientKey,
         ).length;
-        if (pending >= MAX_PENDING_PEERS_PER_HOST || !this.allowPeerHello()) {
+        if (
+          pendingForClient >= MAX_PENDING_PEERS_PER_CLIENT ||
+          pending.length >= MAX_PENDING_PEERS_PER_HOST ||
+          !this.allowPeerHello(clientKey)
+        ) {
           clearTimeout(authTimer);
           closeSocket(server, 1011, "busy");
           return;
@@ -268,6 +312,7 @@ export class HostDO {
         const created: Peer = {
           id: randomId("peer"),
           ws: server,
+          clientKey,
           deviceId: frame.device_id,
           accepted: false,
           pending: [],

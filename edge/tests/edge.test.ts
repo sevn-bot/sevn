@@ -792,3 +792,61 @@ test("host peer.retry reaches the browser as a retryable failure", async () => {
   expect(closed.reason).toBe("retry");
   host.close();
 });
+
+test("per-address pending cap leaves another device's address free", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  const badHeaders = { "CF-Connecting-IP": "198.51.100.10" };
+  const pending = [];
+  for (let index = 0; index < 8; index += 1) {
+    const peer = await openSocket(env, `/v1/peer/${HOST_ID}`, badHeaders);
+    peer.send({
+      t: "hello",
+      device_id: `dev_bad_${index}`,
+      ts,
+      sig: "unverified",
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id ===
+          `dev_bad_${index}`,
+    );
+    pending.push(peer);
+  }
+  const blocked = await openSocket(env, `/v1/peer/${HOST_ID}`, badHeaders);
+  blocked.send({
+    t: "hello",
+    device_id: "dev_bad_over",
+    ts,
+    sig: "unverified",
+  });
+  const closed = await blocked.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  const good = await openSocket(env, `/v1/peer/${HOST_ID}`, {
+    "CF-Connecting-IP": "203.0.113.20",
+  });
+  good.send({
+    t: "hello",
+    device_id: "dev_good",
+    ts,
+    sig: "unverified",
+  });
+  const hello = await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_good",
+  );
+  host.send({ t: "peer.accept", peer: hello.peer });
+  await good.waitFor((message) => message.t === "peer.accepted");
+  expect(good.closed()).toBeNull();
+  for (const peer of pending) {
+    peer.close();
+  }
+  good.close();
+  host.close();
+});

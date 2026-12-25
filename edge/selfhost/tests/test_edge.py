@@ -88,7 +88,14 @@ def running_edge(tmp_path: Path, apns: dict[str, str] | None = None) -> Iterator
         ),
         apns=apns,
     )
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", ws="websockets")
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="error",
+        ws="websockets",
+        proxy_headers=False,
+    )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -505,8 +512,10 @@ def test_compose_passes_apns_environment() -> None:
         assert f"{name}=" in env_example
     assert "uvicorn[standard]==0.54.0" in compose
     assert "httpx[http2]==0.28.1" in compose
+    assert "--no-proxy-headers" in compose
     caddy = (ROOT / "edge" / "selfhost" / "Caddyfile").read_text(encoding="utf-8")
     assert "request_body" in caddy and "max_size" in caddy
+    assert "header_up X-Forwarded-For {remote_host}" in caddy
 
 
 def test_replaced_host_with_peer_closes_the_old_peer(tmp_path: Path) -> None:
@@ -934,4 +943,155 @@ def test_host_peer_retry_reaches_browser_as_retryable(tmp_path: Path) -> None:
         host.send(json.dumps({"t": "peer.retry", "peer": hello["peer"]}))
         assert recv_until(peer, lambda frame: frame.get("t") == "peer.retry") == {"t": "peer.retry"}
         assert close_code(peer) == 1011
+        host.close()
+
+
+def test_client_address_trusts_only_bundled_caddy_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import main as selfhost_main
+
+    monkeypatch.delenv("SEVN_EDGE_TRUSTED_PROXY_IPS", raising=False)
+    real_getaddrinfo = selfhost_main.socket.getaddrinfo
+
+    def resolve_caddy(host: object, *args: object, **kwargs: object) -> list[tuple[object, ...]]:
+        if host == "caddy":
+            return [(2, 1, 6, "", ("127.0.0.1", 0))]
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(selfhost_main.socket, "getaddrinfo", resolve_caddy)
+    caddy_peer = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "198.51.100.7"},
+    )
+    assert selfhost_main._client_address(caddy_peer) == "198.51.100.7"
+    direct_peer = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.2"),
+        headers={"x-forwarded-for": "198.51.100.7"},
+    )
+    assert selfhost_main._client_address(direct_peer) == "127.0.0.2"
+
+
+def test_pending_peer_limit_is_per_client_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SEVN_EDGE_TRUSTED_PROXY_IPS", "127.0.0.1")
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        bad_headers = {"X-Forwarded-For": "198.51.100.10"}
+        peers: list[ClientConnection] = []
+        for index in range(8):
+            peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}", additional_headers=bad_headers)
+            peer.send(
+                json.dumps(
+                    {
+                        "t": "hello",
+                        "device_id": f"dev_bad_{index}",
+                        "ts": int(time.time()),
+                        "sig": "x",
+                    }
+                )
+            )
+            recv_until(
+                host,
+                lambda frame, index=index: (
+                    frame.get("t") == "peer.hello"
+                    and (frame.get("hello") or {}).get("device_id") == f"dev_bad_{index}"
+                ),
+            )
+            peers.append(peer)
+        blocked = connect(f"{edge.ws}/v1/peer/{HOST_ID}", additional_headers=bad_headers)
+        blocked.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_bad_over",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(blocked) == 1011
+        good = connect(
+            f"{edge.ws}/v1/peer/{HOST_ID}",
+            additional_headers={"X-Forwarded-For": "203.0.113.20"},
+        )
+        good.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_good",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        hello = recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "peer.hello"
+                and (frame.get("hello") or {}).get("device_id") == "dev_good"
+            ),
+        )
+        host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+        recv_until(good, lambda frame: frame.get("t") == "peer.accepted")
+        for peer in peers:
+            peer.close()
+        good.close()
+        host.close()
+
+
+def test_untrusted_forwarded_header_uses_socket_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SEVN_EDGE_TRUSTED_PROXY_IPS", "192.0.2.99")
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peers: list[ClientConnection] = []
+        for index in range(8):
+            peer = connect(
+                f"{edge.ws}/v1/peer/{HOST_ID}",
+                additional_headers={"X-Forwarded-For": f"198.51.100.{index + 1}"},
+            )
+            peer.send(
+                json.dumps(
+                    {
+                        "t": "hello",
+                        "device_id": f"dev_untrusted_{index}",
+                        "ts": int(time.time()),
+                        "sig": "x",
+                    }
+                )
+            )
+            recv_until(
+                host,
+                lambda frame, index=index: (
+                    frame.get("t") == "peer.hello"
+                    and (frame.get("hello") or {}).get("device_id") == f"dev_untrusted_{index}"
+                ),
+            )
+            peers.append(peer)
+        blocked = connect(
+            f"{edge.ws}/v1/peer/{HOST_ID}",
+            additional_headers={"X-Forwarded-For": "198.51.100.200"},
+        )
+        blocked.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_untrusted_over",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(blocked) == 1011
+        for peer in peers:
+            peer.close()
         host.close()
