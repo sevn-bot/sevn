@@ -84,7 +84,8 @@ public final class ComputerModel: ObservableObject {
     public func select(_ source: ScreenSourceName) async {
         if source == selectedSource { return }
         if expanded {
-            await collapse()
+            let closed = await collapse()
+            if !closed { return }
         }
         selectedSource = source
         thumbnail = nil
@@ -137,19 +138,34 @@ public final class ComputerModel: ObservableObject {
         }
     }
 
-    public func collapse() async {
-        let openID = sessionID
+    @discardableResult
+    public func collapse() async -> Bool {
+        guard let openID = sessionID else {
+            expanded = false
+            controlOn = false
+            latestFrame = nil
+            media?.stop()
+            return true
+        }
+        do {
+            _ = try await session.calls.screenClose(sessionID: openID)
+        } catch {
+            do {
+                _ = try await session.calls.screenStopBot(
+                    botID: botID,
+                    sessionID: openID
+                )
+            } catch {
+                errorMessage = String(describing: error)
+                return false
+            }
+        }
         sessionID = nil
         expanded = false
         controlOn = false
         latestFrame = nil
         media?.stop()
-        guard let openID else { return }
-        do {
-            _ = try await session.calls.screenClose(sessionID: openID)
-        } catch {
-            errorMessage = String(describing: error)
-        }
+        return true
     }
 
     public func toggleControl() async {

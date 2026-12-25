@@ -412,6 +412,61 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testCollapseFallsBackToStopBotWhenCloseFails() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.close" {
+                    throw ProtocolRPCError(code: "internal", message: "close failed")
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        await model.toggleControl()
+        let closed = await model.collapse()
+        XCTAssertTrue(closed)
+        XCTAssertFalse(model.expanded)
+        XCTAssertNil(model.sessionID)
+        XCTAssertFalse(model.controlOn)
+        XCTAssertTrue(media.stopped)
+        let stops = await connection.requests.filter { $0.method == "screen.stop_bot" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.params["session_id"]?.stringValue, "scr_1")
+        await session.stop()
+    }
+
+    func testCollapseKeepsSessionWhenCloseAndStopBotFail() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (session, _, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.close" || method == "screen.stop_bot" {
+                    throw ProtocolRPCError(code: "internal", message: "failed")
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        let closed = await model.collapse()
+        XCTAssertFalse(closed)
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        XCTAssertNotNil(model.errorMessage)
+        await session.stop()
+    }
+
     func testPermissionsFallback() async throws {
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(

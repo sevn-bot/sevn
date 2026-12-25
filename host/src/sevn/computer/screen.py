@@ -102,6 +102,9 @@ def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
 
 
 _WAYLAND_REASON: Final = "Wayland portal control is unavailable (view-only)"
+_WAYLAND_UNAVAILABLE_REASON: Final = (
+    "Wayland desktop capture requires the XDG desktop portal, which is not implemented"
+)
 
 
 class _Ctx(Protocol):
@@ -132,6 +135,7 @@ class _Live:
     width: int = _DEFAULT_WIDTH
     height: int = _DEFAULT_HEIGHT
     control_available: bool = True
+    test_pattern: bool = False
 
 
 _sessions: dict[str, _Live] = {}
@@ -200,7 +204,7 @@ def _linux_sources(settings: Settings, bot: BotRecord) -> list[Source]:
     if not display and not wayland:
         desktop = Source("desktop", False, "unavailable", False, "no display is available")
     elif wayland and not display:
-        desktop = Source("desktop", True, "available", False, _WAYLAND_REASON)
+        desktop = Source("desktop", False, "unavailable", False, _WAYLAND_UNAVAILABLE_REASON)
     elif wayland:
         desktop = Source("desktop", True, "available", False, _WAYLAND_REASON)
     else:
@@ -317,15 +321,21 @@ def _require_owner(ctx: _Ctx, live: _Live) -> None:
         raise _protocol_error("forbidden", "screen session belongs to another connection")
 
 
-async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True) -> bool:
-    live = _sessions.pop(session_id, None)
-    if live is None:
-        return False
+async def _mark_screen_ended(session_id: str) -> None:
     async with db_session() as session:
         row = await session.get(ScreenSession, session_id)
         if row is not None and row.ended_at is None:
             row.ended_at = utcnow()
             await session.commit()
+
+
+async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True) -> bool:
+    live = _sessions.pop(session_id, None)
+    if live is None:
+        return False
+    # A database failure must not leave control paused, inputs held or the indicator open.
+    with contextlib.suppress(Exception):
+        await _mark_screen_ended(session_id)
     if live.control_on:
         await _release_control(live)
     await indicator.hide(live.hub, session_id)
@@ -352,10 +362,9 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
 
 async def _release_control(live: _Live) -> bool:
     """Return whether the bot is still paused by another control session."""
+    width, height = await _refresh_live_dimensions(live)
     try:
-        await control.release_held(
-            live.bot_id, live.source, live.session_id, live.width, live.height
-        )
+        await control.release_held(live.bot_id, live.source, live.session_id, width, height)
     except Exception:  # noqa: BLE001 — teardown must not block session close
         logger.warning("screen held-input release failed")
     still_controlled = any(
@@ -476,12 +485,12 @@ def _x11_display_size() -> tuple[int, int] | None:
     return None
 
 
-async def _source_dimensions(
-    bot_id: str, source: SourceName, settings: Settings
+async def _current_source_dimensions(
+    bot_id: str, source: SourceName, *, test_pattern: bool
 ) -> tuple[int, int] | None:
     if source == "browser":
         return await _browser_viewport(bot_id)
-    if settings.screen.test_pattern:
+    if test_pattern:
         return _TEST_PATTERN_SIZE
     platform = host_platform()
     if platform == "darwin":
@@ -489,6 +498,24 @@ async def _source_dimensions(
     if platform.startswith("linux"):
         return _x11_display_size()
     return None
+
+
+async def _source_dimensions(
+    bot_id: str, source: SourceName, settings: Settings
+) -> tuple[int, int] | None:
+    return await _current_source_dimensions(
+        bot_id, source, test_pattern=settings.screen.test_pattern
+    )
+
+
+async def _refresh_live_dimensions(live: _Live) -> tuple[int, int]:
+    """Refresh width/height from the live source before mapping coordinates."""
+    size = await _current_source_dimensions(
+        live.bot_id, live.source, test_pattern=live.test_pattern
+    )
+    if size is not None and size != (live.width, live.height):
+        live.width, live.height = size
+    return live.width, live.height
 
 
 async def open_screen(
@@ -534,7 +561,8 @@ async def open_screen(
             )
         )
         await session.commit()
-    size = await _source_dimensions(bot_id, source, await asyncio.to_thread(Settings.load))
+    settings = await asyncio.to_thread(Settings.load)
+    size = await _source_dimensions(bot_id, source, settings)
     live = _Live(
         session_id=session_id,
         bot_id=bot_id,
@@ -547,6 +575,7 @@ async def open_screen(
         control_available=found.control,
         width=size[0] if size is not None else _DEFAULT_WIDTH,
         height=size[1] if size is not None else _DEFAULT_HEIGHT,
+        test_pattern=settings.screen.test_pattern,
     )
     _sessions[session_id] = live
     _hook_owner(ctx)
@@ -597,6 +626,7 @@ async def control_session(
             raise _protocol_error("control_unavailable", "this source cannot be controlled")
         live.control_on = True
         control.set_paused(live.bot_id, True)
+        await _refresh_live_dimensions(live)
     else:
         live.control_on = False
         still = await _release_control(live)
@@ -634,8 +664,9 @@ async def send_input(
     except ComputerError as exc:
         raise _protocol_error(error_code(exc.code), exc.message) from None
     control.remember_held(session_id, clean)
+    width, height = await _refresh_live_dimensions(live)
     try:
-        await control.inject_input(live.bot_id, live.source, clean, live.width, live.height)
+        await control.inject_input(live.bot_id, live.source, clean, width, height)
     except ComputerError as exc:
         raise _protocol_error(error_code(exc.code), exc.message) from None
     except Exception:  # noqa: BLE001 — never return raw driver errors to clients

@@ -30,6 +30,10 @@ impl Drop for TaskGuard {
 
 const SCTP_BUFFER: usize = 4 * 1024 * 1024;
 const CLOSE_GRACE_MS: u64 = 200;
+/// Bound how many queued UDP packets one select wakeup may drain so a packet
+/// flood cannot starve commands or timers (and unbiased select keeps commands
+/// from starving inbound packets).
+const PACKET_BATCH: usize = 64;
 
 #[derive(Debug)]
 pub enum PeerCommand {
@@ -263,7 +267,6 @@ async fn run_peer(
         }
 
         tokio::select! {
-            biased;
             command = cmd_rx.recv() => {
                 match command {
                     None => return Ok(()),
@@ -315,7 +318,10 @@ async fn run_peer(
                 {
                     let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
                 }
-                while let Ok((destination, data, source)) = packet_rx.try_recv() {
+                for _ in 1..PACKET_BATCH {
+                    let Ok((destination, data, source)) = packet_rx.try_recv() else {
+                        break;
+                    };
                     if let Ok(message) =
                         Receive::new(Protocol::Udp, source, destination, &data)
                     {

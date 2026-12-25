@@ -2,7 +2,8 @@
 
 Normalized coordinates are 0..1 of the captured screen or page. Text and paste
 are capped at 64 KiB, and typed text is never written to the audit log or to
-logger records. Every held key or button is released when control ends.
+logger records. Key events are complete taps; every held mouse button is
+released when control ends.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import asyncio
 import ctypes
 import math
 import sys
+import threading
 from typing import Final, cast
 
 from sevn.computer.errors import ComputerError
@@ -28,9 +30,12 @@ PAUSED_MESSAGE: Final = (
 
 #: ``computer.paused[bot_id]`` (D5): true while a user holds control.
 paused: dict[str, bool] = {}
-#: Held keys and mouse buttons per screen session, released on control-off/close.
-_held: dict[str, dict[str, set[str]]] = {}
+#: Held mouse buttons per screen session, released on control-off/close.
+_held: dict[str, set[str]] = {}
 _held_points: dict[str, dict[str, tuple[float, float]]] = {}
+_X11_WHEEL_STEP: Final[float] = 40.0
+_x11_wheel_remaining: Final[dict[str, float]] = {"x": 0.0, "y": 0.0}
+_x11_wheel_lock = threading.Lock()
 
 _EVENT_TYPES: Final = frozenset({"move", "down", "up", "wheel", "key", "text", "paste"})
 
@@ -244,9 +249,7 @@ def set_paused(bot_id: str, value: bool) -> None:
 
 def clear_bot(bot_id: str) -> None:
     paused.pop(bot_id, None)
-    for state in list(_held.values()):
-        state["keys"].clear()
-        state["buttons"].clear()
+    _held.clear()
     _held_points.clear()
 
 
@@ -344,16 +347,20 @@ def map_point(value: float, extent: int) -> int:
     return max(0, min(extent - 1, int(value * extent)))
 
 
-def _remember(session_id: str, kind: str, key: str) -> None:
-    _held.setdefault(session_id, {"keys": set(), "buttons": set()})[kind].add(key)
+def _remember(session_id: str, button: str) -> None:
+    _held.setdefault(session_id, set()).add(button)
 
 
-def _release_state(session_id: str) -> dict[str, list[str]]:
-    state = _held.pop(session_id, {"keys": set(), "buttons": set()})
-    return {
-        "keys": sorted(state["keys"]),
-        "buttons": sorted(state["buttons"]),
-    }
+def _release_state(session_id: str) -> list[str]:
+    return sorted(_held.pop(session_id, set()))
+
+
+def _x11_wheel_clicks(axis: str, delta: float) -> int:
+    with _x11_wheel_lock:
+        total = _x11_wheel_remaining.get(axis, 0.0) + delta
+        clicks = int(total / _X11_WHEEL_STEP)
+        _x11_wheel_remaining[axis] = total - clicks * _X11_WHEEL_STEP
+        return clicks
 
 
 async def inject_input(
@@ -706,11 +713,17 @@ def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height
             button = _button_id(event.get("button")) + 1
             xtst.XTestFakeButtonEvent(display, max(1, button), 1 if kind == "down" else 0, 0)
         elif kind == "wheel":
+            dx = cast("float", event.get("dx", 0.0))
             dy = cast("float", event.get("dy", 0.0))
-            if dy != 0:
-                button = 5 if dy > 0 else 4
-                xtst.XTestFakeButtonEvent(display, button, 1, 0)
-                xtst.XTestFakeButtonEvent(display, button, 0, 0)
+            clicks_x = _x11_wheel_clicks("x", dx)
+            clicks_y = _x11_wheel_clicks("y", dy)
+            for button, clicks in (
+                (7 if dx > 0 else 6, clicks_x),
+                (5 if dy > 0 else 4, clicks_y),
+            ):
+                for _ in range(abs(clicks)):
+                    xtst.XTestFakeButtonEvent(display, button, 1, 0)
+                    xtst.XTestFakeButtonEvent(display, button, 0, 0)
         elif kind == "key":
             key = cast("str", event.get("key", ""))
             mods = _mod_names(event)
@@ -755,17 +768,12 @@ async def release_held(
     width: int,
     height: int,
 ) -> None:
-    """Release keys and buttons this session holds, without logging any text."""
-    state = _release_state(session_id)
+    """Release mouse buttons this session holds, without logging any text."""
+    buttons = _release_state(session_id)
     points = _held_points.pop(session_id, {})
-    if not state["keys"] and not state["buttons"]:
+    if not buttons:
         return
-    for key in state["keys"]:
-        try:
-            await inject_input(bot_id, source, {"t": "key", "key": key}, width, height)
-        except Exception:  # noqa: BLE001 — teardown is best effort
-            logger.warning("releasing held screen key failed")
-    for button in state["buttons"]:
+    for button in buttons:
         x, y = points.get(button, (0.0, 0.0))
         try:
             await inject_input(
@@ -781,17 +789,15 @@ async def release_held(
 
 def remember_held(session_id: str, event: dict[str, object]) -> None:
     kind = cast("str", event["t"])
-    if kind == "key":
-        _remember(session_id, "keys", cast("str", event["key"]))
-    elif kind == "down":
+    if kind == "down":
         button = str(_button_id(event.get("button", 0)))
-        _remember(session_id, "buttons", button)
+        _remember(session_id, button)
         _held_points.setdefault(session_id, {})[button] = (
             cast("float", event.get("x", 0.0)),
             cast("float", event.get("y", 0.0)),
         )
     elif kind == "move":
-        held_buttons = _held.get(session_id, {}).get("buttons")
+        held_buttons = _held.get(session_id)
         if held_buttons:
             point = (
                 cast("float", event.get("x", 0.0)),
@@ -804,9 +810,7 @@ def remember_held(session_id: str, event: dict[str, object]) -> None:
 
 def mark_held_for_release(session_id: str, event: dict[str, object]) -> None:
     kind = cast("str", event["t"])
-    if kind == "key":
-        _held.get(session_id, {}).get("keys", set()).discard(cast("str", event["key"]))
-    elif kind == "up":
+    if kind == "up":
         button = str(_button_id(event.get("button", 0)))
-        _held.get(session_id, {}).get("buttons", set()).discard(button)
+        _held.get(session_id, set()).discard(button)
         _held_points.get(session_id, {}).pop(button, None)

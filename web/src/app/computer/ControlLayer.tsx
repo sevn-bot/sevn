@@ -52,6 +52,7 @@ export function ControlLayer({
       pressed.current.clear();
       return;
     }
+    rootRef.current?.focus();
     const release = (event: globalThis.MouseEvent) => {
       if (!pressed.current.delete(event.button)) return;
       const element = rootRef.current;
@@ -99,6 +100,7 @@ export function ControlLayer({
     return (event: MouseEvent<HTMLDivElement>) => {
       if (!enabled) return;
       event.preventDefault();
+      if (kind === "down") event.currentTarget.focus();
       const { x, y } = point(event);
       if (kind === "move") {
         const buttons = Array.from(pressed.current);
@@ -125,6 +127,10 @@ export function ControlLayer({
 
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (!enabled) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
+      // Let the browser fire the native paste event; onPaste forwards the text.
+      return;
+    }
     event.preventDefault();
     const mods: string[] = [];
     if (event.metaKey) mods.push("meta");

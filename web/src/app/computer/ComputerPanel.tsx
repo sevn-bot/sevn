@@ -69,12 +69,18 @@ export function ComputerPanel({
       if (active !== null) {
         void host
           .call("screen.close", { session_id: active })
-          .catch(() => undefined);
+          .catch(() =>
+            host
+              .call("screen.stop_bot", { bot_id: botId, session_id: active })
+              .catch(() => undefined),
+          );
       }
     },
-    [host],
+    [host, botId],
   );
 
+  const initialSourceRef = useRef(initialSource);
+  initialSourceRef.current = initialSource;
   useEffect(() => {
     let alive = true;
     host.call("screen.sources", { bot_id: botId }).then(
@@ -83,7 +89,7 @@ export function ComputerPanel({
         const list = Array.isArray(result.sources) ? result.sources : [];
         setSources(list);
         setSource((current) => {
-          const wanted = initialSource ?? current;
+          const wanted = initialSourceRef.current ?? current;
           if (
             wanted !== undefined &&
             list.some((item) => item.source === wanted)
@@ -103,7 +109,7 @@ export function ComputerPanel({
     return () => {
       alive = false;
     };
-  }, [host, botId, initialSource]);
+  }, [host, botId]);
 
   useEffect(
     () =>
@@ -139,21 +145,27 @@ export function ComputerPanel({
       return;
     }
     let stopped = false;
-    const load = () => {
-      host.call("screen.snapshot", { bot_id: botId, source }).then(
-        (result) => {
-          if (!stopped) {
-            setThumbnail(`data:${result.mime};base64,${result.data}`);
-          }
-        },
-        () => undefined,
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const result = await host.call("screen.snapshot", {
+          bot_id: botId,
+          source,
+        });
+        if (!stopped) {
+          setThumbnail(`data:${result.mime};base64,${result.data}`);
+        }
+      } catch {
+        // Keep the previous thumbnail when one poll fails.
+      }
+      if (!stopped) {
+        timer = setTimeout(() => void load(), Math.max(10, pollMs));
+      }
     };
-    load();
-    const timer = setInterval(load, Math.max(10, pollMs));
+    void load();
     return () => {
       stopped = true;
-      clearInterval(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, [expanded, loaded, info, source, botId, host, pollMs]);
 
@@ -185,32 +197,70 @@ export function ComputerPanel({
     [host, botId],
   );
 
-  const closeView = useCallback(async () => {
+  const closeView = useCallback(async (): Promise<boolean> => {
     const active = sessionId;
+    setError(null);
+    if (active !== null) {
+      setBusy(true);
+      try {
+        await host.call("screen.close", { session_id: active });
+      } catch (first) {
+        try {
+          await host.call("screen.stop_bot", {
+            bot_id: botId,
+            session_id: active,
+          });
+        } catch (second) {
+          setError(
+            messageOf(second ?? first, "Could not close the screen view."),
+          );
+          return false;
+        }
+      } finally {
+        setBusy(false);
+      }
+    }
     setExpanded(false);
     setSessionId(null);
     setControl(false);
     setStream(null);
-    if (active === null) return;
-    try {
-      await host.call("screen.close", { session_id: active });
-    } catch {
-      // The view is already gone locally; the host expires it with the session.
-    }
-  }, [host, sessionId]);
+    return true;
+  }, [botId, host, sessionId]);
 
   const previousInitial = useRef(initialSource);
   useEffect(() => {
     const previous = previousInitial.current;
+    if (initialSource === undefined || initialSource === previous) return;
+    if (expanded) {
+      let cancelled = false;
+      void closeView().then((closed) => {
+        if (cancelled || !closed || initialSource === undefined) return;
+        previousInitial.current = initialSource;
+        setSource(initialSource);
+        setThumbnail(null);
+        setControl(false);
+        setError(null);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     previousInitial.current = initialSource;
-    if (initialSource === previous) return;
-    if (expanded) void closeView();
-  }, [closeView, expanded, initialSource]);
+    if (sources.some((item) => item.source === initialSource)) {
+      setSource(initialSource);
+    }
+    setThumbnail(null);
+    setControl(false);
+    setError(null);
+  }, [closeView, expanded, initialSource, sources]);
 
   const selectSource = useCallback(
-    (next: ScreenSourceName) => {
+    async (next: ScreenSourceName) => {
       if (next === source) return;
-      if (expanded) void closeView();
+      if (expanded) {
+        const closed = await closeView();
+        if (!closed) return;
+      }
       setSource(next);
       setThumbnail(null);
       setControl(false);
@@ -286,7 +336,11 @@ export function ComputerPanel({
 
   return (
     <section aria-label="Computer panel" className="space-y-3 text-sm">
-      <SourceSwitch sources={sources} source={source} onSelect={selectSource} />
+      <SourceSwitch
+        sources={sources}
+        source={source}
+        onSelect={(next) => void selectSource(next)}
+      />
       {error === null ? null : <p role="alert">{error}</p>}
       {permissions}
       {info?.available && source === "browser" ? (

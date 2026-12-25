@@ -30,6 +30,24 @@ beforeEach(async () => {
   harness = await startHarness({
     "browser.view.open": { view_id: null, assist: null },
     "ui.action": { status: "accepted" },
+    "system.info": {
+      caps: {
+        panel_methods: [
+          "screen.sources",
+          "screen.open",
+          "screen.control",
+          "screen.close",
+          "screen.snapshot",
+          "screen.input",
+          "screen.stop_bot",
+        ],
+      },
+    },
+    "bots.get": {
+      id: "bot_a",
+      name: "Alpha",
+      browser_enabled: true,
+    },
     "screen.sources": {
       sources: [
         { source: "host", available: true, status: "available", control: true },

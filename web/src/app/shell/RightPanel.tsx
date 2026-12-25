@@ -77,7 +77,19 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       (await host.call("files.read", { bot_id: botId, path })).text,
     [host, botId],
   );
-  const tabs = ["Details", "Library", "Computer"] as const;
+  const tabs = (["Details", "Library", "Computer"] as const).filter(
+    (name) =>
+      (name !== "Library" ||
+        (methods.includes("files.list") && methods.includes("files.read"))) &&
+      (name !== "Computer" ||
+        (methods.includes("screen.sources") &&
+          methods.includes("screen.open") &&
+          methods.includes("screen.control") &&
+          methods.includes("screen.close") &&
+          methods.includes("screen.snapshot") &&
+          methods.includes("screen.input") &&
+          methods.includes("screen.stop_bot"))),
+  );
   return (
     <div className="space-y-4 text-sm">
       <div
@@ -116,8 +128,10 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
           )}
         </div>
       ) : null}
-      {tab === "Library" ? <FilesTab list={list} read={read} /> : null}
-      {tab === "Computer" ? (
+      {tab === "Library" && tabs.includes("Library") ? (
+        <FilesTab list={list} read={read} />
+      ) : null}
+      {tab === "Computer" && tabs.includes("Computer") ? (
         <ComputerPanel
           key={`${botId}:${computerRequest}`}
           botId={botId}

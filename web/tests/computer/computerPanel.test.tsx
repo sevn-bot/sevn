@@ -75,6 +75,18 @@ const SOURCES = {
   ],
 };
 
+const PANEL_METHODS = [
+  "files.list",
+  "files.read",
+  "screen.sources",
+  "screen.open",
+  "screen.control",
+  "screen.close",
+  "screen.snapshot",
+  "screen.input",
+  "screen.stop_bot",
+];
+
 function fakeHost(
   overrides: Record<string, Record<string, unknown> | (() => unknown)> = {},
 ): {
@@ -178,7 +190,7 @@ test("panel tabs Details Library Computer", async () => {
   const { Shell } = await import("../../src/app/shell/Shell.tsx");
   const harness = await startHarness({
     "history.read": { actions: [] },
-    "system.info": { caps: { panel_methods: [] } },
+    "system.info": { caps: { panel_methods: PANEL_METHODS } },
     "bots.get": {
       id: "bot_a",
       name: "Alpha",
@@ -456,7 +468,7 @@ test("assist card opens panel on browser source", async () => {
   const { Shell } = await import("../../src/app/shell/Shell.tsx");
   const harness = await startHarness({
     "history.read": { actions: [] },
-    "system.info": { caps: { panel_methods: [] } },
+    "system.info": { caps: { panel_methods: PANEL_METHODS } },
     "bots.get": { id: "bot_a", name: "Alpha", browser_enabled: true },
     "screen.sources": SOURCES,
     "browser.view.open": { view_id: null, assist: null },
@@ -643,4 +655,208 @@ test("window blur releases held buttons at the last pointer position", async () 
     expect(event.x).toBeCloseTo(0.5, 2);
     expect(event.y).toBeCloseTo(0.5, 2);
   });
+});
+
+test("panel tabs hide Library and Computer when the host lacks those capabilities", async () => {
+  const { startHarness } = await import("../chat/host.ts");
+  const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
+  const { Shell } = await import("../../src/app/shell/Shell.tsx");
+  const harness = await startHarness({
+    "history.read": { actions: [] },
+    "system.info": { caps: { panel_methods: [] } },
+    "bots.get": {
+      id: "bot_a",
+      name: "Alpha",
+      browser_enabled: true,
+      computer_use: true,
+    },
+  });
+  try {
+    render(
+      <Shell
+        path="/bots/bot_a"
+        sidebar={<nav aria-label="Fleet">Navigation</nav>}
+        panel={<RightPanel botId="bot_a" agentId={null} />}
+      >
+        <p>Conversation</p>
+      </Shell>,
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Details" })).toBeTruthy(),
+    );
+    expect(screen.queryByRole("tab", { name: "Library" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Computer" })).toBeNull();
+  } finally {
+    harness.stop();
+  }
+});
+
+test("take control focuses the surface and captures typed keys and paste", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  expect(document.activeElement).toBe(layer);
+  const video = screen.getByLabelText("Live screen");
+  fireEvent.mouseDown(video, { clientX: 100, clientY: 100, button: 0 });
+  fireEvent.mouseUp(video, { clientX: 100, clientY: 100, button: 0 });
+  expect(document.activeElement).toBe(layer);
+  fireEvent.keyDown(layer, { key: "a" });
+  fireEvent.paste(layer, {
+    clipboardData: { getData: () => "pasted text" },
+  });
+  await vi.waitFor(() => {
+    const inputs = fake.calls
+      .filter((call) => call.method === "screen.input")
+      .map((call) => call.params.event as Record<string, unknown>);
+    expect(inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ t: "key", key: "a" }),
+        expect.objectContaining({ t: "paste", text: "pasted text" }),
+      ]),
+    );
+  });
+});
+
+test("paste shortcut lets the native paste event carry the clipboard text", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  const paste = { clipboardData: { getData: () => "clip" } };
+  fireEvent.keyDown(layer, { key: "v", metaKey: true });
+  fireEvent.paste(layer, paste);
+  fireEvent.keyDown(layer, { key: "v", ctrlKey: true });
+  fireEvent.paste(layer, paste);
+  await vi.waitFor(() => {
+    const inputs = fake.calls
+      .filter((call) => call.method === "screen.input")
+      .map((call) => call.params.event as Record<string, unknown>);
+    expect(
+      inputs.filter((event) => event.t === "paste" && event.text === "clip"),
+    ).toHaveLength(2);
+    expect(inputs.filter((event) => event.t === "key")).toHaveLength(0);
+  });
+});
+
+test("closing fallback stop_bot when screen.close fails and retries after failure", async () => {
+  let failClose = true;
+  let failStop = true;
+  const fake = fakeHost({
+    "screen.close": () => {
+      if (failClose) throw new Error("close failed");
+      return { closed: true };
+    },
+    "screen.stop_bot": () => {
+      if (failStop) throw new Error("stop failed");
+      return { cancelled: true, status: "cancelled", turn_id: "turn_1" };
+    },
+  });
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain("failed"),
+  );
+  expect(screen.getByRole("button", { name: "Release control" })).toBeTruthy();
+  expect(fake.calls.some((call) => call.method === "screen.stop_bot")).toBe(
+    true,
+  );
+  failClose = false;
+  failStop = false;
+  fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+  await vi.waitFor(() =>
+    expect(screen.queryByLabelText("Live screen")).toBeNull(),
+  );
+  expect(
+    fake.calls.filter((call) => call.method === "screen.close").length,
+  ).toBeGreaterThanOrEqual(2);
+});
+
+test("collapsed snapshot polling does not overlap a slow host request", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const fake = fakeHost({
+    "screen.snapshot": () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          active -= 1;
+          resolve({
+            mime: "image/jpeg",
+            data: "/9j/4AAQSkZJRg==",
+            width: 64,
+            height: 36,
+          });
+        }, 30);
+      });
+    },
+  });
+  await mountPanel(fake.host, { pollMs: 10 });
+  await vi.waitFor(
+    () =>
+      expect(
+        fake.calls.filter((call) => call.method === "screen.snapshot").length,
+      ).toBeGreaterThanOrEqual(2),
+    { timeout: 2000 },
+  );
+  expect(maxActive).toBe(1);
+});
+
+test("initial source change falls back to stop_bot when close fails", async () => {
+  const fake = fakeHost({
+    "screen.close": () => {
+      throw new Error("close failed");
+    },
+    "browser.view.open": { view_id: "bv_1", assist: null },
+  });
+  const { HostClientContext } = await import("../../src/client/hooks.ts");
+  const { ComputerPanel } = await import(
+    "../../src/app/computer/ComputerPanel.tsx"
+  );
+  const view = render(
+    <HostClientContext.Provider value={fake.host as never}>
+      <ComputerPanel botId="bot_a" pollMs={40} initialSource="host" />
+    </HostClientContext.Provider>,
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Host" })).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  view.rerender(
+    <HostClientContext.Provider value={fake.host as never}>
+      <ComputerPanel botId="bot_a" pollMs={40} initialSource="browser" />
+    </HostClientContext.Provider>,
+  );
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.method === "screen.stop_bot" &&
+          call.params.session_id === "scr_1",
+      ),
+    ).toBe(true),
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByRole("region", { name: "Browser view" })).toBeTruthy(),
+  );
 });
