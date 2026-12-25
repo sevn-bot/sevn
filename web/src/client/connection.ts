@@ -19,7 +19,7 @@ import {
 } from "./keys.ts";
 import { isLoopbackHost } from "./profiles.ts";
 import { ScreencastFrames, type ScreencastHandler } from "./screencast.ts";
-import { WebRtcTransport } from "./transports/webrtc.ts";
+import { EdgeWebRtcTransport, WebRtcTransport } from "./transports/webrtc.ts";
 import { closeCode, messageText } from "./transports/ws.ts";
 import { uploadVoice, VoiceFrames } from "./voice.ts";
 
@@ -28,6 +28,11 @@ export type { ScreencastFrame, ScreencastHandler } from "./screencast.ts";
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
+const EDGE_UNREACHABLE_REASONS = new Set([
+  "ice_failed",
+  "ice_timeout",
+  "turn_failed",
+]);
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
 export type MethodName = keyof typeof methods;
@@ -753,6 +758,12 @@ export type MethodParams = PanelParams & {
   "devices.list": Record<string, never>;
   "devices.rename": { id: string; name: string; op_id?: string };
   "devices.revoke": { id: string; op_id?: string };
+  "push.register": {
+    pubkey_x25519?: string | null;
+    token?: string | null;
+    platform?: string;
+    op_id?: string;
+  };
   "devices.self": Record<string, never>;
   "device_grants.list": { device_id?: string; bot_id?: string };
   "device_grants.grant": {
@@ -901,6 +912,7 @@ export type MethodResult = PanelMethods & {
   "devices.list": { devices: DeviceRecord[] };
   "devices.rename": DeviceRecord;
   "devices.revoke": DeviceRecord;
+  "push.register": { device_id: string; registered: boolean };
   "devices.self": DeviceRecord;
   "device_grants.list": { grants: DeviceGrantRecord[] };
   "device_grants.grant": DeviceGrantRecord;
@@ -916,6 +928,8 @@ export type Status =
   | "connecting"
   | "connected"
   | "reconnecting"
+  /** WebRTC/TURN could not connect; retried in the background with the normal backoff. */
+  | "edge_unreachable"
   | "unauthorized"
   | "incompatible"
   | "identity_changed"
@@ -999,11 +1013,19 @@ export type DeviceAuth = {
   hostFp: string;
 };
 
+export type EdgeConnectOptions = {
+  /** The edge base URL (`http(s)://` or `ws(s)://`) for a remote host profile (0080 D4). */
+  edgeUrl: string;
+  hostId: string;
+};
+
 export type ConnectOptions = {
   url: string;
   token?: string;
   lastSeq?: number;
   device?: DeviceAuth;
+  /** Plan 0080 D4/D6: connect through the edge WebRTC transport instead of a direct socket. */
+  edge?: EdgeConnectOptions;
   /** `auto` upgrades to local WebRTC when the host advertises `link` (0065 D7). */
   transport?: "auto" | "ws";
   /** Test override for the 5 s ICE fallback (0065 D7). */
@@ -1147,6 +1169,110 @@ export function openConnection(options: ConnectOptions): {
   return start(options, false);
 }
 
+type SocketListener = (event: Record<string, unknown>) => void;
+
+/** A WebSocket-shaped adapter over EdgeWebRtcTransport for the shared connection loop. */
+function edgeSocket(
+  edge: EdgeConnectOptions,
+  device: DeviceAuth,
+  lastSeq: number,
+): WebSocket {
+  const listeners = new Map<string, SocketListener[]>();
+  const emit = (type: string, event: Record<string, unknown>): void => {
+    for (const listener of [...(listeners.get(type) ?? [])]) {
+      listener(event);
+    }
+  };
+  let readyState = 0;
+  let authenticated = false;
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: edge.edgeUrl,
+    hostId: edge.hostId,
+    deviceId: device.id,
+    deviceKey: device.key,
+    hostPubkey: device.hostPubkey,
+    hostPubkeyFp: device.hostFp,
+    lastSeq,
+    caps: async () => [
+      "agui_events",
+      ...(await advertisedCaps().catch(() => [])),
+    ],
+    onFrame: (channel, text) => {
+      if (channel === "rpc" || channel === "events") {
+        emit("message", { data: text });
+      }
+    },
+    onBinary: (data) => {
+      emit("message", { data });
+    },
+    onOpen: () => {
+      if (readyState === 0) {
+        authenticated = true;
+        readyState = 1;
+        emit("open", {});
+      }
+    },
+    onFallback: (reason) => {
+      readyState = 3;
+      if (reason === "identity_changed") {
+        emit("close", { code: 4001, reason });
+      } else if (reason === "unauthorized") {
+        emit("close", { code: 4001, reason });
+      } else {
+        emit("close", { code: 1011, reason });
+      }
+    },
+  });
+  const adapter = {
+    get readyState(): number {
+      return readyState;
+    },
+    get bufferedAmount(): number {
+      return transport.bufferedAmount;
+    },
+    get sevnEdgeVerified(): boolean {
+      return authenticated;
+    },
+    set binaryType(_value: string) {},
+    addEventListener(type: string, listener: SocketListener): void {
+      const list = listeners.get(type) ?? [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    removeEventListener(type: string, listener: SocketListener): void {
+      const list = listeners.get(type);
+      if (list === undefined) return;
+      const index = list.indexOf(listener);
+      if (index >= 0) list.splice(index, 1);
+    },
+    send(data: string | ArrayBuffer): void {
+      if (readyState !== 1) {
+        return;
+      }
+      if (typeof data === "string") {
+        transport.sendRpc(data);
+      } else {
+        transport.sendBinary(data);
+      }
+    },
+    close(): void {
+      readyState = 3;
+      transport.close();
+    },
+  };
+  queueMicrotask(() => {
+    void transport.start();
+  });
+  return adapter as unknown as WebSocket;
+}
+
+function edgeVerified(socket: WebSocket): boolean {
+  return (
+    (socket as WebSocket & { sevnEdgeVerified?: unknown }).sevnEdgeVerified ===
+    true
+  );
+}
+
 function start(
   options: ConnectOptions,
   global: boolean,
@@ -1154,6 +1280,7 @@ function start(
   const url = options.url;
   const token = options.token;
   const device = options.device;
+  const edge = options.edge;
   let lastSeq = options.lastSeq ?? 0;
   let nextSeq = lastSeq + 1;
   // Only the first welcome may skip ahead to the host's seq. After a
@@ -1188,6 +1315,8 @@ function start(
     options.onStatus === undefined ? [] : [options.onStatus];
   // D6: a paired device trusts a socket only once its challenge verified against the pinned
   // key. A loopback dial reaches this machine's own host, which skips the challenge (D4).
+  // Edge sockets verify internally in EdgeWebRtcTransport; the adapter marker below keeps
+  // this outer welcome guard active for them as defense-in-depth too.
   const challengeRequired = device !== undefined && !dialsLoopback(url);
   let verified: WebSocket | null = null;
   const tickHandlers = new Map<
@@ -1375,6 +1504,9 @@ function start(
 
   function dial(): WebSocket | null {
     try {
+      if (edge !== undefined && device !== undefined) {
+        return edgeSocket(edge, device, lastSeq);
+      }
       return new WebSocket(url);
     } catch (error) {
       // A connect-src violation surfaces as a SecurityError from the constructor.
@@ -1471,10 +1603,14 @@ function start(
       if (socket !== next) {
         return;
       }
+      if (edge !== undefined) {
+        // The edge transport already completed the DTLS-bound hello/challenge/auth.
+        return;
+      }
       // D2: hello carries the device capabilities this browser offers right now.
       void advertisedCaps()
         .catch(() => [])
-        .then((deviceCaps) => {
+        .then(async (deviceCaps) => {
           if (socket === next && next.readyState === WebSocket.OPEN) {
             sendHello(next, ["agui_events", ...deviceCaps]);
           }
@@ -1495,8 +1631,22 @@ function start(
       if (socket !== next) {
         return;
       }
-      if (socket === next) {
-        socket = null;
+      socket = null;
+      const reason = (event as { reason?: unknown }).reason;
+      if (edge !== undefined) {
+        if (reason === "identity_changed") {
+          halt(new HostIdentityChanged(), "identity_changed");
+          return;
+        }
+        if (
+          typeof reason === "string" &&
+          EDGE_UNREACHABLE_REASONS.has(reason)
+        ) {
+          // Show the documented WebRTC diagnosis while the normal backoff keeps retrying;
+          // `connected` clears it without a reload.
+          onClose(1011, "edge_unreachable");
+          return;
+        }
       }
       onClose(closeCode(event));
     });
@@ -1576,7 +1726,11 @@ function start(
       }
       return;
     }
-    if (challengeRequired && verified !== from) {
+    if (
+      challengeRequired &&
+      verified !== from &&
+      !(edge !== undefined && edgeVerified(from))
+    ) {
       if (frame.t === "welcome") {
         halt(new HostIdentityChanged(), "identity_changed");
       }
@@ -1602,7 +1756,11 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
-      if (Array.isArray(frame.caps) && frame.caps.includes("link")) {
+      if (
+        edge === undefined &&
+        Array.isArray(frame.caps) &&
+        frame.caps.includes("link")
+      ) {
         linkAllowed = true;
       }
       maybeStartLink();
@@ -1819,6 +1977,7 @@ function start(
 
   function maybeStartLink(): void {
     if (
+      edge !== undefined ||
       linkAttempted ||
       stopped ||
       !linkAllowed ||

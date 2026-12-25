@@ -415,6 +415,8 @@ export function problemText(
     case "refused":
     case "blocked":
       return error?.message ?? status;
+    case "edge_unreachable":
+      return "Cannot reach host (network blocks WebRTC)";
     case "keyring_locked":
       return new KeyringLocked().message;
     case "keyring_unavailable":

@@ -301,6 +301,11 @@ export const methods = {
     params: "PendingListParams",
     result: "PendingListResult",
   },
+  "push.register": {
+    mutating: true,
+    params: "PushRegisterParams",
+    result: "PushRegisterResult",
+  },
   "routines.cancel": {
     mutating: true,
     params: "RoutineIdParams",

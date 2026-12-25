@@ -5313,6 +5313,18 @@
           "title": "Host Pubkey",
           "type": "string"
         },
+        "host_push_pubkey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host Push Pubkey"
+        },
         "scope": {
           "enum": [
             "owner",
@@ -5647,6 +5659,74 @@
         "sources"
       ],
       "title": "ProfileResult",
+      "type": "object"
+    },
+    "PushRegisterParams": {
+      "additionalProperties": false,
+      "description": "Register this device's push key / APNs token with the host (plan 0080 D7).",
+      "properties": {
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "platform": {
+          "default": "web",
+          "title": "Platform",
+          "type": "string"
+        },
+        "pubkey_x25519": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pubkey X25519"
+        },
+        "token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Token"
+        }
+      },
+      "title": "PushRegisterParams",
+      "type": "object"
+    },
+    "PushRegisterResult": {
+      "additionalProperties": false,
+      "properties": {
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "registered": {
+          "default": true,
+          "title": "Registered",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "device_id"
+      ],
+      "title": "PushRegisterResult",
       "type": "object"
     },
     "Receipt": {
@@ -6226,6 +6306,30 @@
           "default": true,
           "title": "Enabled",
           "type": "boolean"
+        },
+        "hook_public_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hook Public Url"
+        },
+        "hook_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hook Url"
         },
         "id": {
           "title": "Id",
@@ -8461,6 +8565,11 @@
       "mutating": false,
       "params": "PendingListParams",
       "result": "PendingListResult"
+    },
+    "push.register": {
+      "mutating": true,
+      "params": "PushRegisterParams",
+      "result": "PushRegisterResult"
     },
     "routines.cancel": {
       "mutating": true,

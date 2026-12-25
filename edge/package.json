@@ -1,0 +1,22 @@
+{
+  "name": "sevn-edge",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@biomejs/biome": "^2.5.15",
+    "@cloudflare/workers-types": "^4.20251224.0",
+    "esbuild": "^0.28.2",
+    "miniflare": "^4.20251224.0",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.2",
+    "vitest": "^5.0.5",
+    "wrangler": "^4.42.0"
+  }
+}

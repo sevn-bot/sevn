@@ -20,6 +20,8 @@ export type PairInput = {
   /** The scanned QR's host key fingerprint, when pairing from a QR. */
   expectedFp?: string;
   expectedHostId?: string;
+  /** The QR's `e=`: the edge base URL (plan 0080 D2/D8). */
+  edgeUrl?: string;
 };
 
 export type PairedHost = { host_id: string; name: string };
@@ -41,6 +43,7 @@ export function PairingPage({
 }) {
   const [url, setUrl] = useState("");
   const [code, setCode] = useState("");
+  const [edgeUrl, setEdgeUrl] = useState("");
   // A scanned QR stays the credential for a retry (say, after the plain ws:// opt-in).
   const [scanned, setScanned] = useState<PairLink | null>(null);
   const [allowPlainWs, setAllowPlainWs] = useState(false);
@@ -61,6 +64,7 @@ export function PairingPage({
       setPaired(await pair(input));
       setUrl("");
       setCode("");
+      setEdgeUrl("");
       setScanned(null);
       setAllowPlainWs(false);
       setNetworks("");
@@ -86,7 +90,7 @@ export function PairingPage({
       setFailure({
         kind: "other",
         message:
-          "This QR code has no host address. Enter the host address, then scan again.",
+          "This QR code has no host address. Pairing needs a direct host address; enter it, then scan again.",
       });
       return;
     }
@@ -99,6 +103,7 @@ export function PairingPage({
       ...privateNetworks(networks),
       expectedFp: link.host_pubkey_fp,
       expectedHostId: link.host_id,
+      ...(link.edge_url == null ? {} : { edgeUrl: link.edge_url }),
     });
   }
 
@@ -108,6 +113,11 @@ export function PairingPage({
       <p className="text-sm text-zinc-400">
         On the other host, open Settings → Devices or run <code>sevn pair</code>
         , then enter its address and the short code here.
+      </p>
+      <p className="text-xs text-zinc-500">
+        Pairing connects directly to the host address. An edge URL is saved for
+        later connections; edge-only hosts must be paired while a direct path to
+        the host is reachable.
       </p>
       <form
         className="space-y-3"
@@ -119,10 +129,15 @@ export function PairingPage({
             allowPlainWs,
             ...privateNetworks(networks),
             ...(scanned === null
-              ? {}
+              ? {
+                  ...(edgeUrl.trim() === "" ? {} : { edgeUrl: edgeUrl.trim() }),
+                }
               : {
                   expectedFp: scanned.host_pubkey_fp,
                   expectedHostId: scanned.host_id,
+                  ...(scanned.edge_url == null
+                    ? {}
+                    : { edgeUrl: scanned.edge_url }),
                 }),
           });
         }}
@@ -149,6 +164,18 @@ export function PairingPage({
             onChange={(event) => {
               setScanned(null);
               setCode(event.target.value);
+            }}
+          />
+        </label>
+        <label className="block text-sm">
+          Edge URL (optional)
+          <input
+            className="mt-1 block w-full rounded bg-zinc-900 px-2 py-1 font-mono"
+            placeholder="https://edge.example"
+            autoComplete="off"
+            value={edgeUrl}
+            onChange={(event) => {
+              setEdgeUrl(event.target.value);
             }}
           />
         </label>

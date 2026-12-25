@@ -25,12 +25,14 @@ def _without_ticket(result: dict[str, object]) -> dict[str, object]:
 async def pairing_start(ctx: Ctx, params: PairingStartParams) -> PairingStartResult:
     if params.scope == "owner" and not ctx.loopback:
         raise ProtocolError("forbidden", "owner tickets need a loopback owner session")
+    settings = Settings.load()
     ticket = await pairing.start(
         identity=ctx.hub.identity,
-        http=Settings.load().http,
+        http=settings.http,
         scope=params.scope,
         name=params.name,
         direct_url=params.direct_url,
+        edge_url=settings.edge.url,
     )
     return PairingStartResult(
         ticket=ticket.ticket,

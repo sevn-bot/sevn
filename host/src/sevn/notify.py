@@ -2,15 +2,54 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
+from sevn.api.push import dispatch_notifications
 from sevn.decisions.base import redact_text
 from sevn.decisions.jev import score_value
+from sevn.log import logger
 from sevn.protocol.hub import Hub
 
 type Priority = Literal["silent", "normal", "urgent"]
 type Judge = Callable[[str], Awaitable[Priority]]
+
+_push_tasks: set[asyncio.Task[None]] = set()
+
+
+def _push_task_done(task: asyncio.Task[None]) -> None:
+    _push_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.opt(exception=exc).error("push notification dispatch failed")
+
+
+async def _dispatch_push(
+    hub: Hub,
+    *,
+    bot_id: str,
+    agent_id: str,
+    title: str,
+    body: str,
+    seq: int,
+) -> None:
+    await dispatch_notifications(
+        hub,
+        bot_id=bot_id,
+        agent_id=agent_id,
+        title=title,
+        body=body,
+        seq=seq,
+    )
+
+
+async def flush_push_dispatches() -> None:
+    """Wait for queued background push dispatches (used by shutdown and tests)."""
+    while _push_tasks:
+        await asyncio.gather(*list(_push_tasks), return_exceptions=True)
 
 
 async def priority_for(body: str) -> Priority:
@@ -48,7 +87,7 @@ async def publish_turn_notification(
         value = "normal"
     if value == "silent":
         return
-    await hub.emit(
+    event = await hub.emit(
         "notify",
         agent_id,
         {
@@ -59,3 +98,15 @@ async def publish_turn_notification(
             "priority": value,
         },
     )
+    task = asyncio.create_task(
+        _dispatch_push(
+            hub,
+            bot_id=bot_id,
+            agent_id=agent_id,
+            title=safe_title,
+            body=safe_body,
+            seq=event.seq,
+        )
+    )
+    _push_tasks.add(task)
+    task.add_done_callback(_push_task_done)
