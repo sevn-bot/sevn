@@ -117,12 +117,16 @@ struct FakeStream {
     latest: Option<sevn_link::screen::Frame>,
     changed: bool,
     asleep: bool,
+    start_error: Option<sevn_link::screen::ScreenError>,
 }
 
 impl sevn_link::screen::live::CaptureStream for FakeStream {
     fn start(&mut self) -> Result<(), sevn_link::screen::ScreenError> {
         self.started += 1;
         self.changed = false;
+        if let Some(err) = self.start_error.take() {
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -460,4 +464,36 @@ fn x11_dimensions_crop_to_positive_even_frame() {
         sevn_link::screen::x11::even_dimensions(1280, 1023),
         (1280, 1022)
     );
+}
+
+#[test]
+fn live_capture_rolls_back_partial_attach_and_rejects_asleep_display() {
+    use sevn_link::screen::ScreenError;
+    use sevn_link::screen::live::LiveCapture;
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    live.stream_mut().start_error = Some(ScreenError::NeedsPermission(
+        "Screen Recording permission is needed".to_owned(),
+    ));
+    let err = live
+        .viewer_attached()
+        .expect_err("capture start failure must fail attach");
+    assert!(matches!(err, ScreenError::NeedsPermission(_)), "{err:?}");
+    assert_eq!(live.viewer_count(), 0, "partial viewer attach rolled back");
+    assert!(!live.is_running());
+    assert!(live.capture(1).is_err());
+
+    live.viewer_attached()
+        .expect("retry attaches after failure clears");
+    assert_eq!(live.viewer_count(), 1);
+    assert!(live.is_running());
+    live.viewer_detached();
+
+    live.stream_mut().asleep = true;
+    let asleep = live
+        .viewer_attached()
+        .expect_err("a sleeping display fails attach");
+    assert_eq!(asleep.to_string(), "the display is asleep");
+    assert_eq!(live.viewer_count(), 0);
+    assert!(!live.is_running());
 }

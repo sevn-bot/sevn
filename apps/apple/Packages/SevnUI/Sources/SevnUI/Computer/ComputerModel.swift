@@ -77,7 +77,7 @@ public final class ComputerModel: ObservableObject {
             }
             errorMessage = nil
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -132,7 +132,7 @@ public final class ComputerModel: ObservableObject {
                 }
             }
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
             expanded = false
             sessionID = nil
         }
@@ -156,7 +156,7 @@ public final class ComputerModel: ObservableObject {
                     sessionID: openID
                 )
             } catch {
-                errorMessage = String(describing: error)
+                errorMessage = error.localizedDescription
                 return false
             }
         }
@@ -178,7 +178,7 @@ public final class ComputerModel: ObservableObject {
             controlOn = result.control
             errorMessage = nil
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -188,7 +188,7 @@ public final class ComputerModel: ObservableObject {
             _ = try await session.calls.screenInput(sessionID: openID, event: event)
             errorMessage = nil
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -208,7 +208,7 @@ public final class ComputerModel: ObservableObject {
             }
             errorMessage = nil
         } catch {
-            errorMessage = String(describing: error)
+            errorMessage = error.localizedDescription
         }
     }
 

@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::channels::{channel_for_text, closed_stream_label};
-use crate::screen::CaptureSource;
+use crate::screen::{CaptureSource, ScreenError};
 use crate::signal::{self, Outcome};
 use crate::video_track::VideoTrack;
 
@@ -38,10 +38,21 @@ const PACKET_BATCH: usize = 64;
 #[derive(Debug)]
 pub enum PeerCommand {
     Signal(Value),
-    Screen { attach: bool },
-    Text { text: String },
-    Binary { channel: String, bytes: Vec<u8> },
-    Close { code: u16, reason: String },
+    Screen {
+        attach: bool,
+        request_id: Option<String>,
+    },
+    Text {
+        text: String,
+    },
+    Binary {
+        channel: String,
+        bytes: Vec<u8>,
+    },
+    Close {
+        code: u16,
+        reason: String,
+    },
 }
 
 #[derive(Debug)]
@@ -64,6 +75,11 @@ pub enum PeerEvent {
     },
     Rtt {
         ms: f64,
+    },
+    Screen {
+        request_id: String,
+        /// `(code, message)` when capture could not start.
+        error: Option<(String, String)>,
     },
 }
 
@@ -101,13 +117,15 @@ impl PeerVideo {
         }
     }
 
-    fn attach(&mut self, now: Instant) {
+    fn attach(&mut self, now: Instant) -> Result<(), ScreenError> {
+        let Some(track) = self.track.as_mut() else {
+            return Err(ScreenError::Unsupported(
+                "screen capture is unavailable".to_owned(),
+            ));
+        };
+        track.attach_viewer(now)?;
         self.want_viewer = true;
-        if self.mid.is_some()
-            && let Some(track) = self.track.as_mut()
-        {
-            track.attach_viewer(now);
-        }
+        Ok(())
     }
 
     fn detach(&mut self) {
@@ -273,11 +291,22 @@ async fn run_peer(
                     Some(PeerCommand::Signal(value)) => {
                         handle_signal(&mut rtc, &value, &candidates, &mut channels, event_tx).await?;
                     }
-                    Some(PeerCommand::Screen { attach }) => {
-                        if attach {
-                            video.attach(Instant::now());
+                    Some(PeerCommand::Screen { attach, request_id }) => {
+                        let result = if attach {
+                            video.attach(Instant::now())
                         } else {
                             video.detach();
+                            Ok(())
+                        };
+                        if let Some(request_id) = request_id {
+                            let error = result
+                                .err()
+                                .map(|err| (err.code().to_owned(), err.to_string()));
+                            let _ = event_tx
+                                .send(PeerEvent::Screen { request_id, error })
+                                .await;
+                        } else if let Err(err) = result {
+                            debug!(error = %err, "screen attach failed");
                         }
                     }
                     Some(PeerCommand::Text { text }) => {
@@ -457,11 +486,6 @@ async fn on_event(
         }
         Event::MediaAdded(added) if added.kind == MediaKind::Video => {
             video.mid = Some(added.mid);
-            if video.want_viewer
-                && let Some(track) = video.track.as_mut()
-            {
-                track.attach_viewer(Instant::now());
-            }
         }
         Event::IceConnectionStateChange(state) => {
             debug!(?state, "ice state");

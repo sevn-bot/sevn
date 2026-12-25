@@ -811,7 +811,7 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
     assert key_events[-2:] == [(0xFF, 1), (0xFF, 0)]
     control._inject_x11({"t": "key", "key": "Backspace"}, 0.0, 0.0, 100, 100)
     assert key_events[-2:] == [(0x08, 1), (0x08, 0)]
-    control._x11_wheel_remaining.update({"x": 0.0, "y": 0.0})
+    control.clear_x11_wheel("")
     buttons.clear()
     control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 80, "dy": -80}, 0.5, 0.5, 100, 100)
     assert [button for button, press in buttons if press == 1] == [7, 7, 4, 4]
@@ -820,6 +820,198 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
     assert buttons == [], "small pixel deltas accumulate before emitting a click"
     control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 20}, 0.5, 0.5, 100, 100)
     assert [button for button, press in buttons if press == 1] == [7, 5]
+
+
+def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+
+    buttons: list[tuple[int, int]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    class FakeX11:
+        def __init__(self) -> None:
+            self.XOpenDisplay = Fn(lambda *_args: 1)
+            self.XCloseDisplay = Fn()
+            self.XStringToKeysym = Fn(lambda name: 0x1000 + len(name))
+            self.XKeysymToKeycode = Fn(lambda _display, sym: int(sym) & 0xFF)
+            self.XFlush = Fn()
+
+    class FakeXtst:
+        def __init__(self) -> None:
+            self.XTestFakeMotionEvent = Fn()
+            self.XTestFakeButtonEvent = Fn(
+                lambda _d, button, press, _delay: buttons.append((int(button), int(press)))
+            )
+            self.XTestFakeKeyEvent = Fn()
+
+    x11 = FakeX11()
+    xtst = FakeXtst()
+    monkeypatch.setattr(
+        control.ctypes,
+        "CDLL",
+        lambda name: x11 if name == "libX11.so.6" else xtst,
+    )
+    control._x11_wheel_remaining.clear()
+    try:
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_a",
+        )
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_b",
+        )
+        assert buttons == [], "one session's partial delta must not complete another session's"
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_a",
+        )
+        assert [button for button, press in buttons if press == 1] == [7]
+        asyncio.run(control.release_held("bot_a", "desktop", "scr_a", 100, 100))
+        assert "scr_a" not in control._x11_wheel_remaining
+        assert "scr_b" in control._x11_wheel_remaining, "release clears only its session"
+        buttons.clear()
+        control._inject_x11(
+            {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0.0},
+            0.5,
+            0.5,
+            100,
+            100,
+            "scr_b",
+        )
+        assert [button for button, press in buttons if press == 1] == [7]
+        asyncio.run(control.release_held("bot_a", "desktop", "scr_b", 100, 100))
+        assert "scr_b" not in control._x11_wheel_remaining
+        control._x11_wheel_clicks("scr_c", "x", 20)
+        control.clear_bot("bot_a")
+        assert control._x11_wheel_remaining == {}
+    finally:
+        control._x11_wheel_remaining.clear()
+
+
+async def test_screen_input_scopes_wheel_state_to_its_session_and_clears_on_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+
+    load_modules("sevn.http")
+    seen: list[tuple[str, str]] = []
+
+    async def recording_inject(
+        bot_id: str, source: str, event: dict[str, object], width: int, height: int
+    ) -> None:
+        seen.append((str(event["t"]), control._wheel_session.get()))
+
+    monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
+    control._x11_wheel_remaining.clear()
+    try:
+        async with connected(tmp_path, monkeypatch) as (_, client):
+            bot = await _bot(client)
+            first, _ = await request(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+            )
+            second, _ = await request(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+            )
+            first_id = ok(first)["session_id"]
+            second_id = ok(second)["session_id"]
+            for session_id in (first_id, second_id):
+                await request(
+                    client,
+                    "screen.input",
+                    {
+                        "session_id": session_id,
+                        "event": {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 0},
+                    },
+                )
+            assert seen == [("wheel", first_id), ("wheel", second_id)]
+            control._x11_wheel_clicks(first_id, "x", 20)
+            control._x11_wheel_clicks(second_id, "x", 20)
+            closed, _ = await request(client, "screen.close", {"session_id": first_id})
+            assert ok(closed)["closed"] is True
+            assert first_id not in control._x11_wheel_remaining
+            assert second_id in control._x11_wheel_remaining
+            closed, _ = await request(client, "screen.close", {"session_id": second_id})
+            assert ok(closed)["closed"] is True
+            assert control._x11_wheel_remaining == {}
+    finally:
+        control._x11_wheel_remaining.clear()
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("needs_permission", "Screen Recording permission is needed to view this Mac"),
+        ("not_available", "the display is asleep"),
+    ],
+)
+async def test_open_screen_surfaces_link_capture_start_failure_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, message: str
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.transports import link as link_transport
+
+    load_modules("sevn.http")
+    calls: list[bool] = []
+
+    class RejectLink:
+        enabled = True
+
+        async def screen_attach(self, session: object, attach: bool) -> None:
+            calls.append(attach)
+            if attach:
+                raise link_transport.ScreenAttachError(code, message)
+
+    monkeypatch.setattr(link_transport, "active", lambda: RejectLink())
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (1280, 720))
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        resp, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "control"},
+        )
+        error = error_body(resp)
+        assert error["code"] == code
+        assert error["message"] == message
+        assert calls == [True, False], "a failed open detaches before returning"
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert not any(item.get("session_id") for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
+        assert rows and all(row[0] is not None for row in rows)
 
 
 async def test_snapshot_leaves_a_live_session_and_control_untouched(

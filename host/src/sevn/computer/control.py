@@ -9,10 +9,13 @@ released when control ends.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import ctypes
 import math
 import sys
 import threading
+from collections.abc import Generator
 from typing import Final, cast
 
 from sevn.computer.errors import ComputerError
@@ -34,8 +37,28 @@ paused: dict[str, bool] = {}
 _held: dict[str, set[str]] = {}
 _held_points: dict[str, dict[str, tuple[float, float]]] = {}
 _X11_WHEEL_STEP: Final[float] = 40.0
-_x11_wheel_remaining: Final[dict[str, float]] = {"x": 0.0, "y": 0.0}
+#: Pixel-delta remainders keyed by screen session id.
+_x11_wheel_remaining: Final[dict[str, dict[str, float]]] = {}
 _x11_wheel_lock = threading.Lock()
+_wheel_session: Final[contextvars.ContextVar[str]] = contextvars.ContextVar(
+    "screen_wheel_session", default=""
+)
+
+
+@contextlib.contextmanager
+def input_session(session_id: str) -> Generator[None]:
+    """Scope wheel accumulation to one screen session across worker threads."""
+    token = _wheel_session.set(session_id)
+    try:
+        yield
+    finally:
+        _wheel_session.reset(token)
+
+
+def clear_x11_wheel(session_id: str) -> None:
+    with _x11_wheel_lock:
+        _x11_wheel_remaining.pop(session_id, None)
+
 
 _EVENT_TYPES: Final = frozenset({"move", "down", "up", "wheel", "key", "text", "paste"})
 
@@ -251,6 +274,8 @@ def clear_bot(bot_id: str) -> None:
     paused.pop(bot_id, None)
     _held.clear()
     _held_points.clear()
+    with _x11_wheel_lock:
+        _x11_wheel_remaining.clear()
 
 
 def _finite_number(
@@ -355,11 +380,12 @@ def _release_state(session_id: str) -> list[str]:
     return sorted(_held.pop(session_id, set()))
 
 
-def _x11_wheel_clicks(axis: str, delta: float) -> int:
+def _x11_wheel_clicks(session_id: str, axis: str, delta: float) -> int:
     with _x11_wheel_lock:
-        total = _x11_wheel_remaining.get(axis, 0.0) + delta
+        remainder = _x11_wheel_remaining.setdefault(session_id, {"x": 0.0, "y": 0.0})
+        total = remainder.get(axis, 0.0) + delta
         clicks = int(total / _X11_WHEEL_STEP)
-        _x11_wheel_remaining[axis] = total - clicks * _X11_WHEEL_STEP
+        remainder[axis] = total - clicks * _X11_WHEEL_STEP
         return clicks
 
 
@@ -380,7 +406,7 @@ async def inject_input(
     if sys.platform == "darwin":
         await asyncio.to_thread(_inject_macos, event, x, y, width, height)
     elif sys.platform.startswith("linux"):
-        await asyncio.to_thread(_inject_x11, event, x, y, width, height)
+        await asyncio.to_thread(_inject_x11, event, x, y, width, height, _wheel_session.get())
     else:
         raise ComputerError("unsupported_platform", "screen input is not supported here")
     _ = kind
@@ -672,7 +698,14 @@ def _x11_char_keysym(x11: ctypes.CDLL, char: str) -> tuple[int, bool]:
     return sym, False
 
 
-def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height: int) -> None:
+def _inject_x11(
+    event: dict[str, object],
+    x: float,
+    y: float,
+    width: int,
+    height: int,
+    session_id: str = "",
+) -> None:
     """XTest fake input on Linux X11 / Xvfb (D4)."""
     try:
         x11 = ctypes.CDLL("libX11.so.6")
@@ -715,8 +748,8 @@ def _inject_x11(event: dict[str, object], x: float, y: float, width: int, height
         elif kind == "wheel":
             dx = cast("float", event.get("dx", 0.0))
             dy = cast("float", event.get("dy", 0.0))
-            clicks_x = _x11_wheel_clicks("x", dx)
-            clicks_y = _x11_wheel_clicks("y", dy)
+            clicks_x = _x11_wheel_clicks(session_id, "x", dx)
+            clicks_y = _x11_wheel_clicks(session_id, "y", dy)
             for button, clicks in (
                 (7 if dx > 0 else 6, clicks_x),
                 (5 if dy > 0 else 4, clicks_y),
@@ -769,6 +802,7 @@ async def release_held(
     height: int,
 ) -> None:
     """Release mouse buttons this session holds, without logging any text."""
+    clear_x11_wheel(session_id)
     buttons = _release_state(session_id)
     points = _held_points.pop(session_id, {})
     if not buttons:

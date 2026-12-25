@@ -115,10 +115,15 @@ async fn read_frame_pumping(
 }
 
 async fn start_link() -> (ChildGuard, UnixStream) {
+    start_link_with(&[]).await
+}
+
+async fn start_link_with(extra_args: &[&str]) -> (ChildGuard, UnixStream) {
     let path = temp_sock();
     let listener = UnixListener::bind(&path).expect("bind unix listener");
     let child = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
         .args(["--sock", path.to_str().expect("path"), "--log-json"])
+        .args(extra_args)
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -729,5 +734,42 @@ async fn packet_flood_does_not_starve_host_commands() {
     assert!(
         received,
         "a host command was starved by inbound packets ({queued} queued)"
+    );
+}
+
+#[tokio::test]
+async fn screen_attach_failure_is_reported_over_the_bridge() {
+    let (_guard, mut stream) = start_link_with(&["--screen-source", "none"]).await;
+    let _peer = open_peer(&mut stream, "conn-screen-fail").await;
+    send_frame(
+        &mut stream,
+        &Frame::Signal {
+            conn_id: "conn-screen-fail".into(),
+            json: json!({"kind": "screen", "attach": true, "request_id": "fail-1"}),
+        },
+    )
+    .await;
+    let response = read_until(&mut stream, |frame| match frame {
+        Frame::Signal { conn_id, json } => {
+            conn_id == "conn-screen-fail"
+                && json.get("kind").and_then(Value::as_str) == Some("screen")
+                && json.get("request_id").and_then(Value::as_str) == Some("fail-1")
+        }
+        _ => false,
+    })
+    .await;
+    let Frame::Signal { json, .. } = response else {
+        unreachable!();
+    };
+    assert_eq!(json.get("ok").and_then(Value::as_bool), Some(false));
+    let error = json.get("error").and_then(Value::as_object).expect("error");
+    assert_eq!(
+        error.get("code").and_then(Value::as_str),
+        Some("not_available")
+    );
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        message.contains("unavailable") || message.contains("disabled"),
+        "{message}"
     );
 }

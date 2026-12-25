@@ -67,9 +67,16 @@ impl<S: CaptureStream> LiveCapture<S> {
     }
 
     pub fn viewer_attached(&mut self) -> Result<(), ScreenError> {
+        if self.sleeping || self.stream.is_asleep() {
+            return Err(ScreenError::Capture("the display is asleep".to_owned()));
+        }
         self.viewers += 1;
-        if !self.sleeping && !self.stream.is_asleep() {
-            self.ensure_running()?;
+        if let Err(err) = self.ensure_running() {
+            self.viewers = self.viewers.saturating_sub(1);
+            if self.viewers == 0 {
+                self.stop_running();
+            }
+            return Err(err);
         }
         Ok(())
     }

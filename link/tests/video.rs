@@ -195,10 +195,23 @@ async fn test_pattern_track_negotiates_h264() {
         &mut stream,
         &Frame::Signal {
             conn_id: "conn-video".into(),
-            json: json!({"kind": "screen", "attach": true}),
+            json: json!({"kind": "screen", "attach": true, "request_id": "attach-1"}),
         },
     )
     .await;
+    let attached = loop {
+        let frame = timeout(Duration::from_secs(5), read_raw(&mut stream))
+            .await
+            .expect("attach response timed out");
+        if let Frame::Signal { conn_id, json } = frame
+            && conn_id == "conn-video"
+            && json.get("kind").and_then(Value::as_str) == Some("screen")
+            && json.get("request_id").and_then(Value::as_str) == Some("attach-1")
+        {
+            break json;
+        }
+    };
+    assert_eq!(attached.get("ok").and_then(Value::as_bool), Some(true));
     if let Some(candidates) = answer.get("candidates").and_then(Value::as_array) {
         for item in candidates.iter().filter_map(Value::as_str) {
             let line = item.trim().trim_start_matches("a=");
@@ -304,16 +317,18 @@ fn closing_or_detaching_one_video_track_never_stops_another_viewers_capture() {
     let unattached = VideoTrack::from_encoder(source(), Box::new(NoopEncoder));
     let now = Instant::now();
 
-    first.attach_viewer(now);
+    first.attach_viewer(now).expect("attach starts");
     assert_eq!(probe.viewer_count(), 1);
     // A peer that never attached a viewer closing must not stop capture.
     drop(unattached);
     assert_eq!(probe.viewer_count(), 1);
     assert!(first.is_attached());
 
-    second.attach_viewer(now);
+    second.attach_viewer(now).expect("second attach starts");
     assert_eq!(probe.viewer_count(), 2);
-    first.attach_viewer(now);
+    first
+        .attach_viewer(now)
+        .expect("attaching twice is idempotent");
     assert_eq!(probe.viewer_count(), 2, "attaching twice is idempotent");
 
     first.detach_viewer();
@@ -362,4 +377,20 @@ fn videotoolbox_fill_honors_padded_row_stride() {
     );
     assert_eq!(&surface[20..24], &[0xaa; 4], "row 1 padding untouched");
     assert!(fill_bgra_rows(&frame, 7, &mut surface).is_err());
+}
+
+#[test]
+fn video_track_attach_failure_does_not_mark_the_track_attached() {
+    use sevn_link::screen::CaptureSource;
+    use sevn_link::video_track::VideoTrack;
+
+    let mut track = VideoTrack::from_encoder(CaptureSource::Disabled, Box::new(NoopEncoder));
+    let now = Instant::now();
+    let err = track
+        .attach_viewer(now)
+        .expect_err("disabled capture must fail attach");
+    assert!(err.to_string().contains("disabled"), "{err}");
+    assert!(!track.is_attached());
+    assert!(track.advance(now).is_none());
+    assert_eq!(track.frames_encoded(), 0);
 }

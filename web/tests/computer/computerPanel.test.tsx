@@ -885,3 +885,32 @@ test("expand shows a live-video error and stays collapsed when link negotiation 
   expect(screen.queryByLabelText("Live screen")).toBeNull();
   expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
 });
+
+test.each([
+  "Screen Recording permission is needed to view this Mac",
+  "the display is asleep",
+])(
+  "expand shows a capture-start error and stays collapsed: %s",
+  async (message) => {
+    const fake = fakeHost({
+      "screen.open": () => {
+        throw new Error(message);
+      },
+    });
+    await mountPanel(fake.host);
+    await vi.waitFor(() =>
+      expect(
+        fake.calls.filter((call) => call.method === "screen.snapshot").length,
+      ).toBeGreaterThan(0),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(message),
+    );
+    expect(fake.host.enableScreenVideo).toHaveBeenCalledTimes(1);
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true);
+    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+    expect(screen.queryByLabelText("Live screen")).toBeNull();
+    expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
+  },
+);

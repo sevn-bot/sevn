@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use crate::encode::{EncodeError, EncodedFrame, VideoEncoder, default_encoder};
-use crate::screen::CaptureSource;
+use crate::screen::{CaptureSource, ScreenError};
 
 pub const FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 
@@ -53,14 +53,16 @@ impl VideoTrack {
         self.frame_index
     }
 
-    pub fn attach_viewer(&mut self, now: Instant) {
+    /// Attach a viewer and start capture. A failed start leaves the track detached.
+    pub fn attach_viewer(&mut self, now: Instant) -> Result<(), ScreenError> {
         if self.attached {
-            return;
+            return Ok(());
         }
+        self.source.viewer_attached()?;
         self.attached = true;
         self.started = Some(now);
         self.next_due = Some(now);
-        let _ = self.source.viewer_attached();
+        Ok(())
     }
 
     pub fn detach_viewer(&mut self) {

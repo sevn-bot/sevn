@@ -72,7 +72,7 @@ fn encoder_pause(args: &[String]) -> Result<(), String> {
             detached_frames += 1;
         }
     }
-    track.attach_viewer(now);
+    track.attach_viewer(now).map_err(|err| err.to_string())?;
     let mut attached_frames = 0_u64;
     for step in 1..=3 {
         if let Some(Ok(_frame)) = track.advance(now + Duration::from_millis(step * 40)) {
@@ -137,7 +137,9 @@ fn measure_d9(args: &[String]) -> Result<(), String> {
     let mut track =
         VideoTrack::new(source_from_args(args, "test-pattern")?).map_err(|err| err.to_string())?;
     let started = Instant::now();
-    track.attach_viewer(started);
+    track
+        .attach_viewer(started)
+        .map_err(|err| err.to_string())?;
     let mut latencies = Vec::new();
     let mut total_bytes = 0_u64;
     let mut first_frame_ms = 0.0_f64;

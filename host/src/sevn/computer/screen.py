@@ -289,6 +289,8 @@ def error_code(code: str) -> ErrorCode:
             return "unsupported_platform"
         case "input_failed":
             return "input_failed"
+        case "link_unavailable":
+            return "link_unavailable"
         case _:
             return "internal"
 
@@ -382,17 +384,32 @@ async def _link_screen_attach(owner: object, attach: bool) -> None:
     supervisor = link_transport.active()
     if supervisor is None or not supervisor.enabled:
         return
-    with contextlib.suppress(Exception):
+    try:
         await supervisor.screen_attach(cast("Session", owner), attach)
+    except link_transport.ScreenAttachError as exc:
+        if not attach:
+            logger.warning("screen link detach failed: {code}", code=exc.code)
+            return
+        raise _protocol_error(error_code(exc.code), exc.message) from None
+    except Exception:  # noqa: BLE001 — fail closed; capture start must not leak a session
+        if not attach:
+            logger.warning("screen link detach failed")
+            return
+        raise _protocol_error("not_available", "could not start screen capture") from None
 
 
 def _needs_video(live: _Live) -> bool:
     return live.source in {"host", "desktop"}
 
 
-async def _sync_owner_attach(owner: object) -> None:
+async def _sync_owner_attach(owner: object, *, strict: bool = False) -> None:
     wanted = any(_needs_video(item) and item.owner is owner for item in _sessions.values())
-    await _link_screen_attach(owner, wanted)
+    try:
+        await _link_screen_attach(owner, wanted)
+    except ProtocolError:
+        if strict and wanted:
+            raise
+        logger.warning("screen link attach update failed")
 
 
 async def _browser_viewport(bot_id: str) -> tuple[int, int] | None:
@@ -599,7 +616,11 @@ async def open_screen(
         mode=mode,
     )
     if _needs_video(live):
-        await _sync_owner_attach(ctx)
+        try:
+            await _sync_owner_attach(ctx, strict=True)
+        except ProtocolError:
+            await _finish(session_id, reason="capture_failed")
+            raise
     signal: dict[str, object] = {
         "kind": "screen",
         "session_id": session_id,
@@ -666,7 +687,8 @@ async def send_input(
     control.remember_held(session_id, clean)
     width, height = await _refresh_live_dimensions(live)
     try:
-        await control.inject_input(live.bot_id, live.source, clean, width, height)
+        with control.input_session(session_id):
+            await control.inject_input(live.bot_id, live.source, clean, width, height)
     except ComputerError as exc:
         raise _protocol_error(error_code(exc.code), exc.message) from None
     except Exception:  # noqa: BLE001 — never return raw driver errors to clients

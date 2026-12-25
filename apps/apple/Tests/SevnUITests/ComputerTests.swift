@@ -467,6 +467,37 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testExpandShowsCaptureStartFailureAndStaysCollapsed() async throws {
+        let bot = sampleBot()
+        for (code, message) in [
+            ("needs_permission", "Screen Recording permission is needed to view this Mac"),
+            ("not_available", "the display is asleep"),
+        ] {
+            let base = sourcesHandler()
+            let (session, _, directory) = try await makeSession(
+                bots: [bot],
+                override: { method, params in
+                    if method == "screen.open" {
+                        throw ProtocolRPCError(code: code, message: message)
+                    }
+                    return try await base(method, params)
+                }
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let media = MockScreenMedia()
+            let model = ComputerModel(session: session, botID: bot.id, media: media)
+            await model.loadSources()
+            let panel = ComputerPanelView(model: model)
+            await model.expand()
+            XCTAssertFalse(model.expanded)
+            XCTAssertNil(model.sessionID)
+            XCTAssertFalse(media.started)
+            XCTAssertEqual(model.errorMessage, message)
+            XCTAssertNoThrow(try panel.inspect().find(text: message))
+            await session.stop()
+        }
+    }
+
     func testPermissionsFallback() async throws {
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(

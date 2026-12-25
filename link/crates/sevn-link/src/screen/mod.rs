@@ -22,6 +22,16 @@ pub enum ScreenError {
     NoFrameYet,
 }
 
+impl ScreenError {
+    /// Stable sidecar error code forwarded to the host for screen-open failures.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NeedsPermission(_) => "needs_permission",
+            Self::Unsupported(_) | Self::Capture(_) | Self::NoFrameYet => "not_available",
+        }
+    }
+}
+
 impl std::fmt::Display for ScreenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -157,7 +167,10 @@ impl CaptureSource {
                 TEST_PATTERN_VIEWERS.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
-            _ => Ok(()),
+            Self::Disabled => Err(ScreenError::Unsupported(
+                "screen capture is disabled".to_owned(),
+            )),
+            Self::Desktop => Ok(()),
         }
     }
 
