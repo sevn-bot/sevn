@@ -583,6 +583,12 @@ export class EdgeWebRtcTransport {
       if (!line) {
         return;
       }
+      if (mid === null && index === null) {
+        // Edge peers negotiate one data-channel section (id 0); a candidate
+        // without either identifier is rejected by addIceCandidate().
+        mid = "0";
+        index = 0;
+      }
       const candidate: RTCIceCandidateInit = {
         candidate: line,
         sdpMid: mid,
@@ -599,10 +605,16 @@ export class EdgeWebRtcTransport {
   private async addRemoteCandidate(
     candidate: RTCIceCandidateInit,
   ): Promise<void> {
+    if (candidate.sdpMid == null && candidate.sdpMLineIndex == null) {
+      this.fail("signalling_failed");
+      return;
+    }
     try {
       await this.pc.addIceCandidate(candidate);
     } catch {
-      // ignore malformed candidates
+      if (!this.closed) {
+        this.fail("signalling_failed");
+      }
     }
   }
 

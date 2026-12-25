@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -101,8 +102,16 @@ def public_key_bytes(private_raw: bytes) -> bytes:
     )
 
 
+_CREATE_LOCK = threading.Lock()
+
+
 def load_or_create_push(backend: _SecretStore) -> HostPushKey:
-    """Load ``host/push`` or create one; fall back to ``keys/push.key`` if read-only."""
+    """Load ``host/push`` or create one atomically; fall back to ``keys/push.key``."""
+    with _CREATE_LOCK:
+        return _load_or_create_push_locked(backend)
+
+
+def _load_or_create_push_locked(backend: _SecretStore) -> HostPushKey:
     try:
         stored = backend.get(_NAME)
     except SecretNotFound:
@@ -123,7 +132,20 @@ def load_or_create_push(backend: _SecretStore) -> HostPushKey:
         existing = _read_local()
         if existing:
             return _from_private_bytes(existing)
-        _write_local(encoded)
+        try:
+            _write_local(encoded)
+        except FileExistsError:
+            existing = _read_local()
+            if existing:
+                return _from_private_bytes(existing)
+            raise
+        return _from_private(private)
+    try:
+        persisted = backend.get(_NAME)
+    except SecretNotFound:
+        persisted = ""
+    if persisted:
+        return _from_private_bytes(unb64u(persisted))
     return _from_private(private)
 
 
@@ -156,7 +178,7 @@ def _read_local() -> bytes:
 def _write_local(encoded: str) -> None:
     path = Paths.from_env().keys / _LOCAL_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.write(descriptor, (encoded + "\n").encode("ascii"))
     finally:
@@ -213,9 +235,21 @@ def build_envelope(
         raise ValueError(f"nonce must be {NONCE_BYTES} bytes")
     now = int(time.time()) if ts is None else int(ts)
     device_pub = _x25519_public(device_pubkey_x25519)
-    message = json.dumps(
-        dict(plaintext), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    ).encode("utf-8")
+    # The metadata is repeated inside the box so an untrusted relay cannot rewrite
+    # ts/exp/kid/n and turn a replay into a "fresh" envelope.
+    sealed = {
+        "meta": {
+            "v": ENVELOPE_VERSION,
+            "kid": kid,
+            "ts": now,
+            "exp": now + ttl,
+            "n": b64u(nonce),
+        },
+        "plaintext": dict(plaintext),
+    }
+    message = json.dumps(sealed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
+    )
     ciphertext = crypto_box(message, nonce, device_pub, host_key.private_bytes())
     return {
         "v": ENVELOPE_VERSION,
@@ -235,35 +269,30 @@ def open_envelope(
     kid: str,
     now: int,
     last_ts: int = 0,
+    seen_nonces: set[bytes] | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """Reference decoder: validate fields, expiry and replay, then open the box.
+    """Reference decoder: open the box, then validate authenticated metadata.
 
-    Raises ``EnvelopeError`` with a stable message: ``expired envelope``, ``replayed
-    envelope`` or ``bad envelope``. Returns ``(plaintext, ts)``.
+    Outer metadata (v/kid/ts/exp/n) is compared with the copy sealed inside ``ct``.
+    Expiry and replay checks use only the authenticated copy. Callers that persist
+    replay state pass the same mutable ``seen_nonces`` set; distinct envelopes in the
+    same second remain valid while an exact nonce replay is refused.
     """
     version = envelope.get("v")
-    (ts, exp) = (envelope.get("ts"), envelope.get("exp"))
+    (outer_ts, outer_exp) = (envelope.get("ts"), envelope.get("exp"))
     nonce_text = envelope.get("n")
     ciphertext_text = envelope.get("ct")
     if (
         version != ENVELOPE_VERSION
         or envelope.get("kid") != kid
-        or not isinstance(ts, int)
-        or isinstance(ts, bool)
-        or not isinstance(exp, int)
-        or isinstance(exp, bool)
+        or not isinstance(outer_ts, int)
+        or isinstance(outer_ts, bool)
+        or not isinstance(outer_exp, int)
+        or isinstance(outer_exp, bool)
         or not isinstance(nonce_text, str)
         or not isinstance(ciphertext_text, str)
     ):
         raise EnvelopeError("bad envelope")
-    if exp > ts + MAX_TTL_S or exp <= ts:
-        raise EnvelopeError("bad envelope")
-    if ts > now + _FUTURE_SKEW_S:
-        raise EnvelopeError("bad envelope")
-    if exp < now:
-        raise EnvelopeError("expired envelope")
-    if ts <= last_ts:
-        raise EnvelopeError("replayed envelope")
     nonce = _b64u_decode(nonce_text)
     if len(nonce) != NONCE_BYTES:
         raise EnvelopeError("bad envelope")
@@ -279,5 +308,37 @@ def open_envelope(
         raise EnvelopeError("bad envelope") from None
     if not isinstance(decoded, dict):
         raise EnvelopeError("bad envelope")
-    body = cast("dict[str, Any]", decoded)
-    return body, ts
+    sealed = cast("dict[str, Any]", decoded)
+    meta = sealed.get("meta")
+    body = sealed.get("plaintext")
+    if not isinstance(meta, dict) or not isinstance(body, dict):
+        raise EnvelopeError("bad envelope")
+    meta_obj = cast("dict[str, object]", meta)
+    ts = meta_obj.get("ts")
+    exp = meta_obj.get("exp")
+    if (
+        meta_obj.get("v") != ENVELOPE_VERSION
+        or meta_obj.get("kid") != kid
+        or meta_obj.get("kid") != envelope.get("kid")
+        or meta_obj.get("ts") != outer_ts
+        or meta_obj.get("exp") != outer_exp
+        or meta_obj.get("n") != nonce_text
+        or not isinstance(ts, int)
+        or isinstance(ts, bool)
+        or not isinstance(exp, int)
+        or isinstance(exp, bool)
+    ):
+        raise EnvelopeError("bad envelope")
+    if exp > ts + MAX_TTL_S or exp <= ts:
+        raise EnvelopeError("bad envelope")
+    if ts > now + _FUTURE_SKEW_S:
+        raise EnvelopeError("bad envelope")
+    if exp < now:
+        raise EnvelopeError("expired envelope")
+    if ts < last_ts:
+        raise EnvelopeError("replayed envelope")
+    if seen_nonces is not None:
+        if nonce in seen_nonces:
+            raise EnvelopeError("replayed envelope")
+        seen_nonces.add(nonce)
+    return cast("dict[str, Any]", body), ts

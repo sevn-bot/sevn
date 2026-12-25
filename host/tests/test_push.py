@@ -67,9 +67,9 @@ def test_push_envelope_v1_fields_and_exp() -> None:
     assert envelope["ts"] == 1_800_000_000
     assert 1_800_000_000 < int(envelope["exp"]) <= 1_800_000_000 + 3600
     assert isinstance(envelope["n"], str) and isinstance(envelope["ct"], str)
-    # The box ciphertext has a 16-byte Poly1305 tag and carries no plaintext.
+    # The box ciphertext carries sealed metadata + plaintext and a 16-byte Poly1305 tag.
     plaintext_bytes = json.dumps(PLAINTEXT, separators=(",", ":")).encode()
-    assert len(push_keys.unb64u(str(envelope["ct"]))) == len(plaintext_bytes) + 16
+    assert len(push_keys.unb64u(str(envelope["ct"]))) > len(plaintext_bytes) + 16
     assert "The build finished" not in json.dumps(envelope)
     # The reference decoder opens it and returns the plaintext and ts.
     opened, ts = push_keys.open_envelope(
@@ -141,6 +141,16 @@ def test_envelope_rejects_expired_and_replayed_ts() -> None:
             now=ts + 61,
             last_ts=0,
         )
+    seen_nonces: set[bytes] = set()
+    opened, opened_ts = push_keys.open_envelope(
+        device_sk,
+        envelope,
+        host_pubkey_x25519=host_key.public_key,
+        kid="dev_phone",
+        now=ts + 10,
+        seen_nonces=seen_nonces,
+    )
+    assert opened == PLAINTEXT and opened_ts == ts
     with pytest.raises(push_keys.EnvelopeError, match="replayed envelope"):
         push_keys.open_envelope(
             device_sk,
@@ -148,7 +158,7 @@ def test_envelope_rejects_expired_and_replayed_ts() -> None:
             host_pubkey_x25519=host_key.public_key,
             kid="dev_phone",
             now=ts + 10,
-            last_ts=ts,
+            seen_nonces=seen_nonces,
         )
     with pytest.raises(push_keys.EnvelopeError, match="replayed envelope"):
         push_keys.open_envelope(
@@ -159,6 +169,25 @@ def test_envelope_rejects_expired_and_replayed_ts() -> None:
             now=ts + 10,
             last_ts=ts + 5,
         )
+    # A distinct notification in the same second has a different nonce and is accepted.
+    same_second = push_keys.build_envelope(
+        host_key,
+        device_pk,
+        kid="dev_phone",
+        plaintext={**PLAINTEXT, "seq": 43},
+        ts=ts,
+    )
+    same_opened, same_ts = push_keys.open_envelope(
+        device_sk,
+        same_second,
+        host_pubkey_x25519=host_key.public_key,
+        kid="dev_phone",
+        now=ts + 10,
+        last_ts=ts,
+        seen_nonces=seen_nonces,
+    )
+    assert same_opened["seq"] == 43 and same_ts == ts
+
     tampered = dict(envelope)
     ct = push_keys.unb64u(str(tampered["ct"]))
     tampered["ct"] = push_keys.b64u(bytes([ct[0] ^ 0x01]) + ct[1:])
@@ -171,6 +200,21 @@ def test_envelope_rejects_expired_and_replayed_ts() -> None:
             now=ts + 10,
             last_ts=0,
         )
+    # Rewriting unauthenticated outer metadata cannot make an old envelope fresh.
+    for tampered_envelope in (
+        {**envelope, "ts": ts - 100, "exp": ts},
+        {**envelope, "exp": ts + 120},
+        {**envelope, "kid": "dev_other"},
+        {**envelope, "n": push_keys.b64u(b"x" * 24)},
+    ):
+        with pytest.raises(push_keys.EnvelopeError, match="bad envelope"):
+            push_keys.open_envelope(
+                device_sk,
+                tampered_envelope,
+                host_pubkey_x25519=host_key.public_key,
+                kid="dev_phone",
+                now=ts + 10,
+            )
     wrong_version = {**envelope, "v": 2}
     with pytest.raises(push_keys.EnvelopeError, match="bad envelope"):
         push_keys.open_envelope(
@@ -508,3 +552,32 @@ async def test_dispatch_isolates_bad_recipient_and_skips_tokenless(
         assert payload["device_id"] == good_id
         assert payload["token"] == good_token
         assert tokenless_id not in {json.loads(item.content)["device_id"] for item in seen}
+
+
+def test_push_key_creation_is_serialized_under_concurrency() -> None:
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sevn.identity import push_keys
+    from sevn.secrets.errors import SecretNotFound
+
+    store: dict[str, str] = {}
+    guard = threading.Lock()
+
+    class _Store:
+        def get(self, name: str) -> str:
+            with guard:
+                if name not in store:
+                    raise SecretNotFound(name)
+                return store[name]
+
+        def set(self, name: str, value: str) -> None:
+            time.sleep(0.02)
+            with guard:
+                store[name] = value
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        keys = list(pool.map(lambda _index: push_keys.load_or_create_push(_Store()), range(8)))
+    assert len({key.public_key for key in keys}) == 1
+    assert len(store) == 1

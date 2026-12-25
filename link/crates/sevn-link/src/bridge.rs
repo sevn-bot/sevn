@@ -622,8 +622,10 @@ impl Bridge {
                                         "type": "candidate",
                                         "candidate": {
                                             "candidate": line,
-                                            "sdp_mid": null,
-                                            "sdp_mline_index": null,
+                                            // Edge peers use a single data-channel section; browsers
+                                            // reject candidates with both ICE identifiers null.
+                                            "sdp_mid": "0",
+                                            "sdp_mline_index": 0,
                                         },
                                     },
                                 }));

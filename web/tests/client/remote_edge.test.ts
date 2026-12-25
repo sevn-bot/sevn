@@ -376,3 +376,209 @@ test("unsupported browser X25519 reports a clear error", async () => {
     spy.mockRestore();
   }
 });
+
+test("edge transport adds host candidates with ICE identifiers and fails on rejection", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  type Listener = (event: Record<string, unknown>) => void;
+
+  class FakeChannel {
+    label: string;
+    id: number | undefined;
+    readyState = "connecting";
+    binaryType = "blob";
+    onopen: ((event: unknown) => void) | null = null;
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onclose: ((event: unknown) => void) | null = null;
+    constructor(label: string, id: number | undefined) {
+      this.label = label;
+      this.id = id;
+    }
+    send(_data: unknown): void {}
+    close(): void {
+      this.readyState = "closed";
+    }
+  }
+
+  class FakeSocket {
+    static last: FakeSocket | null = null;
+    readyState = 0;
+    sent: string[] = [];
+    private listeners = new Map<string, Listener[]>();
+    constructor(public url: string) {
+      FakeSocket.last = this;
+    }
+    addEventListener(type: string, listener: Listener): void {
+      const list = this.listeners.get(type) ?? [];
+      list.push(listener);
+      this.listeners.set(type, list);
+    }
+    removeEventListener(type: string, listener: Listener): void {
+      this.listeners.set(
+        type,
+        (this.listeners.get(type) ?? []).filter((item) => item !== listener),
+      );
+    }
+    send(data: string): void {
+      this.sent.push(data);
+    }
+    close(): void {
+      this.readyState = 3;
+    }
+    emit(type: string, event: Record<string, unknown>): void {
+      for (const listener of [...(this.listeners.get(type) ?? [])]) {
+        listener(event);
+      }
+    }
+    open(): void {
+      this.readyState = 1;
+      this.emit("open", {});
+    }
+    message(value: Record<string, unknown>): void {
+      this.emit("message", { data: JSON.stringify(value) });
+    }
+  }
+
+  class FakePC {
+    static instances: FakePC[] = [];
+    localDescription: { type: string; sdp: string } | null = null;
+    remoteDescription: { type: string; sdp: string } | null = null;
+    remoteCandidates: RTCIceCandidateInit[] = [];
+    onicecandidate: ((event: { candidate: null }) => void) | null = null;
+    onconnectionstatechange: (() => void) | null = null;
+    ondatachannel: ((event: { channel: FakeChannel }) => void) | null = null;
+    connectionState = "new";
+    rejectNext = false;
+    constructor(_config?: unknown) {
+      FakePC.instances.push(this);
+    }
+    createDataChannel(label: string, options?: { id?: number }): FakeChannel {
+      return new FakeChannel(label, options?.id);
+    }
+    async createOffer(): Promise<{ type: string; sdp: string }> {
+      return { type: "offer", sdp: "v=0 offer" };
+    }
+    async setLocalDescription(description: {
+      type: string;
+      sdp: string;
+    }): Promise<void> {
+      this.localDescription = description;
+    }
+    async setRemoteDescription(description: {
+      type: string;
+      sdp: string;
+    }): Promise<void> {
+      this.remoteDescription = description;
+    }
+    async addIceCandidate(candidate: RTCIceCandidateInit): Promise<void> {
+      if (this.rejectNext) {
+        throw new TypeError("addIceCandidate rejected");
+      }
+      if (candidate.sdpMid == null && candidate.sdpMLineIndex == null) {
+        throw new TypeError("no candidate identifiers");
+      }
+      this.remoteCandidates.push(candidate);
+    }
+    setConfiguration(_configuration: unknown): void {}
+    close(): void {
+      this.connectionState = "closed";
+    }
+  }
+
+  const host = await newHostKey();
+  const device = await newDeviceKey();
+  const fallbacks: string[] = [];
+  const fetchImpl = (async () =>
+    new Response(
+      JSON.stringify({
+        urls: ["turn:edge.example:3478?transport=udp"],
+        username: "user",
+        credential: "credential",
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as unknown as typeof fetch;
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    hostPubkey: host.pubkey,
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onFallback: (reason) => fallbacks.push(reason),
+    PeerConnection: FakePC as unknown as typeof RTCPeerConnection,
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    fetchImpl,
+    iceTimeoutMs: 5000,
+  });
+  const waitFor = async (predicate: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 5000;
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        throw new Error("timed out waiting for edge transport state");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  try {
+    await transport.start();
+    const socket = FakeSocket.last;
+    const pc = FakePC.instances[0];
+    if (socket === null || pc === undefined) {
+      throw new Error("edge transport did not create socket/peer connection");
+    }
+    socket.open();
+    await waitFor(() => socket.sent.length > 0);
+    socket.message({ t: "peer.accepted" });
+    await waitFor(() =>
+      socket.sent.some(
+        (item) => (JSON.parse(item) as { type?: string }).type === "offer",
+      ),
+    );
+    socket.message({ type: "answer", sdp: "v=0 answer" });
+    await waitFor(() => pc.remoteDescription !== null);
+    socket.message({
+      type: "candidate",
+      candidate: {
+        candidate: "candidate:1 1 udp 1 1.2.3.4 5000 typ relay",
+        sdp_mid: "0",
+        sdp_mline_index: 0,
+      },
+    });
+    await waitFor(() => pc.remoteCandidates.length === 1);
+    expect(pc.remoteCandidates[0]).toEqual({
+      candidate: "candidate:1 1 udp 1 1.2.3.4 5000 typ relay",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    });
+    // A candidate with neither identifier defaults to the single data-channel section.
+    socket.message({
+      type: "candidate",
+      candidate: {
+        candidate: "candidate:2 1 udp 1 1.2.3.4 5001 typ relay",
+        sdp_mid: null,
+        sdp_mline_index: null,
+      },
+    });
+    await waitFor(() => pc.remoteCandidates.length === 2);
+    expect(pc.remoteCandidates[1]).toEqual({
+      candidate: "candidate:2 1 udp 1 1.2.3.4 5001 typ relay",
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+    });
+    pc.rejectNext = true;
+    socket.message({
+      type: "candidate",
+      candidate: {
+        candidate: "candidate:3 1 udp 1 1.2.3.4 5002 typ relay",
+        sdp_mid: "0",
+        sdp_mline_index: 0,
+      },
+    });
+    await waitFor(() => fallbacks.includes("signalling_failed"));
+  } finally {
+    transport.close();
+  }
+});
