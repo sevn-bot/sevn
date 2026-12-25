@@ -822,3 +822,116 @@ def test_captured_host_hello_cannot_replay_to_evict_active_host(tmp_path: Path) 
         peer = open_peer(edge, HOST_ID, "dev_phone", active, key)
         active.close()
         peer.close()
+
+
+def test_pending_peers_are_capped_without_counting_accepted_peers(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peers: list[ClientConnection] = []
+        peer_ids: list[str] = []
+        for index in range(8):
+            peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+            peer.send(
+                json.dumps(
+                    {
+                        "t": "hello",
+                        "device_id": f"dev_pending_{index}",
+                        "ts": int(time.time()),
+                        "sig": "x",
+                    }
+                )
+            )
+            hello = recv_until(
+                host,
+                lambda frame, index=index: (
+                    frame.get("t") == "peer.hello"
+                    and (frame.get("hello") or {}).get("device_id") == f"dev_pending_{index}"
+                ),
+            )
+            peer_ids.append(str(hello["peer"]))
+            peers.append(peer)
+        # Accepting one peer frees a pending slot; accepted peers are never counted or dropped.
+        host.send(json.dumps({"t": "peer.accept", "peer": peer_ids[0]}))
+        recv_until(peers[0], lambda frame: frame.get("t") == "peer.accepted")
+        admitted = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        admitted.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_pending_8",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "peer.hello"
+                and (frame.get("hello") or {}).get("device_id") == "dev_pending_8"
+            ),
+        )
+        peers.append(admitted)
+        extra = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        extra.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_over_cap",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(extra) == 1011
+        for peer in peers:
+            peer.close()
+        host.close()
+
+
+def test_hellos_forwarded_to_host_are_rate_limited(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        for index in range(16):
+            peer = open_peer(edge, HOST_ID, f"dev_rate_{index}", host, key)
+            peer.close()
+        limited = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        limited.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_rate_over",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(limited) == 1011
+        host.close()
+
+
+def test_host_peer_retry_reaches_browser_as_retryable(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_retry",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        hello = recv_until(host, lambda frame: frame.get("t") == "peer.hello")
+        host.send(json.dumps({"t": "peer.retry", "peer": hello["peer"]}))
+        assert recv_until(peer, lambda frame: frame.get("t") == "peer.retry") == {"t": "peer.retry"}
+        assert close_code(peer) == 1011
+        host.close()

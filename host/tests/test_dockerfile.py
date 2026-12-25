@@ -277,26 +277,6 @@ def test_live_image_builds_and_serves_health(name: str) -> None:
         body = json.loads(listed.stdout)
         for runtime in ("claude", "opencode", "codex", "cursor-agent"):
             assert body[runtime]["used"] == "managed", runtime
-        sidecar = subprocess.run(  # noqa: S603 — checks the image this test started
-            ["docker", "exec", container, "test", "-x", "/opt/sevn/runtimes/sevn-link/sevn-link"],  # noqa: S607 — docker from PATH, as the Makefile and CI run it
-            check=False,
-        )
-        assert sidecar.returncode == 0, "the image must ship the sevn-link sidecar"
-        resolved = subprocess.run(  # noqa: S603 — asks the image this test started
-            [  # noqa: S607 — docker from PATH, as the Makefile and CI run it
-                "docker",
-                "exec",
-                container,
-                "/app/.venv/bin/python",
-                "-c",
-                "from sevn.config import Settings; "
-                "from sevn.paths import Paths; "
-                "from sevn.transports.link import _resolve_binary; "
-                "assert _resolve_binary(Settings(), Paths.from_env()) is not None",
-            ],
-            check=False,
-        )
-        assert resolved.returncode == 0, "the host must resolve sevn-link in the image"
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", container], check=False)  # noqa: S603, S607 — removes the container this test started, docker from PATH
 

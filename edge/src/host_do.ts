@@ -42,6 +42,9 @@ const PEER_AUTH_TIMEOUT_MS = 5_000;
 const PEER_ACCEPT_TIMEOUT_MS = 10_000;
 const MAX_PENDING_PEER_FRAMES = 16;
 const MAX_PENDING_PEER_BYTES = 64 * 1024;
+const MAX_PENDING_PEERS_PER_HOST = 8;
+const MAX_PEER_HELLOS_PER_WINDOW = 16;
+const PEER_HELLO_WINDOW_MS = 10_000;
 
 function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
@@ -110,6 +113,8 @@ export class HostDO {
   private readonly env: EdgeEnv;
   private host: Host | null = null;
   private lastHostHelloTs: number | null = null;
+  private peerHelloWindowStart = 0;
+  private peerHelloCount = 0;
   private readonly hostHelloLoaded: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: EdgeEnv) {
@@ -207,6 +212,19 @@ export class HostDO {
     return wsResponse(client);
   }
 
+  private allowPeerHello(): boolean {
+    const now = Date.now();
+    if (now - this.peerHelloWindowStart >= PEER_HELLO_WINDOW_MS) {
+      this.peerHelloWindowStart = now;
+      this.peerHelloCount = 0;
+    }
+    if (this.peerHelloCount >= MAX_PEER_HELLOS_PER_WINDOW) {
+      return false;
+    }
+    this.peerHelloCount += 1;
+    return true;
+  }
+
   private openPeer(): Response {
     const pair = new WebSocketPair();
     const client = pair[0];
@@ -236,6 +254,14 @@ export class HostDO {
           frame.device_id === ""
         ) {
           closeSocket(server, 4001, "unauthorized");
+          return;
+        }
+        const pending = [...host.peers.values()].filter(
+          (item) => !item.accepted,
+        ).length;
+        if (pending >= MAX_PENDING_PEERS_PER_HOST || !this.allowPeerHello()) {
+          clearTimeout(authTimer);
+          closeSocket(server, 1011, "busy");
           return;
         }
         clearTimeout(authTimer);
@@ -336,7 +362,11 @@ export class HostDO {
       sendJson(host.ws, { t: "hello.ok" });
       return;
     }
-    if (frame.t === "peer.accept" || frame.t === "peer.reject") {
+    if (
+      frame.t === "peer.accept" ||
+      frame.t === "peer.reject" ||
+      frame.t === "peer.retry"
+    ) {
       const peerId = typeof frame.peer === "string" ? frame.peer : "";
       const peer = host.peers.get(peerId);
       if (peer === undefined) {
@@ -355,8 +385,13 @@ export class HostDO {
         }
       } else {
         host.peers.delete(peerId);
-        sendJson(peer.ws, { t: "peer.rejected" });
-        closeSocket(peer.ws, 4001, "unauthorized");
+        if (frame.t === "peer.retry") {
+          sendJson(peer.ws, { t: "peer.retry" });
+          closeSocket(peer.ws, 1011, "retry");
+        } else {
+          sendJson(peer.ws, { t: "peer.rejected" });
+          closeSocket(peer.ws, 4001, "unauthorized");
+        }
       }
       return;
     }

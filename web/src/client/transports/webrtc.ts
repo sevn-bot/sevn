@@ -551,6 +551,12 @@ export class EdgeWebRtcTransport {
       this.fail("unauthorized");
       return;
     }
+    if (frame.t === "peer.retry") {
+      // The host's TURN credential fetch failed transiently; reconnect instead of
+      // treating the paired device as permanently unauthorized.
+      this.fail("turn_failed");
+      return;
+    }
     if (frame.type === "answer" && typeof frame.sdp === "string") {
       try {
         await this.pc.setRemoteDescription({ type: "answer", sdp: frame.sdp });

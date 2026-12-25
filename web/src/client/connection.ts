@@ -28,6 +28,11 @@ export type { ScreencastFrame, ScreencastHandler } from "./screencast.ts";
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
+const EDGE_UNREACHABLE_REASONS = new Set([
+  "ice_failed",
+  "ice_timeout",
+  "turn_failed",
+]);
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
 export type MethodName = keyof typeof methods;
@@ -923,6 +928,8 @@ export type Status =
   | "connecting"
   | "connected"
   | "reconnecting"
+  /** WebRTC/TURN could not connect; retried in the background with the normal backoff. */
+  | "edge_unreachable"
   | "unauthorized"
   | "incompatible"
   | "identity_changed"
@@ -1626,9 +1633,20 @@ function start(
       }
       socket = null;
       const reason = (event as { reason?: unknown }).reason;
-      if (edge !== undefined && reason === "identity_changed") {
-        halt(new HostIdentityChanged(), "identity_changed");
-        return;
+      if (edge !== undefined) {
+        if (reason === "identity_changed") {
+          halt(new HostIdentityChanged(), "identity_changed");
+          return;
+        }
+        if (
+          typeof reason === "string" &&
+          EDGE_UNREACHABLE_REASONS.has(reason)
+        ) {
+          // Show the documented WebRTC diagnosis while the normal backoff keeps retrying;
+          // `connected` clears it without a reload.
+          onClose(1011, "edge_unreachable");
+          return;
+        }
       }
       onClose(closeCode(event));
     });

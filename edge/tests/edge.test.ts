@@ -660,3 +660,135 @@ test("captured host hello cannot replay to evict the active host", async () => {
   expect(active.closed()).toBeNull();
   active.close();
 });
+
+test("pending peers are capped per host without counting accepted peers", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  const peers = [];
+  for (let index = 0; index < 8; index += 1) {
+    const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+    peer.send({
+      t: "hello",
+      device_id: `dev_pending_${index}`,
+      ts,
+      sig: "unverified",
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id ===
+          `dev_pending_${index}`,
+    );
+    peers.push(peer);
+  }
+  // Accepting one peer frees a pending slot; accepted peers are never counted or dropped.
+  const firstHello = await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_pending_0",
+  );
+  host.send({ t: "peer.accept", peer: firstHello.peer });
+  await peers[0]?.waitFor((message) => message.t === "peer.accepted");
+  const admitted = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  admitted.send({
+    t: "hello",
+    device_id: "dev_pending_8",
+    ts,
+    sig: "unverified",
+  });
+  await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_pending_8",
+  );
+  peers.push(admitted);
+  const extra = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  extra.send({
+    t: "hello",
+    device_id: "dev_over_cap",
+    ts,
+    sig: "unverified",
+  });
+  const closed = await extra.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  await sleep(20);
+  expect(
+    host.messages.filter((message) => message.t === "peer.hello"),
+  ).toHaveLength(9);
+  for (const peer of peers) {
+    peer.close();
+  }
+  host.close();
+});
+
+test("hellos forwarded to the host are rate limited per host", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  for (let index = 0; index < 16; index += 1) {
+    const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+    peer.send({
+      t: "hello",
+      device_id: `dev_rate_${index}`,
+      ts,
+      sig: "unverified",
+    });
+    const hello = await host.waitFor(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id ===
+          `dev_rate_${index}`,
+    );
+    host.send({ t: "peer.accept", peer: hello.peer });
+    await peer.waitFor((message) => message.t === "peer.accepted");
+    peer.close();
+  }
+  const limited = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  limited.send({
+    t: "hello",
+    device_id: "dev_rate_over",
+    ts,
+    sig: "unverified",
+  });
+  const closed = await limited.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  await sleep(20);
+  expect(
+    host.messages.filter((message) => message.t === "peer.hello"),
+  ).toHaveLength(16);
+  host.close();
+});
+
+test("host peer.retry reaches the browser as a retryable failure", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "hello",
+    device_id: "dev_retry",
+    ts: Math.floor(Date.now() / 1000),
+    sig: "unverified",
+  });
+  const hello = await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_retry",
+  );
+  host.send({ t: "peer.retry", peer: hello.peer });
+  expect(await peer.waitFor((message) => message.t === "peer.retry")).toEqual({
+    t: "peer.retry",
+  });
+  const closed = await peer.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("retry");
+  host.close();
+});

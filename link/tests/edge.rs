@@ -875,6 +875,7 @@ fn edge_offer_sdp() -> String {
 fn spawn_fake_bridge_host<F>(
     listener: tokio::net::UnixListener,
     turn_urls: F,
+    retry_peer_hello: bool,
 ) -> (
     mpsc::UnboundedReceiver<sevn_link_proto::Frame>,
     tokio::task::JoinHandle<()>,
@@ -909,15 +910,19 @@ where
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let urls = turn_urls(peer);
-                    let response = json!({
-                        "accept": true,
-                        "turn": {
-                            "urls": urls,
-                            "username": "1:host_edge:host",
-                            "credential": "cred",
-                            "ttl": 3600
-                        }
-                    });
+                    let response = if retry_peer_hello {
+                        json!({"accept": false, "retry": true})
+                    } else {
+                        json!({
+                            "accept": true,
+                            "turn": {
+                                "urls": urls,
+                                "username": "1:host_edge:host",
+                                "credential": "cred",
+                                "ttl": 3600
+                            }
+                        })
+                    };
                     let frame = Frame::EdgeResponse {
                         id,
                         kind,
@@ -1092,9 +1097,11 @@ async fn edge_bridge_notifies_host_once_on_peer_gone() {
     let (turn_addr, _allocations) = spawn_fake_turn_server().await;
     let turn_ip = turn_addr.ip();
     let turn_port = turn_addr.port();
-    let (mut frames, host_task) = spawn_fake_bridge_host(host_listener, move |_| {
-        vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")]
-    });
+    let (mut frames, host_task) = spawn_fake_bridge_host(
+        host_listener,
+        move |_| vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")],
+        false,
+    );
     let offer = edge_offer_sdp();
     let edge_task = tokio::spawn(async move {
         let (stream, _) = edge_listener.accept().await.expect("edge accept");
@@ -1132,9 +1139,11 @@ async fn edge_bridge_notifies_host_once_per_peer_on_edge_disconnect() {
     let (turn_addr, _allocations) = spawn_fake_turn_server().await;
     let turn_ip = turn_addr.ip();
     let turn_port = turn_addr.port();
-    let (mut frames, host_task) = spawn_fake_bridge_host(host_listener, move |_| {
-        vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")]
-    });
+    let (mut frames, host_task) = spawn_fake_bridge_host(
+        host_listener,
+        move |_| vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")],
+        false,
+    );
     let offer = edge_offer_sdp();
     let edge_task = tokio::spawn(async move {
         let (stream, _) = edge_listener.accept().await.expect("edge accept");
@@ -1176,9 +1185,11 @@ async fn edge_bridge_notifies_host_once_on_replaced_and_peer_gone() {
     let (turn_addr, _allocations) = spawn_fake_turn_server().await;
     let turn_ip = turn_addr.ip();
     let turn_port = turn_addr.port();
-    let (mut frames, host_task) = spawn_fake_bridge_host(host_listener, move |_| {
-        vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")]
-    });
+    let (mut frames, host_task) = spawn_fake_bridge_host(
+        host_listener,
+        move |_| vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")],
+        false,
+    );
     let offer = edge_offer_sdp();
     let edge_task = tokio::spawn(async move {
         let (stream, _) = edge_listener.accept().await.expect("edge accept");
@@ -1219,13 +1230,17 @@ async fn edge_bridge_notifies_host_once_on_turn_failure_and_peer_error() {
     let (turn_addr, _allocations) = spawn_fake_turn_server().await;
     let turn_ip = turn_addr.ip();
     let turn_port = turn_addr.port();
-    let (mut frames, host_task) = spawn_fake_bridge_host(host_listener, move |peer| {
-        if peer == "peer_turn" {
-            vec!["turn:127.0.0.1:1?transport=tcp".to_owned()]
-        } else {
-            vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")]
-        }
-    });
+    let (mut frames, host_task) = spawn_fake_bridge_host(
+        host_listener,
+        move |peer| {
+            if peer == "peer_turn" {
+                vec!["turn:127.0.0.1:1?transport=tcp".to_owned()]
+            } else {
+                vec![format!("turn:{turn_ip}:{turn_port}?transport=udp")]
+            }
+        },
+        false,
+    );
     let offer = edge_offer_sdp();
     let edge_task = tokio::spawn(async move {
         let (stream, _) = edge_listener.accept().await.expect("edge accept");
@@ -1341,4 +1356,38 @@ async fn turn_urls_share_one_deadline_below_peer_timeout() {
     assert!(started.elapsed() < std::time::Duration::from_secs(12));
     drop(first);
     drop(second);
+}
+
+#[tokio::test]
+async fn edge_bridge_relays_turn_fetch_failure_as_retryable() {
+    let (key_path, sock_path, host_listener, edge_listener, edge_addr) =
+        bridge_fixture("bretry").await;
+    let (_frames, host_task) = spawn_fake_bridge_host(host_listener, |_| Vec::new(), true);
+    let edge_task = tokio::spawn(async move {
+        let (stream, _) = edge_listener.accept().await.expect("edge accept");
+        let mut ws = accept_async(stream).await.expect("ws accept");
+        edge_hello(&mut ws).await;
+        ws.send(Message::Text(
+            json!({
+                "t": "peer.hello",
+                "peer": "peer_retry",
+                "hello": {"device_id": "dev_1", "ts": 123, "sig": "c2ln"}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("peer hello");
+        let reply = next_edge_reply(&mut ws).await;
+        assert_eq!(reply, json!({"t": "peer.retry", "peer": "peer_retry"}));
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    });
+    let _child = spawn_bridge_process(&sock_path, &key_path, edge_addr);
+    tokio::time::timeout(tokio::time::Duration::from_secs(3), edge_task)
+        .await
+        .expect("edge task timeout")
+        .expect("edge task");
+    host_task.abort();
+    let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_file(&key_path);
 }

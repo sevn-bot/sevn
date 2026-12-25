@@ -342,6 +342,7 @@ impl Bridge {
                     return Ok(());
                 }
                 let accepted = payload.get("accept").and_then(Value::as_bool) == Some(true);
+                let retry = payload.get("retry").and_then(Value::as_bool) == Some(true);
                 let turn = if accepted {
                     payload
                         .get("turn")
@@ -353,6 +354,12 @@ impl Bridge {
                     self.edge_devices.insert(peer.clone(), device_id);
                     self.edge_turn.insert(peer.clone(), turn);
                     self.send_edge(json!({"t": "peer.accept", "peer": peer}));
+                } else if retry || accepted {
+                    // TURN credential fetch/parse failures are transient transport errors,
+                    // not a permanent device rejection.
+                    self.edge_devices.remove(&peer);
+                    self.edge_turn.remove(&peer);
+                    self.send_edge(json!({"t": "peer.retry", "peer": peer}));
                 } else {
                     self.edge_devices.remove(&peer);
                     self.edge_turn.remove(&peer);

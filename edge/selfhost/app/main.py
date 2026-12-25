@@ -50,6 +50,9 @@ HOST_AUTH_TIMEOUT_S = 5.0
 PEER_ACCEPT_TIMEOUT_S = 10.0
 MAX_PENDING_PEER_FRAMES = 16
 MAX_PENDING_PEER_BYTES = 64 * 1024
+MAX_PENDING_PEERS_PER_HOST = 8
+MAX_PEER_HELLOS_PER_WINDOW = 16
+PEER_HELLO_WINDOW_S = 10.0
 TURN_TTL_S = 3600
 DEFAULT_TURN_URLS = (
     "turn:turn.example:3478?transport=udp",
@@ -218,10 +221,22 @@ class Host:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     peers: dict[str, Peer] = field(default_factory=dict)
     pending: dict[str, asyncio.Future[dict[str, object]]] = field(default_factory=dict)
+    peer_hello_window_start: float = 0.0
+    peer_hello_count: int = 0
 
     async def send(self, frame: dict[str, object]) -> None:
         async with self.send_lock:
             await self.ws.send_text(json.dumps(frame))
+
+    def allow_peer_hello(self) -> bool:
+        now = time.monotonic()
+        if now - self.peer_hello_window_start >= PEER_HELLO_WINDOW_S:
+            self.peer_hello_window_start = now
+            self.peer_hello_count = 0
+        if self.peer_hello_count >= MAX_PEER_HELLOS_PER_WINDOW:
+            return False
+        self.peer_hello_count += 1
+        return True
 
 
 class Hub:
@@ -452,6 +467,10 @@ def create_app(
             if host is None:
                 await _safe_close(websocket, 1011, "host_offline")
                 return
+            pending = sum(1 for item in host.peers.values() if not item.accepted)
+            if pending >= MAX_PENDING_PEERS_PER_HOST or not host.allow_peer_hello():
+                await _safe_close(websocket, 1011, "busy")
+                return
             peer = Peer(
                 id=f"peer_{uuid.uuid4()}",
                 device_id=str(first["device_id"]),
@@ -650,7 +669,7 @@ def _parse_object(raw: str) -> dict[str, object] | None:
 
 async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
     kind = frame.get("t")
-    if kind in ("peer.accept", "peer.reject"):
+    if kind in ("peer.accept", "peer.reject", "peer.retry"):
         peer_id = frame.get("peer")
         peer = host.peers.get(str(peer_id))
         if peer is None:
@@ -668,9 +687,14 @@ async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
                 await host.send({"t": "signal", "peer": peer.id, "signal": signal})
         else:
             host.peers.pop(peer.id, None)
-            with suppress(Exception):
-                await peer.ws.send_text(json.dumps({"t": "peer.rejected"}))
-            await _safe_close(peer.ws, 4001, "unauthorized")
+            if kind == "peer.retry":
+                with suppress(Exception):
+                    await peer.ws.send_text(json.dumps({"t": "peer.retry"}))
+                await _safe_close(peer.ws, 1011, "retry")
+            else:
+                with suppress(Exception):
+                    await peer.ws.send_text(json.dumps({"t": "peer.rejected"}))
+                await _safe_close(peer.ws, 4001, "unauthorized")
         return
     if kind == "signal":
         peer = host.peers.get(str(frame.get("peer")))

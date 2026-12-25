@@ -282,6 +282,54 @@ async def test_link_supervisor_edge_request_roundtrip(
         await stack.aclose()
 
 
+async def test_link_supervisor_marks_turn_fetch_failure_as_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        host_id = host.hub.identity.host_id
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        supervisor._edge_url = "https://edge.example"
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        async def no_turn(*_args: object, **_kwargs: object) -> dict[str, object] | None:
+            return None
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        monkeypatch.setattr(link_transport, "fetch_turn_credentials", no_turn)
+        await supervisor._on_edge_request(
+            {
+                "id": "c1",
+                "kind": "peer.hello",
+                "payload": {
+                    "peer": "peer_1",
+                    "hello": _peer_hello(host_id, device, int(time.time())),
+                },
+            }
+        )
+        assert sent == [
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {
+                    "id": "c1",
+                    "kind": "peer.hello",
+                    "payload": {"accept": False, "retry": True},
+                },
+            )
+        ]
+    finally:
+        await stack.aclose()
+
+
 async def test_link_supervisor_rejects_unsigned_peer_hello(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
