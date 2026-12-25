@@ -233,6 +233,36 @@ test("thumbnail polls snapshot when collapsed", async () => {
   expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
 });
 
+test("thumbnail snapshot error shows the reason without a placeholder", async () => {
+  let fail = true;
+  const fake = fakeHost({
+    "screen.snapshot": () => {
+      if (fail) {
+        throw new Error("screen capture is turned off");
+      }
+      return {
+        mime: "image/jpeg",
+        data: "/9j/4AAQSkZJRg==",
+        width: 64,
+        height: 36,
+      };
+    },
+  });
+  await mountPanel(fake.host, { pollMs: 20 });
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain(
+      "screen capture is turned off",
+    ),
+  );
+  expect(screen.queryByAltText("Screen thumbnail")).toBeNull();
+  expect(screen.queryByText(/Loading thumbnail/)).toBeNull();
+  fail = false;
+  await vi.waitFor(() =>
+    expect(screen.getByAltText("Screen thumbnail")).toBeTruthy(),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("expand starts video", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);

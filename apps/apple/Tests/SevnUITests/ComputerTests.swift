@@ -498,6 +498,65 @@ final class ComputerTests: XCTestCase {
         }
     }
 
+    func testExpandShowsFallbackReasonAndOpensVideoAfterLinkReturns() async throws {
+        let bot = sampleBot()
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: sourcesHandler()
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reason =
+            "Live screen video is unavailable while connected over the WebSocket fallback. Retrying sevn-link…"
+        await connection.setLiveVideoUnavailableReason(reason)
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        XCTAssertEqual(model.liveVideoUnavailableMessage, reason)
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(text: reason))
+        await model.expand()
+        XCTAssertFalse(model.expanded)
+        XCTAssertNil(model.sessionID)
+        XCTAssertFalse(media.started)
+        XCTAssertEqual(model.errorMessage, reason)
+
+        await connection.setLiveVideoUnavailableReason(nil)
+        await model.refreshSnapshot()
+        XCTAssertNil(model.liveVideoUnavailableMessage)
+        await model.expand()
+        XCTAssertTrue(model.expanded)
+        XCTAssertEqual(model.sessionID, "scr_1")
+        XCTAssertTrue(media.started)
+        await session.stop()
+    }
+
+    func testSnapshotFailureShowsReasonAndClearsThumbnail() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (session, _, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.snapshot" {
+                    throw ProtocolRPCError(
+                        code: "not_available",
+                        message: "screen capture is turned off"
+                    )
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ComputerModel(session: session, botID: bot.id)
+        await model.loadSources()
+        model.thumbnail = Data([0xff, 0xd8, 0xff])
+        await model.refreshSnapshot()
+        XCTAssertNil(model.thumbnail, "a failed snapshot must not keep a placeholder")
+        XCTAssertEqual(model.errorMessage, "screen capture is turned off")
+        let panel = ComputerPanelView(model: model)
+        XCTAssertNoThrow(try panel.inspect().find(text: "screen capture is turned off"))
+        await session.stop()
+    }
+
     func testPermissionsFallback() async throws {
         let bot = sampleBot()
         let (session, _, directory) = try await makeSession(

@@ -61,6 +61,12 @@ public struct ComputerPanelView: View {
                         .accessibilityIdentifier("computer-control")
                     }
                 }
+                if let reason = model.liveVideoUnavailableMessage {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(SevnBrand.accent)
+                        .accessibilityIdentifier("computer-live-video-unavailable")
+                }
                 if model.expanded {
                     ScreenVideoSurface(model: model)
                     Text("Use the separate Computer window to send input.")
@@ -72,7 +78,7 @@ public struct ComputerPanelView: View {
                         .scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 180)
                         .accessibilityIdentifier("computer-thumbnail")
-                } else {
+                } else if model.errorMessage == nil {
                     ProgressView()
                 }
             }
@@ -88,7 +94,8 @@ public struct ComputerPanelView: View {
                     .accessibilityIdentifier("computer-stop-bot")
                 }
             }
-            if let error = model.errorMessage {
+            if let error = model.errorMessage,
+               error != model.liveVideoUnavailableMessage {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(SevnBrand.accent)
@@ -102,13 +109,13 @@ public struct ComputerPanelView: View {
         }
         .task(id: snapshotPollID) {
             await model.refreshSnapshot()
-            while !Task.isCancelled && !model.expanded {
+            while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(1))
                 } catch {
                     break
                 }
-                if Task.isCancelled || model.expanded { break }
+                if Task.isCancelled { break }
                 await model.refreshSnapshot()
             }
         }

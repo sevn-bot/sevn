@@ -175,6 +175,18 @@ final class ConnectionTests: XCTestCase {
         return await connection.requests.contains(where: { $0.method == "sync.since" })
     }
 
+    private func waitUntilAsync(
+        timeout: TimeInterval = 4,
+        _ condition: @escaping @Sendable () async -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await condition()
+    }
+
     private func connected(
         server: FakeServer,
         token: String = "loopback-token"
@@ -2943,6 +2955,190 @@ final class ConnectionTests: XCTestCase {
         await connection.close()
         await host.stop()
     }
+
+    func testFallbackConnectionChatsDuringFallbackAndReturnsToLinkForVideo() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let base = snapshotHandler()
+        let primary = FakeConnection(handler: base)
+        await primary.setHandler { method, params in
+            if method == "screen.open" {
+                return encodedObject(
+                    ScreenOpenResult(
+                        session_id: "scr_link",
+                        signal: ScreenSignal(mode: .view, session_id: "scr_link", source: .host)
+                    )
+                )
+            }
+            if method == "screen.close" {
+                return encodedObject(ScreenCloseResult(closed: true))
+            }
+            return try await base(method, params)
+        }
+        let fallback = WebSocketConnection(
+            profile: fallbackProfile(host),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            requestTimeout: .seconds(10)
+        )
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 60,
+            retryMaxMillis: 120
+        )
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let initialReason = await connection.liveVideoUnavailableReason()
+        XCTAssertNil(initialReason, "live video is available on the link connection")
+        // Keep the first retry failing so the fallback stays active long enough to
+        // observe its reason and chat over it before the link succeeds.
+        await primary.failNextConnect(ConnectionError.transport("link still down"))
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected, "chat fallback connects after the link drops")
+        let fallbackReason = await connection.liveVideoUnavailableReason()
+        let reason = try XCTUnwrap(fallbackReason)
+        XCTAssertTrue(reason.lowercased().contains("video"), reason)
+        XCTAssertTrue(reason.lowercased().contains("fallback"), reason)
+        try await assertChatWorks(in: session)
+
+        let restored = await waitUntilAsync {
+            let count = await primary.connectCount
+            let reason = await connection.liveVideoUnavailableReason()
+            return count >= 3 && reason == nil
+        }
+        XCTAssertTrue(restored, "primary link returns after retries and clears the fallback")
+        let primaryOperations = await primary.operations
+        for (index, operation) in primaryOperations.enumerated() where operation.hasPrefix("connect:") {
+            if index == 0 { continue }
+            XCTAssertTrue(
+                primaryOperations[index - 1].hasPrefix("setLastSeq:"),
+                "primary connect must await setLastSeq first: \(primaryOperations)"
+            )
+        }
+        let before = await primary.requests.count
+        let opened = try await session.calls.screenOpen(
+            botID: "bot_1",
+            source: .host,
+            mode: .view
+        )
+        XCTAssertEqual(opened.session_id, "scr_link", "video opens again over the restored link")
+        let after = await primary.requests.count
+        XCTAssertGreaterThan(after, before)
+        let connected = await connection.status()
+        XCTAssertEqual(connected, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionCarriesSeqAndWaitsForStreamingAndRequests() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await fallback.setHandler { method, _ in
+            if method == "slow" {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                return ["ok": .bool(true)]
+            }
+            return [:]
+        }
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 150,
+            retryMaxMillis: 300
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.evt(let event)) = update {
+                    await collector.append(event.s)
+                }
+            }
+        }
+        try await connection.connect()
+        await primary.emitEvent(seq: 5, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawFive = await waitUntilAsync { await collector.seqs.contains(5) }
+        XCTAssertTrue(sawFive)
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected)
+        let firstFallbackOps = await fallback.operations
+        XCTAssertEqual(
+            Array(firstFallbackOps.suffix(2)),
+            ["setLastSeq:5", "connect:5"],
+            "fallback must await setLastSeq before connecting: \(firstFallbackOps)"
+        )
+        await fallback.emitEvent(seq: 7, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawSeven = await waitUntilAsync { await collector.seqs.contains(7) }
+        XCTAssertTrue(sawSeven)
+
+        // A streaming reply holds the link in fallback even after primary reconnects.
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("partial")]
+        )
+        let primaryReconnected = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(primaryReconnected)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let waitingOnStream = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(waitingOnStream, "must not switch while a reply is streaming")
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promotedAfterStream = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promotedAfterStream)
+        let primarySeqAfterPromotion = await primary.lastSeqValue
+        XCTAssertEqual(primarySeqAfterPromotion, 7, "promotion carries the latest seq")
+        let primaryOps = await primary.operations
+        XCTAssertTrue(
+            primaryOps.contains("setLastSeq:7"),
+            "promotion updates the primary cursor: \(primaryOps)"
+        )
+
+        // A second drop waits for an in-flight request to finish before returning.
+        await primary.emitStatus(.reconnecting)
+        let fallbackReconnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackReconnected)
+        let slow = Task { try await connection.request(method: "slow", params: [:]) }
+        let primaryReconnectedAgain = await waitUntilAsync { await primary.connectCount >= 3 }
+        XCTAssertTrue(primaryReconnectedAgain)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let waitingOnRequest = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(waitingOnRequest, "must not switch while a request is in flight")
+        let slowResult = try await slow.value
+        XCTAssertEqual(slowResult["ok"]?.boolValue, true)
+        let promotedAfterRequest = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promotedAfterRequest)
+        let fallbackOps = await fallback.operations
+        for (index, operation) in fallbackOps.enumerated() where operation.hasPrefix("connect:") {
+            XCTAssertTrue(
+                index > 0 && fallbackOps[index - 1].hasPrefix("setLastSeq:"),
+                "fallback connect must await setLastSeq first: \(fallbackOps)"
+            )
+        }
+        await primary.emitEvent(seq: 9, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawNine = await waitUntilAsync { await collector.seqs.contains(9) }
+        XCTAssertTrue(sawNine)
+        let seqs = await collector.seqs
+        XCTAssertEqual(seqs, [5, 7, 9], "events are neither lost nor repeated across switches")
+        pump.cancel()
+    }
 #endif
 }
 
@@ -2962,6 +3158,16 @@ actor CallCounter {
     func next() -> Int {
         value += 1
         return value
+    }
+}
+
+actor SequenceCollector {
+    private var values: [Int] = []
+
+    var seqs: [Int] { values }
+
+    func append(_ value: Int) {
+        values.append(value)
     }
 }
 

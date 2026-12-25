@@ -88,6 +88,8 @@ public protocol Connection: Sendable {
     func updates() async -> AsyncStream<ConnectionUpdate>
     func setLastSeq(_ seq: Int) async
     func resetLastSeq(to seq: Int) async
+    /// Why live screen video cannot open on this connection, if any.
+    func liveVideoUnavailableReason() async -> String?
 }
 
 extension ConnectionError {
@@ -141,6 +143,7 @@ extension Connection {
 
     public func setLastSeq(_ seq: Int) async {}
     public func resetLastSeq(to seq: Int) async {}
+    public func liveVideoUnavailableReason() async -> String? { nil }
 }
 
 /// URLSession WebSocket transport: `ws://` / `wss://` with text frames.

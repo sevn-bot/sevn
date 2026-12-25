@@ -4,35 +4,68 @@ import SevnContracts
 /// A sevn-link connection that keeps the Mac app connected through the WebSocket session when
 /// the local link sidecar is missing, fails to start, or drops while connected.
 ///
-/// The primary `LinkConnection` stays preferred while it is healthy. Its first failure or drop
-/// switches the session to the WebSocket fallback for the rest of this connection's lifetime so
-/// chat and RPC traffic keep working.
+/// The primary `LinkConnection` is preferred. Its first failure or drop switches the session
+/// immediately to the WebSocket fallback so chat and RPC traffic keep working, then retries the
+/// primary in the background with increasing waits. It returns to the primary only when no
+/// request is in flight and no reply is streaming, carrying `lastSeq` so no events are lost or
+/// repeated.
 public actor FallbackConnection: Connection {
     private enum Mode {
         case primary
         case fallback
     }
 
+    private enum Side {
+        case primary
+        case fallback
+    }
+
+    private static let fallbackVideoReason =
+        "Live screen video is unavailable while connected over the WebSocket fallback. Retrying sevn-link…"
+
     private let primary: any Connection
     private let fallback: any Connection
+    private let retryBaseMillis: UInt64
+    private let retryMaxMillis: UInt64
 
     private var mode: Mode = .primary
     private var currentStatus: ConnectionStatus = .idle
     private var terminalError: ConnectionError?
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
-    private var pumpGeneration = 0
-    private var pumpTask: Task<Void, Never>?
+    private var primaryPumpGeneration = 0
+    private var primaryPumpTask: Task<Void, Never>?
+    private var fallbackPumpGeneration = 0
+    private var fallbackPumpTask: Task<Void, Never>?
     private var connectTask: Task<Void, Error>?
     private var connectTaskID: UUID?
     private var fallbackTask: Task<Void, Error>?
     private var fallbackTaskID: UUID?
+    private var retryTask: Task<Void, Never>?
+    private var retryGeneration = 0
     private var lastSeq = 0
     private var closing = false
+    private var unavailableReason: String?
+
+    private var inFlightOperations = 0
+    private var streamingKeys: Set<String> = []
+    private var switching = false
+    private var switchWaiters: [CheckedContinuation<Void, Never>] = []
+    private var primaryStandbyReturned = false
+    private var primaryStandbyReady = false
+    private var primaryStandbyFailed = false
+    private var pendingPrimaryWelcome: ProtocolFrame?
 
     /// Test and embedding seam: drive any two `Connection`s with the same fallback policy.
-    public init(primary: any Connection, fallback: any Connection) {
+    public init(
+        primary: any Connection,
+        fallback: any Connection,
+        retryBaseMillis: UInt64 = 500,
+        retryMaxMillis: UInt64 = 10_000
+    ) {
         self.primary = primary
         self.fallback = fallback
+        self.retryBaseMillis = retryBaseMillis
+        self.retryMaxMillis = max(retryBaseMillis, retryMaxMillis)
     }
 
     /// The Mac app's production transport: `LinkConnection`, falling back to WebSocket.
@@ -42,7 +75,9 @@ public actor FallbackConnection: Connection {
         caps: [String] = ["files"],
         video: LinkVideo? = nil,
         linkHandshakeTimeout: Duration = .seconds(2),
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        retryBaseMillis: UInt64 = 500,
+        retryMaxMillis: UInt64 = 10_000
     ) {
         let sanitized = caps.filter { $0 != "agui_events" }
         self.primary = LinkConnection(
@@ -58,6 +93,8 @@ public actor FallbackConnection: Connection {
             caps: sanitized,
             requestTimeout: requestTimeout
         )
+        self.retryBaseMillis = retryBaseMillis
+        self.retryMaxMillis = max(retryBaseMillis, retryMaxMillis)
     }
 
     public func status() async -> ConnectionStatus {
@@ -66,6 +103,10 @@ public actor FallbackConnection: Connection {
 
     public func lastTerminalError() async -> ConnectionError? {
         terminalError
+    }
+
+    public func liveVideoUnavailableReason() async -> String? {
+        mode == .fallback ? unavailableReason : nil
     }
 
     public func updates() async -> AsyncStream<ConnectionUpdate> {
@@ -118,7 +159,7 @@ public actor FallbackConnection: Connection {
             throw ConnectionError.closed
         }
         if mode == .primary {
-            await startPump(for: primary)
+            await startPump(for: .primary)
             do {
                 try await primary.connect()
             } catch {
@@ -139,35 +180,42 @@ public actor FallbackConnection: Connection {
     private func switchToFallback() async {
         guard mode == .primary, !closing else { return }
         mode = .fallback
+        unavailableReason = Self.fallbackVideoReason
+        streamingKeys.removeAll()
+        invalidatePrimaryPump()
         let oldPrimary = primary
-        let fallbackConnection = fallback
         let seq = lastSeq
         Task {
             await oldPrimary.close()
         }
-        if seq != 0 {
-            Task {
-                await fallbackConnection.setLastSeq(seq)
-            }
-        }
-        await startPump(for: fallback)
+        await startPump(for: .fallback)
         setStatus(.reconnecting)
-        let (task, id) = ensureFallbackTask()
+        let (task, id) = ensureFallbackTask(seq: seq)
         Task { [weak self] in
             do {
                 try await task.value
+                await self?.clearFallbackTask(id: id)
             } catch {
                 await self?.recordFallbackFailure(error, id: id)
             }
         }
+        startPrimaryRetry()
     }
 
-    private func ensureFallbackTask() -> (Task<Void, Error>, UUID) {
+    private func clearFallbackTask(id: UUID) {
+        if fallbackTaskID == id {
+            fallbackTask = nil
+            fallbackTaskID = nil
+        }
+    }
+
+    private func ensureFallbackTask(seq: Int) -> (Task<Void, Error>, UUID) {
         if let fallbackTask, let fallbackTaskID {
             return (fallbackTask, fallbackTaskID)
         }
         let fallbackConnection = fallback
         let task = Task {
+            await fallbackConnection.setLastSeq(seq)
             try await fallbackConnection.connect()
         }
         let id = UUID()
@@ -177,28 +225,19 @@ public actor FallbackConnection: Connection {
     }
 
     private func connectFallback() async throws {
-        let (task, id) = ensureFallbackTask()
+        let (task, id) = ensureFallbackTask(seq: lastSeq)
         do {
             try await task.value
-            if fallbackTaskID == id {
-                fallbackTask = nil
-                fallbackTaskID = nil
-            }
+            clearFallbackTask(id: id)
         } catch {
-            if fallbackTaskID == id {
-                fallbackTask = nil
-                fallbackTaskID = nil
-            }
+            clearFallbackTask(id: id)
             recordFallbackFailure(error, id: id)
             throw error
         }
     }
 
     private func recordFallbackFailure(_ error: Error, id: UUID) {
-        if fallbackTaskID == id {
-            fallbackTask = nil
-            fallbackTaskID = nil
-        }
+        clearFallbackTask(id: id)
         if error is CancellationError {
             return
         }
@@ -207,37 +246,256 @@ public actor FallbackConnection: Connection {
         setStatus(Self.status(for: mapped))
     }
 
-    private func startPump(for connection: any Connection) async {
-        pumpGeneration += 1
-        let generation = pumpGeneration
-        pumpTask?.cancel()
-        pumpTask = nil
-        let updates = await connection.updates()
-        guard generation == pumpGeneration, !closing else { return }
-        pumpTask = Task { [weak self] in
-            for await update in updates {
-                if Task.isCancelled { return }
-                await self?.handle(update: update, generation: generation)
+    private func startPrimaryRetry() {
+        retryTask?.cancel()
+        retryGeneration += 1
+        let generation = retryGeneration
+        retryTask = Task { [weak self] in
+            await self?.retryPrimaryLoop(generation: generation)
+        }
+    }
+
+    private func retryPrimaryLoop(generation: Int) async {
+        var attempt = 0
+        while !Task.isCancelled {
+            guard !closing, mode == .fallback, retryGeneration == generation else { return }
+            let delay = retryDelay(attempt: attempt)
+            if delay > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: delay * 1_000_000)
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled, !closing, mode == .fallback,
+                  retryGeneration == generation else {
+                return
+            }
+            attempt += 1
+            if await attemptPrimaryRetry(generation: generation) {
+                return
             }
         }
     }
 
-    private func handle(update: ConnectionUpdate, generation: Int) async {
-        guard generation == pumpGeneration, !closing else { return }
-        if mode == .primary, case .status(let next) = update {
+    private func retryDelay(attempt: Int) -> UInt64 {
+        let shift = UInt64(min(max(0, attempt), 10))
+        return min(retryMaxMillis, retryBaseMillis << shift)
+    }
+
+    private func attemptPrimaryRetry(generation: Int) async -> Bool {
+        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        await primary.close()
+        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        await primary.setLastSeq(lastSeq)
+        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        primaryStandbyReturned = false
+        primaryStandbyReady = false
+        primaryStandbyFailed = false
+        pendingPrimaryWelcome = nil
+        await startPump(for: .primary)
+        guard mode == .fallback, !closing, retryGeneration == generation else {
+            invalidatePrimaryPump()
+            return false
+        }
+        do {
+            try await primary.connect()
+        } catch {
+            invalidatePrimaryPump()
+            return false
+        }
+        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        primaryStandbyReturned = true
+        while mode == .fallback, !closing, retryGeneration == generation, !primaryStandbyFailed {
+            if primaryStandbyReady, pendingPrimaryWelcome != nil,
+               inFlightOperations == 0, streamingKeys.isEmpty, !switching {
+                if await promoteToPrimary(generation: generation) {
+                    return true
+                }
+                return false
+            }
+            do {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            } catch {
+                return false
+            }
+        }
+        return mode == .primary
+    }
+
+    private func promoteToPrimary(generation: Int) async -> Bool {
+        guard mode == .fallback, !closing, retryGeneration == generation,
+              !switching, inFlightOperations == 0, streamingKeys.isEmpty,
+              let welcome = pendingPrimaryWelcome else {
+            return false
+        }
+        switching = true
+        mode = .primary
+        pendingPrimaryWelcome = nil
+        primaryStandbyReady = false
+        primaryStandbyReturned = false
+        primaryStandbyFailed = false
+        unavailableReason = nil
+        retryGeneration += 1
+        retryTask = nil
+        setStatus(.connected)
+        emit(.frame(welcome))
+        await primary.setLastSeq(lastSeq)
+        fallbackTask?.cancel()
+        fallbackTask = nil
+        fallbackTaskID = nil
+        invalidateFallbackPump()
+        let oldFallback = fallback
+        await oldFallback.close()
+        switching = false
+        let waiters = switchWaiters
+        switchWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+        return true
+    }
+
+    private func handleStandbyPrimary(_ update: ConnectionUpdate) {
+        switch update {
+        case .status(let next):
             switch next {
-            case .reconnecting, .closed, .configuration:
-                await switchToFallback()
-                return
+            case .connected:
+                break
+            case .reconnecting, .closed, .configuration, .unauthorized, .incompatible:
+                if primaryStandbyReturned || primaryStandbyReady, !switching {
+                    primaryStandbyFailed = true
+                    primaryStandbyReady = false
+                    pendingPrimaryWelcome = nil
+                }
+            case .idle, .connecting:
+                break
+            }
+        case .frame(let frame):
+            if case .welcome = frame {
+                pendingPrimaryWelcome = frame
+                primaryStandbyReady = true
+            }
+        }
+    }
+
+    private func noteStreaming(_ frame: ProtocolFrame) {
+        switch frame {
+        case .evt(let event):
+            switch event.k {
+            case "turn.started":
+                streamingKeys.insert(Self.streamKey(event.d))
+            case "turn.finished":
+                streamingKeys.remove(Self.streamKey(event.d))
             default:
                 break
             }
+        case .tick(let tick):
+            switch tick.k {
+            case "turn.delta":
+                streamingKeys.insert(Self.streamKey(tick.d))
+            case "turn.finished":
+                streamingKeys.remove(Self.streamKey(tick.d))
+            default:
+                break
+            }
+        case .streamOpen(let stream):
+            streamingKeys.insert("stream:\(stream.stream_id)")
+        case .streamClose(let stream):
+            streamingKeys.remove("stream:\(stream.stream_id)")
+        default:
+            break
         }
+    }
+
+    private static func streamKey(_ data: JSONObject) -> String {
+        if let agentID = data["agent_id"]?.stringValue { return "agent:\(agentID)" }
+        if let turnID = data["turn_id"]?.stringValue { return "turn:\(turnID)" }
+        return "stream"
+    }
+
+    private func handleActive(_ update: ConnectionUpdate, side: Side) async {
         switch update {
         case .status(let next):
+            if side == .primary {
+                switch next {
+                case .reconnecting, .closed, .configuration:
+                    await switchToFallback()
+                    return
+                default:
+                    break
+                }
+            }
             setStatus(next)
         case .frame(let frame):
+            if case .evt(let event) = frame, event.s > lastSeq {
+                lastSeq = event.s
+            }
+            noteStreaming(frame)
             emit(.frame(frame))
+        }
+    }
+
+    private func startPump(for side: Side) async {
+        switch side {
+        case .primary:
+            primaryPumpGeneration += 1
+            let generation = primaryPumpGeneration
+            primaryPumpTask?.cancel()
+            primaryPumpTask = nil
+            let connection = primary
+            let updates = await connection.updates()
+            guard generation == primaryPumpGeneration, !closing else { return }
+            primaryPumpTask = Task { [weak self] in
+                for await update in updates {
+                    if Task.isCancelled { return }
+                    await self?.handle(update, side: .primary, generation: generation)
+                }
+            }
+        case .fallback:
+            fallbackPumpGeneration += 1
+            let generation = fallbackPumpGeneration
+            fallbackPumpTask?.cancel()
+            fallbackPumpTask = nil
+            let connection = fallback
+            let updates = await connection.updates()
+            guard generation == fallbackPumpGeneration, !closing else { return }
+            fallbackPumpTask = Task { [weak self] in
+                for await update in updates {
+                    if Task.isCancelled { return }
+                    await self?.handle(update, side: .fallback, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func invalidatePrimaryPump() {
+        primaryPumpGeneration += 1
+        primaryPumpTask?.cancel()
+        primaryPumpTask = nil
+    }
+
+    private func invalidateFallbackPump() {
+        fallbackPumpGeneration += 1
+        fallbackPumpTask?.cancel()
+        fallbackPumpTask = nil
+    }
+
+    private func handle(_ update: ConnectionUpdate, side: Side, generation: Int) async {
+        guard !closing else { return }
+        switch side {
+        case .primary:
+            guard generation == primaryPumpGeneration else { return }
+            if mode == .primary {
+                await handleActive(update, side: .primary)
+            } else {
+                handleStandbyPrimary(update)
+            }
+        case .fallback:
+            guard generation == fallbackPumpGeneration else { return }
+            if mode == .fallback {
+                await handleActive(update, side: .fallback)
+            }
         }
     }
 
@@ -245,27 +503,53 @@ public actor FallbackConnection: Connection {
         mode == .fallback ? fallback : primary
     }
 
+    private func awaitNotSwitching() async {
+        while switching {
+            await withCheckedContinuation { continuation in
+                switchWaiters.append(continuation)
+            }
+        }
+    }
+
     public func close() async {
         closing = true
-        pumpGeneration += 1
-        pumpTask?.cancel()
-        pumpTask = nil
+        retryGeneration += 1
+        retryTask?.cancel()
+        retryTask = nil
+        invalidatePrimaryPump()
+        invalidateFallbackPump()
         connectTask?.cancel()
         connectTask = nil
         connectTaskID = nil
         fallbackTask?.cancel()
         fallbackTask = nil
         fallbackTaskID = nil
+        switching = false
+        let waiters = switchWaiters
+        switchWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
         let oldPrimary = primary
         let oldFallback = fallback
         await oldPrimary.close()
         await oldFallback.close()
         terminalError = nil
+        unavailableReason = nil
         setStatus(.closed)
     }
 
     public func send(_ frame: ProtocolFrame) async throws {
-        try await active.send(frame)
+        await awaitNotSwitching()
+        inFlightOperations += 1
+        let connection = active
+        do {
+            try await connection.send(frame)
+            inFlightOperations -= 1
+        } catch {
+            inFlightOperations -= 1
+            throw error
+        }
     }
 
     public func request(
@@ -273,16 +557,28 @@ public actor FallbackConnection: Connection {
         params: JSONObject,
         opId: String?
     ) async throws -> JSONObject {
-        try await active.request(method: method, params: params, opId: opId)
+        await awaitNotSwitching()
+        inFlightOperations += 1
+        let connection = active
+        do {
+            let result = try await connection.request(method: method, params: params, opId: opId)
+            inFlightOperations -= 1
+            return result
+        } catch {
+            inFlightOperations -= 1
+            throw error
+        }
     }
 
     public func setLastSeq(_ seq: Int) async {
         lastSeq = seq
+        await awaitNotSwitching()
         await active.setLastSeq(seq)
     }
 
     public func resetLastSeq(to seq: Int) async {
         lastSeq = max(0, seq)
+        await awaitNotSwitching()
         await active.resetLastSeq(to: lastSeq)
     }
 

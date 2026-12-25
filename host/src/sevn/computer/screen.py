@@ -12,8 +12,10 @@ import asyncio
 import base64
 import contextlib
 import ctypes
+import json
 import os
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Protocol, cast
@@ -41,17 +43,9 @@ type SourceName = Literal["host", "browser", "desktop"]
 type ScreenMode = Literal["view", "control"]
 type SourceStatus = Literal["available", "needs_permission", "unavailable"]
 
-# A small, valid JPEG used for the 1 fps polling fallback (D1/D8) when no live
-# frame has arrived yet. The real video track replaces it as soon as it is open.
-_FALLBACK_JPEG: Final[bytes] = base64.b64decode(
-    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a"
-    "HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAA"
-    "AAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q=="
-)
-_JPEG_WIDTH: Final = 64
-_JPEG_HEIGHT: Final = 36
 _DEFAULT_WIDTH: Final = 1280
 _DEFAULT_HEIGHT: Final = 720
+_DIMENSION_CACHE_TTL_S: Final[float] = 1.0
 _TEST_PATTERN_SIZE: Final = (640, 360)
 _JPEG_SOF_MARKERS: Final = frozenset(
     {
@@ -136,6 +130,7 @@ class _Live:
     height: int = _DEFAULT_HEIGHT
     control_available: bool = True
     test_pattern: bool = False
+    dimensions_at: float | None = None
 
 
 _sessions: dict[str, _Live] = {}
@@ -513,7 +508,7 @@ async def _current_source_dimensions(
     if platform == "darwin":
         return _mac_display_size()
     if platform.startswith("linux"):
-        return _x11_display_size()
+        return await asyncio.to_thread(_x11_display_size)
     return None
 
 
@@ -526,12 +521,16 @@ async def _source_dimensions(
 
 
 async def _refresh_live_dimensions(live: _Live) -> tuple[int, int]:
-    """Refresh width/height from the live source before mapping coordinates."""
+    """Return live width/height, refreshing briefly cached source dimensions."""
+    now = time.monotonic()
+    if live.dimensions_at is not None and now - live.dimensions_at < _DIMENSION_CACHE_TTL_S:
+        return live.width, live.height
     size = await _current_source_dimensions(
         live.bot_id, live.source, test_pattern=live.test_pattern
     )
     if size is not None and size != (live.width, live.height):
         live.width, live.height = size
+    live.dimensions_at = time.monotonic()
     return live.width, live.height
 
 
@@ -593,6 +592,7 @@ async def open_screen(
         width=size[0] if size is not None else _DEFAULT_WIDTH,
         height=size[1] if size is not None else _DEFAULT_HEIGHT,
         test_pattern=settings.screen.test_pattern,
+        dimensions_at=time.monotonic(),
     )
     _sessions[session_id] = live
     _hook_owner(ctx)
@@ -698,14 +698,24 @@ async def send_input(
     return True
 
 
-async def _capture_sidecar_jpeg(source: str, settings: Settings) -> dict[str, object] | None:
+def _sidecar_failure(stderr: bytes) -> tuple[ErrorCode, str]:
+    text = stderr.decode("utf-8", errors="replace").strip()
+    line = next((item.strip() for item in reversed(text.splitlines()) if item.strip()), "")
+    prefix = "sevn-link selftest:"
+    if line.startswith(prefix):
+        line = line[len(prefix) :].strip()
+    message = line[:300] or "could not capture the screen"
+    code: ErrorCode = "needs_permission" if "permission" in message.lower() else "not_available"
+    return code, message
+
+
+async def _capture_sidecar_jpeg(source: str, settings: Settings) -> dict[str, object]:
     from sevn.transports import link as link_transport
 
     binary = link_transport.binary_path(settings)
     if binary is None or not await asyncio.to_thread(Path(binary).is_file):
-        return None
-    found: list[dict[str, object]] = []
-    with contextlib.suppress(Exception):
+        raise _protocol_error("not_available", "screen capture helper is unavailable")
+    try:
         process = await asyncio.create_subprocess_exec(
             str(binary),
             "selftest",
@@ -714,66 +724,82 @@ async def _capture_sidecar_jpeg(source: str, settings: Settings) -> dict[str, ob
             source,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         )
-        try:
-            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=10.0)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            return None
-        if process.returncode == 0:
-            import json
-
-            payload = json.loads(stdout.decode("utf-8"))
-            if isinstance(payload, dict):
-                body = cast("dict[str, object]", payload)
-                encoded = body.get("data")
-                if isinstance(encoded, str):
-                    data = base64.b64decode(encoded, validate=True)
-                    dims = _jpeg_dimensions(data)
-                    if dims is not None:
-                        found.append(
-                            {
-                                "mime": "image/jpeg",
-                                "data": base64.b64encode(data).decode("ascii"),
-                                "width": dims[0],
-                                "height": dims[1],
-                            }
-                        )
-    return found[0] if found else None
-
-
-async def _capture_browser_jpeg(bot_id: str) -> dict[str, object] | None:
-    found: list[dict[str, object]] = []
-    with contextlib.suppress(Exception):
-        from sevn.browser.tools import require_browser_enabled, view_session
-
-        await require_browser_enabled(bot_id)
-        session = await view_session(bot_id)
-        if session is not None:
-            result = await session.send("Page.captureScreenshot", {"format": "jpeg", "quality": 60})
-            encoded = result.get("data")
-            if isinstance(encoded, str):
+    except OSError:
+        raise _protocol_error(
+            "not_available", "could not start the screen capture helper"
+        ) from None
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=10.0)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        raise _protocol_error("not_available", "screen capture timed out") from None
+    if process.returncode != 0:
+        code, message = _sidecar_failure(stderr)
+        raise _protocol_error(code, message)
+    try:
+        payload = json.loads(stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        payload = None
+    if isinstance(payload, dict):
+        body = cast("dict[str, object]", payload)
+        encoded = body.get("data")
+        if isinstance(encoded, str):
+            try:
                 data = base64.b64decode(encoded, validate=True)
-                dims = _jpeg_dimensions(data)
-                if dims is not None:
-                    found.append(
-                        {
-                            "mime": "image/jpeg",
-                            "data": base64.b64encode(data).decode("ascii"),
-                            "width": dims[0],
-                            "height": dims[1],
-                        }
-                    )
-    return found[0] if found else None
+            except ValueError:
+                data = b""
+            dims = _jpeg_dimensions(data)
+            if dims is not None:
+                return {
+                    "mime": "image/jpeg",
+                    "data": base64.b64encode(data).decode("ascii"),
+                    "width": dims[0],
+                    "height": dims[1],
+                }
+    raise _protocol_error("not_available", "screen capture returned no image")
+
+
+async def _capture_browser_jpeg(bot_id: str) -> dict[str, object]:
+    from sevn.browser.errors import BrowserError
+    from sevn.browser.tools import view_session
+
+    try:
+        session = await view_session(bot_id)
+    except BrowserError as exc:
+        raise _protocol_error("not_available", exc.message) from None
+    except Exception:  # noqa: BLE001 — browser access fails closed with a typed reason
+        logger.warning("browser snapshot session lookup failed")
+        raise _protocol_error("not_available", "could not access the browser view") from None
+    if session is None:
+        raise _protocol_error("not_available", "the bot's browser is not running")
+    try:
+        result = await session.send("Page.captureScreenshot", {"format": "jpeg", "quality": 60})
+    except Exception:  # noqa: BLE001 — browser capture fails closed with a typed reason
+        logger.warning("browser snapshot capture failed")
+        raise _protocol_error("not_available", "could not capture the browser view") from None
+    encoded = result.get("data")
+    if isinstance(encoded, str):
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            data = b""
+        dims = _jpeg_dimensions(data)
+        if dims is not None:
+            return {
+                "mime": "image/jpeg",
+                "data": base64.b64encode(data).decode("ascii"),
+                "width": dims[0],
+                "height": dims[1],
+            }
+    raise _protocol_error("not_available", "could not capture the browser view")
 
 
 async def _capture_source_jpeg(
     bot_id: str, source: SourceName, settings: Settings
 ) -> dict[str, object] | None:
-    if settings.screen.enabled is False:
-        return None
     if source == "browser":
         return await _capture_browser_jpeg(bot_id)
     sidecar_source = "test-pattern" if settings.screen.test_pattern else source
@@ -783,16 +809,22 @@ async def _capture_source_jpeg(
 async def snapshot(bot_id: str, source: SourceName) -> dict[str, object]:
     await _known_bot(bot_id)
     settings = await asyncio.to_thread(Settings.load)
+    if settings.screen.enabled is False:
+        raise _protocol_error("not_available", "screen capture is turned off")
+    available = await sources(bot_id)
+    found = _find(available, source)
+    if found is None or not found.available:
+        reason = found.reason if found is not None else "source is unavailable"
+        code: ErrorCode = (
+            "needs_permission"
+            if found is not None and found.status == "needs_permission"
+            else "not_available"
+        )
+        raise _protocol_error(code, reason or "source is unavailable")
     captured = await _capture_source_jpeg(bot_id, source, settings)
-    if captured is not None:
-        return captured
-    fallback_dims = _jpeg_dimensions(_FALLBACK_JPEG) or (1, 1)
-    return {
-        "mime": "image/jpeg",
-        "data": base64.b64encode(_FALLBACK_JPEG).decode("ascii"),
-        "width": fallback_dims[0],
-        "height": fallback_dims[1],
-    }
+    if captured is None:
+        raise _protocol_error("not_available", f"could not capture the {source} screen")
+    return captured
 
 
 async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> dict[str, object]:

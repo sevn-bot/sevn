@@ -123,6 +123,8 @@ async def screen_snapshot(_ctx: Ctx, params: ScreenSnapshotParams) -> ScreenSnap
         frame = await screen_service.snapshot(params.bot_id, params.source)
     except DomainError as exc:
         raise_protocol(exc)
+    except ProtocolError:
+        raise
     return ScreenSnapshotResult.model_validate(frame)
 
 

@@ -20,18 +20,22 @@ actor FakeConnection: Connection {
     private var connects = 0
     private var connectErrors: [Error] = []
     private var terminalErrorValue: ConnectionError?
+    private var liveVideoReason: String?
+    private var operationLog: [String] = []
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
     init(
         welcomeHostSeq: Int = 0,
         welcomeOnConnect: Bool = true,
+        liveVideoUnavailableReason: String? = nil,
         handler: @escaping Handler = { method, _ in
             throw ProtocolRPCError(code: "method_not_found", message: "method not found: \(method)")
         }
     ) {
         self.welcomeHostSeq = welcomeHostSeq
         self.welcomeOnConnect = welcomeOnConnect
+        self.liveVideoReason = liveVideoUnavailableReason
         self.handler = handler
     }
 
@@ -42,6 +46,7 @@ actor FakeConnection: Connection {
     var requests: [RecordedRequest] { recorded }
     var lastSeqValue: Int { seq }
     var connectCount: Int { connects }
+    var operations: [String] { operationLog }
 
     func failNextConnect(_ error: Error) {
         connectErrors.append(error)
@@ -51,8 +56,13 @@ actor FakeConnection: Connection {
         terminalErrorValue = error
     }
 
+    func setLiveVideoUnavailableReason(_ reason: String?) {
+        liveVideoReason = reason
+    }
+
     func connect() async throws {
         connects += 1
+        operationLog.append("connect:\(seq)")
         if !connectErrors.isEmpty {
             throw connectErrors.removeFirst()
         }
@@ -130,11 +140,17 @@ actor FakeConnection: Connection {
     }
 
     func setLastSeq(_ seq: Int) async {
+        operationLog.append("setLastSeq:\(seq)")
         self.seq = seq
     }
 
     func resetLastSeq(to seq: Int) async {
+        operationLog.append("resetLastSeq:\(seq)")
         self.seq = seq
+    }
+
+    func liveVideoUnavailableReason() async -> String? {
+        liveVideoReason
     }
 }
 

@@ -53,6 +53,7 @@ export function ComputerPanel({
   const [control, setControl] = useState(false);
   const [activity, setActivity] = useState<BotActivity | null>(null);
   const [thumbnail, setThumbnail] = useState<string | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -154,9 +155,15 @@ export function ComputerPanel({
         });
         if (!stopped) {
           setThumbnail(`data:${result.mime};base64,${result.data}`);
+          setSnapshotError(null);
         }
-      } catch {
-        // Keep the previous thumbnail when one poll fails.
+      } catch (reason) {
+        if (!stopped) {
+          setThumbnail(null);
+          setSnapshotError(
+            messageOf(reason, "Could not capture the screen preview."),
+          );
+        }
       }
       if (!stopped) {
         timer = setTimeout(() => void load(), Math.max(10, pollMs));
@@ -182,6 +189,7 @@ export function ComputerPanel({
         });
         setSessionId(opened.session_id);
         setExpanded(true);
+        setSnapshotError(null);
       } catch (reason) {
         setExpanded(false);
         setSessionId(null);
@@ -234,6 +242,7 @@ export function ComputerPanel({
         previousInitial.current = initialSource;
         setSource(initialSource);
         setThumbnail(null);
+        setSnapshotError(null);
         setControl(false);
         setError(null);
       });
@@ -246,6 +255,7 @@ export function ComputerPanel({
       setSource(initialSource);
     }
     setThumbnail(null);
+    setSnapshotError(null);
     setControl(false);
     setError(null);
   }, [closeView, expanded, initialSource, sources]);
@@ -259,6 +269,7 @@ export function ComputerPanel({
       }
       setSource(next);
       setThumbnail(null);
+      setSnapshotError(null);
       setControl(false);
       setError(null);
     },
@@ -337,7 +348,9 @@ export function ComputerPanel({
         source={source}
         onSelect={(next) => void selectSource(next)}
       />
-      {error === null ? null : <p role="alert">{error}</p>}
+      {error === null && snapshotError === null ? null : (
+        <p role="alert">{error ?? snapshotError}</p>
+      )}
       {permissions}
       {info?.available && source === "browser" ? (
         <BrowserTab botId={botId} />
@@ -374,7 +387,9 @@ export function ComputerPanel({
               <ScreenView stream={stream} />
             </ControlLayer>
           ) : thumbnail === null ? (
-            <p className="text-zinc-400">Loading thumbnail…</p>
+            error === null && snapshotError === null ? (
+              <p className="text-zinc-400">Loading thumbnail…</p>
+            ) : null
           ) : (
             <img
               alt="Screen thumbnail"

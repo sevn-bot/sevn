@@ -420,16 +420,72 @@ async def test_screen_errors_use_declared_protocol_codes(
         assert error_body(missing)["code"] in declared
 
 
-async def test_snapshot_fallback_jpeg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_snapshot_returns_typed_errors_instead_of_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+
     load_modules("sevn.http")
     async with connected(tmp_path, monkeypatch) as (_, client):
         bot = await _bot(client)
-        frame, _ = await request(client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"})
-        result = ok(frame)
-        assert result["mime"] == "image/jpeg"
-        data = base64.b64decode(result["data"], validate=True)
-        assert data.startswith(b"\xff\xd8")
-        assert int(result["width"]) > 0 and int(result["height"]) > 0
+        monkeypatch.setenv("SEVN_SCREEN__ENABLED", "false")
+        disabled, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"}
+        )
+        disabled_error = error_body(disabled)
+        assert disabled_error["code"] == "not_available"
+        assert "turned off" in disabled_error["message"]
+
+        monkeypatch.setenv("SEVN_SCREEN__ENABLED", "true")
+        monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+        monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: False)
+        denied, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"}
+        )
+        denied_error = error_body(denied)
+        assert denied_error["code"] == "needs_permission"
+        assert "Screen Recording permission" in denied_error["message"]
+
+        monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+        monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+
+        async def failed_capture(*_args: object) -> None:
+            return None
+
+        monkeypatch.setattr(screen_service, "_capture_source_jpeg", failed_capture)
+        failed, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"}
+        )
+        failed_error = error_body(failed)
+        assert failed_error["code"] == "not_available"
+        assert failed_error["message"] == "could not capture the host screen"
+
+
+async def test_snapshot_sidecar_failure_reports_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.transports import link as link_transport
+
+    load_modules("sevn.http")
+    script = tmp_path / "fake-link"
+    script.write_text(
+        "#!/bin/sh\necho 'sevn-link selftest: the display is asleep' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(link_transport, "binary_path", lambda _settings: str(script))
+    async with connected(tmp_path / "home", monkeypatch) as (_, client):
+        bot = await _bot(client)
+        sidecar, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"}
+        )
+        sidecar_error = error_body(sidecar)
+        assert sidecar_error["code"] == "not_available"
+        assert sidecar_error["message"] == "the display is asleep"
 
 
 async def test_input_text_not_audited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1123,8 +1179,11 @@ async def test_live_dimensions_refresh_after_browser_viewport_resize(
     load_modules("sevn.http")
     size = [800, 600]
     injected: list[tuple[dict[str, object], int, int]] = []
+    viewport_calls = 0
 
     async def viewport(_bot_id: str) -> tuple[int, int]:
+        nonlocal viewport_calls
+        viewport_calls += 1
         return size[0], size[1]
 
     async def recording_inject(
@@ -1153,19 +1212,24 @@ async def test_live_dimensions_refresh_after_browser_viewport_resize(
             {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
         )
         assert injected[-1][1:] == (800, 600)
+        assert viewport_calls == 1, "events within the cache window reuse the viewport size"
         size[:] = [1280, 800]
+        live = screen_service._sessions[session_id]
+        live.dimensions_at = 0.0
         await request(
             client,
             "screen.input",
             {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
         )
         assert injected[-1][1:] == (1280, 800)
-        live = screen_service._sessions[session_id]
+        assert viewport_calls == 2, "expired cache refreshes and sees the size change"
         assert (live.width, live.height) == (1280, 800)
         injected.clear()
         size[:] = [1024, 768]
+        live.dimensions_at = 0.0
         await request(client, "screen.close", {"session_id": session_id})
         assert injected and injected[-1][1:] == (1024, 768), "release maps at current size"
+        assert viewport_calls == 3
 
 
 async def test_live_dimensions_refresh_after_macos_display_resize(
@@ -1202,6 +1266,7 @@ async def test_live_dimensions_refresh_after_macos_display_resize(
         )
         assert injected[-1] == (1440, 900)
         size[:] = [1920, 1080]
+        screen_service._sessions[session_id].dimensions_at = 0.0
         await request(
             client,
             "screen.input",
@@ -1214,11 +1279,18 @@ async def test_live_dimensions_refresh_after_macos_display_resize(
 async def test_live_dimensions_refresh_after_x11_display_resize(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import threading
+
     from sevn.computer import screen as screen_service
 
     load_modules("sevn.http")
     size = [1366, 768]
     injected: list[tuple[int, int]] = []
+    x11_calls: list[int] = []
+
+    def x11_size() -> tuple[int, int]:
+        x11_calls.append(threading.get_ident())
+        return size[0], size[1]
 
     async def recording_inject(
         bot_id: str, source: str, event: dict[str, object], width: int, height: int
@@ -1229,7 +1301,7 @@ async def test_live_dimensions_refresh_after_x11_display_resize(
     monkeypatch.setenv("DISPLAY", ":99")
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-    monkeypatch.setattr(screen_service, "_x11_display_size", lambda: (size[0], size[1]))
+    monkeypatch.setattr(screen_service, "_x11_display_size", x11_size)
     monkeypatch.setattr("sevn.computer.control.inject_input", recording_inject)
     async with connected(tmp_path, monkeypatch) as (_, client):
         bot = await _bot(client)
@@ -1245,13 +1317,25 @@ async def test_live_dimensions_refresh_after_x11_display_resize(
             {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
         )
         assert injected[-1] == (1366, 768)
+        assert x11_calls and x11_calls[-1] != threading.get_ident(), (
+            "X11 display lookup runs off the event loop"
+        )
+        calls_before_cache = len(x11_calls)
+        await request(
+            client,
+            "screen.input",
+            {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
+        )
+        assert len(x11_calls) == calls_before_cache, "cached dimensions skip X11 lookup"
         size[:] = [1280, 1024]
+        screen_service._sessions[session_id].dimensions_at = 0.0
         await request(
             client,
             "screen.input",
             {"session_id": session_id, "event": {"t": "move", "x": 0.5, "y": 0.5}},
         )
         assert injected[-1] == (1280, 1024)
+        assert len(x11_calls) == calls_before_cache + 1
         await request(client, "screen.close", {"session_id": session_id})
 
 

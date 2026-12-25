@@ -32,6 +32,7 @@ public final class ComputerModel: ObservableObject {
     @Published public var thumbnail: Data?
     @Published public var activity: ComputerActivity?
     @Published public var errorMessage: String?
+    @Published public var liveVideoUnavailableMessage: String?
     @Published public var latestFrame: ScreenVideoFrame?
 
     public init(
@@ -66,6 +67,10 @@ public final class ComputerModel: ObservableObject {
         return current.reason ?? "This source is unavailable."
     }
 
+    private func refreshTransportAvailability() async {
+        liveVideoUnavailableMessage = await session.connection.liveVideoUnavailableReason()
+    }
+
     public func loadSources() async {
         do {
             let listed = try await session.calls.screenSources(botID: botID)
@@ -75,6 +80,7 @@ public final class ComputerModel: ObservableObject {
                     selectedSource = first.source
                 }
             }
+            await refreshTransportAvailability()
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -94,6 +100,7 @@ public final class ComputerModel: ObservableObject {
     }
 
     public func refreshSnapshot() async {
+        await refreshTransportAvailability()
         guard let current = currentSource,
               current.available,
               !expanded,
@@ -106,8 +113,10 @@ public final class ComputerModel: ObservableObject {
                 source: selectedSource
             )
             thumbnail = Data(base64Encoded: snapshot.data)
+            errorMessage = nil
         } catch {
-            // A failed thumbnail poll leaves the previous frame visible.
+            thumbnail = nil
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -115,6 +124,11 @@ public final class ComputerModel: ObservableObject {
         guard let current = currentSource, current.available else { return }
         if selectedSource == .browser {
             errorMessage = "Browser source is shown on the web panel."
+            return
+        }
+        await refreshTransportAvailability()
+        if let reason = liveVideoUnavailableMessage {
+            errorMessage = reason
             return
         }
         do {
