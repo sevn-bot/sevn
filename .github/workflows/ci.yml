@@ -57,7 +57,6 @@ jobs:
               - 'Makefile'
             edge:
               - 'edge/**'
-              - 'Makefile'
             deploy:
               - 'deploy/**'
               - 'host/**'
@@ -251,13 +250,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Skip when edge is absent
+        id: edge_present
+        run: |
+          if [ -f edge/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install pnpm
+        if: steps.edge_present.outputs.present == 'true'
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11.8.0
           run_install: false
 
       - name: Install Node
+        if: steps.edge_present.outputs.present == 'true'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -265,10 +275,16 @@ jobs:
           cache-dependency-path: edge/pnpm-lock.yaml
 
       - name: Setup edge
+        if: steps.edge_present.outputs.present == 'true'
         run: pnpm --dir edge install --frozen-lockfile
 
       - name: test-edge
+        if: steps.edge_present.outputs.present == 'true'
         run: make test-edge
+
+      - name: test-edge (skipped)
+        if: steps.edge_present.outputs.present != 'true'
+        run: echo "skip: edge not present"
 
   e2e:
     needs: changes
