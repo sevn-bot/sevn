@@ -298,7 +298,13 @@ async def test_turn_notification_dispatches_sealed_push_request(
     from sevn.api import push as push_api
     from sevn.identity import push_keys
     from support.memory import memory_host
-    from support.pairing import owner_client, pair_device
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
 
     async with memory_host(
         tmp_path,
@@ -306,15 +312,13 @@ async def test_turn_notification_dispatches_sealed_push_request(
         config_extra='\n[edge]\nurl = "https://edge.example"\n',
     ) as host:
         owner = await owner_client(host)
-        device = await pair_device(host, owner)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
         device_sk, device_pk = _x25519_keypair()
-        push_token = secrets.token_urlsafe(16)
-        await push_api.register(
-            device.id,
-            pubkey_x25519=push_keys.b64u(device_pk),
-            token=push_token,
-            platform="ios",
-        )
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys.b64u(device_pk)
+        paired = await complete(host, frame)
+        device_id = paired.device_id
         seen: list[httpx.Request] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -349,15 +353,15 @@ async def test_turn_notification_dispatches_sealed_push_request(
         assert request.headers["x-sevn-ts"]
         assert request.headers["x-sevn-sig"]
         payload = json.loads(request.content)
-        assert payload["device_id"] == device.id
-        assert payload["token"] == push_token
+        assert payload["device_id"] == device_id
+        assert payload["token"] is None
         assert "The build finished" not in request.content.decode()
         host_key = push_api.push_key_from_settings()
         opened, _ts = push_keys.open_envelope(
             device_sk,
             payload["envelope"],
             host_pubkey_x25519=host_key.public_key,
-            kid=device.id,
+            kid=device_id,
             now=int(payload["envelope"]["ts"]) + 1,
         )
         assert opened == {

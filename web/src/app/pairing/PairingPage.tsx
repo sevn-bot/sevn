@@ -90,7 +90,7 @@ export function PairingPage({
       setFailure({
         kind: "other",
         message:
-          "This QR code has no host address. Enter the host address, then scan again.",
+          "This QR code has no host address. Pairing needs a direct host address; enter it, then scan again.",
       });
       return;
     }
@@ -113,6 +113,11 @@ export function PairingPage({
       <p className="text-sm text-zinc-400">
         On the other host, open Settings → Devices or run <code>sevn pair</code>
         , then enter its address and the short code here.
+      </p>
+      <p className="text-xs text-zinc-500">
+        Pairing connects directly to the host address. An edge URL is saved for
+        later connections; edge-only hosts must be paired while a direct path to
+        the host is reachable.
       </p>
       <form
         className="space-y-3"

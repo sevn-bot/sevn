@@ -500,6 +500,10 @@ def test_compose_passes_apns_environment() -> None:
     ):
         assert f"{name}: ${{{name}:-" in compose
         assert f"{name}=" in env_example
+    assert "uvicorn[standard]==0.54.0" in compose
+    assert "httpx[http2]==0.28.1" in compose
+    caddy = (ROOT / "edge" / "selfhost" / "Caddyfile").read_text(encoding="utf-8")
+    assert "request_body" in caddy and "max_size" in caddy
 
 
 def test_replaced_host_with_peer_closes_the_old_peer(tmp_path: Path) -> None:
@@ -530,6 +534,37 @@ def test_pending_peer_frames_are_capped_before_host_acceptance(tmp_path: Path) -
             peer.send(json.dumps({"type": "candidate", "candidate": f"candidate-{index}"}))
         assert close_code(peer) == 4001
         host.close()
+
+
+def test_public_request_bodies_are_capped(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    with running_edge(tmp_path) as edge:
+        assert (
+            httpx.post(
+                f"{edge.http}/v1/turn",
+                content=b"x" * (selfhost_main.MAX_TURN_BODY + 1),
+                timeout=5.0,
+            ).status_code
+            == 413
+        )
+        assert (
+            httpx.post(
+                f"{edge.http}/v1/push",
+                content=b"x" * (selfhost_main.MAX_PUSH_BODY + 1),
+                timeout=5.0,
+            ).status_code
+            == 413
+        )
+        assert (
+            httpx.post(
+                f"{edge.http}/v1/hooks/{HOST_ID}/route_1",
+                content=b"x" * (selfhost_main.MAX_HOOK_BODY + 1),
+                headers={"X-Sevn-Delivery": "delivery-large"},
+                timeout=5.0,
+            ).status_code
+            == 413
+        )
 
 
 def test_smoke_script_covers_both_edges() -> None:

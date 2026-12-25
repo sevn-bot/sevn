@@ -35,8 +35,15 @@ from store import HostStore
 
 logger = logging.getLogger("sevn_edge")
 
+
+class BodyTooLarge(Exception):
+    """A public request body exceeded its endpoint cap."""
+
+
 MAX_SKEW_S = 60
 MAX_HOOK_BODY = 1024 * 1024
+MAX_TURN_BODY = 64 * 1024
+MAX_PUSH_BODY = 256 * 1024
 HOOK_TIMEOUT_S = 10.0
 PRESENCE_TIMEOUT_S = 3.0
 HOST_AUTH_TIMEOUT_S = 5.0
@@ -173,6 +180,24 @@ def validate_presence(params: Any) -> tuple[str, int, str] | None:
     return device, ts, sig
 
 
+async def _read_limited_body(request: Request, limit: int) -> bytes:
+    """Read a request body with a hard byte cap, rejecting oversized Content-Length first."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            size = int(declared)
+        except ValueError as exc:
+            raise BodyTooLarge from exc
+        if size < 0 or size > limit:
+            raise BodyTooLarge
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise BodyTooLarge
+        body.extend(chunk)
+    return bytes(body)
+
+
 @dataclass
 class Peer:
     id: str
@@ -278,7 +303,7 @@ async def _send_apns(
         "aps": {"alert": {"title": "Sevn", "body": "New message"}, "mutable-content": 1},
         "sevn": envelope,
     }
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(http2=True, timeout=10.0) as client:
         return await client.post(
             f"{base}/3/device/{token}",
             headers={
@@ -463,7 +488,10 @@ def create_app(
 
     @app.post("/v1/turn")
     async def turn(request: Request) -> JSONResponse:
-        raw = await request.body()
+        try:
+            raw = await _read_limited_body(request, MAX_TURN_BODY)
+        except BodyTooLarge:
+            return cors_json({"error": "body_too_large"}, 413)
         host_id = verify_host_http(store, request.headers, raw)
         if host_id is not None:
             if secret == "":
@@ -494,7 +522,10 @@ def create_app(
 
     @app.post("/v1/push")
     async def push(request: Request) -> JSONResponse:
-        raw = await request.body()
+        try:
+            raw = await _read_limited_body(request, MAX_PUSH_BODY)
+        except BodyTooLarge:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
         host_id = verify_host_http(store, request.headers, raw)
         if host_id is None:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -524,8 +555,9 @@ def create_app(
 
     @app.post("/v1/hooks/{host_id}/{route_id}")
     async def hooks(host_id: str, route_id: str, request: Request) -> Response:
-        raw = await request.body()
-        if len(raw) > MAX_HOOK_BODY:
+        try:
+            raw = await _read_limited_body(request, MAX_HOOK_BODY)
+        except BodyTooLarge:
             return JSONResponse({"error": "body_too_large"}, status_code=413)
         host = hub.host(host_id)
         if host is None:

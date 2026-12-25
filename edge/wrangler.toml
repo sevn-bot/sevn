@@ -1,6 +1,8 @@
 # Cloudflare Worker + per-host Durable Object (plan 0080 D4, D11).
 # Operator: create the KV namespace and replace the placeholder id; set secrets with
-# `wrangler secret put TURN_SECRET|TURN_KEY_ID|TURN_KEY_API_TOKEN|APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`.
+# `wrangler secret put TURN_SECRET|APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`.
+# TURN_URLS below must point at the TURN service using that static TURN_SECRET (the Worker
+# mints HMAC-SHA1 REST credentials locally; it never calls a Cloudflare TURN API token).
 name = "sevn-edge"
 main = "src/index.ts"
 compatibility_date = "2026-08-06"

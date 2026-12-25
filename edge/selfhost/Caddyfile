@@ -1,4 +1,7 @@
 {$SEVN_EDGE_DOMAIN:edge.example} {
 	encode gzip
+	request_body {
+		max_size 2MB
+	}
 	reverse_proxy edge:8000
 }

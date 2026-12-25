@@ -12,7 +12,7 @@ dependencies = [
     "croniter==6.2.2",
     "cryptography>=50.0.2",
     "fastapi>=0.143.3",
-    "httpx>=0.28.1",
+    "httpx[http2]>=0.28.1",
     "keyring>=25.7.0",
     "logfire[fastapi,httpx,sqlalchemy]==5.2.0",
     "loguru>=0.7.3",

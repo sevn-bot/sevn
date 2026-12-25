@@ -44,7 +44,7 @@ from sevn.log import logger
 from sevn.protocol.errors import Scope
 from sevn.secrets.errors import SecretBackendReadOnly, SecretNotFound, SecretsBackendError
 from sevn.store.db import utcnow
-from sevn.store.models import Device, PairingAttempt, PairingTicket
+from sevn.store.models import Device, PairingAttempt, PairingTicket, PushRegistration
 
 __all__ = [
     "CROCKFORD",
@@ -212,6 +212,18 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
             revoked_at=None,
         )
         session.add(device)
+        if pubkey_x is not None:
+            session.add(
+                PushRegistration(
+                    id=new_id("push_"),
+                    device_id=device.id,
+                    pubkey_x25519=b64u(pubkey_x),
+                    token=None,
+                    platform=clean_name(frame.platform, limit=PLATFORM_LIMIT) or "unknown",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
         session.add(PairingAttempt(id=new_id("pat_"), ok=True, created_at=now))
         await session.commit()
     logger.info("device {} paired with scope {}", device.id, scope)

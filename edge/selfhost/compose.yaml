@@ -7,7 +7,7 @@ services:
     command:
       - sh
       - -c
-      - pip install --no-cache-dir fastapi==0.143.3 uvicorn==0.54.0 cryptography==50.0.2 httpx==0.28.1 && uvicorn main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers
+      - pip install --no-cache-dir fastapi==0.143.3 "uvicorn[standard]==0.54.0" cryptography==50.0.2 "httpx[http2]==0.28.1" && uvicorn main:create_app --factory --host 0.0.0.0 --port 8000 --proxy-headers
     environment:
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_URLS: ${TURN_URLS:-turn:${SEVN_EDGE_DOMAIN:-edge.example}:3478?transport=udp,turn:${SEVN_EDGE_DOMAIN:-edge.example}:3478?transport=tcp}

@@ -15,7 +15,7 @@ if [ "${1:-}" = "--selfhost" ]; then
 fi
 
 # The operator's terminal generates the secret; nothing is stored in the repo.
-echo "Rotating the Worker secret TURN_SECRET (existing credentials expire within 1 h)." >&2
+echo "Rotating the Worker secret TURN_SECRET (keep TURN_URLS pointed at the same static secret; existing credentials expire within 1 h)." >&2
 secret="$(openssl rand -hex 32)"
 printf '%s' "$secret" | pnpm exec wrangler secret put TURN_SECRET
 unset secret
