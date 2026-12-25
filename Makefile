@@ -50,8 +50,10 @@ typecheck:
 test: test-host test-web test-link test-edge test-apple test-linux-app
 
 test-host:
-	@status=0; \
-	uv run pytest $(PYTEST_FLAGS) $(PYTEST_ARGS) || status=$$?; \
+	@parallel=""; \
+	if uv run python -c "import xdist" 2>/dev/null; then parallel="-n auto"; fi; \
+	status=0; \
+	uv run pytest $$parallel $(PYTEST_FLAGS) $(PYTEST_ARGS) || status=$$?; \
 	if [ $$status -eq 5 ]; then exit 0; fi; \
 	exit $$status
 
@@ -129,6 +131,10 @@ build-link:
 
 build-xcframework:
 	@if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: xcframework needs macOS"; exit 0; fi; \
+	xcframework="apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework"; \
+	if [ "$${SEVN_FORCE_XCFRAMEWORK:-}" != "1" ] && [ -d "$$xcframework" ]; then \
+		echo "skip: xcframework already present ($$xcframework)"; exit 0; \
+	fi; \
 	link/scripts/build_xcframework.sh
 
 build-web:
