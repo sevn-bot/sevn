@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
@@ -206,6 +207,95 @@ def test_routing_choices_keep_ids_and_separator_titles() -> None:
         {"label": "Continue: A|B", "agent_id": "agent_first"},
         {"label": "Continue: A|B", "agent_id": "agent_second"},
     ]
+
+
+@pytest.mark.parametrize("approval_before", [False, True])
+async def test_answer_that_beats_the_waiting_write_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approval_before: bool
+) -> None:
+    """The question is answered after the turn saw it open, before the turn is stored."""
+    from fakes.models import function_model
+    from sevn.domain import routing
+    from sevn.runtime.turn import TurnRunner
+
+    about_to_store, answered, stored = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    persist_waiting = TurnRunner._persist_waiting
+    resume_answered = routing._resume_answered
+
+    async def late_persist(self: TurnRunner, *args: Any, **kwargs: Any) -> Any:
+        if args[5].approvals:
+            return await persist_waiting(self, *args, **kwargs)
+        about_to_store.set()
+        await answered.wait()
+        try:
+            return await persist_waiting(self, *args, **kwargs)
+        finally:
+            stored.set()
+
+    async def resume_after_store(agent_id: str, turn_ids: set[str]) -> None:
+        answered.set()
+        await stored.wait()
+        await resume_answered(agent_id, turn_ids)
+
+    monkeypatch.setattr(TurnRunner, "_persist_waiting", late_persist)
+    monkeypatch.setattr(routing, "_resume_answered", resume_after_store)
+    arm_configured(monkeypatch, tmp_path)
+    await upgrade_home(tmp_path)
+    bot = await BotService().create("Proof", access="full")
+    question = {"kind": "tool", "name": "user.ask", "args": {"question": "Which day?"}}
+    approval_call = {"kind": "tool", "name": "shell", "args": {"command": "echo hi"}}
+    stages = [[question], [{"kind": "text", "text": "ok"}]]
+    if approval_before:
+        stages.insert(0, [approval_call])
+    use_model(function_model(stages))
+    load_modules("sevn.api.bots", "sevn.api.messages", "sevn.api.pending")
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            bind(host.hub)
+            first = ok(
+                (
+                    await request(
+                        client,
+                        "messages.send",
+                        {"bot_id": bot.id, "text": "book it", "op_id": mint_id("op_")},
+                    )
+                )[0]
+            )
+            if approval_before:
+                rows = await poll_rows(
+                    tmp_path,
+                    "SELECT id FROM pending_requests WHERE kind='approval' AND status='waiting'",
+                    (),
+                    bool,
+                )
+                params = {"pending_id": rows[0]["id"], "answer": "deny", "op_id": mint_id("op_")}
+                ok((await request(client, "pending.answer", params))[0])
+            await asyncio.wait_for(about_to_store.wait(), 10)
+            answer = ok(
+                (
+                    await request(
+                        client,
+                        "messages.send",
+                        {"bot_id": bot.id, "text": "Tuesday", "op_id": mint_id("op_")},
+                    )
+                )[0]
+            )
+            assert answer["agent_id"] == first["agent_id"]
+            await poll_rows(
+                tmp_path,
+                "SELECT status FROM jobs WHERE id=?",
+                (answer["job_id"],),
+                lambda rows: bool(rows) and rows[0]["status"] == "done",
+            )
+            turns = fetch_all(tmp_path, "SELECT status FROM turns ORDER BY started_at", ())
+            assert [row["status"] for row in turns] == ["done", "done"]
+            agents = fetch_all(
+                tmp_path, "SELECT status FROM agents WHERE id=?", (answer["agent_id"],)
+            )
+            assert agents[0]["status"] == "idle"
+    finally:
+        answered.set()
+        use_model(None)
 
 
 @pytest.mark.parametrize("approval_first,sequential", [(False, False), (True, False), (True, True)])
