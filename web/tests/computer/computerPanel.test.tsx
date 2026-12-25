@@ -860,3 +860,28 @@ test("initial source change falls back to stop_bot when close fails", async () =
     expect(screen.getByRole("region", { name: "Browser view" })).toBeTruthy(),
   );
 });
+
+test("expand shows a live-video error and stays collapsed when link negotiation fails", async () => {
+  const fake = fakeHost();
+  fake.host.enableScreenVideo = vi.fn(async () => {
+    throw new Error(
+      "Screen video requires the sevn-link transport on the host",
+    );
+  });
+  await mountPanel(fake.host);
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.filter((call) => call.method === "screen.snapshot").length,
+    ).toBeGreaterThan(0),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain(
+      "requires the sevn-link transport",
+    ),
+  );
+  expect(fake.calls.some((call) => call.method === "screen.open")).toBe(false);
+  expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+  expect(screen.queryByLabelText("Live screen")).toBeNull();
+  expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
+});

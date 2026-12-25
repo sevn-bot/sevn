@@ -174,11 +174,7 @@ export function ComputerPanel({
       setError(null);
       setBusy(true);
       try {
-        try {
-          await host.enableScreenVideo?.();
-        } catch {
-          // The view can still open over the WebSocket; video needs the link.
-        }
+        await host.enableScreenVideo?.();
         const opened = await host.call("screen.open", {
           bot_id: botId,
           source: chosen,

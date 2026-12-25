@@ -1256,7 +1256,10 @@ function start(
   let linkAllowed = false;
   let linkRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let screenVideoWanted = false;
-  let linkWaiters: Array<() => void> = [];
+  let linkWaiters: Array<{
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }> = [];
   const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
@@ -1300,17 +1303,21 @@ function start(
       };
     },
     async enableScreenVideo() {
-      if (stopped || status !== "connected" || !linkAllowed) {
-        screenVideoWanted = true;
-        return;
+      if (stopped || status !== "connected") {
+        throw new Error("not connected");
+      }
+      if (!linkAllowed) {
+        throw new Error(
+          "Screen video requires the sevn-link transport on the host",
+        );
+      }
+      if ((options.transport ?? "auto") !== "auto") {
+        throw new Error("Screen video requires the WebRTC transport");
       }
       if (screenVideoWanted && linkActive) {
         return;
       }
       screenVideoWanted = true;
-      if ((options.transport ?? "auto") !== "auto") {
-        return;
-      }
       if (linkTransport !== null || linkAttempted) {
         const old = linkTransport;
         linkTransport = null;
@@ -1330,10 +1337,10 @@ function start(
         await request("link.close", {}).catch(() => undefined);
       }
       if (linkActive || stopped || status !== "connected" || !linkAllowed) {
-        return;
+        throw new Error("Screen video transport is unavailable");
       }
-      const opened = new Promise<void>((resolve) => {
-        linkWaiters.push(resolve);
+      const opened = new Promise<void>((resolve, reject) => {
+        linkWaiters.push({ resolve, reject });
       });
       linkAttempted = false;
       maybeStartLink();
@@ -1390,6 +1397,7 @@ function start(
     },
     close() {
       stopped = true;
+      settleLinkWaiters(new Error("closed"));
       stopCaps();
       if (linkRetryTimer !== undefined) {
         clearTimeout(linkRetryTimer);
@@ -1791,6 +1799,7 @@ function start(
     }
     linkAttempted = false;
     linkAllowed = false;
+    settleLinkWaiters(new Error("connection closed"));
     deviceCalls.dropAll();
     rejectPending(new Error("closed"));
     if (stopped) {
@@ -1926,11 +1935,15 @@ function start(
     }
   }
 
-  function settleLinkWaiters(): void {
+  function settleLinkWaiters(error?: Error): void {
     const waiters = linkWaiters;
     linkWaiters = [];
-    for (const resolve of waiters) {
-      resolve();
+    for (const waiter of waiters) {
+      if (error === undefined) {
+        waiter.resolve();
+      } else {
+        waiter.reject(error);
+      }
     }
   }
 
@@ -2004,11 +2017,18 @@ function start(
         const wasActive = linkActive;
         linkActive = false;
         linkTransport = null;
+        linkAttempted = false;
         rejectLinkPending(
           new ProtocolError("transport_fallback", "WebRTC link closed"),
         );
+        if (latestScreenVideo !== null) {
+          latestScreenVideo = null;
+          for (const handler of [...screenVideoHandlers]) handler(null);
+        }
         emitLocalEvent("transport.fallback", { reason });
-        settleLinkWaiters();
+        settleLinkWaiters(
+          new Error(`Screen video link unavailable: ${reason}`),
+        );
         if (wasActive) {
           scheduleLinkRetry();
         }
