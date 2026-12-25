@@ -179,6 +179,24 @@ async def test_assist_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             [{"type": "mouseMoved", "x": 12, "y": 34}],
         ),
         (
+            {"type": "move", "x": 12, "y": 34, "button": 2},
+            "Input.dispatchMouseEvent",
+            [
+                {
+                    "type": "mouseMoved",
+                    "x": 12,
+                    "y": 34,
+                    "button": "right",
+                    "buttons": 2,
+                }
+            ],
+        ),
+        (
+            {"type": "key", "key": "Delete"},
+            "Input.dispatchKeyEvent",
+            [{"type": "keyDown", "key": "Delete"}, {"type": "keyUp", "key": "Delete"}],
+        ),
+        (
             {"type": "click", "x": 10, "y": 20},
             "Input.dispatchMouseEvent",
             [

@@ -275,6 +275,67 @@ test("take control sends normalized input", async () => {
   });
 });
 
+test("control sends drags, right and middle buttons, and forward delete", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  const take = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(take);
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.mouseDown(layer, { clientX: 100, clientY: 100, button: 2 });
+  fireEvent.mouseMove(layer, { clientX: 150, clientY: 120, button: 2 });
+  fireEvent.mouseUp(layer, { clientX: 150, clientY: 120, button: 2 });
+  fireEvent.mouseDown(layer, { clientX: 100, clientY: 100, button: 1 });
+  fireEvent.mouseUp(layer, { clientX: 100, clientY: 100, button: 1 });
+  fireEvent.keyDown(layer, { key: "Delete" });
+  await vi.waitFor(() => {
+    const inputs = fake.calls
+      .filter((call) => call.method === "screen.input")
+      .map((call) => call.params.event as Record<string, unknown>);
+    expect(inputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ t: "down", button: 2 }),
+        expect.objectContaining({ t: "move", button: 2 }),
+        expect.objectContaining({ t: "up", button: 2 }),
+        expect.objectContaining({ t: "down", button: 1 }),
+        expect.objectContaining({ t: "up", button: 1 }),
+        expect.objectContaining({ t: "key", key: "Delete" }),
+      ]),
+    );
+  });
+});
+
+test("control tracks multiple held buttons independently", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  const take = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(take);
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.mouseDown(layer, { clientX: 100, clientY: 100, button: 0 });
+  fireEvent.mouseDown(layer, { clientX: 100, clientY: 100, button: 2 });
+  fireEvent.mouseUp(window, { clientX: 120, clientY: 110, button: 2 });
+  fireEvent.mouseUp(window, { clientX: 130, clientY: 120, button: 0 });
+  await vi.waitFor(() => {
+    const ups = fake.calls
+      .filter(
+        (call) =>
+          call.method === "screen.input" &&
+          (call.params.event as Record<string, unknown>).t === "up",
+      )
+      .map((call) => call.params.event as Record<string, unknown>);
+    expect(ups.map((event) => event.button)).toEqual([2, 0]);
+  });
+});
+
 test("control sends wheel deltas in pixels", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);

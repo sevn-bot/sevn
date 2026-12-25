@@ -276,3 +276,62 @@ fn encoder_pauses_without_viewer() {
             > 0
     );
 }
+
+struct NoopEncoder;
+
+impl sevn_link::encode::VideoEncoder for NoopEncoder {
+    fn encode(
+        &mut self,
+        frame: &sevn_link::screen::Frame,
+    ) -> Result<sevn_link::encode::EncodedFrame, sevn_link::encode::EncodeError> {
+        Ok(sevn_link::encode::EncodedFrame {
+            data: frame.rgb.clone(),
+            keyframe: true,
+            timestamp_us: frame.timestamp_us,
+        })
+    }
+}
+
+#[test]
+fn closing_or_detaching_one_video_track_never_stops_another_viewers_capture() {
+    use sevn_link::screen::{CaptureSource, TestPattern};
+    use sevn_link::video_track::VideoTrack;
+
+    let source = || CaptureSource::TestPattern(TestPattern::default());
+    let probe = source();
+    let mut first = VideoTrack::from_encoder(source(), Box::new(NoopEncoder));
+    let mut second = VideoTrack::from_encoder(source(), Box::new(NoopEncoder));
+    let unattached = VideoTrack::from_encoder(source(), Box::new(NoopEncoder));
+    let now = Instant::now();
+
+    first.attach_viewer(now);
+    assert_eq!(probe.viewer_count(), 1);
+    // A peer that never attached a viewer closing must not stop capture.
+    drop(unattached);
+    assert_eq!(probe.viewer_count(), 1);
+    assert!(first.is_attached());
+
+    second.attach_viewer(now);
+    assert_eq!(probe.viewer_count(), 2);
+    first.attach_viewer(now);
+    assert_eq!(probe.viewer_count(), 2, "attaching twice is idempotent");
+
+    first.detach_viewer();
+    assert_eq!(probe.viewer_count(), 1);
+    assert!(second.is_attached());
+    assert!(
+        second.advance(now).is_some(),
+        "the remaining viewer keeps encoding"
+    );
+
+    first.detach_viewer();
+    assert_eq!(probe.viewer_count(), 1, "detaching twice is idempotent");
+    drop(second);
+    assert_eq!(
+        probe.viewer_count(),
+        0,
+        "last attached track dropping stops capture"
+    );
+    drop(first);
+    assert_eq!(probe.viewer_count(), 0);
+}

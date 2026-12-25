@@ -4,8 +4,25 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::screen::CaptureSource;
+use crate::screen::live::wait_for_first_frame;
+use crate::screen::{CaptureSource, Frame, ScreenError};
 use crate::video_track::VideoTrack;
+
+/// Bound on waiting for the platform capture stream's first frame (ScreenCaptureKit is async).
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn capture_first_frame(source: &mut CaptureSource) -> Result<Frame, ScreenError> {
+    if let Err(err) = source.viewer_attached() {
+        source.viewer_detached();
+        return Err(err);
+    }
+    let result = wait_for_first_frame(
+        |timestamp_us| source.capture(timestamp_us),
+        FIRST_FRAME_TIMEOUT,
+    );
+    source.viewer_detached();
+    result
+}
 
 fn option(args: &[String], name: &str) -> Option<String> {
     let prefix = format!("{name}=");
@@ -72,11 +89,8 @@ fn encoder_pause(args: &[String]) -> Result<(), String> {
 }
 
 fn capture_once(args: &[String]) -> Result<(), String> {
-    let source = source_from_args(args, "test-pattern")?;
-    let mut source = source;
-    source.viewer_attached().map_err(|err| err.to_string())?;
-    let frame = source.capture(1_000).map_err(|err| err.to_string())?;
-    source.viewer_detached();
+    let mut source = source_from_args(args, "test-pattern")?;
+    let frame = capture_first_frame(&mut source).map_err(|err| err.to_string())?;
     let report = json!({
         "width": frame.width,
         "height": frame.height,
@@ -92,11 +106,7 @@ fn capture_jpeg(args: &[String]) -> Result<(), String> {
     use jpeg_encoder::{ColorType, Encoder};
 
     let mut source = source_from_args(args, "test-pattern")?;
-    source.viewer_attached().map_err(|err| err.to_string())?;
-    let frame = source
-        .capture(crate::screen::now_us().max(1))
-        .map_err(|err| err.to_string())?;
-    source.viewer_detached();
+    let frame = capture_first_frame(&mut source).map_err(|err| err.to_string())?;
     let width = u16::try_from(frame.width).map_err(|_| "frame width too large".to_owned())?;
     let height = u16::try_from(frame.height).map_err(|_| "frame height too large".to_owned())?;
     let mut bytes = Vec::new();

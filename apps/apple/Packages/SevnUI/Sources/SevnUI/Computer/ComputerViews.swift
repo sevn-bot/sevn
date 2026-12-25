@@ -187,28 +187,90 @@ public final class ScreenControlView: NSView {
         return (x, y)
     }
 
+    /// Translate AppKit's `buttonNumber` (left 0, right 1, other/middle 2) to DOM button ids.
+    private func domButton(for event: NSEvent) -> Int {
+        let raw = Int(event.buttonNumber)
+        switch event.type {
+        case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
+            return 2
+        case .otherMouseDown, .otherMouseUp, .otherMouseDragged:
+            // AppKit middle is buttonNumber 2 (DOM 1); back/forward are 3/4 in both schemes.
+            if raw <= 0 { return 1 }
+            return raw == 2 ? 1 : raw
+        default:
+            switch raw {
+            case 1: return 2
+            case 2: return 1
+            default: return raw
+            }
+        }
+    }
+
+    private func emit(_ kind: String, event: NSEvent, button: Int? = nil) {
+        let (x, y) = normalized(event)
+        var payload: JSONObject = [
+            "t": .string(kind),
+            "x": .double(x),
+            "y": .double(y),
+        ]
+        if let button {
+            payload["button"] = .int(button)
+        }
+        onInput?(payload)
+    }
+
+    private func emitButton(_ kind: String, event: NSEvent) {
+        emit(kind, event: event, button: domButton(for: event))
+    }
+
     override public func mouseMoved(with event: NSEvent) {
         guard enabled else { return }
-        let (x, y) = normalized(event)
-        onInput?(["t": .string("move"), "x": .double(x), "y": .double(y)])
+        emit("move", event: event)
+    }
+
+    override public func mouseDragged(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("move", event: event)
+    }
+
+    override public func rightMouseDragged(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("move", event: event)
+    }
+
+    override public func otherMouseDragged(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("move", event: event)
     }
 
     override public func mouseDown(with event: NSEvent) {
         guard enabled else { return }
-        let (x, y) = normalized(event)
-        onInput?([
-            "t": .string("down"), "x": .double(x), "y": .double(y),
-            "button": .int(Int(event.buttonNumber)),
-        ])
+        emitButton("down", event: event)
     }
 
     override public func mouseUp(with event: NSEvent) {
         guard enabled else { return }
-        let (x, y) = normalized(event)
-        onInput?([
-            "t": .string("up"), "x": .double(x), "y": .double(y),
-            "button": .int(Int(event.buttonNumber)),
-        ])
+        emitButton("up", event: event)
+    }
+
+    override public func rightMouseDown(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("down", event: event)
+    }
+
+    override public func rightMouseUp(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("up", event: event)
+    }
+
+    override public func otherMouseDown(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("down", event: event)
+    }
+
+    override public func otherMouseUp(with event: NSEvent) {
+        guard enabled else { return }
+        emitButton("up", event: event)
     }
 
     override public func scrollWheel(with event: NSEvent) {
@@ -255,7 +317,7 @@ public final class ScreenControlView: NSView {
         case 53: return "Escape"
         case 115: return "Home"
         case 116: return "PageUp"
-        case 117: return "Delete"
+        case 117: return "Delete" // DOM Delete is forward delete (host keycode 117)
         case 119: return "End"
         case 121: return "PageDown"
         case 123: return "ArrowLeft"

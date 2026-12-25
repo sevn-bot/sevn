@@ -25,7 +25,8 @@ function pointAt(
 
 /**
  * Normalized pointer, keyboard and paste capture for the live screen (plan 0075 D4/D7).
- * Coordinates are always 0..1 of the rendered frame, never screen pixels.
+ * Coordinates are always 0..1 of the rendered frame, never screen pixels. Pointer buttons
+ * use DOM ids (0 left, 1 middle, 2 right) for every host type; drags carry the held button.
  */
 export function ControlLayer({
   enabled,
@@ -37,7 +38,7 @@ export function ControlLayer({
   children: ReactNode;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const pressed = useRef(false);
+  const pressed = useRef<Set<number>>(new Set());
 
   function point(event: MouseEvent<HTMLDivElement>): { x: number; y: number } {
     return pointAt(event.currentTarget, event.clientX, event.clientY);
@@ -45,24 +46,41 @@ export function ControlLayer({
 
   useEffect(() => {
     if (!enabled) {
-      pressed.current = false;
+      pressed.current.clear();
       return;
     }
     const release = (event: globalThis.MouseEvent) => {
-      if (!pressed.current) return;
-      pressed.current = false;
+      if (!pressed.current.delete(event.button)) return;
       const element = rootRef.current;
       if (element === null) return;
       const { x, y } = pointAt(element, event.clientX, event.clientY);
       onInput({ t: "up", x, y, button: event.button });
     };
+    const dragMove = (event: globalThis.MouseEvent) => {
+      if (pressed.current.size === 0) return;
+      const element = rootRef.current;
+      if (element === null) return;
+      if (event.target instanceof Node && element.contains(event.target)) {
+        return;
+      }
+      const { x, y } = pointAt(element, event.clientX, event.clientY);
+      const buttons = Array.from(pressed.current);
+      onInput({
+        t: "move",
+        x,
+        y,
+        button: buttons[buttons.length - 1],
+      });
+    };
     const cancel = () => {
-      pressed.current = false;
+      pressed.current.clear();
     };
     window.addEventListener("mouseup", release);
+    window.addEventListener("mousemove", dragMove);
     window.addEventListener("blur", cancel);
     return () => {
       window.removeEventListener("mouseup", release);
+      window.removeEventListener("mousemove", dragMove);
       window.removeEventListener("blur", cancel);
     };
   }, [enabled, onInput]);
@@ -73,10 +91,23 @@ export function ControlLayer({
       event.preventDefault();
       const { x, y } = point(event);
       if (kind === "move") {
-        onInput({ t: "move", x, y });
+        const buttons = Array.from(pressed.current);
+        if (buttons.length > 0) {
+          onInput({
+            t: "move",
+            x,
+            y,
+            button: buttons[buttons.length - 1],
+          });
+        } else {
+          onInput({ t: "move", x, y });
+        }
       } else {
-        if (kind === "down") pressed.current = true;
-        if (kind === "up") pressed.current = false;
+        if (kind === "down") {
+          pressed.current.add(event.button);
+        } else {
+          pressed.current.delete(event.button);
+        }
         onInput({ t: kind, x, y, button: event.button });
       }
     };
@@ -113,6 +144,12 @@ export function ControlLayer({
       onMouseMove={mouse("move")}
       onMouseDown={mouse("down")}
       onMouseUp={mouse("up")}
+      onContextMenu={(event) => {
+        if (enabled) event.preventDefault();
+      }}
+      onAuxClick={(event) => {
+        if (enabled) event.preventDefault();
+      }}
       onWheel={(event) => {
         if (!enabled) return;
         event.preventDefault();

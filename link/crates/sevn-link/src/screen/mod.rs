@@ -4,17 +4,22 @@
 //! measurement. `macos` captures the host display (ScreenCaptureKit permission
 //! checked before use); `x11` captures an X11 display or Xvfb via XGetImage.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod live;
 pub mod macos;
 pub mod x11;
 
+static TEST_PATTERN_VIEWERS: AtomicUsize = AtomicUsize::new(0);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScreenError {
     Unsupported(String),
     NeedsPermission(String),
     Capture(String),
+    /// The capture stream is running but has not delivered its first frame yet.
+    NoFrameYet,
 }
 
 impl std::fmt::Display for ScreenError {
@@ -23,6 +28,7 @@ impl std::fmt::Display for ScreenError {
             Self::Unsupported(message)
             | Self::NeedsPermission(message)
             | Self::Capture(message) => f.write_str(message),
+            Self::NoFrameYet => f.write_str("no frame captured yet"),
         }
     }
 }
@@ -147,13 +153,41 @@ impl CaptureSource {
     pub fn viewer_attached(&mut self) -> Result<(), ScreenError> {
         match self {
             Self::Host => macos::viewer_attached(),
+            Self::TestPattern(_) => {
+                TEST_PATTERN_VIEWERS.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
 
     pub fn viewer_detached(&mut self) {
-        if matches!(self, Self::Host) {
-            macos::viewer_detached();
+        match self {
+            Self::Host => macos::viewer_detached(),
+            Self::TestPattern(_) => {
+                let mut count = TEST_PATTERN_VIEWERS.load(Ordering::Relaxed);
+                while count > 0 {
+                    match TEST_PATTERN_VIEWERS.compare_exchange_weak(
+                        count,
+                        count - 1,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => count = actual,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Number of attached viewers for this source kind (used by lifecycle tests and diagnostics).
+    pub fn viewer_count(&self) -> usize {
+        match self {
+            Self::Host => macos::viewer_count(),
+            Self::TestPattern(_) => TEST_PATTERN_VIEWERS.load(Ordering::Relaxed),
+            _ => 0,
         }
     }
 
@@ -177,9 +211,12 @@ impl CaptureSource {
         }
     }
 
+    /// Stop all capture for this source regardless of viewer count.
     pub fn stop(&mut self) {
-        if matches!(self, Self::Host) {
-            macos::stop_display();
+        match self {
+            Self::Host => macos::stop_display(),
+            Self::TestPattern(_) => TEST_PATTERN_VIEWERS.store(0, Ordering::Relaxed),
+            _ => {}
         }
     }
 

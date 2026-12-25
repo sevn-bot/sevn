@@ -64,6 +64,9 @@ impl VideoTrack {
     }
 
     pub fn detach_viewer(&mut self) {
+        if !self.attached {
+            return;
+        }
         self.attached = false;
         self.next_due = None;
         self.source.viewer_detached();
@@ -129,6 +132,7 @@ impl VideoTrack {
 
 impl Drop for VideoTrack {
     fn drop(&mut self) {
-        self.source.stop();
+        // Only release the viewer this track attached; never stop capture another track owns.
+        self.detach_viewer();
     }
 }

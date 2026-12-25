@@ -1,7 +1,3 @@
 [workspace]
 resolver = "3"
 members = ["crates/sevn-link-proto", "crates/sevn-link", "crates/sevn-link-ffi"]
-
-[patch.crates-io]
-# Patched locally for Xcode 16.4 / macOS 15 SDK: compile-time references to macOS 26 MTLTensor/MTLSamplerReductionMode were removed.
-apple-metal = { path = "vendor/apple-metal" }

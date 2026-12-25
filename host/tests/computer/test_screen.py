@@ -676,3 +676,165 @@ def test_upgrade_from_previous_head(tmp_path: Path) -> None:
         assert db.execute("SELECT id FROM bots").fetchall() == [("bot_fixture",)]
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
     assert "screen_sessions" not in tables
+
+
+def test_input_contract_accepts_drag_button_and_dom_ids() -> None:
+    from sevn.computer.control import validate_event
+    from sevn.computer.errors import ComputerError
+
+    drag = validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": 2})
+    assert drag == {"t": "move", "x": 0.25, "y": 0.75, "button": 2}
+    plain = validate_event({"t": "move", "x": 0.25, "y": 0.75})
+    assert plain == {"t": "move", "x": 0.25, "y": 0.75}
+    with pytest.raises(ComputerError):
+        validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": True})
+
+
+def test_mac_injection_maps_drags_buttons_and_forward_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+
+    mouse_events: list[tuple[int, int]] = []
+    key_events: list[tuple[int, bool]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    def mouse_event(*args: object) -> object:
+        mouse_events.append((int(args[1]), int(args[3])))
+        return 1
+
+    def key_event(*args: object) -> object:
+        key_events.append((int(args[1]), bool(args[2])))
+        return 2
+
+    class FakeCG:
+        CGEventCreateMouseEvent = Fn(mouse_event)
+        CGEventPost = Fn()
+        CGEventCreateKeyboardEvent = Fn(key_event)
+        CGEventSetFlags = Fn()
+        CGEventKeyboardSetUnicodeString = Fn()
+        CFRelease = Fn()
+
+    monkeypatch.setattr(control.ctypes, "CDLL", lambda _path: FakeCG())
+    for event, phase, button in (
+        ({"t": "move", "x": 0.2, "y": 0.3, "button": 2}, 7, 1),
+        ({"t": "move", "x": 0.2, "y": 0.3, "button": 1}, 27, 2),
+        ({"t": "move", "x": 0.2, "y": 0.3}, 5, 0),
+        ({"t": "down", "x": 0.2, "y": 0.3, "button": 2}, 3, 1),
+        ({"t": "up", "x": 0.2, "y": 0.3, "button": 2}, 4, 1),
+        ({"t": "down", "x": 0.2, "y": 0.3, "button": 1}, 25, 2),
+        ({"t": "up", "x": 0.2, "y": 0.3, "button": 1}, 26, 2),
+    ):
+        control._inject_macos(event, 0.2, 0.3, 100, 100)
+        assert mouse_events[-1] == (phase, button), event
+    for key, keycode in (("Delete", 117), ("Backspace", 51)):
+        control._inject_macos({"t": "key", "key": key}, 0.0, 0.0, 100, 100)
+        assert key_events[-2:] == [(keycode, True), (keycode, False)], key
+
+
+def test_x11_injection_maps_drags_buttons_and_forward_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+
+    buttons: list[tuple[int, int]] = []
+    motions: list[tuple[int, int]] = []
+    key_events: list[tuple[int, int]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    keysyms = {b"Delete": 0xFFFF, b"BackSpace": 0x08, b"Control_L": 0xE0}
+
+    class FakeX11:
+        def __init__(self) -> None:
+            self.XOpenDisplay = Fn(lambda *_args: 1)
+            self.XCloseDisplay = Fn()
+            self.XStringToKeysym = Fn(lambda name: keysyms.get(name, 0x1000 + len(name)))
+            self.XKeysymToKeycode = Fn(lambda _display, sym: int(sym) & 0xFF)
+            self.XFlush = Fn()
+
+    class FakeXtst:
+        def __init__(self) -> None:
+            self.XTestFakeMotionEvent = Fn(
+                lambda _d, _s, x, y, _delay: motions.append((int(x), int(y)))
+            )
+            self.XTestFakeButtonEvent = Fn(
+                lambda _d, button, press, _delay: buttons.append((int(button), int(press)))
+            )
+            self.XTestFakeKeyEvent = Fn(
+                lambda _d, code, press, _delay: key_events.append((int(code), int(press)))
+            )
+
+    x11 = FakeX11()
+    xtst = FakeXtst()
+    monkeypatch.setattr(
+        control.ctypes,
+        "CDLL",
+        lambda name: x11 if name == "libX11.so.6" else xtst,
+    )
+    control._inject_x11({"t": "move", "x": 0.5, "y": 0.5, "button": 2}, 0.5, 0.5, 100, 100)
+    assert motions[-1] == (50, 50)
+    assert buttons == []
+    control._inject_x11({"t": "down", "x": 0.5, "y": 0.5, "button": 2}, 0.5, 0.5, 100, 100)
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": 2}, 0.5, 0.5, 100, 100)
+    assert buttons[-2:] == [(3, 1), (3, 0)], "DOM right button maps to X11 button 3"
+    control._inject_x11({"t": "down", "x": 0.5, "y": 0.5, "button": 1}, 0.5, 0.5, 100, 100)
+    control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": 1}, 0.5, 0.5, 100, 100)
+    assert buttons[-2:] == [(2, 1), (2, 0)], "DOM middle button maps to X11 button 2"
+    control._inject_x11({"t": "key", "key": "Delete"}, 0.0, 0.0, 100, 100)
+    assert key_events[-2:] == [(0xFF, 1), (0xFF, 0)]
+    control._inject_x11({"t": "key", "key": "Backspace"}, 0.0, 0.0, 100, 100)
+    assert key_events[-2:] == [(0x08, 1), (0x08, 0)]
+
+
+async def test_snapshot_leaves_a_live_session_and_control_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+    fake_jpeg = {
+        "mime": "image/jpeg",
+        "data": base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii"),
+        "width": 2,
+        "height": 2,
+    }
+
+    async def fake_capture(*_args: object) -> dict[str, object]:
+        return fake_jpeg
+
+    monkeypatch.setattr(screen_service, "_capture_source_jpeg", fake_capture)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        snap, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "browser"}
+        )
+        assert ok(snap)["data"] == fake_jpeg["data"]
+        assert session_id in screen_service._sessions
+        assert screen_service._sessions[session_id].control_on is True
+        assert is_paused(bot["id"]) is True
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert is_paused(bot["id"]) is False

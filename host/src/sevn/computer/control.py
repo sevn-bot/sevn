@@ -102,7 +102,7 @@ _MAC_KEYCODES: Final[dict[str, int]] = {
     "tab": 48,
     "space": 49,
     "backspace": 51,
-    "delete": 51,
+    "delete": 117,
     "forwarddelete": 117,
     "forward_delete": 117,
     "escape": 53,
@@ -164,6 +164,8 @@ _X11_KEY_NAMES: Final[dict[str, str]] = {
     "space": "space",
     "backspace": "BackSpace",
     "delete": "Delete",
+    "forwarddelete": "Delete",
+    "forward_delete": "Delete",
     "escape": "Escape",
     "esc": "Escape",
     "left": "Left",
@@ -292,7 +294,7 @@ def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
         case "move" | "down" | "up" | "wheel":
             clean["x"] = _normalized(event, "x")
             clean["y"] = _normalized(event, "y")
-            if kind in {"down", "up"}:
+            if kind in {"move", "down", "up"}:
                 button = event.get("button")
                 if button is not None and (
                     isinstance(button, bool) or not isinstance(button, int | str)
@@ -300,7 +302,8 @@ def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
                     raise ComputerError("invalid_params", "input button must be a button id")
                 if isinstance(button, str) and len(button) > 16:
                     raise ComputerError("invalid_params", "input button is too long")
-                clean["button"] = button
+                if kind in {"down", "up"} or button is not None:
+                    clean["button"] = button
             if kind == "wheel":
                 for name in ("dx", "dy"):
                     value = _finite_number(event, name, required=False)
@@ -440,6 +443,8 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
     mapped: dict[str, object]
     if kind == "move":
         mapped = {"type": "move", "x": x, "y": y}
+        if event.get("button") is not None:
+            mapped["button"] = event.get("button")
     elif kind in {"down", "up"}:
         mapped = {"type": kind, "x": x, "y": y, "button": event.get("button")}
     elif kind == "wheel":
@@ -541,7 +546,13 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
                 cg.CFRelease(up)
 
     if kind == "move":
-        post_mouse(5, 0)
+        raw_button = event.get("button")
+        if raw_button is None:
+            post_mouse(5, 0)
+        else:
+            button, _, _ = _mac_button(raw_button)
+            drag_phase = {0: 6, 1: 7, 2: 27}.get(button, 6)
+            post_mouse(drag_phase, button)
     elif kind in {"down", "up"}:
         button, down_phase, up_phase = _mac_button(event.get("button"))
         post_mouse(down_phase if kind == "down" else up_phase, button)

@@ -235,7 +235,18 @@ async def dispatch_input(session: CDPSession, event: Mapping[str, object]) -> No
     kind = event.get("type")
     if kind == "move":
         x, y = _coordinate(event, "x"), _coordinate(event, "y")
-        await session.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        moved: dict[str, object] = {"type": "mouseMoved", "x": x, "y": y}
+        if event.get("button") is not None:
+            button = _mouse_button(event.get("button"))
+            moved["button"] = button
+            moved["buttons"] = {
+                "left": 1,
+                "right": 2,
+                "middle": 4,
+                "back": 8,
+                "forward": 16,
+            }.get(button, 0)
+        await session.send("Input.dispatchMouseEvent", moved)
     elif kind == "click":
         x, y = _coordinate(event, "x"), _coordinate(event, "y")
         for phase in ("mousePressed", "mouseReleased"):

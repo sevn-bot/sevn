@@ -3,6 +3,9 @@
 //! The engine owns a platform capture stream behind [`CaptureStream`] so unit tests can
 //! exercise permission-free lifecycle rules with a fake. The real macOS implementation is
 //! a ScreenCaptureKit `SCStream`; no stream or frame is produced while no viewer is attached.
+//! Viewers are counted, so one peer closing or detaching never stops another peer's video.
+
+use std::time::{Duration, Instant};
 
 use super::{Frame, ScreenError};
 
@@ -23,12 +26,12 @@ pub trait CaptureStream: Send {
 }
 
 /// Lifecycle wrapper enforcing viewer-only capture, newest-frame delivery, display-change
-/// restarts, sleep/wake, and deterministic stop.
+/// restarts, sleep/wake recovery, and deterministic stop.
 pub struct LiveCapture<S: CaptureStream> {
     stream: S,
-    viewer: bool,
+    viewers: usize,
     running: bool,
-    suspended: bool,
+    sleeping: bool,
     last: Option<Frame>,
 }
 
@@ -36,9 +39,9 @@ impl<S: CaptureStream> LiveCapture<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
-            viewer: false,
+            viewers: 0,
             running: false,
-            suspended: false,
+            sleeping: false,
             last: None,
         }
     }
@@ -55,64 +58,75 @@ impl<S: CaptureStream> LiveCapture<S> {
         &mut self.stream
     }
 
+    pub fn viewer_count(&self) -> usize {
+        self.viewers
+    }
+
     pub fn is_viewer_attached(&self) -> bool {
-        self.viewer
+        self.viewers > 0
     }
 
     pub fn viewer_attached(&mut self) -> Result<(), ScreenError> {
-        self.viewer = true;
-        if !self.suspended {
+        self.viewers += 1;
+        if !self.sleeping && !self.stream.is_asleep() {
             self.ensure_running()?;
         }
         Ok(())
     }
 
     pub fn viewer_detached(&mut self) {
-        self.viewer = false;
-        self.stop_running();
+        self.viewers = self.viewers.saturating_sub(1);
+        if self.viewers == 0 {
+            self.stop_running();
+        }
     }
 
     /// Display reconfiguration (resolution/arrangement change): restart with fresh config.
     pub fn display_changed(&mut self) -> Result<(), ScreenError> {
         self.stop_running();
-        if self.viewer && !self.suspended {
+        if self.viewers > 0 && !self.sleeping && !self.stream.is_asleep() {
             self.ensure_running()?;
         }
         Ok(())
     }
 
     pub fn sleep(&mut self) {
-        self.suspended = true;
+        self.sleeping = true;
         self.stop_running();
     }
 
     pub fn wake(&mut self) -> Result<(), ScreenError> {
-        self.suspended = false;
-        if self.viewer {
+        self.sleeping = false;
+        if self.viewers > 0 && !self.stream.is_asleep() {
             self.ensure_running()?;
         }
         Ok(())
     }
 
     pub fn stop(&mut self) {
-        self.viewer = false;
-        self.suspended = false;
+        self.viewers = 0;
+        self.sleeping = false;
         self.stop_running();
     }
 
     /// Return the newest frame when a viewer is attached; never touches capture without one.
+    ///
+    /// A display that was observed asleep stops the stream; once `is_asleep()` is false again
+    /// the next capture restarts the stream without any external wake signal.
     pub fn capture(&mut self, timestamp_us: u64) -> Result<Frame, ScreenError> {
-        if !self.viewer || self.suspended {
+        if self.viewers == 0 {
             return Err(ScreenError::Capture(
                 "screen capture is paused without a viewer".to_owned(),
             ));
         }
-        self.ensure_running()?;
-        if self.stream.is_asleep() {
-            self.stop_running();
-            self.suspended = true;
+        if self.sleeping {
             return Err(ScreenError::Capture("the display is asleep".to_owned()));
         }
+        if self.stream.is_asleep() {
+            self.stop_running();
+            return Err(ScreenError::Capture("the display is asleep".to_owned()));
+        }
+        self.ensure_running()?;
         if self.stream.display_changed() {
             self.stop_running();
             self.ensure_running()?;
@@ -120,10 +134,7 @@ impl<S: CaptureStream> LiveCapture<S> {
         if let Some(frame) = self.stream.take_latest() {
             self.last = Some(frame);
         }
-        let mut frame = self
-            .last
-            .clone()
-            .ok_or_else(|| ScreenError::Capture("no frame captured yet".to_owned()))?;
+        let mut frame = self.last.clone().ok_or(ScreenError::NoFrameYet)?;
         frame.timestamp_us = timestamp_us;
         Ok(frame)
     }
@@ -149,5 +160,31 @@ impl<S: CaptureStream> LiveCapture<S> {
 impl<S: CaptureStream> Drop for LiveCapture<S> {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Poll `capture` until it yields a frame or `timeout` elapses.
+///
+/// Only [`ScreenError::NoFrameYet`] is retried; permission, sleep and unsupported errors fail
+/// immediately. The timeout bounds how long an async capture (such as ScreenCaptureKit's
+/// first frame) can delay a snapshot.
+pub fn wait_for_first_frame<F>(mut capture: F, timeout: Duration) -> Result<Frame, ScreenError>
+where
+    F: FnMut(u64) -> Result<Frame, ScreenError>,
+{
+    let started = Instant::now();
+    loop {
+        match capture(super::now_us().max(1)) {
+            Ok(frame) => return Ok(frame),
+            Err(ScreenError::NoFrameYet) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(ScreenError::NoFrameYet) => {
+                return Err(ScreenError::Capture(
+                    "timed out waiting for the first frame".to_owned(),
+                ));
+            }
+            Err(err) => return Err(err),
+        }
     }
 }

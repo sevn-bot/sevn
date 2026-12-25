@@ -258,6 +258,73 @@ final class ComputerTests: XCTestCase {
         XCTAssertEqual(events[1]["key"]?.stringValue, "Enter")
     }
 
+    func testControlPointerDragsAndButtonsUseDomIds() throws {
+        let view = ScreenControlView()
+        view.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: x, y: y),
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+        }
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 50, y: 25))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 60, y: 25))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 60, y: 25))
+        view.rightMouseDown(with: try mouse(.rightMouseDown, x: 50, y: 25))
+        view.rightMouseDragged(with: try mouse(.rightMouseDragged, x: 60, y: 25))
+        view.rightMouseUp(with: try mouse(.rightMouseUp, x: 60, y: 25))
+        view.otherMouseDown(with: try mouse(.otherMouseDown, x: 50, y: 25))
+        view.otherMouseDragged(with: try mouse(.otherMouseDragged, x: 60, y: 25))
+        view.otherMouseUp(with: try mouse(.otherMouseUp, x: 60, y: 25))
+        XCTAssertEqual(
+            events.map { "\($0["t"]?.stringValue ?? ""):\($0["button"]?.intValue ?? -1)" },
+            [
+                "down:0", "move:0", "up:0",
+                "down:2", "move:2", "up:2",
+                "down:1", "move:1", "up:1",
+            ]
+        )
+    }
+
+    func testControlKeyDownDistinguishesForwardDeleteAndBackspace() throws {
+        let view = ScreenControlView()
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        func key(_ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    characters: code == 117 ? "\u{7f}" : "\u{8}",
+                    charactersIgnoringModifiers: code == 117 ? "\u{7f}" : "\u{8}",
+                    isARepeat: false,
+                    keyCode: code
+                )
+            )
+        }
+        view.keyDown(with: try key(117))
+        view.keyDown(with: try key(51))
+        XCTAssertEqual(events.map { $0["key"]?.stringValue }, ["Delete", "Backspace"])
+        XCTAssertEqual(events.map { $0["t"]?.stringValue }, ["key", "key"])
+    }
+
     func testClosingComputerWindowCollapsesScreenSession() async throws {
         let bot = sampleBot()
         let (session, connection, directory) = try await makeSession(

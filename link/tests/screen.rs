@@ -203,3 +203,218 @@ fn live_capture_is_viewer_gated_newest_wins_and_stops_cleanly() {
     assert!(!live.is_viewer_attached());
     assert!(!live.is_running());
 }
+
+#[test]
+fn live_capture_resumes_after_observed_sleep_and_display_change_without_helpers() {
+    use sevn_link::screen::live::LiveCapture;
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    live.viewer_attached().expect("viewer starts stream");
+    assert_eq!(live.stream().started, 1);
+    live.stream_mut().latest = Some(test_frame(1));
+    assert_eq!(live.capture(10).expect("initial frame").rgb, vec![1; 12]);
+
+    // The display sleeps: capture observes it, stops the stream, and reports an error.
+    live.stream_mut().asleep = true;
+    assert!(live.capture(20).is_err());
+    assert!(!live.is_running());
+    assert_eq!(live.stream().stopped, 1);
+
+    // The display wakes: the very next capture restarts without a wake() call.
+    live.stream_mut().asleep = false;
+    live.stream_mut().latest = Some(test_frame(2));
+    assert_eq!(live.capture(30).expect("resumed frame").rgb, vec![2; 12]);
+    assert!(live.is_running());
+    assert_eq!(live.stream().started, 2, "capture restarted after sleep");
+
+    // A display reconfiguration observed during capture also restarts the stream.
+    live.stream_mut().changed = true;
+    assert!(live.capture(40).is_err(), "new stream has no frame yet");
+    assert!(live.is_running());
+    assert_eq!(live.stream().started, 3);
+    assert_eq!(live.stream().stopped, 2);
+    live.stream_mut().latest = Some(test_frame(3));
+    assert_eq!(
+        live.capture(50).expect("frame after display change").rgb,
+        vec![3; 12]
+    );
+}
+
+#[test]
+fn live_capture_counts_viewers_and_stops_only_when_the_last_detaches() {
+    use sevn_link::screen::live::LiveCapture;
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    live.viewer_attached().expect("first viewer");
+    live.viewer_attached().expect("second viewer");
+    assert_eq!(live.viewer_count(), 2);
+    assert!(live.is_running());
+    assert_eq!(
+        live.stream().started,
+        1,
+        "one shared stream for both viewers"
+    );
+
+    live.viewer_detached();
+    assert_eq!(live.viewer_count(), 1);
+    assert!(
+        live.is_running(),
+        "first detach must keep capture for the second viewer"
+    );
+    assert_eq!(live.stream().stopped, 0);
+    live.stream_mut().latest = Some(test_frame(7));
+    assert_eq!(
+        live.capture(10).expect("remaining viewer frame").rgb,
+        vec![7; 12]
+    );
+
+    live.viewer_detached();
+    assert_eq!(live.viewer_count(), 0);
+    assert!(!live.is_running());
+    assert_eq!(live.stream().stopped, 1);
+    live.viewer_detached();
+    assert_eq!(live.viewer_count(), 0, "extra detach is ignored");
+}
+
+#[test]
+fn wait_for_first_frame_polls_until_frame_and_bounds_the_wait() {
+    use std::time::{Duration, Instant};
+
+    use sevn_link::screen::ScreenError;
+    use sevn_link::screen::live::wait_for_first_frame;
+
+    let mut calls = 0;
+    let frame = wait_for_first_frame(
+        |timestamp_us| {
+            calls += 1;
+            if calls < 3 {
+                Err(ScreenError::NoFrameYet)
+            } else {
+                Ok(sevn_link::screen::Frame::new(
+                    2,
+                    2,
+                    timestamp_us,
+                    vec![9; 12],
+                ))
+            }
+        },
+        Duration::from_secs(1),
+    )
+    .expect("third poll yields the first frame");
+    assert_eq!(calls, 3);
+    assert_eq!(frame.rgb, vec![9; 12]);
+
+    let started = Instant::now();
+    let timed_out = wait_for_first_frame(
+        |_| Err::<sevn_link::screen::Frame, _>(ScreenError::NoFrameYet),
+        Duration::from_millis(30),
+    )
+    .expect_err("a missing first frame times out");
+    assert!(timed_out.to_string().contains("timed out"), "{timed_out}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "wait must be bounded"
+    );
+
+    let mut attempts = 0;
+    let denied = wait_for_first_frame(
+        |_| {
+            attempts += 1;
+            Err::<sevn_link::screen::Frame, _>(ScreenError::NeedsPermission("no".to_owned()))
+        },
+        Duration::from_secs(1),
+    )
+    .expect_err("permission errors fail immediately");
+    assert_eq!(attempts, 1);
+    assert!(denied.to_string().contains("no"));
+}
+
+#[test]
+fn snapshot_wait_for_first_frame_does_not_disturb_a_live_viewer() {
+    use std::time::Duration;
+
+    use sevn_link::screen::live::{LiveCapture, wait_for_first_frame};
+    use sevn_link::screen::{Frame, ScreenError};
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    live.viewer_attached()
+        .expect("live viewer starts the stream");
+    assert_eq!(live.viewer_count(), 1);
+    assert_eq!(live.stream().started, 1);
+
+    // A snapshot opens a second viewer while the live viewer stays attached.
+    live.viewer_attached()
+        .expect("snapshot viewer shares capture");
+    assert_eq!(live.viewer_count(), 2);
+    assert_eq!(
+        live.stream().started,
+        1,
+        "one capture shared by both viewers"
+    );
+    let mut polls = 0;
+    let frame = wait_for_first_frame(
+        |timestamp_us| {
+            polls += 1;
+            if polls == 2 {
+                live.stream_mut().latest = Some(Frame::new(2, 2, timestamp_us, vec![8; 12]));
+            }
+            live.capture(timestamp_us)
+        },
+        Duration::from_secs(1),
+    )
+    .expect("snapshot gets the first frame");
+    assert_eq!(polls, 2);
+    assert_eq!(frame.rgb, vec![8; 12]);
+
+    // The snapshot detaches; the live viewer keeps its running stream and frames.
+    live.viewer_detached();
+    assert_eq!(live.viewer_count(), 1);
+    assert!(live.is_running());
+    assert_eq!(live.stream().stopped, 0);
+    assert_eq!(
+        live.capture(99).expect("live viewer stays fed").rgb,
+        vec![8; 12]
+    );
+    assert_eq!(live.stream().started, 1);
+
+    live.viewer_detached();
+    assert_eq!(live.viewer_count(), 0);
+    assert!(!live.is_running());
+    assert_eq!(live.stream().stopped, 1);
+    assert!(matches!(
+        live.capture(100),
+        Err(ScreenError::Capture(message)) if message.contains("paused")
+    ));
+}
+
+#[test]
+fn capture_jpeg_selftest_returns_a_decodable_jpeg() {
+    let output = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
+        .args([
+            "selftest",
+            "capture-jpeg",
+            "--screen-source",
+            "test-pattern",
+        ])
+        .output()
+        .expect("run capture-jpeg selftest");
+    assert!(
+        output.status.success(),
+        "capture-jpeg selftest failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("capture jpeg json");
+    assert_eq!(
+        report.get("mime").and_then(Value::as_str),
+        Some("image/jpeg")
+    );
+    let encoded = report
+        .get("data")
+        .and_then(Value::as_str)
+        .expect("base64 jpeg data");
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+        .expect("valid base64");
+    assert!(bytes.starts_with(b"\xff\xd8"), "not a JPEG");
+    assert!(report.get("width").and_then(Value::as_u64).unwrap_or(0) > 0);
+    assert!(report.get("height").and_then(Value::as_u64).unwrap_or(0) > 0);
+}
