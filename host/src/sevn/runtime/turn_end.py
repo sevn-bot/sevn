@@ -69,7 +69,7 @@ async def record_turn_failure(
         if _leave_failure_alone(turn) or (
             turn is not None
             and turn.status == "waiting"
-            and await _has_waiting_pending(session, turn.id)
+            and await has_waiting_pending(session, turn.id)
         ):
             return
         now = utcnow()
@@ -172,7 +172,7 @@ def _failed_usage(exc: BaseException) -> dict[str, object]:
     return interrupted_usage()
 
 
-async def _has_waiting_pending(session: AsyncSession, turn_id: str) -> bool:
+async def has_waiting_pending(session: AsyncSession, turn_id: str) -> bool:
     rows = await session.execute(
         select(PendingRow.kind, PendingRow.payload)
         .where(PendingRow.turn_id == turn_id)
@@ -326,7 +326,7 @@ async def close_question_turns(session: AsyncSession, agent_id: str, now: dateti
         if calls is not None:
             approvals = approvals.where(PendingRow.tool_call_id.in_(calls))
         approval = await session.scalar(approvals.limit(1))
-        if approval is not None or await _has_waiting_pending(session, turn.id):
+        if approval is not None or await has_waiting_pending(session, turn.id):
             continue
         turn.status = "done"
         turn.finished_at = now

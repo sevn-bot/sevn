@@ -55,6 +55,7 @@ from sevn.runtime.events import ApprovalCall, RuntimeEvent
 from sevn.runtime.transfer import transfer_for
 from sevn.runtime.turn_end import (
     failure_text,
+    has_waiting_pending,
 )
 from sevn.runtime.turn_store import (
     agent_event,
@@ -358,14 +359,15 @@ class TurnRunner:
                     await self._persist_cancelled(
                         turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
                     )
-                elif outcome.approvals or await PendingService().has_waiting(turn_id):
+                    return
+                if outcome.approvals or await PendingService().has_waiting(turn_id):
                     # A question marks the turn waiting before this final write.
                     # If cancelled now, finish the transaction before the worker
                     # persists cancellation; interrupting a SQLite statement can
                     # leave its writer lock held until the cursor is collected.
                     saving = asyncio.create_task(
-                        self._persist_waiting(
-                            turn_id, started, job, agent, bot, outcome, stored=stored
+                        self._persist_paused(
+                            turn_id, started, job, agent, bot, outcome, stored=stored, noted=noted
                         )
                     )
                     cancelled = False
@@ -591,7 +593,8 @@ class TurnRunner:
         judged_silent = job.routine_silence and await assess_silence(outcome.text)
         finished_at = utcnow()
         async with open_session() as session:
-            if await _is_cancelled(session, turn_id):
+            stored_status = await _status(session, turn_id)
+            if stored_status == "cancelled":
                 await MemoryStore().rollback(turn_id)
                 return
             await MemoryStore().write(session, turn_id)
@@ -646,6 +649,14 @@ class TurnRunner:
             for event in events:
                 session.add(event)
             await drop_locks(session, agent.id)
+            if stored_status != "done" and self._cancel_flagged(turn_id):
+                # The worker flags a cancel, then waits for this task before storing
+                # it. Committing now would leave a done turn, and the cancel lost.
+                await session.rollback()
+                await self._persist_cancelled(
+                    turn_id, started, job, agent, bot, stored=stored, usage=outcome.usage
+                )
+                return
             await session.commit()
             if job.origin != EVAL_ORIGIN:
                 maybe_sample(turn_id)
@@ -663,6 +674,34 @@ class TurnRunner:
         )
         await complete_peer_job(job.id, agent.id, bot.id, outcome.text)
 
+    def _cancel_flagged(self, turn_id: str) -> bool:
+        return self._watch is not None and self._watch.cancelled(turn_id)
+
+    async def _persist_paused(
+        self,
+        turn_id: str,
+        started: datetime,
+        job: _Job,
+        agent: AgentRecord,
+        bot: BotRecord,
+        outcome: _Outcome,
+        *,
+        stored: bool,
+        noted: list[str],
+    ) -> None:
+        """Store a turn that paused, or finish it when its answer already arrived.
+
+        The answer has usually marked such a turn ``done`` and committed its
+        memory, so a cancel comes too late and the turn still gets its reply. The
+        answer leaves a turn that also had an approval open; ``_persist_done``
+        stores a cancel there.
+        """
+        if await self._persist_waiting(turn_id, started, job, agent, bot, outcome, stored=stored):
+            return
+        await self._persist_done(
+            turn_id, started, job, agent, bot, outcome, stored=stored, noted=noted
+        )
+
     async def _persist_waiting(
         self,
         turn_id: str,
@@ -673,10 +712,22 @@ class TurnRunner:
         outcome: _Outcome,
         *,
         stored: bool,
-    ) -> None:
+    ) -> bool:
+        """Store the paused turn. False when its last question was answered meanwhile.
+
+        Nothing would wake a turn stored as waiting after its answer, and the
+        answer's own job would stay queued behind it.
+        """
         async with open_session() as session:
+            # Take SQLite's write lock before reading, so an answer lands either
+            # before the check below or after this turn is stored.
+            await session.execute(
+                update(TurnRow).where(TurnRow.id == turn_id).values(status=TurnRow.status)
+            )
             if await _is_cancelled(session, turn_id):
-                return
+                return True
+            if not outcome.approvals and not await has_waiting_pending(session, turn_id):
+                return False
             await _bind_turn(
                 session,
                 stored=stored,
@@ -713,6 +764,7 @@ class TurnRunner:
             await session.commit()
             for event in events:
                 await self._hub.relay(event)
+        return True
 
     async def _persist_cancelled(
         self,
@@ -974,9 +1026,12 @@ async def _bind_turn(
     return row
 
 
+async def _status(session: AsyncSession, turn_id: str) -> str | None:
+    return await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
+
+
 async def _is_cancelled(session: AsyncSession, turn_id: str) -> bool:
-    status = await session.scalar(select(TurnRow.status).where(TurnRow.id == turn_id))
-    return status == "cancelled"
+    return await _status(session, turn_id) == "cancelled"
 
 
 async def _queued_turn_id(job_id: str) -> str | None:
