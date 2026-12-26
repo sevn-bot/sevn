@@ -150,28 +150,37 @@ def _ci() -> dict[str, Any]:
     return _yaml(_ROOT / ".github" / "workflows" / "ci.yml")
 
 
-def test_ci_runs_only_on_pushes_to_main_and_test() -> None:
-    assert _on(_ci()) == {"push": {"branches": ["main", "test"]}}
-
-
-def test_ci_runs_core_jobs_on_test_and_every_job_on_main() -> None:
-    conditions = {name: job.get("if") for name, job in _ci()["jobs"].items()}
-    main_only = "github.ref == 'refs/heads/main'"
-    assert conditions == {
-        "ci": None,
-        "host-arch": None,
-        "images": None,
-        "apple-macos": None,
-        "install-sh": main_only,
-        "linux-app": main_only,
-        "linux-app-smoke": main_only,
+def test_ci_runs_on_push_and_pull_request_to_main_and_test() -> None:
+    assert _on(_ci()) == {
+        "push": {"branches": ["main", "test"]},
+        "pull_request": {"branches": ["main", "test"]},
     }
 
 
-def test_existing_ci_job_keeps_its_name() -> None:
+def test_ci_main_tier_gates_integration_jobs() -> None:
     jobs = _ci()["jobs"]
-    assert "ci" in jobs
-    assert "make ci" in _steps_text(jobs["ci"])
+    main_marker = "refs/heads/main"
+    for name in (
+        "install-sh",
+        "e2e",
+        "host-arch",
+        "images",
+        "linux-app",
+        "linux-app-smoke",
+        "apple-xcframework",
+    ):
+        cond = str(jobs[name].get("if", ""))
+        assert main_marker in cond, (name, cond)
+    assert jobs["lint-typecheck"].get("if") is None
+    assert jobs["changes"].get("if") is None
+
+
+def test_ci_split_jobs_replace_monolithic_make_ci() -> None:
+    jobs = _ci()["jobs"]
+    assert "ci" not in jobs
+    assert "make ci-fast" in _steps_text(jobs["lint-typecheck"])
+    assert "make test-host" in _steps_text(jobs["test-host"])
+    assert jobs["changes"]["steps"][1]["uses"].startswith("dorny/paths-filter@")
 
 
 def test_host_arch_job_runs_host_tests_in_archlinux() -> None:
@@ -208,7 +217,7 @@ def test_images_job_builds_both_images_and_checks_runtimes() -> None:
 
 def test_new_ci_jobs_use_no_secrets() -> None:
     jobs = _ci()["jobs"]
-    for name in ("host-arch", "install-sh", "images"):
+    for name in ("host-arch", "install-sh", "images", "lint-typecheck", "test-host"):
         assert "${{ secrets" not in str(jobs[name]), name
 
 

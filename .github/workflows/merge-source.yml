@@ -1,0 +1,51 @@
+name: merge-source
+
+# pull_request_target loads this workflow from the base branch (main). The first
+# promotion that adds this file to main will not run it until main contains it;
+# merge this workflow via test first, then enable the required check on main.
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+concurrency:
+  group: merge-source-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  merge-source:
+    name: Merge source (test only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      BASE_REPO: ${{ github.repository }}
+      ALLOWED_HEAD: test
+    steps:
+      - name: Verify merge source
+        run: |
+          if [ "$HEAD_REPO" = "$BASE_REPO" ] && [ "$HEAD_REF" = "$ALLOWED_HEAD" ]; then
+            {
+              echo "### Merge source OK"
+              echo ""
+              echo "Pull request branch \`$HEAD_REF\` from \`$HEAD_REPO\` is allowed to merge into \`main\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "### Merge source rejected"
+            echo ""
+            echo "Only branch \`$ALLOWED_HEAD\` from \`$BASE_REPO\` may merge into \`main\`."
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| HEAD ref | \`$HEAD_REF\` |"
+            echo "| HEAD repo | \`$HEAD_REPO\` |"
+            echo "| Base repo | \`$BASE_REPO\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Only branch $ALLOWED_HEAD from this repository may merge into main (got $HEAD_REF from $HEAD_REPO)."
+          exit 1

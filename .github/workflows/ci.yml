@@ -1,15 +1,93 @@
 name: ci
 
-# Pushes to test run ci, host-arch and images. Pushes to main run every job.
+# PRs and pushes to test run the lightweight tier; promotion PRs to main and pushes to main run the full tier.
 on:
   push:
     branches: [main, test]
+  pull_request:
+    branches: [main, test]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  ci:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      host: ${{ steps.filter.outputs.host }}
+      web: ${{ steps.filter.outputs.web }}
+      link: ${{ steps.filter.outputs.link }}
+      edge: ${{ steps.filter.outputs.edge }}
+      deploy: ${{ steps.filter.outputs.deploy }}
+      apple: ${{ steps.filter.outputs.apple }}
+      linux-app: ${{ steps.filter.outputs.linux-app }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Path filters
+        uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+        id: filter
+        with:
+          filters: |
+            host:
+              - 'host/**'
+              - 'README.md'
+              - 'docs/**'
+              - 'scripts/**'
+              - 'skills/**'
+              - '**/pyproject.toml'
+              - 'uv.lock'
+              - 'Makefile'
+              - '.github/workflows/**'
+              - 'contracts/**'
+              - 'deploy/**'
+              - 'apps/apple/**'
+            web:
+              - 'web/**'
+              - 'contracts/**'
+              - 'Makefile'
+            link:
+              - 'link/**'
+              - 'contracts/**'
+              - 'Makefile'
+            edge:
+              - 'edge/**'
+            deploy:
+              - 'deploy/**'
+              - 'host/**'
+              - 'web/**'
+              - 'skills/**'
+              - '**/pyproject.toml'
+              - 'uv.lock'
+              - '.dockerignore'
+            apple:
+              - 'apps/apple/**'
+              - 'link/**'
+              - 'host/**'
+              - 'web/**'
+              - 'skills/**'
+              - '**/pyproject.toml'
+              - 'uv.lock'
+              - 'contracts/**'
+              - 'Makefile'
+            linux-app:
+              - 'apps/linux/**'
+              - 'web/**'
+              - 'host/**'
+              - 'skills/**'
+              - '**/pyproject.toml'
+              - 'uv.lock'
+              - 'contracts/**'
+              - 'Makefile'
+
+  lint-typecheck:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -44,8 +122,47 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal -c rustfmt,clippy
           rustup default 1.98.1
 
-      - name: Install Playwright browsers
-        run: pnpm --dir web exec playwright install --with-deps chromium
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
+      - name: ci-fast
+        run: make ci-fast
+
+  test-host:
+    needs: changes
+    if: needs.changes.outputs.host == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Setup
+        run: |
+          uv sync --all-packages --all-groups --python 3.13
+          pnpm --dir web install --frozen-lockfile
 
       - name: Install bubblewrap
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
@@ -55,20 +172,222 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
 
-      - name: CI
-        # The linux-app jobs below run the Linux app suites with their system libraries.
+      - name: Cache Playwright browsers
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-test-host-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            playwright-test-host-
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir web exec playwright install --with-deps chromium
+
+      - name: test-host
         env:
           SEVN_SKIP_LINUX_APP: "1"
-        run: make ci
+          SEVN_PYTEST_XDIST: "1"
+          PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+        run: make test-host
+
+  test-web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Setup web
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: test-web
+        run: make test-web
+
+  test-link:
+    needs: changes
+    if: needs.changes.outputs.link == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal -c rustfmt,clippy
+          rustup default 1.98.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
+      - name: test-link
+        run: make test-link
+
+  test-edge:
+    needs: changes
+    if: needs.changes.outputs.edge == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Skip when edge is absent
+        id: edge_present
+        run: |
+          if [ -f edge/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install pnpm
+        if: steps.edge_present.outputs.present == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        if: steps.edge_present.outputs.present == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: edge/pnpm-lock.yaml
+
+      - name: Setup edge
+        if: steps.edge_present.outputs.present == 'true'
+        run: pnpm --dir edge install --frozen-lockfile
+
+      - name: test-edge
+        if: steps.edge_present.outputs.present == 'true'
+        run: make test-edge
+
+      - name: test-edge (skipped)
+        if: steps.edge_present.outputs.present != 'true'
+        run: echo 'skip — edge not present'
+
+  e2e:
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Setup
+        run: |
+          uv sync --all-packages --all-groups --python 3.13
+          pnpm --dir web install --frozen-lockfile
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir web exec playwright install --with-deps chromium
+
+      - name: e2e
+        run: make e2e
+
+  build-web:
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: build
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          make build
 
   # Plan 0025 D12: the host suite on Arch Linux (the Omarchy base); the web
   # dependencies are installed because the contracts check runs json2ts. The
   # container is privileged so the bubblewrap tests can create namespaces, and
   # the tests run as an unprivileged user that owns the checkout.
   host-arch:
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.host == 'true'
     runs-on: ubuntu-latest
-    # --init: the default PID 1 (`tail -f /dev/null`) never reaps orphans, so the
-    # shell-timeout tests would see their killed children linger as zombies.
     container:
       image: archlinux:base
       options: --privileged --init
@@ -81,6 +400,22 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Create builder user
+        run: useradd --create-home --uid 1001 builder
+
+      - name: Cache uv and pnpm deps
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: |
+            .venv
+            web/node_modules
+            /home/builder/.cache/uv
+            /home/builder/.local/share/uv
+            /home/builder/.local/share/pnpm/store
+          key: host-arch-${{ hashFiles('uv.lock', 'web/pnpm-lock.yaml') }}
+          restore-keys: |
+            host-arch-
 
       - name: Install pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -95,15 +430,13 @@ jobs:
 
       - name: Host tests
         run: |
-          useradd --create-home --uid 1001 builder
+          chown -R builder /home/builder
           chown -R builder "$GITHUB_WORKSPACE"
           runuser -u builder -- env HOME=/home/builder sh -c \
             'pnpm --dir web install --frozen-lockfile && uv sync --all-packages --all-groups --python 3.13 && make test-host'
 
-  # Plan 0025 D12: shellcheck, then deploy/install.sh from a built wheel in
-  # clean Ubuntu 24.04 and Arch Linux containers, then `sevn doctor --json`.
   install-sh:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -147,7 +480,6 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           mkdir -p "$RUNNER_TEMP/out"
-          # An Arch install has synced package databases; the image ships none.
           docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/out:/out" -w /src "$IMAGE" sh -c '
             set -eu
             if command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; fi
@@ -158,9 +490,11 @@ jobs:
           jq -e '.platform == "container" and .bubblewrap != null and .version != null' \
             "$RUNNER_TEMP/out/doctor.json"
 
-  # Plan 0025 D12: build both images, run each, wait for /health, and check
-  # that `sevn runtimes list` reports every manifest runtime as managed.
   images:
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -211,11 +545,11 @@ jobs:
         if: failure()
         run: docker logs sevn-ci || true
 
-  # Plan 0072 D8: the Linux desktop app (apps/linux, Tauri 2): rustfmt, clippy, the Rust suites
-  # on a private session bus with an unlocked test keyring (make test-linux-app), and the
-  # x86_64 AppImage. arm64 builds only in release-linux.yml.
   linux-app:
-    if: github.ref == 'refs/heads/main'
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.linux-app == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -235,6 +569,11 @@ jobs:
         run: |
           rustup toolchain install 1.98.1 --profile minimal -c rustfmt,clippy
           rustup default 1.98.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/linux/src-tauri
 
       - name: Install pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
@@ -268,10 +607,11 @@ jobs:
       - name: AppImage
         run: make build-linux-app
 
-  # Plan 0072 D8: the WebdriverIO smoke through tauri-driver under xvfb-run: load the app, pair
-  # it with a local `sevn serve` by short code, see a bot, approve from a notification.
   linux-app-smoke:
-    if: github.ref == 'refs/heads/main'
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.linux-app == 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -292,6 +632,11 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
           cargo install tauri-driver --version 2.2.0 --locked
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/linux/src-tauri
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -320,11 +665,13 @@ jobs:
       - name: Smoke
         run: make test-linux-app-e2e
 
-  # Plan 0070 D11: the SwiftUI multiplatform app. Builds and tests the macOS target on a
-  # macOS runner; the iOS target is compiled only (shipped in 0090).
-  apple-macos:
+  apple-xcframework:
+    needs: changes
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.apple == 'true'
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -359,20 +706,163 @@ jobs:
           rustup default 1.98.1
           rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
 
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
       - name: Build the SevnLink XCFramework
         run: make build-xcframework
 
+      - name: Upload XCFramework
+        uses: actions/upload-artifact@babccce4d52df4829a72cd2bbbf9a0f1f8568d4b # v4
+        with:
+          name: sevnlink-xcframework
+          path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
+          retention-days: 1
+
+  apple-test-macos:
+    needs: [changes, apple-xcframework]
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download XCFramework
+        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        with:
+          name: sevnlink-xcframework
+          path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.8.0
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Setup
+        run: make setup
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
       - name: Test the macOS app (SWIFT + bundle)
+        env:
+          SEVN_XCFRAMEWORK_READY: "1"
         run: make test-apple
 
+  apple-test-link-ios:
+    needs: [changes, apple-xcframework]
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download XCFramework
+        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        with:
+          name: sevnlink-xcframework
+          path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Setup host
+        run: uv sync --all-packages --all-groups --python 3.13
+
+      - name: Install Rust 1.98.1
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: link
+
       - name: Test the SevnLink client on the iOS Simulator
+        env:
+          SEVN_XCFRAMEWORK_READY: "1"
         run: make test-link-ios
+
+  apple-build-macos:
+    needs: [changes, apple-xcframework]
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download XCFramework
+        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        with:
+          name: sevnlink-xcframework
+          path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
 
       - name: Build Sevn-macOS (unsigned)
         run: |
           xcodebuild build -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS \
             -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO
+
+  apple-build-ios:
+    needs: [changes, apple-xcframework]
+    if: >-
+      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
+      && needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download XCFramework
+        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        with:
+          name: sevnlink-xcframework
+          path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
 
       - name: Build Sevn-iOS (unsigned)
         run: |
