@@ -95,6 +95,17 @@ function boundedTextOf(data: unknown): string | null {
   return wsEncoder.encode(text).byteLength > MAX_WS_MESSAGE_BYTES ? null : text;
 }
 
+function decodeSegment(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch (error) {
+    if (error instanceof URIError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -179,7 +190,10 @@ export class HostDO {
       return Response.json({ known });
     }
     if (path.startsWith("/v1/host/")) {
-      const hostId = decodeURIComponent(path.slice("/v1/host/".length));
+      const hostId = decodeSegment(path.slice("/v1/host/".length));
+      if (hostId === null || hostId === "") {
+        return Response.json({ error: "not_found" }, { status: 404 });
+      }
       return this.openHost(hostId);
     }
     if (path.startsWith("/v1/peer/")) {
@@ -581,9 +595,10 @@ export class HostDO {
       return Response.json({ error: "invalid_signature" }, { status: 401 });
     }
     const host = this.host;
-    const hostId = decodeURIComponent(
-      url.pathname.slice("/v1/presence/".length),
-    );
+    const hostId = decodeSegment(url.pathname.slice("/v1/presence/".length));
+    if (hostId === null || hostId === "") {
+      return Response.json({ error: "not_found" }, { status: 404 });
+    }
     if (host === null || !host.authed) {
       return Response.json({ error: "host_offline" }, { status: 503 });
     }

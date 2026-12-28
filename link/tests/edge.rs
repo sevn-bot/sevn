@@ -1696,3 +1696,63 @@ async fn turn_permission_timeout_clears_pending_and_queues_until_granted() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn edge_host_waits_for_hello_ok_before_sending_queued_frames() {
+    use sevn_link::config::EdgeConfig;
+    use sevn_link::edge_host::{EdgeEvent, run_edge_socket};
+
+    let seed = [53_u8; 32];
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut ws = accept_async(stream).await.expect("ws accept");
+        let first = ws.next().await.expect("hello").expect("hello frame");
+        let Message::Text(text) = first else {
+            panic!("expected text hello");
+        };
+        let hello: Value = serde_json::from_str(&text).expect("hello json");
+        assert_eq!(hello["t"], "hello");
+        let early = tokio::time::timeout(tokio::time::Duration::from_millis(150), ws.next()).await;
+        assert!(
+            early.is_err(),
+            "bridge sent a frame before hello.ok: {early:?}"
+        );
+        ws.send(Message::Text(json!({"t": "hello.ok"}).to_string().into()))
+            .await
+            .expect("hello ok");
+        let queued = tokio::time::timeout(tokio::time::Duration::from_secs(2), ws.next())
+            .await
+            .expect("queued frame timeout")
+            .expect("queued frame")
+            .expect("queued frame ok");
+        let Message::Text(text) = queued else {
+            panic!("expected queued text frame");
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("queued json"),
+            json!({"t": "peer.close", "peer": "peer_old", "code": 1011, "reason": "closed"})
+        );
+    });
+    let (event_tx, _event_rx) = mpsc::channel::<EdgeEvent>(16);
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<Value>();
+    out_tx
+        .send(json!({"t": "peer.close", "peer": "peer_old", "code": 1011, "reason": "closed"}))
+        .expect("queue outgoing frame");
+    let task = tokio::spawn(run_edge_socket(
+        EdgeConfig {
+            url: format!("ws://{addr}"),
+            host_id: "host_edge".into(),
+            host_seed: seed,
+        },
+        event_tx,
+        out_rx,
+    ));
+    tokio::time::timeout(tokio::time::Duration::from_secs(3), server)
+        .await
+        .expect("server timeout")
+        .expect("server task");
+    task.abort();
+    let _keep_out = out_tx;
+}

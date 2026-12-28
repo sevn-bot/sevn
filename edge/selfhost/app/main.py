@@ -120,7 +120,7 @@ def verify_host_http(store: HostStore, headers: Any, raw_body: bytes) -> str | N
     host_id = str(headers.get("x-sevn-host") or "")
     ts_text = str(headers.get("x-sevn-ts") or "")
     sig = str(headers.get("x-sevn-sig") or "")
-    if host_id == "" or sig == "" or re.fullmatch(r"\d+", ts_text) is None:
+    if host_id == "" or sig == "" or re.fullmatch(r"[0-9]{1,12}", ts_text) is None:
         return None
     ts = int(ts_text)
     if not skew_ok(ts):
@@ -192,7 +192,7 @@ def validate_presence(params: Any) -> tuple[str, int, str, str] | None:
         device == ""
         or sig == ""
         or re.fullmatch(r"[A-Za-z0-9_-]{22}", nonce) is None
-        or re.fullmatch(r"\d+", ts_text) is None
+        or re.fullmatch(r"[0-9]{1,12}", ts_text) is None
     ):
         return None
     ts = int(ts_text)

@@ -1669,6 +1669,12 @@ function start(
           halt(new HostIdentityChanged(), "identity_changed");
           return;
         }
+        if (reason === "keyring_locked" || reason === "keyring_unavailable") {
+          // Signing happens in the edge peer hello too; keep the keyring diagnosis and
+          // redial with backoff until the Secret Service is usable (plan 0072 F3).
+          onClose(1000, reason);
+          return;
+        }
         if (
           typeof reason === "string" &&
           EDGE_UNREACHABLE_REASONS.has(reason)

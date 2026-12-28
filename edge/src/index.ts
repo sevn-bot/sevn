@@ -21,6 +21,17 @@ function json(value: Record<string, unknown>, status = 200): Response {
   return Response.json(value, { status });
 }
 
+function decodeSegment(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch (error) {
+    if (error instanceof URIError) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -200,20 +211,25 @@ export default {
       (path.startsWith("/v1/host/") || path.startsWith("/v1/peer/")) &&
       request.headers.get("upgrade")?.toLowerCase() === "websocket"
     ) {
-      const hostId = decodeURIComponent(path.split("/")[3] ?? "");
-      if (hostId === "") {
+      const hostId = decodeSegment(path.split("/")[3] ?? "");
+      if (hostId === null || hostId === "") {
         return json({ error: "not_found" }, 404);
       }
       return forwardToDo(request, env, hostId);
     }
     const hookMatch = /^\/v1\/hooks\/([^/]+)\/([^/]+)$/.exec(path);
     if (hookMatch !== null && request.method === "POST") {
-      return handleHooks(
-        request,
-        env,
-        decodeURIComponent(hookMatch[1] ?? ""),
-        decodeURIComponent(hookMatch[2] ?? ""),
-      );
+      const hostId = decodeSegment(hookMatch[1] ?? "");
+      const routeId = decodeSegment(hookMatch[2] ?? "");
+      if (
+        hostId === null ||
+        routeId === null ||
+        hostId === "" ||
+        routeId === ""
+      ) {
+        return json({ error: "not_found" }, 404);
+      }
+      return handleHooks(request, env, hostId, routeId);
     }
     if (path === "/v1/turn" && request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -225,8 +241,8 @@ export default {
       return handlePush(request, env);
     }
     if (path.startsWith("/v1/presence/") && request.method === "GET") {
-      const hostId = decodeURIComponent(path.slice("/v1/presence/".length));
-      if (hostId === "") {
+      const hostId = decodeSegment(path.slice("/v1/presence/".length));
+      if (hostId === null || hostId === "") {
         return json({ error: "not_found" }, 404);
       }
       return forwardToDo(request, env, hostId);

@@ -736,8 +736,6 @@ async fn allocate_stream(
             }
         }
     };
-    let (tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
-    let stream_task = tokio::spawn(read_stream(read, decoder, tx));
     let sock_addr = if server.is_ipv4() {
         "127.0.0.1:0"
     } else {
@@ -748,6 +746,8 @@ async fn allocate_stream(
             .await
             .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?,
     );
+    let (tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
+    let stream_task = tokio::spawn(read_stream(read, decoder, tx));
     Ok(RelayBringup {
         side: TurnSide {
             client,

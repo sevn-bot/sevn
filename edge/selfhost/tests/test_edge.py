@@ -1273,3 +1273,45 @@ async def test_hook_and_presence_pending_waiters_are_bounded(tmp_path: Path) -> 
         assert presence.status_code == 503
         assert presence.json() == {"error": "host_busy"}
     assert len(host.pending) == selfhost_main.MAX_PENDING_REQUESTS_PER_HOST
+
+
+async def test_oversized_timestamp_digits_are_rejected_without_500(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    app = selfhost_main.create_app(
+        db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+    )
+    huge = "9" * 5000
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://edge"
+    ) as client:
+        turn = await client.post(
+            "/v1/turn",
+            content=b"{}",
+            headers={
+                "X-Sevn-Host": HOST_ID,
+                "X-Sevn-Ts": huge,
+                "X-Sevn-Sig": "AAAA",
+            },
+        )
+        assert turn.status_code == 400
+        push = await client.post(
+            "/v1/push",
+            content=b"{}",
+            headers={
+                "X-Sevn-Host": HOST_ID,
+                "X-Sevn-Ts": huge,
+                "X-Sevn-Sig": "AAAA",
+            },
+        )
+        assert push.status_code == 401
+        presence = await client.get(
+            f"/v1/presence/{HOST_ID}",
+            params={
+                "device": "dev_phone",
+                "ts": huge,
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                "sig": "c2ln",
+            },
+        )
+        assert presence.status_code == 401

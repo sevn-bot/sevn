@@ -1,4 +1,5 @@
 /** Local WebRTC transport upgrade through sevn-link (plan 0065 D7). */
+import { KeyringLocked, KeyringUnavailable } from "../errors.ts";
 import {
   answerDtlsChallenge,
   HandshakeRejected,
@@ -377,6 +378,10 @@ export class EdgeWebRtcTransport {
   private readonly openChannels = new Set<string>();
   private readonly pendingLocalCandidates: PendingCandidate[] = [];
   private readonly pendingRemoteCandidates: RTCIceCandidateInit[] = [];
+  private readonly preOpenFrames: Array<{
+    channel: "rpc" | "events";
+    text: string;
+  }> = [];
   private ws: WebSocket | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private opened = false;
@@ -427,12 +432,16 @@ export class EdgeWebRtcTransport {
           this.onRpc(text);
         } else if (this.opened) {
           options.onFrame("events", text);
+        } else {
+          this.bufferFrame("events", text);
         }
       };
       channel.onclose = () => {
-        if (this.opened && !this.closed) {
-          this.fail("connection_lost");
+        this.openChannels.delete(label);
+        if (this.closed) {
+          return;
         }
+        this.fail(this.opened ? "connection_lost" : "channel_closed");
       };
       this.channels.set(label, channel);
     }
@@ -551,8 +560,14 @@ export class EdgeWebRtcTransport {
           nonce,
         ),
       });
-    } catch {
-      this.fail("signalling_failed");
+    } catch (error) {
+      if (error instanceof KeyringLocked) {
+        this.fail("keyring_locked");
+      } else if (error instanceof KeyringUnavailable) {
+        this.fail("keyring_unavailable");
+      } else {
+        this.fail("signalling_failed");
+      }
     }
   }
 
@@ -725,8 +740,15 @@ export class EdgeWebRtcTransport {
   }
 
   private onChannelOpen(label: string): void {
+    if (this.closed) {
+      return;
+    }
     this.openChannels.add(label);
-    if (this.openChannels.size < 3 || this.closed) {
+    if (
+      !(["rpc", "events", "files"] as const).every((name) =>
+        this.openChannels.has(name),
+      )
+    ) {
       return;
     }
     void this.sendProtocolHello();
@@ -772,6 +794,21 @@ export class EdgeWebRtcTransport {
     this.dynamicChannels.add(channel);
   }
 
+  private bufferFrame(channel: "rpc" | "events", text: string): void {
+    if (!this.closed) {
+      this.preOpenFrames.push({ channel, text });
+    }
+  }
+
+  private flushPreOpenFrames(): void {
+    for (const frame of this.preOpenFrames.splice(0)) {
+      if (this.closed) {
+        return;
+      }
+      this.options.onFrame(frame.channel, frame.text);
+    }
+  }
+
   private onRpc(text: string): void {
     if (this.opened) {
       this.options.onFrame("rpc", text);
@@ -811,7 +848,10 @@ export class EdgeWebRtcTransport {
       }
       this.options.onOpen();
       this.options.onFrame("rpc", text);
+      this.flushPreOpenFrames();
+      return;
     }
+    this.bufferFrame("rpc", text);
   }
 
   private async answerChallenge(
@@ -854,6 +894,10 @@ export class EdgeWebRtcTransport {
     } catch (error) {
       if (error instanceof HandshakeRejected) {
         this.fail("identity_changed");
+      } else if (error instanceof KeyringLocked) {
+        this.fail("keyring_locked");
+      } else if (error instanceof KeyringUnavailable) {
+        this.fail("keyring_unavailable");
       } else {
         this.fail("handshake_failed");
       }
@@ -929,6 +973,7 @@ export class EdgeWebRtcTransport {
   }
 
   private teardown(): void {
+    this.preOpenFrames.length = 0;
     for (const channel of [
       ...this.channels.values(),
       ...this.dynamicChannels,

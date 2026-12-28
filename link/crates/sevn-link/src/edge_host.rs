@@ -92,7 +92,7 @@ async fn session(
     trace_connected(&config.host_id);
     loop {
         tokio::select! {
-            outgoing = out_rx.recv() => {
+            outgoing = out_rx.recv(), if *authenticated => {
                 let Some(value) = outgoing else { return Ok(()); };
                 ws.send(Message::Text(value.to_string().into()))
                     .await

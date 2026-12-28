@@ -964,3 +964,23 @@ test("pending hook and presence waiters are bounded per host", async () => {
   }
   host.close();
 });
+
+test("malformed percent escapes return not_found instead of throwing", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const cases: Array<[string, string, Record<string, string>?]> = [
+    ["GET", "/v1/presence/%"],
+    ["POST", "/v1/hooks/%/route_1"],
+    ["POST", "/v1/hooks/host/%"],
+    ["GET", "/v1/host/%", { Upgrade: "websocket" }],
+    ["GET", "/v1/peer/%", { Upgrade: "websocket" }],
+  ];
+  for (const [method, path, headers] of cases) {
+    const response = await edgeEnv.mf.dispatchFetch(
+      `http://edge.example${path}`,
+      { method, headers },
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "not_found" });
+  }
+});

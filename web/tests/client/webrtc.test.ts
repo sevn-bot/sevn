@@ -1014,3 +1014,227 @@ test("edge transport carries voice stream chunks on the ordered rpc channel", as
   transport.close();
   vi.unstubAllGlobals();
 });
+
+test("edge transport buffers rpc and events frames until welcome", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const frames: Array<{ channel: string; text: string }> = [];
+  let opened = 0;
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: (channel, text) => frames.push({ channel, text }),
+    onOpen: () => {
+      opened += 1;
+    },
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  const events = pc.channel("events");
+  (transport as unknown as { challengeVerified: boolean }).challengeVerified =
+    true;
+  const earlyTick = JSON.stringify({ t: "tick", k: "x", d: {} });
+  const earlyCall = JSON.stringify({ t: "device.call", call_id: "call_early" });
+  events.onmessage?.({ data: earlyTick });
+  rpc.onmessage?.({ data: earlyCall });
+  expect(frames).toEqual([]);
+  expect(opened).toBe(0);
+  const welcomeFrame = JSON.stringify({
+    t: "welcome",
+    proto: 1,
+    host_seq: 0,
+    caps: [],
+  });
+  rpc.onmessage?.({ data: welcomeFrame });
+  expect(opened).toBe(1);
+  expect(frames).toEqual([
+    { channel: "rpc", text: welcomeFrame },
+    { channel: "events", text: earlyTick },
+    { channel: "rpc", text: earlyCall },
+  ]);
+  events.onmessage?.({ data: JSON.stringify({ t: "tick", k: "y", d: {} }) });
+  expect(frames).toHaveLength(4);
+  expect(frames[3]?.channel).toBe("events");
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport fails when a fixed channel closes before or after open", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  for (const opened of [false, true]) {
+    FakePeerConnection.instances = [];
+    const fallbacks: string[] = [];
+    const transport = new EdgeWebRtcTransport({
+      edgeUrl: "https://edge.example",
+      hostId: "host_edge",
+      deviceId: "dev_edge",
+      deviceKey: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      onFrame: () => undefined,
+      onOpen: () => undefined,
+      onFallback: (reason) => fallbacks.push(reason),
+      PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+    });
+    const pc = FakePeerConnection.instances[0];
+    pc.channel("rpc").open();
+    pc.channel("events").open();
+    if (opened) {
+      (transport as unknown as { opened: boolean }).opened = true;
+    }
+    pc.channel("files").onclose?.({});
+    expect(fallbacks).toEqual([opened ? "connection_lost" : "channel_closed"]);
+    transport.close();
+  }
+  vi.unstubAllGlobals();
+});
+
+test("edge transport surfaces keyring_locked while signing the peer hello", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { platform } = await import("../../src/client/platform.ts");
+  const { KeyringLocked } = await import("../../src/client/errors.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  const sign = vi
+    .spyOn(platform().keys, "sign")
+    .mockRejectedValue(new KeyringLocked());
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.open();
+    await vi.waitFor(() => {
+      if (!statuses.includes("keyring_locked")) {
+        throw new Error("waiting for keyring_locked");
+      }
+    });
+    expect(statuses).not.toContain("unauthorized");
+    await vi.waitFor(
+      () => {
+        if (FakeEdgeSocket.instances.length < 2) {
+          throw new Error("waiting for keyring retry");
+        }
+      },
+      { timeout: 3000 },
+    );
+  } finally {
+    connection.close();
+    sign.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge transport surfaces keyring errors while answering the DTLS challenge", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { platform } = await import("../../src/client/platform.ts");
+  const { KeyringLocked } = await import("../../src/client/errors.ts");
+  const { dtlsChallengeMessage } = await import(
+    "../../src/client/handshake.ts"
+  );
+  const { b64u, newDeviceKey, newHostKey } = await import(
+    "../support/direct.ts"
+  );
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const localFp = "aa".repeat(32);
+  const remoteFp = "bb".repeat(32);
+  class StatsPeerConnection extends FakePeerConnection {
+    async getStats(): Promise<Map<string, Record<string, unknown>>> {
+      return new Map([
+        [
+          "transport",
+          {
+            type: "transport",
+            dtlsLocalCertificateId: "local",
+            dtlsRemoteCertificateId: "remote",
+          },
+        ],
+        ["local", { type: "certificate", fingerprint: localFp }],
+        ["remote", { type: "certificate", fingerprint: remoteFp }],
+      ]);
+    }
+  }
+  const nonce = b64u(new Uint8Array(32).fill(7));
+  const message = await dtlsChallengeMessage(nonce, localFp, remoteFp);
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: "Ed25519" },
+      host.pair.privateKey,
+      message,
+    ),
+  );
+  const sign = vi
+    .spyOn(platform().keys, "sign")
+    .mockRejectedValue(new KeyringLocked());
+  FakePeerConnection.instances = [];
+  const fallbacks: string[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onFallback: (reason) => fallbacks.push(reason),
+    PeerConnection: StatsPeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  try {
+    const rpc = FakePeerConnection.instances[0].channel("rpc");
+    rpc.onmessage?.({
+      data: JSON.stringify({
+        t: "challenge",
+        host: "host_edge",
+        nonce,
+        host_sig: b64u(sig),
+      }),
+    });
+    await vi.waitFor(() => {
+      if (fallbacks.length === 0) {
+        throw new Error("waiting for keyring fallback");
+      }
+    });
+    expect(fallbacks).toEqual(["keyring_locked"]);
+  } finally {
+    transport.close();
+    sign.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
