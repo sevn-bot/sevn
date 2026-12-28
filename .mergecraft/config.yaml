@@ -26,6 +26,7 @@ review:
     # the upstream fix is pinned.
     onIncomplete: warn
 runBounds:
-  # Reviews of large PRs here use 3-13.5M tokens, mostly cached, at about $0.15. The 2M
-  # default ends the job even after an approving verdict.
-  tokenBudget: 20000000
+  # Reviews of most large PRs here use 3-13.5M tokens, mostly cached, at about $0.15, but
+  # the largest ran out at 20M three times without a verdict. The 2M default ends the job
+  # even after an approving verdict.
+  tokenBudget: 35000000
