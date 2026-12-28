@@ -52,6 +52,7 @@ HOST_AUTH_TIMEOUT_S = 5.0
 PEER_ACCEPT_TIMEOUT_S = 10.0
 MAX_PENDING_PEER_FRAMES = 16
 MAX_PENDING_PEER_BYTES = 64 * 1024
+MAX_WS_MESSAGE_BYTES = 64 * 1024
 MAX_PENDING_PEERS_PER_CLIENT = 8
 MAX_PENDING_PEERS_PER_HOST = 64
 MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16
@@ -66,6 +67,10 @@ _HEX = re.compile(r"^[0-9a-f]{64}$")
 APNS_JWT_REFRESH_S = 40 * 60
 _APNS_JWT_CACHE: dict[str, tuple[int, str]] = {}
 _ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
+
+
+def _ws_frame_too_large(raw: str) -> bool:
+    return len(raw.encode("utf-8")) > MAX_WS_MESSAGE_BYTES
 
 
 def log_event(event: str, **fields: object) -> None:
@@ -443,6 +448,9 @@ def create_app(
             except TimeoutError:
                 await _safe_close(websocket, 4001, "unauthorized")
                 return
+            if _ws_frame_too_large(first_raw):
+                await _safe_close(websocket, 1009, "message_too_big")
+                return
             first = _parse_object(first_raw)
             if (
                 first is None
@@ -472,6 +480,9 @@ def create_app(
             await host.send({"t": "hello.ok"})
             while True:
                 raw = await websocket.receive_text()
+                if _ws_frame_too_large(raw):
+                    await _safe_close(websocket, 1009, "message_too_big")
+                    return
                 frame = _parse_object(raw)
                 if frame is None:
                     continue
@@ -503,6 +514,9 @@ def create_app(
                     first_raw = await websocket.receive_text()
             except TimeoutError:
                 await _safe_close(websocket, 4001, "unauthorized")
+                return
+            if _ws_frame_too_large(first_raw):
+                await _safe_close(websocket, 1009, "message_too_big")
                 return
             first = _parse_object(first_raw)
             if (
@@ -542,6 +556,9 @@ def create_app(
             await host.send({"t": "peer.hello", "peer": peer.id, "hello": first})
             while True:
                 raw = await websocket.receive_text()
+                if _ws_frame_too_large(raw):
+                    await _safe_close(websocket, 1009, "message_too_big")
+                    return
                 frame = _parse_object(raw)
                 if frame is None:
                     continue

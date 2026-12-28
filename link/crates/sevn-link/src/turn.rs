@@ -273,8 +273,17 @@ pub struct TurnSide {
     local: SocketAddr,
     udp: Option<Arc<UdpSocket>>,
     stream_write: Option<RelayWrite>,
+    stream_task: Option<tokio::task::JoinHandle<()>>,
     permitted: Vec<SocketAddr>,
     pending: Vec<SocketAddr>,
+}
+
+impl Drop for TurnSide {
+    fn drop(&mut self) {
+        if let Some(task) = self.stream_task.take() {
+            task.abort();
+        }
+    }
 }
 
 impl TurnSide {
@@ -517,6 +526,7 @@ async fn allocate_udp(
             local,
             udp: Some(Arc::clone(&sock)),
             stream_write: None,
+            stream_task: None,
             permitted: Vec::new(),
             pending: Vec::new(),
         },
@@ -641,7 +651,7 @@ async fn allocate_stream(
         }
     };
     let (tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(read_stream(read, decoder, tx));
+    let stream_task = tokio::spawn(read_stream(read, decoder, tx));
     let sock_addr = if server.is_ipv4() {
         "127.0.0.1:0"
     } else {
@@ -660,6 +670,7 @@ async fn allocate_stream(
             local,
             udp: None,
             stream_write: Some(write),
+            stream_task: Some(stream_task),
             permitted: Vec::new(),
             pending: Vec::new(),
         },

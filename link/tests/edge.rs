@@ -697,22 +697,31 @@ async fn spawn_fake_turn_server() -> (SocketAddr, std::sync::Arc<std::sync::atom
     (addr, allocations)
 }
 
-async fn spawn_fake_turn_tcp_server(
+async fn spawn_fake_turn_tcp_server_tracked(
     bind: &str,
-) -> (SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+) -> (
+    SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::sync::oneshot::Receiver<()>,
+) {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     let listener = TcpListener::bind(bind).await.expect("bind tcp turn");
     let addr = listener.local_addr().expect("tcp turn addr");
     let allocations = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&allocations);
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
+        let mut closed = Some(closed_tx);
         let Ok((mut stream, peer)) = listener.accept().await else {
             return;
         };
         loop {
             let mut prefix = [0_u8; 4];
             if stream.read_exact(&mut prefix).await.is_err() {
+                if let Some(tx) = closed.take() {
+                    let _ = tx.send(());
+                }
                 return;
             }
             let length = u16::from_be_bytes([prefix[2], prefix[3]]) as usize;
@@ -724,15 +733,28 @@ async fn spawn_fake_turn_tcp_server(
             let mut request = vec![0_u8; total];
             request[..4].copy_from_slice(&prefix);
             if stream.read_exact(&mut request[4..]).await.is_err() {
+                if let Some(tx) = closed.take() {
+                    let _ = tx.send(());
+                }
                 return;
             }
             if let Some(response) = fake_turn_reply(&request, peer, &counter)
                 && stream.write_all(&response).await.is_err()
             {
+                if let Some(tx) = closed.take() {
+                    let _ = tx.send(());
+                }
                 return;
             }
         }
     });
+    (addr, allocations, closed_rx)
+}
+
+async fn spawn_fake_turn_tcp_server(
+    bind: &str,
+) -> (SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let (addr, allocations, _closed) = spawn_fake_turn_tcp_server_tracked(bind).await;
     (addr, allocations)
 }
 
@@ -1390,4 +1412,29 @@ async fn edge_bridge_relays_turn_fetch_failure_as_retryable() {
     host_task.abort();
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(&key_path);
+}
+
+#[tokio::test]
+async fn dropping_turn_stream_relay_closes_its_read_task() {
+    let (addr, _allocations, closed) = spawn_fake_turn_tcp_server_tracked("127.0.0.1:0").await;
+    let credentials = TurnCredentials::from_json(&json!({
+        "urls": [format!("turn:127.0.0.1:{}?transport=tcp", addr.port())],
+        "username": "1:host_edge:host",
+        "credential": "cred",
+        "ttl": 3600
+    }))
+    .expect("credentials");
+    let bringup = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        sevn_link::turn::allocate(&credentials, None),
+    )
+    .await
+    .expect("tcp allocation timeout")
+    .expect("tcp allocation");
+    assert!(bringup.stream);
+    drop(bringup);
+    tokio::time::timeout(std::time::Duration::from_secs(2), closed)
+        .await
+        .expect("dropping the relay must close the TURN stream")
+        .expect("tracked server channel");
 }

@@ -74,7 +74,7 @@ class EdgeServer:
 @contextmanager
 def running_edge(tmp_path: Path, apns: dict[str, str] | None = None) -> Iterator[EdgeServer]:
     import uvicorn
-    from main import create_app
+    from main import MAX_WS_MESSAGE_BYTES, create_app
 
     db = tmp_path / "edge.sqlite"
     port = free_port()
@@ -95,6 +95,7 @@ def running_edge(tmp_path: Path, apns: dict[str, str] | None = None) -> Iterator
         log_level="error",
         ws="websockets",
         proxy_headers=False,
+        ws_max_size=MAX_WS_MESSAGE_BYTES,
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
@@ -513,6 +514,7 @@ def test_compose_passes_apns_environment() -> None:
     assert "uvicorn[standard]==0.54.0" in compose
     assert "httpx[http2]==0.28.1" in compose
     assert "--no-proxy-headers" in compose
+    assert "--ws-max-size 65536" in compose
     caddy = (ROOT / "edge" / "selfhost" / "Caddyfile").read_text(encoding="utf-8")
     assert "request_body" in caddy and "max_size" in caddy
     assert "header_up X-Forwarded-For {remote_host}" in caddy
@@ -545,6 +547,21 @@ def test_pending_peer_frames_are_capped_before_host_acceptance(tmp_path: Path) -
         for index in range(20):
             peer.send(json.dumps({"type": "candidate", "candidate": f"candidate-{index}"}))
         assert close_code(peer) == 4001
+        host.close()
+
+
+def test_public_websocket_frames_are_size_limited(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send("x" * (selfhost_main.MAX_WS_MESSAGE_BYTES + 1))
+        assert close_code(peer) == 1009
+        with pytest.raises(TimeoutError):
+            recv_json(host, timeout=0.2)
         host.close()
 
 
