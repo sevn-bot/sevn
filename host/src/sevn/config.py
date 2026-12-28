@@ -7,7 +7,7 @@ import re
 import tomllib
 from datetime import timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import (
@@ -40,6 +40,24 @@ class LinkSettings(BaseModel):
     local_ice: Literal["host"] = "host"
     binary: Path | None = None
     term_timeout: float = Field(default=5.0, gt=0)
+
+
+class EdgeSettings(BaseModel):
+    """Optional edge base URL (plan 0080 D2/D4): ``https://edge.example`` or ``http://...``."""
+
+    url: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _edge_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().rstrip("/")
+        if not cleaned:
+            return None
+        if not cleaned.startswith(("https://", "http://")):
+            raise ValueError("edge.url must be an http:// or https:// URL")
+        return cleaned
 
 
 class SecretsSettings(BaseModel):
@@ -312,7 +330,10 @@ class Settings(BaseSettings):
     protocol: ProtocolSettings = Field(default_factory=ProtocolSettings)
     link: LinkSettings = Field(default_factory=LinkSettings)
     secrets: SecretsSettings = Field(default_factory=SecretsSettings)
+    edge: EdgeSettings = Field(default_factory=EdgeSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
+    # Plan 0080 D9: fly.io/public hosts serve only /health and /hooks/* (no SPA, no /ws).
+    public_mode: bool = False
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     bots: BotsSettings = Field(default_factory=BotsSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
@@ -342,6 +363,12 @@ class Settings(BaseSettings):
             env_settings,
             TomlConfigSettingsSource(settings_cls, toml_file=toml_file),
         )
+
+    @model_validator(mode="after")
+    def _public_mode_needs_edge(self) -> Self:
+        if self.public_mode and self.edge.url is None:
+            raise ValueError("public_mode requires edge.url (set SEVN_EDGE__URL or [edge] url)")
+        return self
 
     @classmethod
     def load(cls) -> Settings:

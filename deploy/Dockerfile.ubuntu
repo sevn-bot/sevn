@@ -18,12 +18,21 @@ WORKDIR /src/web
 
 RUN npm install -g pnpm@11.8.0
 
-COPY web/package.json web/pnpm-lock.yaml ./
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json web/vite.config.ts web/index.html ./
 COPY web/src ./src
 RUN pnpm run build
+
+# Identical to the link stage of deploy/Dockerfile: it only produces files (the
+# glibc sevn-link binary), and keeping it identical lets the two builds share its cache.
+FROM rust:1.98.1-slim-bookworm AS link
+
+WORKDIR /src
+
+COPY link link
+RUN cargo build --release --locked --manifest-path link/Cargo.toml --bin sevn-link
 
 # Identical to the runtimes stage of deploy/Dockerfile: it only produces files
 # (glibc binaries), and keeping it identical lets the two builds share its cache.
@@ -92,6 +101,7 @@ RUN UV_PYTHON_DOWNLOADS=automatic uv python install 3.13 \
     && chmod -R a+rX,go-w /opt/uv
 
 COPY --from=runtimes /opt/sevn/runtimes /opt/sevn/runtimes
+COPY --from=link /src/link/target/release/sevn-link /opt/sevn/runtimes/sevn-link/sevn-link
 ENV SEVN_RUNTIMES_DIR=/opt/sevn/runtimes
 RUN for name in claude opencode codex cursor-agent; do \
         ln -s "/opt/sevn/runtimes/$name/current/$name" "/usr/local/bin/$name"; \

@@ -5159,13 +5159,15 @@ public struct Paired: Codable, Equatable, Sendable {
     public var device_id: String
     public var host_id: String
     public var host_pubkey: String
+    public var host_push_pubkey: String? = nil
     public var scope: String
     public var t: String = "paired"
 
-    public init(device_id: String, host_id: String, host_pubkey: String, scope: String, t: String = "paired") {
+    public init(device_id: String, host_id: String, host_pubkey: String, host_push_pubkey: String? = nil, scope: String, t: String = "paired") {
         self.device_id = device_id
         self.host_id = host_id
         self.host_pubkey = host_pubkey
+        self.host_push_pubkey = host_push_pubkey
         self.scope = scope
         self.t = t
     }
@@ -5174,6 +5176,7 @@ public struct Paired: Codable, Equatable, Sendable {
         case device_id = "device_id"
         case host_id = "host_id"
         case host_pubkey = "host_pubkey"
+        case host_push_pubkey = "host_push_pubkey"
         case scope = "scope"
         case t = "t"
     }
@@ -5183,6 +5186,7 @@ public struct Paired: Codable, Equatable, Sendable {
         self.device_id = try container.decode(String.self, forKey: .device_id)
         self.host_id = try container.decode(String.self, forKey: .host_id)
         self.host_pubkey = try container.decode(String.self, forKey: .host_pubkey)
+        self.host_push_pubkey = try container.decodeIfPresent(String.self, forKey: .host_push_pubkey)
         self.scope = try container.decode(String.self, forKey: .scope)
         self.t = try container.decode(String.self, forKey: .t)
     }
@@ -5192,6 +5196,7 @@ public struct Paired: Codable, Equatable, Sendable {
         try container.encode(device_id, forKey: .device_id)
         try container.encode(host_id, forKey: .host_id)
         try container.encode(host_pubkey, forKey: .host_pubkey)
+        try container.encodeIfPresent(host_push_pubkey, forKey: .host_push_pubkey)
         try container.encode(scope, forKey: .scope)
         try container.encode(t, forKey: .t)
     }
@@ -5467,6 +5472,70 @@ public struct ProfileResult: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(profile, forKey: .profile)
         try container.encode(sources, forKey: .sources)
+    }
+}
+
+public struct PushRegisterParams: Codable, Equatable, Sendable {
+    public var op_id: String? = nil
+    public var platform: String = "web"
+    public var pubkey_x25519: String? = nil
+    public var token: String? = nil
+
+    public init(op_id: String? = nil, platform: String = "web", pubkey_x25519: String? = nil, token: String? = nil) {
+        self.op_id = op_id
+        self.platform = platform
+        self.pubkey_x25519 = pubkey_x25519
+        self.token = token
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case op_id = "op_id"
+        case platform = "platform"
+        case pubkey_x25519 = "pubkey_x25519"
+        case token = "token"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+        self.platform = try container.decodeIfPresent(String.self, forKey: .platform) ?? "web"
+        self.pubkey_x25519 = try container.decodeIfPresent(String.self, forKey: .pubkey_x25519)
+        self.token = try container.decodeIfPresent(String.self, forKey: .token)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+        try container.encode(platform, forKey: .platform)
+        try container.encodeIfPresent(pubkey_x25519, forKey: .pubkey_x25519)
+        try container.encodeIfPresent(token, forKey: .token)
+    }
+}
+
+public struct PushRegisterResult: Codable, Equatable, Sendable {
+    public var device_id: String
+    public var registered: Bool = true
+
+    public init(device_id: String, registered: Bool = true) {
+        self.device_id = device_id
+        self.registered = registered
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case device_id = "device_id"
+        case registered = "registered"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.device_id = try container.decode(String.self, forKey: .device_id)
+        self.registered = try container.decodeIfPresent(Bool.self, forKey: .registered) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(device_id, forKey: .device_id)
+        try container.encode(registered, forKey: .registered)
     }
 }
 
@@ -5961,6 +6030,8 @@ public struct RoutinesCreateResult: Codable, Equatable, Sendable {
     public var continue_agent_id: String? = nil
     public var created_at: String
     public var enabled: Bool = true
+    public var hook_public_url: String? = nil
+    public var hook_url: String? = nil
     public var id: String
     public var interval_s: Int? = nil
     public var last_run: String? = nil
@@ -5981,11 +6052,13 @@ public struct RoutinesCreateResult: Codable, Equatable, Sendable {
     public var trigger_kind: String = "cron"
     public var updated_at: String
 
-    public init(bot_id: String, continue_agent_id: String? = nil, created_at: String, enabled: Bool = true, id: String, interval_s: Int? = nil, last_run: String? = nil, last_run_at: String? = nil, last_useful_at: String? = nil, missed_policy: String = "run_once", name: String, next_run: String? = nil, once_at: String? = nil, paused_reason: String? = nil, route_id: String? = nil, schedule: String, secret: String? = nil, silent_allowed: Bool = true, status: RoutineStatus, text: String, timezone: String, trigger_kind: String = "cron", updated_at: String) {
+    public init(bot_id: String, continue_agent_id: String? = nil, created_at: String, enabled: Bool = true, hook_public_url: String? = nil, hook_url: String? = nil, id: String, interval_s: Int? = nil, last_run: String? = nil, last_run_at: String? = nil, last_useful_at: String? = nil, missed_policy: String = "run_once", name: String, next_run: String? = nil, once_at: String? = nil, paused_reason: String? = nil, route_id: String? = nil, schedule: String, secret: String? = nil, silent_allowed: Bool = true, status: RoutineStatus, text: String, timezone: String, trigger_kind: String = "cron", updated_at: String) {
         self.bot_id = bot_id
         self.continue_agent_id = continue_agent_id
         self.created_at = created_at
         self.enabled = enabled
+        self.hook_public_url = hook_public_url
+        self.hook_url = hook_url
         self.id = id
         self.interval_s = interval_s
         self.last_run = last_run
@@ -6012,6 +6085,8 @@ public struct RoutinesCreateResult: Codable, Equatable, Sendable {
         case continue_agent_id = "continue_agent_id"
         case created_at = "created_at"
         case enabled = "enabled"
+        case hook_public_url = "hook_public_url"
+        case hook_url = "hook_url"
         case id = "id"
         case interval_s = "interval_s"
         case last_run = "last_run"
@@ -6039,6 +6114,8 @@ public struct RoutinesCreateResult: Codable, Equatable, Sendable {
         self.continue_agent_id = try container.decodeIfPresent(String.self, forKey: .continue_agent_id)
         self.created_at = try container.decode(String.self, forKey: .created_at)
         self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.hook_public_url = try container.decodeIfPresent(String.self, forKey: .hook_public_url)
+        self.hook_url = try container.decodeIfPresent(String.self, forKey: .hook_url)
         self.id = try container.decode(String.self, forKey: .id)
         self.interval_s = try container.decodeIfPresent(Int.self, forKey: .interval_s)
         self.last_run = try container.decodeIfPresent(String.self, forKey: .last_run)
@@ -6066,6 +6143,8 @@ public struct RoutinesCreateResult: Codable, Equatable, Sendable {
         try container.encodeIfPresent(continue_agent_id, forKey: .continue_agent_id)
         try container.encode(created_at, forKey: .created_at)
         try container.encode(enabled, forKey: .enabled)
+        try container.encodeIfPresent(hook_public_url, forKey: .hook_public_url)
+        try container.encodeIfPresent(hook_url, forKey: .hook_url)
         try container.encode(id, forKey: .id)
         try container.encodeIfPresent(interval_s, forKey: .interval_s)
         try container.encodeIfPresent(last_run, forKey: .last_run)

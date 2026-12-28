@@ -14,7 +14,7 @@ test("Chromium upgrades to WebRTC through sevn-link and Ping works", async ({
     timeout: 15_000,
   });
   await page.getByRole("button", { name: "Ping" }).click();
-  await expect(page.getByText(/event #\d+ — system\.ping/)).toBeVisible({
+  await expect(page.getByText(/event #\d+ — system\.ping/).last()).toBeVisible({
     timeout: 10_000,
   });
 });

@@ -23,6 +23,12 @@ pub async fn list(store: &SecretStore) -> AppResult<Vec<Value>> {
 /// Stores `profile` under its `host_id`, replacing the previous one.
 pub async fn put(store: &SecretStore, profile: Value) -> AppResult<()> {
     let host_id = host_id(&profile)?.to_owned();
+    if profile.get("device_key_x25519").is_some() {
+        return Err(AppError::new(
+            ErrorCode::InvalidInput,
+            "this app does not support X25519 push keys",
+        ));
+    }
     match profile.get("device_key_id").and_then(Value::as_str) {
         Some(key_id) => keys::validate_key_id(key_id)?,
         None => return Err(invalid()),

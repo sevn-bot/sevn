@@ -107,6 +107,8 @@ export type PlatformPortals = {
 
 export type Platform = {
   kind: "web" | "tauri";
+  /** Whether this platform stores and uses the per-host X25519 push key (plan 0080 D7). */
+  push: boolean;
   keys: PlatformKeys;
   profiles: ProfileStore;
   notify?: PlatformNotify;
@@ -143,6 +145,7 @@ export function webPlatform(options: WebPlatformOptions = {}): Platform {
       : options.idb;
   return {
     kind: "web",
+    push: true,
     keys: {
       create: async () => {
         const pair = await generateDeviceKey();
@@ -231,6 +234,9 @@ function nativeKey(key: DeviceKey): NativeKey {
 
 /** The wire form of a profile: `device_key_id` instead of the key handle. */
 function toWire(profile: HostProfile): Record<string, unknown> {
+  if (profile.device_key_x25519 !== undefined) {
+    throw new Error("this app does not support X25519 push keys");
+  }
   const { device_key, ...rest } = profile;
   return { ...rest, device_key_id: nativeKey(device_key).key_id };
 }
@@ -239,7 +245,11 @@ function fromWire(row: unknown): HostProfile | null {
   if (typeof row !== "object" || row === null) {
     return null;
   }
-  const { device_key_id, ...rest } = row as Record<string, unknown>;
+  const {
+    device_key_id,
+    device_key_x25519: _noPushKey,
+    ...rest
+  } = row as Record<string, unknown>;
   if (typeof device_key_id !== "string" || typeof rest.host_id !== "string") {
     return null;
   }
@@ -340,6 +350,7 @@ export function tauriPlatform(invoke: Invoke, listen?: Listen): Platform {
 
   return {
     kind: "tauri",
+    push: false,
     notify,
     tray: {
       set: async (status, waiting) => {

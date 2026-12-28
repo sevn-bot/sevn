@@ -598,3 +598,76 @@ async def test_link_is_not_ready_before_the_sidecar_hello(
     assert not supervisor.ready
     supervisor._ready_event.set()
     assert supervisor.ready
+
+
+def test_link_binary_resolves_from_sevn_runtimes_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports.link import LinkSupervisor, _resolve_binary
+
+    runtime_bin = tmp_path / "runtimes" / "sevn-link" / "sevn-link"
+    runtime_bin.parent.mkdir(parents=True)
+    runtime_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    runtime_bin.chmod(0o755)
+    monkeypatch.setenv("SEVN_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SEVN_RUNTIMES_DIR", str(tmp_path / "runtimes"))
+    monkeypatch.delenv("SEVN_LINK__BINARY", raising=False)
+    settings = Settings()
+    paths = Paths.from_env()
+    assert _resolve_binary(settings, paths) == runtime_bin
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=paths, hub=hub, settings=settings)
+    assert supervisor.binary == runtime_bin
+    assert supervisor.enabled
+
+
+def test_edge_config_supervises_link_with_key_file_and_cleans_up(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    (home / "config.toml").write_text(
+        '[secrets]\nbackend = "age-file"\n\n'
+        '[http]\nhost = "127.0.0.1"\nport = 8787\n\n'
+        "[link]\nenabled = true\n"
+        f'binary = "{binary}"\nterm_timeout = 0.3\n\n'
+        '[edge]\nurl = "https://edge.example"\n',
+        encoding="utf-8",
+    )
+    with running_app(home, monkeypatch) as (app, _token, _client):
+        starts = _wait_until(
+            lambda: [row for row in _log_lines(log) if row.get("event") == "start"] or None
+        )
+        argv = starts[-1]["argv"]
+        assert "--edge-url" in argv
+        assert argv[argv.index("--edge-url") + 1] == "https://edge.example"
+        assert "--host-id" in argv
+        identity = app.state.sevn.hub.identity
+        assert argv[argv.index("--host-id") + 1] == identity.host_id
+        key_path = home / "run" / "link-edge.key"
+        assert argv[argv.index("--host-key-file") + 1] == str(key_path)
+        assert key_path.is_file()
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+        assert key_path.read_text(encoding="ascii").strip() == identity.signing_seed_hex()
+    assert not key_path.exists()
+
+
+def test_no_edge_config_keeps_link_args_unchanged(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = _fake_link(home)
+    log = home / "fake.log"
+    monkeypatch.setenv("FAKE_LINK_LOG", str(log))
+    _write_config(home, binary)
+    with running_app(home, monkeypatch):
+        starts = _wait_until(
+            lambda: [row for row in _log_lines(log) if row.get("event") == "start"] or None
+        )
+        argv = starts[-1]["argv"]
+        assert "--edge-url" not in argv
+        assert "--host-id" not in argv
+        assert "--host-key-file" not in argv
+        assert not (home / "run" / "link-edge.key").exists()

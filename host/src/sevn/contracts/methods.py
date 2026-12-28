@@ -618,6 +618,24 @@ class PairingStartResult(BaseModel):
     expires_at: datetime
 
 
+class PushRegisterParams(BaseModel):
+    """Register this device's push key / APNs token with the host (plan 0080 D7)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pubkey_x25519: str | None = None
+    token: str | None = None
+    platform: str = "web"
+    op_id: str | None = None
+
+
+class PushRegisterResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    registered: bool = True
+
+
 class DevicesListParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -687,6 +705,9 @@ class RoutinesCreateResult(RoutineRecord):
     """Owner-only create response. The op log removes the one-time signing secret."""
 
     secret: str | None = None
+    # Plan 0080 D10: the local hook URL always, and the public edge URL when configured.
+    hook_url: str | None = None
+    hook_public_url: str | None = None
 
 
 class RoutinesUpdateParams(BaseModel):
@@ -1038,6 +1059,7 @@ METHODS: dict[str, MethodSpec] = {
         _spec("devices.rename", DevicesRenameParams, DeviceRecord, mutating=True),
         _spec("devices.revoke", DevicesRevokeParams, DeviceRecord, mutating=True),
         _spec("devices.self", DevicesSelfParams, DeviceRecord, mutating=False),
+        _spec("push.register", PushRegisterParams, PushRegisterResult, mutating=True),
         _spec("device_grants.list", DeviceGrantsListParams, DeviceGrantsListResult, mutating=False),
         _spec("device_grants.grant", DeviceGrantParams, DeviceGrantRecord, mutating=True),
         _spec("device_grants.revoke", DeviceGrantRevokeParams, DeviceGrantRecord, mutating=True),

@@ -39,7 +39,7 @@ class FakeChannel {
     this.label = label;
     this.id = id;
   }
-  send(data: string): void {
+  send(data: string | ArrayBuffer): void {
     this.sent.push(String(data));
   }
   close(): void {
@@ -98,6 +98,51 @@ class FakePeerConnection {
       throw new Error(`missing channel ${label}`);
     }
     return found;
+  }
+}
+
+class FakeEdgeSocket {
+  static instances: FakeEdgeSocket[] = [];
+  readyState = 0;
+  private listeners = new Map<
+    string,
+    Array<(event: Record<string, unknown>) => void>
+  >();
+  constructor(public url: string) {
+    FakeEdgeSocket.instances.push(this);
+  }
+  addEventListener(
+    type: string,
+    listener: (event: Record<string, unknown>) => void,
+  ): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(
+    type: string,
+    listener: (event: Record<string, unknown>) => void,
+  ): void {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((item) => item !== listener),
+    );
+  }
+  send(_data: string): void {}
+  close(): void {
+    this.readyState = 3;
+  }
+  emit(type: string, event: Record<string, unknown>): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+      listener(event);
+    }
+  }
+  open(): void {
+    this.readyState = 1;
+    this.emit("open", {});
+  }
+  message(value: Record<string, unknown>): void {
+    this.emit("message", { data: JSON.stringify(value) });
   }
 }
 
@@ -445,6 +490,751 @@ test("replies to device calls over the link rpc channel", async () => {
     connection.close();
   } finally {
     server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge transport refuses welcome before a verified challenge", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  let opened = false;
+  const fallbacks: string[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onOpen: () => {
+      opened = true;
+    },
+    onFallback: (reason) => fallbacks.push(reason),
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  rpc.open();
+  rpc.onmessage?.({
+    data: JSON.stringify({
+      t: "welcome",
+      proto: 1,
+      host_seq: 0,
+      caps: [],
+    }),
+  });
+  expect(opened).toBe(false);
+  expect(fallbacks).toEqual(["identity_changed"]);
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport routes in-band stream channels to onBinary", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const chunks: ArrayBuffer[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_mac",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onBinary: (data) => chunks.push(data),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  expect(pc.ondatachannel).not.toBeNull();
+  const dynamic = new FakeChannel("stream:edge", undefined);
+  pc.ondatachannel?.({ channel: dynamic });
+  expect(dynamic.binaryType).toBe("arraybuffer");
+  const bytes = new Uint8Array([9, 8, 7]);
+  dynamic.onmessage?.({ data: bytes.buffer });
+  expect(chunks).toHaveLength(1);
+  expect(new Uint8Array(chunks[0])).toEqual(bytes);
+  const finished = new FakeChannel("stream:done", undefined);
+  pc.ondatachannel?.({ channel: finished });
+  finished.onclose?.({});
+  transport.close();
+  expect(dynamic.closed).toBe(true);
+  expect(finished.closed).toBe(false);
+  vi.unstubAllGlobals();
+});
+
+test("edge transport maps peer retry to retryable turn_failed and reject to unauthorized", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  for (const [frame, expected] of [
+    [{ t: "peer.retry" }, "peer_retry"],
+    [{ t: "peer.rejected" }, "unauthorized"],
+  ] as const) {
+    FakePeerConnection.instances = [];
+    FakeEdgeSocket.instances = [];
+    const fallbacks: string[] = [];
+    const transport = new EdgeWebRtcTransport({
+      edgeUrl: "https://edge.example",
+      hostId: "host_mac",
+      deviceId: "dev_edge",
+      deviceKey: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      onFrame: () => undefined,
+      onOpen: () => undefined,
+      onFallback: (reason) => fallbacks.push(reason),
+      PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+      WebSocketImpl: FakeEdgeSocket as unknown as typeof WebSocket,
+    });
+    await transport.start();
+    const socket = FakeEdgeSocket.instances[0];
+    if (socket === undefined) {
+      throw new Error("edge transport did not open socket");
+    }
+    socket.message(frame);
+    await vi.waitFor(() => {
+      if (fallbacks.length === 0) {
+        throw new Error("waiting for edge fallback");
+      }
+    });
+    expect(fallbacks).toEqual([expected]);
+    transport.close();
+  }
+  vi.unstubAllGlobals();
+});
+
+test("edge WebRTC failures show the documented diagnosis and keep retrying", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(JSON.stringify({ error: "turn_unavailable" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    expect(FakeEdgeSocket.instances).toHaveLength(1);
+    FakeEdgeSocket.instances[0]?.open();
+    FakeEdgeSocket.instances[0]?.message({ t: "peer.accepted" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("edge_unreachable")) {
+        throw new Error("waiting for edge_unreachable");
+      }
+    });
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length < 2) {
+        throw new Error("waiting for background retry");
+      }
+    });
+    expect(statuses.at(-1)).toBe("edge_unreachable");
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("403 unknown_peer from TURN fetch retries instead of halting as unauthorized", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(JSON.stringify({ error: "unknown_peer" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.open();
+    FakeEdgeSocket.instances[0]?.message({ t: "peer.accepted" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("reconnecting")) {
+        throw new Error("waiting for retrying connection");
+      }
+    });
+    expect(statuses).not.toContain("unauthorized");
+    expect(statuses).not.toContain("edge_unreachable");
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length < 2) {
+        throw new Error("waiting for retry after unknown_peer");
+      }
+    });
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("host peer.retry keeps ordinary reconnecting state and retries", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.open();
+    FakeEdgeSocket.instances[0]?.message({ t: "peer.retry" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("reconnecting")) {
+        throw new Error("waiting for reconnecting");
+      }
+    });
+    expect(statuses).not.toContain("edge_unreachable");
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length < 2) {
+        throw new Error("waiting for background retry");
+      }
+    });
+    expect(statuses.at(-1)).toBe("reconnecting");
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge_closed and offline edge failures do not claim the network blocks WebRTC", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { problemText } = await import("../../src/app/hosts/useHosts.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      const socket = FakeEdgeSocket.instances[0];
+      if (socket === undefined) {
+        throw new Error("waiting for edge socket");
+      }
+      socket.emit("close", {});
+    });
+    expect(statuses.at(-1)).toBe("reconnecting");
+    expect(statuses).not.toContain("edge_unreachable");
+    expect(problemText("reconnecting", null)).toBeUndefined();
+    expect(problemText("connected", null)).toBeUndefined();
+    expect(problemText("edge_unreachable", null)).toBe(
+      "Cannot reach host (network blocks WebRTC)",
+    );
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a dual-URL edge profile tries direct first and falls back to the edge", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "wss://mac.tailnet.ts.net/ws",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    preferDirect: true,
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for direct socket");
+      }
+    });
+    expect(FakeEdgeSocket.instances[0]?.url).toBe(
+      "wss://mac.tailnet.ts.net/ws",
+    );
+    FakeEdgeSocket.instances[0]?.emit("close", { code: 1006, reason: "" });
+    await vi.waitFor(
+      () => {
+        if (FakeEdgeSocket.instances.length < 2) {
+          throw new Error("waiting for edge fallback");
+        }
+      },
+      { timeout: 3000 },
+    );
+    expect(FakeEdgeSocket.instances[1]?.url).toContain(
+      "wss://edge.example/v1/peer/host_edge",
+    );
+    expect(statuses).toContain("reconnecting");
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a synchronous direct dial failure still handles the edge fallback as edge", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  class ThrowingDirectSocket extends FakeEdgeSocket {
+    constructor(url: string) {
+      if (url === "wss://mac.tailnet.ts.net/ws") {
+        throw new Error("direct blocked");
+      }
+      super(url);
+    }
+  }
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal(
+    "WebSocket",
+    ThrowingDirectSocket as unknown as typeof WebSocket,
+  );
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(JSON.stringify({ error: "turn_unavailable" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "wss://mac.tailnet.ts.net/ws",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    preferDirect: true,
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge peer socket");
+      }
+    });
+    const edgeSocket = FakeEdgeSocket.instances[0];
+    expect(edgeSocket?.url).toContain("wss://edge.example/v1/peer/host_edge");
+    edgeSocket?.open();
+    edgeSocket?.message({ t: "peer.accepted" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("edge_unreachable")) {
+        throw new Error("waiting for edge failure mapping");
+      }
+    });
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge transport maps a 4003 revoked close to an immediate revocation", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.emit("close", {
+      code: 4003,
+      reason: "revoked",
+    });
+    await vi.waitFor(() => {
+      if (!statuses.includes("unauthorized")) {
+        throw new Error("waiting for unauthorized");
+      }
+    });
+    expect(statuses).not.toContain("reconnecting");
+    expect(FakeEdgeSocket.instances).toHaveLength(1);
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge transport carries voice stream chunks on the ordered rpc channel", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const received: ArrayBuffer[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onBinary: (data) => received.push(data),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  const files = pc.channel("files");
+  rpc.open();
+  (transport as unknown as { opened: boolean }).opened = true;
+  const chunk = new Uint8Array([0x10, 1, 2, 3]).buffer;
+  expect(transport.sendBinary(chunk)).toBe(true);
+  expect(rpc.sent).toHaveLength(1);
+  expect(files.sent).toHaveLength(0);
+  rpc.onmessage?.({ data: new Uint8Array([0x10, 4, 5]).buffer });
+  expect(received).toHaveLength(1);
+  expect(new Uint8Array(received[0] ?? new ArrayBuffer(0))).toEqual(
+    new Uint8Array([0x10, 4, 5]),
+  );
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport buffers rpc and events frames until welcome", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const frames: Array<{ channel: string; text: string }> = [];
+  let opened = 0;
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: (channel, text) => frames.push({ channel, text }),
+    onOpen: () => {
+      opened += 1;
+    },
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  const events = pc.channel("events");
+  (transport as unknown as { challengeVerified: boolean }).challengeVerified =
+    true;
+  const earlyTick = JSON.stringify({ t: "tick", k: "x", d: {} });
+  const earlyCall = JSON.stringify({ t: "device.call", call_id: "call_early" });
+  events.onmessage?.({ data: earlyTick });
+  rpc.onmessage?.({ data: earlyCall });
+  expect(frames).toEqual([]);
+  expect(opened).toBe(0);
+  const welcomeFrame = JSON.stringify({
+    t: "welcome",
+    proto: 1,
+    host_seq: 0,
+    caps: [],
+  });
+  rpc.onmessage?.({ data: welcomeFrame });
+  expect(opened).toBe(1);
+  expect(frames).toEqual([
+    { channel: "rpc", text: welcomeFrame },
+    { channel: "events", text: earlyTick },
+    { channel: "rpc", text: earlyCall },
+  ]);
+  events.onmessage?.({ data: JSON.stringify({ t: "tick", k: "y", d: {} }) });
+  expect(frames).toHaveLength(4);
+  expect(frames[3]?.channel).toBe("events");
+  transport.close();
+  vi.unstubAllGlobals();
+});
+
+test("edge transport fails when a fixed channel closes before or after open", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  for (const opened of [false, true]) {
+    FakePeerConnection.instances = [];
+    const fallbacks: string[] = [];
+    const transport = new EdgeWebRtcTransport({
+      edgeUrl: "https://edge.example",
+      hostId: "host_edge",
+      deviceId: "dev_edge",
+      deviceKey: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      onFrame: () => undefined,
+      onOpen: () => undefined,
+      onFallback: (reason) => fallbacks.push(reason),
+      PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+    });
+    const pc = FakePeerConnection.instances[0];
+    pc.channel("rpc").open();
+    pc.channel("events").open();
+    if (opened) {
+      (transport as unknown as { opened: boolean }).opened = true;
+    }
+    pc.channel("files").onclose?.({});
+    expect(fallbacks).toEqual([opened ? "connection_lost" : "channel_closed"]);
+    transport.close();
+  }
+  vi.unstubAllGlobals();
+});
+
+test("edge transport surfaces keyring_locked while signing the peer hello", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { platform } = await import("../../src/client/platform.ts");
+  const { KeyringLocked } = await import("../../src/client/errors.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  const sign = vi
+    .spyOn(platform().keys, "sign")
+    .mockRejectedValue(new KeyringLocked());
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.open();
+    await vi.waitFor(() => {
+      if (!statuses.includes("keyring_locked")) {
+        throw new Error("waiting for keyring_locked");
+      }
+    });
+    expect(statuses).not.toContain("unauthorized");
+    await vi.waitFor(
+      () => {
+        if (FakeEdgeSocket.instances.length < 2) {
+          throw new Error("waiting for keyring retry");
+        }
+      },
+      { timeout: 3000 },
+    );
+  } finally {
+    connection.close();
+    sign.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge transport surfaces keyring errors while answering the DTLS challenge", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { platform } = await import("../../src/client/platform.ts");
+  const { KeyringLocked } = await import("../../src/client/errors.ts");
+  const { dtlsChallengeMessage } = await import(
+    "../../src/client/handshake.ts"
+  );
+  const { b64u, newDeviceKey, newHostKey } = await import(
+    "../support/direct.ts"
+  );
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const localFp = "aa".repeat(32);
+  const remoteFp = "bb".repeat(32);
+  class StatsPeerConnection extends FakePeerConnection {
+    async getStats(): Promise<Map<string, Record<string, unknown>>> {
+      return new Map([
+        [
+          "transport",
+          {
+            type: "transport",
+            dtlsLocalCertificateId: "local",
+            dtlsRemoteCertificateId: "remote",
+          },
+        ],
+        ["local", { type: "certificate", fingerprint: localFp }],
+        ["remote", { type: "certificate", fingerprint: remoteFp }],
+      ]);
+    }
+  }
+  const nonce = b64u(new Uint8Array(32).fill(7));
+  const message = await dtlsChallengeMessage(nonce, localFp, remoteFp);
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: "Ed25519" },
+      host.pair.privateKey,
+      message,
+    ),
+  );
+  const sign = vi
+    .spyOn(platform().keys, "sign")
+    .mockRejectedValue(new KeyringLocked());
+  FakePeerConnection.instances = [];
+  const fallbacks: string[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onFallback: (reason) => fallbacks.push(reason),
+    PeerConnection: StatsPeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  try {
+    const rpc = FakePeerConnection.instances[0].channel("rpc");
+    rpc.onmessage?.({
+      data: JSON.stringify({
+        t: "challenge",
+        host: "host_edge",
+        nonce,
+        host_sig: b64u(sig),
+      }),
+    });
+    await vi.waitFor(() => {
+      if (fallbacks.length === 0) {
+        throw new Error("waiting for keyring fallback");
+      }
+    });
+    expect(fallbacks).toEqual(["keyring_locked"]);
+  } finally {
+    transport.close();
+    sign.mockRestore();
     vi.unstubAllGlobals();
   }
 });

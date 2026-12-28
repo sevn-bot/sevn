@@ -530,3 +530,15 @@ test("tauri portal errors keep their code", async () => {
     code: "unavailable",
   });
 });
+
+test("tauri refuses a profile carrying an X25519 push key", async () => {
+  const { p } = tauri();
+  const { key } = await p.keys.create();
+  const profile = await profileWith("host_mac", key);
+  await expect(
+    p.profiles.put({
+      ...profile,
+      device_key_x25519: key,
+    } as never),
+  ).rejects.toThrow(/X25519 push keys/);
+});

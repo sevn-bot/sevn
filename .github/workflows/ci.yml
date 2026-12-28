@@ -207,6 +207,11 @@ jobs:
           print("managed:", ", ".join(sorted(manifest)))
           EOF
 
+      - name: Image ships and resolves sevn-link
+        run: |
+          docker exec sevn-ci test -x /opt/sevn/runtimes/sevn-link/sevn-link
+          docker exec sevn-ci /app/.venv/bin/python -c 'from sevn.config import Settings; from sevn.paths import Paths; from sevn.transports.link import _resolve_binary; assert _resolve_binary(Settings(), Paths.from_env()) is not None'
+
       - name: Container logs
         if: failure()
         run: docker logs sevn-ci || true

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Remote access: pairing with scopes, end-to-end WebRTC via edge (Cloudflare or self-hosted), multi-host clients, fly.io hosts via TURN, authenticated push envelopes; the container images ship the `sevn-link` sidecar under `/opt/sevn/runtimes/sevn-link/` for edge-connected hosts.
 - Fix an answer that could stay queued forever: when it arrived just as the bot's turn was being stored as waiting, the turn kept waiting for an answer it already had. The turn now finishes and the answer runs. A cancel or host shutdown at that moment no longer costs the finished turn its reply, and a cancel of a turn that is still open is not lost.
 - Send `sevn-link` messages as soon as they are queued. The host sidecar and the Apple client both waited for the next timer, which delayed each message by up to 200 ms.
 - Fix a flaky browser test: the end-to-end suite now waits for each test host to exit before deleting its folder.

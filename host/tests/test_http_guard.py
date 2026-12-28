@@ -353,6 +353,28 @@ def test_csp_connect_src_lists_allowed_hosts_and_config(
         assert policy[name] == baseline[name]
 
 
+@pytest.mark.parametrize(
+    ("edge_url", "expected"),
+    [
+        ("https://edge.example", {"https://edge.example", "wss://edge.example"}),
+        ("http://edge.local:8787", {"http://edge.local:8787", "ws://edge.local:8787"}),
+    ],
+)
+def test_csp_allows_configured_edge_url_fetch_and_websocket(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edge_url: str,
+    expected: set[str],
+) -> None:
+    home = _config(tmp_path)
+    with (home / "config.toml").open("a", encoding="utf-8") as handle:
+        handle.write(f'\n[edge]\nurl = "{edge_url}"\n')
+    with running_app(home, monkeypatch) as (_app, _token, client):
+        response = client.get("/")
+    policy = _directives(response.headers["content-security-policy"])
+    assert set(policy["connect-src"]) == {"'self'", *expected}
+
+
 # --- guard order (D5) ------------------------------------------------------------------------
 
 

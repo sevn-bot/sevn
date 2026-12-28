@@ -18,3 +18,4 @@ web/e2e
 host/tests
 host/src/sevn/_web
 *.db
+link/target
