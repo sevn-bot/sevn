@@ -304,16 +304,35 @@ impl Bridge {
                 channel,
             } => {
                 if let Some(tx) = self.peers.get(&conn_id) {
+                    // Edge peers carry stream chunks on the ordered rpc DataChannel beside
+                    // stream.open/stream.close so chunks cannot overtake either control frame.
+                    let target = if self.edge_peers.contains_key(&conn_id) {
+                        "rpc".to_owned()
+                    } else {
+                        channel.unwrap_or_else(|| "files".to_owned())
+                    };
                     let _ = tx
                         .send(PeerCommand::Binary {
-                            channel: channel.unwrap_or_else(|| "files".to_owned()),
+                            channel: target,
                             bytes,
                         })
                         .await;
                 }
             }
-            Frame::ConnClose { conn_id, .. } => {
-                self.close_peer(&conn_id, 1000, "closed", false, true)
+            Frame::ConnClose {
+                conn_id,
+                code,
+                reason,
+            } => {
+                if let Some(info) = self.edge_peers.get(&conn_id) {
+                    self.send_edge(json!({
+                        "t": "peer.close",
+                        "peer": info.peer_id,
+                        "code": code,
+                        "reason": reason,
+                    }));
+                }
+                self.close_peer(&conn_id, code, &reason, false, true)
                     .await?;
             }
             Frame::EdgeResponse { id, kind, payload } => {

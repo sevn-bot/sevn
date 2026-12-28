@@ -1219,6 +1219,8 @@ function edgeSocket(
       readyState = 3;
       if (reason === "identity_changed") {
         emit("close", { code: 4001, reason });
+      } else if (reason === "revoked") {
+        emit("close", { code: 4003, reason });
       } else if (reason === "unauthorized") {
         emit("close", { code: 4001, reason });
       } else {

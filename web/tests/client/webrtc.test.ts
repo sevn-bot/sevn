@@ -39,7 +39,7 @@ class FakeChannel {
     this.label = label;
     this.id = id;
   }
-  send(data: string): void {
+  send(data: string | ArrayBuffer): void {
     this.sent.push(String(data));
   }
   close(): void {
@@ -874,4 +874,88 @@ test("a synchronous direct dial failure still handles the edge fallback as edge"
     connection.close();
     vi.unstubAllGlobals();
   }
+});
+
+test("edge transport maps a 4003 revoked close to an immediate revocation", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.emit("close", {
+      code: 4003,
+      reason: "revoked",
+    });
+    await vi.waitFor(() => {
+      if (!statuses.includes("unauthorized")) {
+        throw new Error("waiting for unauthorized");
+      }
+    });
+    expect(statuses).not.toContain("reconnecting");
+    expect(FakeEdgeSocket.instances).toHaveLength(1);
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("edge transport carries voice stream chunks on the ordered rpc channel", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  const received: ArrayBuffer[] = [];
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onBinary: (data) => received.push(data),
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: FakePeerConnection as unknown as typeof RTCPeerConnection,
+  });
+  const pc = FakePeerConnection.instances[0];
+  const rpc = pc.channel("rpc");
+  const files = pc.channel("files");
+  rpc.open();
+  (transport as unknown as { opened: boolean }).opened = true;
+  const chunk = new Uint8Array([0x10, 1, 2, 3]).buffer;
+  expect(transport.sendBinary(chunk)).toBe(true);
+  expect(rpc.sent).toHaveLength(1);
+  expect(files.sent).toHaveLength(0);
+  rpc.onmessage?.({ data: new Uint8Array([0x10, 4, 5]).buffer });
+  expect(received).toHaveLength(1);
+  expect(new Uint8Array(received[0] ?? new ArrayBuffer(0))).toEqual(
+    new Uint8Array([0x10, 4, 5]),
+  );
+  transport.close();
+  vi.unstubAllGlobals();
 });

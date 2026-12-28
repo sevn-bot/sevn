@@ -852,3 +852,59 @@ test("per-address pending cap leaves another device's address free", async () =>
   good.close();
   host.close();
 });
+
+test("websocket messages are size limited before parsing", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const oversized = "x".repeat(64 * 1024 + 1);
+  const unauthHost = await openSocket(env, `/v1/host/${HOST_ID}`);
+  unauthHost.send(oversized);
+  expect((await unauthHost.waitClosed(2000)).code).toBe(1009);
+  const pendingPeer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  pendingPeer.send(oversized);
+  expect((await pendingPeer.waitClosed(2000)).code).toBe(1009);
+  const { socket: accepted, peerId } = await connectPeer(
+    env,
+    HOST_ID,
+    "dev_phone",
+    host,
+  );
+  expect(peerId).toBeTruthy();
+  accepted.send(oversized);
+  expect((await accepted.waitClosed(2000)).code).toBe(1009);
+  await sleep(20);
+  expect(
+    host.messages.some(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id === "dev_phone",
+    ),
+  ).toBe(true);
+  host.close();
+});
+
+test("host peer.close removes the peer and closes the browser with its code", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const { socket: peer, peerId } = await connectPeer(
+    env,
+    HOST_ID,
+    "dev_phone",
+    host,
+  );
+  host.send({ t: "peer.close", peer: peerId, code: 4003, reason: "revoked" });
+  const closed = await peer.waitClosed(2000);
+  expect(closed.code).toBe(4003);
+  expect(closed.reason).toBe("revoked");
+  const refused = await env.mf.dispatchFetch("http://edge.example/v1/turn", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ host_id: HOST_ID, device_id: "dev_phone" }),
+  });
+  expect(refused.status).toBe(403);
+  host.close();
+});

@@ -414,7 +414,11 @@ export class EdgeWebRtcTransport {
         this.onChannelOpen(label);
       };
       channel.onmessage = (event: MessageEvent) => {
-        if (label === "files") {
+        if (
+          label === "files" ||
+          event.data instanceof ArrayBuffer ||
+          ArrayBuffer.isView(event.data)
+        ) {
           this.deliverBinary(event.data);
           return;
         }
@@ -501,8 +505,19 @@ export class EdgeWebRtcTransport {
           .then(() => this.onSignal(frame))
           .catch(() => undefined);
       });
-      socket.addEventListener("close", () => {
-        if (!this.closed && !this.opened) {
+      socket.addEventListener("close", (event: CloseEvent) => {
+        if (this.closed) {
+          return;
+        }
+        if (event.code === 4003 || event.reason === "revoked") {
+          this.fail("revoked");
+          return;
+        }
+        if (event.code === 4001) {
+          this.fail("unauthorized");
+          return;
+        }
+        if (!this.opened) {
           this.fail("edge_closed");
         }
       });
@@ -897,16 +912,16 @@ export class EdgeWebRtcTransport {
     if (!this.opened || this.closed) {
       return false;
     }
-    const files = this.channels.get("files");
-    if (files === undefined || files.readyState !== "open") {
+    const rpc = this.channels.get("rpc");
+    if (rpc === undefined || rpc.readyState !== "open") {
       return false;
     }
-    files.send(data);
+    rpc.send(data);
     return true;
   }
 
   get bufferedAmount(): number {
-    return this.channels.get("files")?.bufferedAmount ?? 0;
+    return this.channels.get("rpc")?.bufferedAmount ?? 0;
   }
 
   private teardown(): void {

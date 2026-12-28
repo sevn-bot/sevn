@@ -1151,3 +1151,47 @@ async def test_hook_and_presence_register_waiter_before_sending(tmp_path: Path) 
         )
         assert presence.status_code == 200
         assert presence.json() == {"online": True, "host_id": HOST_ID}
+
+
+def test_host_peer_close_removes_peer_and_closes_browser(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_phone",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        hello = recv_until(host, lambda frame: frame.get("t") == "peer.hello")
+        host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+        recv_until(peer, lambda frame: frame.get("t") == "peer.accepted")
+        host.send(
+            json.dumps(
+                {
+                    "t": "peer.close",
+                    "peer": hello["peer"],
+                    "code": 4003,
+                    "reason": "revoked",
+                }
+            )
+        )
+        with pytest.raises(ConnectionClosed) as exc:
+            recv_json(peer, timeout=3.0)
+        assert exc.value.rcvd is not None
+        assert exc.value.rcvd.code == 4003
+        assert exc.value.rcvd.reason == "revoked"
+        refused = httpx.post(
+            f"{edge.http}/v1/turn",
+            json={"host_id": HOST_ID, "device_id": "dev_phone"},
+            timeout=3.0,
+        )
+        assert refused.status_code == 403
+        assert refused.json() == {"error": "unknown_peer"}
+        host.close()

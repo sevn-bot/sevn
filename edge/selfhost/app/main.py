@@ -763,6 +763,27 @@ def _parse_object(raw: str) -> dict[str, object] | None:
 
 async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
     kind = frame.get("t")
+    if kind == "peer.close":
+        peer_id = frame.get("peer")
+        peer = host.peers.get(str(peer_id))
+        if peer is None:
+            return
+        if peer.accept_task is not None:
+            peer.accept_task.cancel()
+            peer.accept_task = None
+        host.peers.pop(peer.id, None)
+        raw_code = frame.get("code")
+        code = (
+            raw_code
+            if isinstance(raw_code, int)
+            and not isinstance(raw_code, bool)
+            and 1000 <= raw_code <= 4999
+            else 1000
+        )
+        raw_reason = frame.get("reason")
+        reason = raw_reason[:120] if isinstance(raw_reason, str) and raw_reason else "closed"
+        await _safe_close(peer.ws, code, reason)
+        return
     if kind in ("peer.accept", "peer.reject", "peer.retry"):
         peer_id = frame.get("peer")
         peer = host.peers.get(str(peer_id))

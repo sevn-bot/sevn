@@ -43,6 +43,7 @@ const PEER_AUTH_TIMEOUT_MS = 5_000;
 const PEER_ACCEPT_TIMEOUT_MS = 10_000;
 const MAX_PENDING_PEER_FRAMES = 16;
 const MAX_PENDING_PEER_BYTES = 64 * 1024;
+const MAX_WS_MESSAGE_BYTES = 64 * 1024;
 const MAX_PENDING_PEERS_PER_CLIENT = 8;
 const MAX_PENDING_PEERS_PER_HOST = 64;
 const MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16;
@@ -65,19 +66,32 @@ function addressKey(address: string): string {
   return `${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
 }
 
-function textOf(data: unknown): string {
+const wsDecoder = new TextDecoder();
+const wsEncoder = new TextEncoder();
+
+function boundedTextOf(data: unknown): string | null {
   if (typeof data === "string") {
+    if (wsEncoder.encode(data).byteLength > MAX_WS_MESSAGE_BYTES) {
+      return null;
+    }
     return data;
   }
   if (data instanceof ArrayBuffer) {
-    return new TextDecoder().decode(data);
+    if (data.byteLength > MAX_WS_MESSAGE_BYTES) {
+      return null;
+    }
+    return wsDecoder.decode(data);
   }
   if (ArrayBuffer.isView(data)) {
-    return new TextDecoder().decode(
+    if (data.byteLength > MAX_WS_MESSAGE_BYTES) {
+      return null;
+    }
+    return wsDecoder.decode(
       new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
     );
   }
-  return String(data);
+  const text = String(data);
+  return wsEncoder.encode(text).byteLength > MAX_WS_MESSAGE_BYTES ? null : text;
 }
 
 function parseObject(text: string): Record<string, unknown> | null {
@@ -211,7 +225,12 @@ export class HostDO {
       }
     }, 5_000);
     server.addEventListener("message", (event: MessageEvent) => {
-      void this.onHostMessage(host, textOf(event.data));
+      const text = boundedTextOf(event.data);
+      if (text === null) {
+        closeSocket(server, 1009, "message_too_big");
+        return;
+      }
+      void this.onHostMessage(host, text);
     });
     server.addEventListener("close", () => {
       if (host.authTimer !== undefined) {
@@ -274,7 +293,11 @@ export class HostDO {
       }
     }, PEER_AUTH_TIMEOUT_MS);
     server.addEventListener("message", (event: MessageEvent) => {
-      const rawText = textOf(event.data);
+      const rawText = boundedTextOf(event.data);
+      if (rawText === null) {
+        closeSocket(server, 1009, "message_too_big");
+        return;
+      }
       const frame = parseObject(rawText);
       if (frame === null) {
         return;
@@ -438,6 +461,32 @@ export class HostDO {
           closeSocket(peer.ws, 4001, "unauthorized");
         }
       }
+      return;
+    }
+    if (frame.t === "peer.close") {
+      const peerId = typeof frame.peer === "string" ? frame.peer : "";
+      const peer = host.peers.get(peerId);
+      if (peer === undefined) {
+        return;
+      }
+      if (peer.acceptTimer !== undefined) {
+        clearTimeout(peer.acceptTimer);
+        peer.acceptTimer = undefined;
+      }
+      host.peers.delete(peerId);
+      const rawCode = frame.code;
+      const code =
+        typeof rawCode === "number" &&
+        Number.isInteger(rawCode) &&
+        rawCode >= 1000 &&
+        rawCode <= 4999
+          ? rawCode
+          : 1000;
+      const reason =
+        typeof frame.reason === "string" && frame.reason !== ""
+          ? frame.reason.slice(0, 120)
+          : "closed";
+      closeSocket(peer.ws, code, reason);
       return;
     }
     if (frame.t === "signal") {

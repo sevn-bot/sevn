@@ -1440,3 +1440,98 @@ async fn dropping_turn_stream_relay_closes_its_read_task() {
         .expect("dropping the relay must close the TURN stream")
         .expect("tracked server channel");
 }
+
+#[tokio::test]
+async fn edge_bridge_forwards_host_conn_close_to_the_edge_peer() {
+    use sevn_link::bridge::{read_frame, write_frame};
+    use sevn_link_proto::{Frame, HELLO_VERSION, validate_hello};
+
+    let (key_path, sock_path, host_listener, edge_listener, edge_addr) =
+        bridge_fixture("bclose").await;
+    let (turn_addr, _allocations) = spawn_fake_turn_server().await;
+    let turn_url = format!("turn:{}:{}?transport=udp", turn_addr.ip(), turn_addr.port());
+    let (spawned_tx, spawned_rx) = tokio::sync::oneshot::channel::<()>();
+    let host_task = tokio::spawn(async move {
+        let (mut stream, _) = host_listener.accept().await.expect("host accept");
+        let hello = read_frame(&mut stream)
+            .await
+            .expect("read hello")
+            .expect("hello frame");
+        assert_eq!(validate_hello(&hello), Ok(HELLO_VERSION));
+        write_frame(
+            &mut stream,
+            &Frame::Hello {
+                version: HELLO_VERSION,
+            },
+        )
+        .await
+        .expect("write hello");
+        loop {
+            match read_frame(&mut stream).await {
+                Ok(Some(Frame::EdgeRequest { id, kind, .. })) if kind == "peer.hello" => {
+                    let payload = json!({
+                        "accept": true,
+                        "turn": {
+                            "urls": [turn_url],
+                            "username": "1:host_edge:host",
+                            "credential": "cred",
+                            "ttl": 3600
+                        }
+                    });
+                    write_frame(&mut stream, &Frame::EdgeResponse { id, kind, payload })
+                        .await
+                        .expect("peer hello response");
+                    tokio::time::timeout(tokio::time::Duration::from_secs(5), spawned_rx)
+                        .await
+                        .expect("spawn signal timeout")
+                        .expect("spawn signal");
+                    write_frame(
+                        &mut stream,
+                        &Frame::ConnClose {
+                            conn_id: "edge_peer_1_ctl_2".into(),
+                            code: 4003,
+                            reason: "revoked".into(),
+                        },
+                    )
+                    .await
+                    .expect("conn close");
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(_) => break,
+            }
+        }
+    });
+    let offer = edge_offer_sdp();
+    let edge_task = tokio::spawn(async move {
+        let (stream, _) = edge_listener.accept().await.expect("edge accept");
+        let mut ws = accept_async(stream).await.expect("ws accept");
+        edge_hello(&mut ws).await;
+        edge_accept_peer(&mut ws, "peer_1").await;
+        edge_offer(&mut ws, "peer_1", &offer, true).await;
+        let _ = spawned_tx.send(());
+        loop {
+            let reply = next_edge_reply(&mut ws).await;
+            if reply.get("t").and_then(Value::as_str) == Some("peer.close") {
+                assert_eq!(
+                    reply,
+                    json!({
+                        "t": "peer.close",
+                        "peer": "peer_1",
+                        "code": 4003,
+                        "reason": "revoked"
+                    })
+                );
+                return;
+            }
+        }
+    });
+    let _child = spawn_bridge_process(&sock_path, &key_path, edge_addr);
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), edge_task)
+        .await
+        .expect("edge task timeout")
+        .expect("edge task");
+    let _ = host_task.await;
+    let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_file(&key_path);
+}
