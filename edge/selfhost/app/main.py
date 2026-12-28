@@ -55,6 +55,7 @@ MAX_PENDING_PEER_BYTES = 64 * 1024
 MAX_WS_MESSAGE_BYTES = 64 * 1024
 MAX_PENDING_PEERS_PER_CLIENT = 8
 MAX_PENDING_PEERS_PER_HOST = 64
+MAX_PENDING_REQUESTS_PER_HOST = 32
 MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16
 MAX_PEER_HELLOS_PER_HOST_WINDOW = 256
 PEER_HELLO_WINDOW_S = 10.0
@@ -689,28 +690,44 @@ def create_app(
         host = hub.host(host_id)
         if host is None:
             return JSONResponse({"error": "host_offline"}, status_code=503)
+        if len(host.pending) >= MAX_PENDING_REQUESTS_PER_HOST:
+            return JSONResponse({"error": "host_busy"}, status_code=503)
         headers = {}
         for name in ("X-Sevn-Delivery", "X-Sevn-Signature"):
             value = request.headers.get(name)
             if value is not None:
                 headers[name] = value
         request_id = f"req_{uuid.uuid4()}"
+        deadline = time.monotonic() + HOOK_TIMEOUT_S
         future = hub.register_wait(host, request_id)
         try:
-            await host.send(
-                {
-                    "t": "hook",
-                    "id": request_id,
-                    "route_id": route_id,
-                    "headers": headers,
-                    "body": to_std_base64(raw),
-                }
+            try:
+                await asyncio.wait_for(
+                    host.send(
+                        {
+                            "t": "hook",
+                            "id": request_id,
+                            "route_id": route_id,
+                            "headers": headers,
+                            "body": to_std_base64(raw),
+                        }
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except TimeoutError:
+                return JSONResponse({"error": "host_timeout"}, status_code=504)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                return JSONResponse({"error": "host_offline"}, status_code=503)
+            frame = await hub.wait_for_future(
+                host,
+                request_id,
+                future,
+                max(0.0, deadline - time.monotonic()),
             )
-        except (WebSocketDisconnect, RuntimeError, OSError):
+        finally:
             host.pending.pop(request_id, None)
-            future.cancel()
-            return JSONResponse({"error": "host_offline"}, status_code=503)
-        frame = await hub.wait_for_future(host, request_id, future, HOOK_TIMEOUT_S)
+            if not future.done():
+                future.cancel()
         if frame.get("t") == "timeout":
             return JSONResponse({"error": "host_timeout"}, status_code=504)
         status = frame.get("status")
@@ -727,25 +744,41 @@ def create_app(
         host = hub.host(host_id)
         if host is None:
             return JSONResponse({"error": "host_offline"}, status_code=503)
+        if len(host.pending) >= MAX_PENDING_REQUESTS_PER_HOST:
+            return JSONResponse({"error": "host_busy"}, status_code=503)
         device_id, ts, nonce, sig = query
         request_id = f"pres_{uuid.uuid4()}"
+        deadline = time.monotonic() + PRESENCE_TIMEOUT_S
         future = hub.register_wait(host, request_id)
         try:
-            await host.send(
-                {
-                    "t": "presence.query",
-                    "id": request_id,
-                    "device_id": device_id,
-                    "ts": ts,
-                    "nonce": nonce,
-                    "sig": sig,
-                }
+            try:
+                await asyncio.wait_for(
+                    host.send(
+                        {
+                            "t": "presence.query",
+                            "id": request_id,
+                            "device_id": device_id,
+                            "ts": ts,
+                            "nonce": nonce,
+                            "sig": sig,
+                        }
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except TimeoutError:
+                return JSONResponse({"error": "host_timeout"}, status_code=504)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                return JSONResponse({"error": "host_offline"}, status_code=503)
+            frame = await hub.wait_for_future(
+                host,
+                request_id,
+                future,
+                max(0.0, deadline - time.monotonic()),
             )
-        except (WebSocketDisconnect, RuntimeError, OSError):
+        finally:
             host.pending.pop(request_id, None)
-            future.cancel()
-            return JSONResponse({"error": "host_offline"}, status_code=503)
-        frame = await hub.wait_for_future(host, request_id, future, PRESENCE_TIMEOUT_S)
+            if not future.done():
+                future.cancel()
         if frame.get("t") == "timeout":
             return JSONResponse({"error": "host_timeout"}, status_code=504)
         return JSONResponse({"online": frame.get("online") is True, "host_id": host_id})

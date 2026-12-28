@@ -3,6 +3,7 @@
 //! str0m 0.24.1 has no TURN client; this carries the spike's `rtc-turn` 0.21.1 adapter
 //! condition (verdict 0002) and the edge credential model (`turn:` UDP/TCP, `turns:` 443).
 
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -31,6 +32,8 @@ pub const MAX_TTL_S: u64 = 3600;
 /// Total allocation budget shared by every TURN URL and resolved address, below the browser's
 /// 15 second edge ICE/handshake timer.
 const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(8);
+/// Bound queued relay payloads while a CreatePermission transaction is in flight.
+const MAX_QUEUED_RELAY_PACKETS: usize = 64;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CredentialsError {
@@ -276,6 +279,8 @@ pub struct TurnSide {
     stream_task: Option<tokio::task::JoinHandle<()>>,
     permitted: Vec<SocketAddr>,
     pending: Vec<SocketAddr>,
+    pending_tx: HashMap<[u8; 12], SocketAddr>,
+    queued: VecDeque<(SocketAddr, Vec<u8>)>,
 }
 
 impl Drop for TurnSide {
@@ -308,12 +313,17 @@ impl TurnSide {
             allocation.create_permission(Instant::now(), peer)
         };
         match created {
-            Ok(None) => {
-                self.pending.retain(|item| *item != peer);
-                self.permitted.push(peer);
+            Ok(Some(tid)) => {
+                self.pending_tx.insert(tid.0, peer);
                 Ok(())
             }
-            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                self.pending.retain(|item| *item != peer);
+                if !self.permitted.contains(&peer) {
+                    self.permitted.push(peer);
+                }
+                Ok(())
+            }
             Err(_) => {
                 self.pending.retain(|item| *item != peer);
                 Err(CredentialsError::Failed("relay permission failed".into()))
@@ -321,11 +331,14 @@ impl TurnSide {
         }
     }
 
-    pub fn send_payload(&mut self, peer: SocketAddr, bytes: &[u8]) -> Result<(), CredentialsError> {
-        if !self.permitted.contains(&peer) {
-            self.permit(peer)?;
-            return Ok(());
+    fn queue_payload(&mut self, peer: SocketAddr, bytes: &[u8]) {
+        if self.queued.len() >= MAX_QUEUED_RELAY_PACKETS {
+            self.queued.pop_front();
         }
+        self.queued.push_back((peer, bytes.to_vec()));
+    }
+
+    fn send_now(&mut self, peer: SocketAddr, bytes: &[u8]) -> Result<bool, CredentialsError> {
         let sent = {
             let mut allocation = self
                 .client
@@ -333,13 +346,93 @@ impl TurnSide {
                 .map_err(|_| CredentialsError::Failed("relay allocation failed".into()))?;
             allocation.send_to(Instant::now(), bytes, peer)
         };
-        if let Err(err) = sent {
-            if err == TurnError::ErrNoPermission {
-                self.permitted.retain(|item| *item != peer);
-                self.permit(peer)?;
+        match sent {
+            Ok(()) => Ok(true),
+            Err(TurnError::ErrNoPermission) => Ok(false),
+            Err(_) => Err(CredentialsError::Failed("relay send failed".into())),
+        }
+    }
+
+    pub fn send_payload(&mut self, peer: SocketAddr, bytes: &[u8]) -> Result<(), CredentialsError> {
+        if !self.permitted.contains(&peer) {
+            self.permit(peer)?;
+        }
+        if self.permitted.contains(&peer) && self.send_now(peer, bytes)? {
+            return Ok(());
+        }
+        if self.permitted.contains(&peer) {
+            // rtc-turn dropped the permission map entry; recreate it before queueing.
+            self.permitted.retain(|item| *item != peer);
+            self.permit(peer)?;
+            if self.permitted.contains(&peer) && self.send_now(peer, bytes)? {
                 return Ok(());
             }
-            return Err(CredentialsError::Failed("relay send failed".into()));
+            self.permitted.retain(|item| *item != peer);
+        }
+        self.queue_payload(peer, bytes);
+        Ok(())
+    }
+
+    fn drain_events(
+        &mut self,
+        inbound: &mut Vec<(SocketAddr, Vec<u8>)>,
+    ) -> Result<Vec<SocketAddr>, CredentialsError> {
+        let mut newly_permitted = Vec::new();
+        while let Some(event) = Protocol::poll_event(&mut self.client) {
+            match event {
+                Event::DataIndicationOrChannelData(_, peer, bytes) => {
+                    inbound.push((peer, bytes.to_vec()));
+                }
+                Event::CreatePermissionResponse(tid, peer) => {
+                    self.pending_tx.remove(&tid.0);
+                    self.pending.retain(|item| *item != peer);
+                    if !self.permitted.contains(&peer) {
+                        self.permitted.push(peer);
+                    }
+                    if !newly_permitted.contains(&peer) {
+                        newly_permitted.push(peer);
+                    }
+                }
+                Event::CreatePermissionError(tid, _) => {
+                    if let Some(peer) = self.pending_tx.remove(&tid.0) {
+                        self.pending.retain(|item| *item != peer);
+                        self.queued.retain(|(target, _)| *target != peer);
+                    } else {
+                        self.pending_tx.clear();
+                        self.pending.clear();
+                        self.queued.clear();
+                    }
+                }
+                Event::TransactionTimeout(tid) => {
+                    if let Some(peer) = self.pending_tx.remove(&tid.0) {
+                        self.pending.retain(|item| *item != peer);
+                        self.queued.retain(|(target, _)| *target != peer);
+                    }
+                }
+                Event::AllocateError(_, _) => {
+                    return Err(CredentialsError::Failed("relay allocation failed".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(newly_permitted)
+    }
+
+    fn flush_queued(&mut self, peer: SocketAddr) -> Result<(), CredentialsError> {
+        while let Some(index) = self.queued.iter().position(|(target, _)| *target == peer) {
+            let Some((_, bytes)) = self.queued.remove(index) else {
+                break;
+            };
+            if self.send_now(peer, &bytes)? {
+                continue;
+            }
+            self.permitted.retain(|item| *item != peer);
+            self.permit(peer)?;
+            let reinsert = index.min(self.queued.len());
+            self.queued.insert(reinsert, (peer, bytes));
+            if !self.permitted.contains(&peer) {
+                break;
+            }
         }
         Ok(())
     }
@@ -354,30 +447,21 @@ impl TurnSide {
             return Ok(Vec::new());
         }
         let mut inbound = Vec::new();
-        while let Some(event) = Protocol::poll_event(&mut self.client) {
-            match event {
-                Event::DataIndicationOrChannelData(_, peer, bytes) => {
-                    inbound.push((peer, bytes.to_vec()));
-                }
-                Event::CreatePermissionResponse(_, peer) => {
-                    self.pending.retain(|item| *item != peer);
-                    if !self.permitted.contains(&peer) {
-                        self.permitted.push(peer);
-                    }
-                }
-                Event::CreatePermissionError(_, _) => self.pending.clear(),
-                Event::AllocateError(_, _) => {
-                    return Err(CredentialsError::Failed("relay allocation failed".into()));
-                }
-                _ => {}
-            }
+        let newly_permitted = self.drain_events(&mut inbound)?;
+        for peer in newly_permitted {
+            self.flush_queued(peer)?;
         }
         Ok(inbound)
     }
 
     pub async fn flush(&mut self) -> Result<(), CredentialsError> {
-        let _ = Protocol::handle_timeout(&mut self.client, Instant::now());
-        let packets = drain_writes(&mut self.client);
+        let mut packets = drain_writes(&mut self.client);
+        let mut inbound = Vec::new();
+        let newly_permitted = self.drain_events(&mut inbound)?;
+        for peer in newly_permitted {
+            self.flush_queued(peer)?;
+        }
+        packets.extend(drain_writes(&mut self.client));
         if let Some(write) = &mut self.stream_write {
             for packet in &packets {
                 write
@@ -529,6 +613,8 @@ async fn allocate_udp(
             stream_task: None,
             permitted: Vec::new(),
             pending: Vec::new(),
+            pending_tx: HashMap::new(),
+            queued: VecDeque::new(),
         },
         sock,
         net_rx,
@@ -673,6 +759,8 @@ async fn allocate_stream(
             stream_task: Some(stream_task),
             permitted: Vec::new(),
             pending: Vec::new(),
+            pending_tx: HashMap::new(),
+            queued: VecDeque::new(),
         },
         sock,
         net_rx,

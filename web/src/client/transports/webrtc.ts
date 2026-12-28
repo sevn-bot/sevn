@@ -687,7 +687,11 @@ export class EdgeWebRtcTransport {
           ];
         }
       } else {
-        this.fail(response.status === 403 ? "unauthorized" : "turn_failed");
+        // The edge answers 403 only with `unknown_peer`: the host/peer is not currently
+        // accepted (host offline or replaced). That is transient and must retry instead of
+        // halting the paired device as unauthorized; a revoked device is closed separately
+        // with 4003 by the peer socket.
+        this.fail(response.status === 403 ? "peer_retry" : "turn_failed");
         return;
       }
       this.pc.setConfiguration({

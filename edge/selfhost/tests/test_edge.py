@@ -1195,3 +1195,81 @@ def test_host_peer_close_removes_peer_and_closes_browser(tmp_path: Path) -> None
         assert refused.status_code == 403
         assert refused.json() == {"error": "unknown_peer"}
         host.close()
+
+
+async def test_hook_and_presence_send_is_bounded_and_cleans_waiter(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    class StalledWs:
+        async def send_text(self, _text: str) -> None:
+            await asyncio.Event().wait()
+
+    previous_hook = selfhost_main.HOOK_TIMEOUT_S
+    previous_presence = selfhost_main.PRESENCE_TIMEOUT_S
+    selfhost_main.HOOK_TIMEOUT_S = 0.15
+    selfhost_main.PRESENCE_TIMEOUT_S = 0.15
+    try:
+        app = selfhost_main.create_app(
+            db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+        )
+        host = selfhost_main.Host(host_id=HOST_ID, ws=StalledWs())
+        app.state.hub.hosts[HOST_ID] = host
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://edge"
+        ) as client:
+            started = time.monotonic()
+            responses = await asyncio.gather(
+                client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}"),
+                client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}"),
+            )
+            assert time.monotonic() - started < 2.0
+            for response in responses:
+                assert response.status_code == 504
+                assert response.json() == {"error": "host_timeout"}
+            assert host.pending == {}
+            presence = await client.get(
+                f"/v1/presence/{HOST_ID}",
+                params={
+                    "device": "dev_phone",
+                    "ts": str(int(time.time())),
+                    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                    "sig": "c2ln",
+                },
+            )
+            assert presence.status_code == 504
+            assert presence.json() == {"error": "host_timeout"}
+            assert host.pending == {}
+    finally:
+        selfhost_main.HOOK_TIMEOUT_S = previous_hook
+        selfhost_main.PRESENCE_TIMEOUT_S = previous_presence
+
+
+async def test_hook_and_presence_pending_waiters_are_bounded(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    app = selfhost_main.create_app(
+        db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+    )
+    host = selfhost_main.Host(host_id=HOST_ID, ws=Any)
+    loop = asyncio.get_running_loop()
+    for index in range(selfhost_main.MAX_PENDING_REQUESTS_PER_HOST):
+        host.pending[f"req_{index}"] = loop.create_future()
+    app.state.hub.hosts[HOST_ID] = host
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://edge"
+    ) as client:
+        hook = await client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}")
+        assert hook.status_code == 503
+        assert hook.json() == {"error": "host_busy"}
+        presence = await client.get(
+            f"/v1/presence/{HOST_ID}",
+            params={
+                "device": "dev_phone",
+                "ts": str(int(time.time())),
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                "sig": "c2ln",
+            },
+        )
+        assert presence.status_code == 503
+        assert presence.json() == {"error": "host_busy"}
+    assert len(host.pending) == selfhost_main.MAX_PENDING_REQUESTS_PER_HOST

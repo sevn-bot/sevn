@@ -46,6 +46,7 @@ const MAX_PENDING_PEER_BYTES = 64 * 1024;
 const MAX_WS_MESSAGE_BYTES = 64 * 1024;
 const MAX_PENDING_PEERS_PER_CLIENT = 8;
 const MAX_PENDING_PEERS_PER_HOST = 64;
+const MAX_PENDING_REQUESTS_PER_HOST = 32;
 const MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16;
 const MAX_PEER_HELLOS_PER_HOST_WINDOW = 256;
 const PEER_HELLO_WINDOW_MS = 10_000;
@@ -515,7 +516,10 @@ export class HostDO {
     host: Host,
     id: string,
     timeoutMs: number,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<Record<string, unknown>> | null {
+    if (host.pending.size >= MAX_PENDING_REQUESTS_PER_HOST) {
+      return null;
+    }
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         host.pending.delete(id);
@@ -547,6 +551,9 @@ export class HostDO {
     }
     const id = randomId("req");
     const waiting = this.waitFor(host, id, HOOK_TIMEOUT_MS);
+    if (waiting === null) {
+      return Response.json({ error: "host_busy" }, { status: 503 });
+    }
     sendJson(host.ws, {
       t: "hook",
       id,
@@ -582,6 +589,9 @@ export class HostDO {
     }
     const id = randomId("pres");
     const waiting = this.waitFor(host, id, PRESENCE_TIMEOUT_MS);
+    if (waiting === null) {
+      return Response.json({ error: "host_busy" }, { status: 503 });
+    }
     sendJson(host.ws, {
       t: "presence.query",
       id,

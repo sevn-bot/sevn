@@ -1274,7 +1274,25 @@ async fn edge_bridge_notifies_host_once_on_turn_failure_and_peer_error() {
         edge_offer(&mut ws, "peer_turn", &offer, false).await;
         edge_accept_peer(&mut ws, "peer_error").await;
         edge_offer(&mut ws, "peer_error", "not-a-valid-sdp", false).await;
-        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+        let mut closes = Vec::new();
+        while closes.len() < 2 {
+            let reply = next_edge_reply(&mut ws).await;
+            if reply.get("t").and_then(Value::as_str) == Some("peer.close") {
+                closes.push((
+                    reply["peer"].as_str().unwrap_or_default().to_owned(),
+                    reply["code"].as_u64(),
+                    reply["reason"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
+        }
+        closes.sort();
+        assert_eq!(
+            closes,
+            vec![
+                ("peer_error".to_owned(), Some(1011), "peer error".to_owned()),
+                ("peer_turn".to_owned(), Some(1011), "peer error".to_owned()),
+            ]
+        );
     });
     let _child = spawn_bridge_process(&sock_path, &key_path, edge_addr);
     let (first_id, first_code, first_reason) = next_host_conn_close(&mut frames).await;
@@ -1534,4 +1552,147 @@ async fn edge_bridge_forwards_host_conn_close_to_the_edge_peer() {
     let _ = host_task.await;
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(&key_path);
+}
+
+#[tokio::test]
+async fn turn_permission_timeout_clears_pending_and_queues_until_granted() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let turn_sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind turn");
+    let turn_addr = turn_sock.local_addr().expect("turn addr");
+    let allocations = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&allocations);
+    let first_permission = Arc::new(Mutex::new(None::<[u8; 12]>));
+    let permission_tids = Arc::new(Mutex::new(Vec::<[u8; 12]>::new()));
+    let saw_after_timeout = Arc::new(AtomicBool::new(false));
+    let saw_before_timeout = Arc::new(AtomicBool::new(false));
+    let server = {
+        let first_permission = Arc::clone(&first_permission);
+        let permission_tids = Arc::clone(&permission_tids);
+        let saw_after_timeout = Arc::clone(&saw_after_timeout);
+        let saw_before_timeout = Arc::clone(&saw_before_timeout);
+        tokio::spawn(async move {
+            let mut buf = vec![0_u8; 2048];
+            loop {
+                let Ok((size, peer)) = turn_sock.recv_from(&mut buf).await else {
+                    return;
+                };
+                let data = &buf[..size];
+                if data
+                    .windows(b"after-timeout".len())
+                    .any(|window| window == b"after-timeout")
+                {
+                    saw_after_timeout.store(true, Ordering::SeqCst);
+                }
+                if data
+                    .windows(b"before-timeout".len())
+                    .any(|window| window == b"before-timeout")
+                {
+                    saw_before_timeout.store(true, Ordering::SeqCst);
+                }
+                if data.len() < 20 {
+                    continue;
+                }
+                let (method, class) = decode_stun_type(u16::from_be_bytes([data[0], data[1]]));
+                if class == 0 && method == 0x008 {
+                    let tid: [u8; 12] = data[8..20].try_into().expect("transaction id");
+                    let mut first = first_permission.lock().expect("first tid lock");
+                    if first.is_none() {
+                        *first = Some(tid);
+                        permission_tids.lock().expect("tids lock").push(tid);
+                    }
+                    if *first == Some(tid) {
+                        // Drop every retransmission of the first transaction so it times out.
+                        continue;
+                    }
+                    let mut tids = permission_tids.lock().expect("tids lock");
+                    if !tids.contains(&tid) {
+                        tids.push(tid);
+                    }
+                    drop(tids);
+                    drop(first);
+                }
+                if let Some(response) = fake_turn_reply(data, peer, &counter)
+                    && turn_sock.send_to(&response, peer).await.is_err()
+                {
+                    return;
+                }
+            }
+        })
+    };
+    let credentials = TurnCredentials::from_json(&json!({
+        "urls": [format!("turn:127.0.0.1:{}?transport=udp", turn_addr.port())],
+        "username": "1:host_edge:host",
+        "credential": "cred",
+        "ttl": 3600
+    }))
+    .expect("credentials");
+    let bringup = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        sevn_link::turn::allocate(&credentials, None),
+    )
+    .await
+    .expect("allocation timeout")
+    .expect("allocation");
+    let sevn_link::turn::RelayBringup {
+        mut side,
+        sock,
+        net_rx: _net_rx,
+        stream,
+    } = bringup;
+    assert!(!stream);
+    let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10)), 40000);
+    side.send_payload(peer, b"before-timeout")
+        .expect("first payload queues permission");
+    side.flush().await.expect("flush permission request");
+
+    // A UDP CreatePermission transaction exhausts its retransmissions in ~7.8 s.
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_millis(8600) {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        side.flush().await.expect("flush during permission timeout");
+    }
+    assert_eq!(
+        permission_tids.lock().expect("tids lock").len(),
+        1,
+        "the first permission transaction must still be the only request before retry"
+    );
+
+    side.send_payload(peer, b"after-timeout")
+        .expect("retry payload requests a fresh permission");
+    side.flush()
+        .await
+        .expect("flush retried permission request");
+    let mut response_buf = vec![0_u8; 2048];
+    let size = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        sock.recv(&mut response_buf),
+    )
+    .await
+    .expect("permission response timeout")
+    .expect("permission response");
+    let _inbound = side
+        .ingest(&response_buf[..size])
+        .expect("ingest permission response");
+    side.flush().await.expect("flush queued payload");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !saw_after_timeout.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        saw_after_timeout.load(Ordering::SeqCst),
+        "payload queued while permission was granted must be sent"
+    );
+    assert!(
+        !saw_before_timeout.load(Ordering::SeqCst),
+        "payload queued on the timed-out permission must not be delivered later"
+    );
+    let tids = permission_tids.lock().expect("tids lock");
+    assert_eq!(
+        tids.len(),
+        2,
+        "timeout must clear pending and allow a fresh request"
+    );
+    server.abort();
 }

@@ -674,6 +674,61 @@ test("edge WebRTC failures show the documented diagnosis and keep retrying", asy
   }
 });
 
+test("403 unknown_peer from TURN fetch retries instead of halting as unauthorized", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(JSON.stringify({ error: "unknown_peer" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "https://edge.example",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge socket");
+      }
+    });
+    FakeEdgeSocket.instances[0]?.open();
+    FakeEdgeSocket.instances[0]?.message({ t: "peer.accepted" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("reconnecting")) {
+        throw new Error("waiting for retrying connection");
+      }
+    });
+    expect(statuses).not.toContain("unauthorized");
+    expect(statuses).not.toContain("edge_unreachable");
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length < 2) {
+        throw new Error("waiting for retry after unknown_peer");
+      }
+    });
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
+
 test("host peer.retry keeps ordinary reconnecting state and retries", async () => {
   const { openConnection } = await import("../../src/client/connection.ts");
   const { newDeviceKey, newHostKey } = await import("../support/direct.ts");

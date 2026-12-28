@@ -222,10 +222,19 @@ impl Bridge {
         reason: &str,
         notify_host: bool,
         forget_edge: bool,
+        notify_edge: bool,
     ) -> Result<(), BridgeError> {
         let sender = self.peers.remove(conn_id);
         let edge = self.edge_peers.remove(conn_id);
         let active = sender.is_some() || edge.is_some();
+        if notify_edge && let Some(info) = &edge {
+            self.send_edge(json!({
+                "t": "peer.close",
+                "peer": info.peer_id,
+                "code": code,
+                "reason": reason,
+            }));
+        }
         if let Some(info) = &edge
             && forget_edge
             && self
@@ -324,15 +333,7 @@ impl Bridge {
                 code,
                 reason,
             } => {
-                if let Some(info) = self.edge_peers.get(&conn_id) {
-                    self.send_edge(json!({
-                        "t": "peer.close",
-                        "peer": info.peer_id,
-                        "code": code,
-                        "reason": reason,
-                    }));
-                }
-                self.close_peer(&conn_id, code, &reason, false, true)
+                self.close_peer(&conn_id, code, &reason, false, true, true)
                     .await?;
             }
             Frame::EdgeResponse { id, kind, payload } => {
@@ -423,7 +424,7 @@ impl Bridge {
             EdgeEvent::Disconnected => {
                 let connections: Vec<String> = self.edge_peers.keys().cloned().collect();
                 for conn_id in connections {
-                    self.close_peer(&conn_id, 1011, "edge disconnected", true, true)
+                    self.close_peer(&conn_id, 1011, "edge disconnected", true, true, false)
                         .await?;
                 }
                 self.edge_peer_conn.clear();
@@ -469,7 +470,7 @@ impl Bridge {
                             return Ok(());
                         };
                         if let Some(conn_id) = self.edge_peer_conn.get(peer).cloned() {
-                            self.close_peer(&conn_id, 1000, "peer gone", true, true)
+                            self.close_peer(&conn_id, 1000, "peer gone", true, true, false)
                                 .await?;
                         }
                         self.edge_peer_conn.remove(peer);
@@ -556,7 +557,7 @@ impl Bridge {
                                 return Ok(());
                             };
                             if let Some(existing) = self.edge_peer_conn.get(peer).cloned() {
-                                self.close_peer(&existing, 1000, "replaced", true, false)
+                                self.close_peer(&existing, 1000, "replaced", true, false, false)
                                     .await?;
                                 self.edge_peer_conn.remove(peer);
                             }
@@ -708,7 +709,8 @@ impl Bridge {
                 .await?;
             }
             PeerEvent::Close { code, reason } => {
-                self.close_peer(&conn_id, code, &reason, true, true).await?;
+                self.close_peer(&conn_id, code, &reason, true, true, true)
+                    .await?;
             }
             PeerEvent::Sent { bytes } => {
                 if let Some(item) = self.metrics.get_mut(&conn_id) {

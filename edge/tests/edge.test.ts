@@ -908,3 +908,59 @@ test("host peer.close removes the peer and closes the browser with its code", as
   expect(refused.status).toBe(403);
   host.close();
 });
+
+test("pending hook and presence waiters are bounded per host", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const hooks = Array.from({ length: 32 }, () =>
+    edgeEnv.mf.dispatchFetch(
+      `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
+  );
+  const deadline = Date.now() + 5000;
+  while (
+    host.messages.filter((message) => message.t === "hook").length < 32 &&
+    Date.now() < deadline
+  ) {
+    await sleep(10);
+  }
+  const hookFrames = host.messages.filter((message) => message.t === "hook");
+  expect(hookFrames).toHaveLength(32);
+  const overHook = await edgeEnv.mf.dispatchFetch(
+    `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+    { method: "POST", body: "{}" },
+  );
+  expect(overHook.status).toBe(503);
+  expect(await overHook.json()).toEqual({ error: "host_busy" });
+  const query = new URLSearchParams({
+    device: "dev_phone",
+    ts: String(Math.floor(Date.now() / 1000)),
+    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+    sig: "c2ln",
+  });
+  const overPresence = await edgeEnv.mf.dispatchFetch(
+    `http://edge.example/v1/presence/${HOST_ID}?${query.toString()}`,
+  );
+  expect(overPresence.status).toBe(503);
+  expect(await overPresence.json()).toEqual({ error: "host_busy" });
+  for (const hook of hookFrames) {
+    host.send({
+      t: "hook.response",
+      id: hook.id,
+      status: 200,
+      body: "",
+    });
+  }
+  const responses = await Promise.all(hooks);
+  for (const response of responses) {
+    expect(response.status).toBe(200);
+  }
+  host.close();
+});
