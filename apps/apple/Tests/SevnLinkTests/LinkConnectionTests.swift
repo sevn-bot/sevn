@@ -489,7 +489,7 @@ final class LinkConnectionTests: XCTestCase {
         let link = LinkConnection(
             signaling: signaling,
             handshakeTimeout: .seconds(5),
-            requestTimeout: .milliseconds(1),
+            requestTimeout: .zero,
             reconnectBaseMillis: 10,
             reconnectMaxMillis: 20
         )

@@ -177,6 +177,13 @@ function OwnerApp() {
       ...(input.expectedHostId === undefined
         ? {}
         : { expectedHostId: input.expectedHostId }),
+      ...(input.edgeUrl === undefined ? {} : { edgeUrl: input.edgeUrl }),
+      confirmReplace: (existing) =>
+        typeof globalThis.confirm === "function"
+          ? globalThis.confirm(
+              `Replace the existing pairing for ${existing.name}?`,
+            )
+          : false,
     });
     reloadProfiles();
     if (served && sameOrigin(profile.direct_url, socketUrl())) {

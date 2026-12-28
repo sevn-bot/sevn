@@ -157,22 +157,42 @@ def test_ci_runs_on_push_and_pull_request_to_main_and_test() -> None:
     }
 
 
-def test_ci_main_tier_gates_integration_jobs() -> None:
-    jobs = _ci()["jobs"]
-    main_marker = "refs/heads/main"
-    for name in (
-        "install-sh",
-        "e2e",
-        "host-arch",
-        "images",
-        "linux-app",
-        "linux-app-smoke",
-        "apple-xcframework",
-    ):
-        cond = str(jobs[name].get("if", ""))
-        assert main_marker in cond, (name, cond)
-    assert jobs["lint-typecheck"].get("if") is None
-    assert jobs["changes"].get("if") is None
+def test_ci_runs_every_shared_job_on_pushes_and_filters_pull_requests() -> None:
+    conditions = {
+        name: " ".join(str(job.get("if", "")).split()) for name, job in _ci()["jobs"].items()
+    }
+
+    def changed(*filters: str) -> str:
+        return " || ".join(f"needs.changes.outputs.{name} == 'true'" for name in filters)
+
+    push = "github.event_name == 'push'"
+    main = "github.ref == 'refs/heads/main'"
+    apple = f"{push} || (github.base_ref == 'main' && {changed('apple')})"
+    linux_app = f"{main} || (github.base_ref == 'main' && {changed('linux-app')})"
+    assert conditions == {
+        "changes": "",
+        "lint-typecheck": "",
+        "test-host": f"{push} || {changed('host')}",
+        "test-web": f"{push} || {changed('web')}",
+        "test-link": f"{push} || {changed('link')}",
+        "test-edge": f"{push} || {changed('edge')}",
+        "e2e": f"{push} || (github.base_ref == 'main' && ({changed('host', 'web', 'link')}))",
+        "build-web": f"{push} || (github.base_ref == 'main' && ({changed('host', 'web')}))",
+        "host-arch": f"{push} || (github.base_ref == 'main' && {changed('host')})",
+        "images": f"{push} || (github.base_ref == 'main' && {changed('deploy')})",
+        "apple-xcframework": apple,
+        "apple-test-macos": apple,
+        "apple-test-link-ios": apple,
+        "apple-build-macos": apple,
+        "apple-build-ios": apple,
+        "install-sh": f"{main} || github.base_ref == 'main'",
+        "linux-app": linux_app,
+        "linux-app-smoke": linux_app,
+    }
+
+
+def test_edge_job_installs_python_for_the_selfhost_tests() -> None:
+    assert "uv sync" in _steps_text(_ci()["jobs"]["test-edge"])
 
 
 def test_ci_split_jobs_replace_monolithic_make_ci() -> None:

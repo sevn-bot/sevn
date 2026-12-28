@@ -24,7 +24,12 @@ export type HostProfile = {
   /** The host's raw Ed25519 public key (base64url); verifies `challenge.host_sig`. */
   host_pubkey: string;
   host_pubkey_fp: string;
-  transport: "direct";
+  /** `edge` connects through the edge (and TURN); `direct` dials `direct_url` (D30). */
+  transport: "direct" | "edge";
+  /** The edge base URL (plan 0080 D2/D4) when this profile reaches its host via the edge. */
+  edge_url?: string;
+  /** The host's X25519 push key from `paired` (plan 0080 D7). */
+  host_push_pubkey?: string;
   direct_url: string;
   /** CIDR ranges a `ws://` URL may point into; replaces the default when present. */
   private_networks?: string[];
@@ -35,6 +40,8 @@ export type HostProfile = {
    * the Linux app holds in the Secret Service.
    */
   device_key: DeviceKey;
+  /** This device's independent X25519 key for the same host (plan 0080 D7; push envelopes). */
+  device_key_x25519?: DeviceKey;
   scope: DeviceScope;
 };
 
@@ -259,6 +266,15 @@ export async function saveProfile(
   }
   if (key.type !== "private" || key.algorithm.name !== "Ed25519") {
     throw new Error("device_key must be an Ed25519 private key");
+  }
+  const x25519 = profile.device_key_x25519;
+  if (x25519 !== undefined && !isNativeKey(x25519)) {
+    if (x25519.extractable) {
+      throw new Error("device_key_x25519 must not be extractable");
+    }
+    if (x25519.type !== "private" || x25519.algorithm.name !== "X25519") {
+      throw new Error("device_key_x25519 must be an X25519 private key");
+    }
   }
   await store.put(profile);
 }

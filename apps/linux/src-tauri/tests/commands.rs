@@ -216,7 +216,7 @@ fn tauri_conf_pins_app_id_frontend_and_csp() {
         .expect("a connect-src directive")
         .split_whitespace()
         .collect();
-    for needed in ["ipc:", "wss:", "ws:"] {
+    for needed in ["ipc:", "wss:", "ws:", "https:", "http:"] {
         assert!(
             connect.contains(&needed),
             "connect-src needs {needed}: {csp}"
@@ -224,7 +224,15 @@ fn tauri_conf_pins_app_id_frontend_and_csp() {
     }
     for source in &connect {
         assert!(
-            ["ipc:", "http://ipc.localhost", "wss:", "ws:"].contains(source),
+            [
+                "ipc:",
+                "http://ipc.localhost",
+                "wss:",
+                "ws:",
+                "https:",
+                "http:",
+            ]
+            .contains(source),
             "connect-src {source} is wider than D4 allows: {csp}"
         );
     }

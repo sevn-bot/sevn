@@ -51,6 +51,7 @@ export type Ticket = string;
 export type DeviceId = string;
 export type HostId = string;
 export type HostPubkey = string;
+export type HostPushPubkey = string | null;
 export type Scope = "owner" | "member" | "read_only";
 export type T5 = "paired";
 export type Caps1 = string[];
@@ -140,6 +141,7 @@ export interface Paired {
   device_id: DeviceId;
   host_id: HostId;
   host_pubkey: HostPubkey;
+  host_push_pubkey?: HostPushPubkey;
   scope: Scope;
   t: T5;
 }

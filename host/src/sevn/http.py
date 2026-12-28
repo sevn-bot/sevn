@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -45,6 +46,7 @@ import sevn.api.messages as message_api
 import sevn.api.models as model_api
 import sevn.api.pairing as pairing_api
 import sevn.api.pending as pending_api
+import sevn.api.push as push_api
 import sevn.api.routines as routine_api
 import sevn.api.shares as share_api
 import sevn.api.skills as skill_api
@@ -159,6 +161,7 @@ _REGISTERED = (
     device_api.devices_rename,
     device_api.devices_revoke,
     device_api.devices_self,
+    push_api.push_register,
     device_grant_api.device_grants_list,
     device_grant_api.device_grants_grant,
     device_grant_api.device_grants_revoke,
@@ -233,6 +236,8 @@ def create_app(settings: Settings) -> ASGIApp:
     app = FastAPI(lifespan=_lifespan)
     app.state.sevn = state
     app.add_middleware(OriginGuard, state=state)
+    if settings.public_mode:
+        app.add_middleware(PublicModeGuard)
     app.include_router(hooks_router(lambda: _require_hub(state)))
 
     @app.get("/health")
@@ -308,7 +313,11 @@ def create_app(settings: Settings) -> ASGIApp:
 
     dist = web_dist_path()
     if dist.is_dir():
-        app.mount("/", _Spa(directory=str(dist), http=settings.http), name="spa")
+        app.mount(
+            "/",
+            _Spa(directory=str(dist), http=settings.http, edge_url=settings.edge.url),
+            name="spa",
+        )
     return app
 
 
@@ -510,10 +519,38 @@ class OriginGuard:
         await response(scope, receive, send)
 
 
+class PublicModeGuard:
+    """D9 (plan 0080): on fly.io/public hosts only ``/health`` and ``/hooks/*`` exist.
+
+    Every other HTTP path is 404 at the app (no SPA, no ``/ws``); a websocket upgrade
+    is refused. Fail-closed: no origin/auth path is reachable through a public proxy.
+    """
+
+    def __init__(self, app: _Asgi) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in {"http", "websocket"}:
+            await self._app(scope, receive, send)
+            return
+        path = scope.get("path")
+        if isinstance(path, str) and (
+            path == "/health" or path == "/hooks" or path.startswith("/hooks/")
+        ):
+            await self._app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008, "reason": "not_found"})
+            return
+        response = JSONResponse({"error": "not_found"}, status_code=404)
+        await response(scope, receive, send)
+
+
 class _Spa(StaticFiles):
-    def __init__(self, directory: str, http: HttpSettings) -> None:
+    def __init__(self, directory: str, http: HttpSettings, edge_url: str | None = None) -> None:
         super().__init__(directory=directory, html=True)
         self._http = http
+        self._edge_url = edge_url
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
@@ -525,7 +562,9 @@ class _Spa(StaticFiles):
             response = await super().get_response("index.html", scope)
         if response.status_code == 404 and _client_route(path):
             response = await super().get_response("index.html", scope)
-        response.headers["Content-Security-Policy"] = content_security_policy(self._http)
+        response.headers["Content-Security-Policy"] = content_security_policy(
+            self._http, self._edge_url
+        )
         # A share link carries its secret in the path; keep it out of Referer.
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -584,14 +623,31 @@ def _allowed_hosts(port: int, http: HttpSettings) -> set[str]:
 _CSP_UNSAFE = frozenset(" \t\r\n;,'\"")
 
 
-def content_security_policy(http: HttpSettings) -> str:
+def _edge_csp_sources(edge_url: str | None) -> list[str]:
+    if not edge_url:
+        return []
+    parsed = urlsplit(edge_url.strip())
+    host = parsed.netloc
+    if not host:
+        return []
+    scheme = parsed.scheme.lower()
+    if scheme in {"https", "wss"}:
+        return [f"https://{host}", f"wss://{host}"]
+    if scheme in {"http", "ws"}:
+        return [f"http://{host}", f"ws://{host}"]
+    return []
+
+
+def content_security_policy(http: HttpSettings, edge_url: str | None = None) -> str:
     """The SPA's CSP (plan 0055 D8).
 
-    ``connect-src`` is ``'self'``, then ``wss://`` for every allowed host, then
-    ``http.connect_src``. With neither set it is exactly ``CSP``.
+    ``connect-src`` is ``'self'``, then ``wss://`` for every allowed host, the configured
+    edge URL (both fetch and WebSocket schemes), then ``http.connect_src``. With none set
+    it is exactly ``CSP``.
     """
     sources = ["'self'"]
     candidates = [f"wss://{name}" for name in http.merged_allowed_hosts()]
+    candidates.extend(_edge_csp_sources(edge_url))
     candidates.extend(entry.strip() for entry in http.connect_src)
     for source in candidates:
         if source and source not in sources and not _CSP_UNSAFE.intersection(source):
@@ -692,6 +748,7 @@ async def _serve_socket(websocket: WebSocket, state: AppState) -> None:
         cookie=cookie,
         loopback=_loopback_request(websocket.scope, websocket.headers, state.runtime.port),
         allowed_hosts=sorted(_allowed_hosts(state.runtime.port, state.settings.http)),
+        allowed_origins=sorted(state.settings.http.allowed_origins),
         mcp_callback_url=f"http://127.0.0.1:{state.runtime.port}/oauth/mcp/callback",
     )
     await session.run()

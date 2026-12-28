@@ -1,0 +1,25 @@
+# Cloudflare Worker + per-host Durable Object (plan 0080 D4, D11).
+# Operator: create the KV namespace and replace the placeholder id; set secrets with
+# `wrangler secret put TURN_SECRET|APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`.
+# TURN_URLS below must point at the TURN service using that static TURN_SECRET (the Worker
+# mints HMAC-SHA1 REST credentials locally; it never calls a Cloudflare TURN API token).
+name = "sevn-edge"
+main = "src/index.ts"
+compatibility_date = "2026-08-06"
+workers_dev = false
+
+[[kv_namespaces]]
+binding = "SEVN_HOSTS"
+id = "00000000000000000000000000000000"
+
+[[durable_objects.bindings]]
+name = "HOST_DO"
+class_name = "HostDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HostDO"]
+
+[vars]
+TURN_URLS = "turn:turn.sevn.example:3478?transport=udp,turn:turn.sevn.example:3478?transport=tcp,turns:turn.sevn.example:443?transport=tcp"
+APNS_BASE_URL = "https://api.push.apple.com"

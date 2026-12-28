@@ -1,8 +1,8 @@
-# Skeleton only. Plan 0080 deploys this app. Replace <name> before fly launch.
-# Set SEVN_ALLOWED_HOSTS to the public host before clients use /ws or /auth.
-# /health is not origin-guarded.
-
-app = "sevn-<name>"
+# fly.io host (plan 0080 D9): one machine + /data volume.
+# The public HTTPS endpoint serves only /health and /hooks/* (SEVN_PUBLIC_MODE=1); clients
+# reach the host through the edge + TURN relay like home hosts (spec D23).
+# Set the operator's app name here (for example sevn-host) before `fly launch`.
+app = "sevn-host"
 primary_region = "iad"
 
 [build]
@@ -10,8 +10,12 @@ dockerfile = "deploy/Dockerfile"
 
 [env]
 SEVN_HOST_KIND = "vm"
+SEVN_ALLOWED_HOSTS = "sevn-host.fly.dev"
+SEVN_PUBLIC_MODE = "1"
+# Replace with the deployed edge endpoint; public mode refuses to start without it.
+SEVN_EDGE__URL = "https://edge.example"
 
-[mounts]
+[[mounts]]
 source = "sevn_data"
 destination = "/data"
 

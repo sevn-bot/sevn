@@ -1,6 +1,10 @@
 name: ci
 
-# PRs and pushes to test run the lightweight tier; promotion PRs to main and pushes to main run the full tier.
+# - Pull requests to test: lint, types and the unit tests of the changed components.
+# - Pull requests to main: also e2e, Arch, images and Apple for the changed components.
+# - Pushes to test and main: all of those, whatever changed. Path filters are not used on
+#   pushes, because on main they would compare with test and find no changes.
+# - The installer and the Linux desktop app run only for main.
 on:
   push:
     branches: [main, test]
@@ -59,9 +63,13 @@ jobs:
               - 'Makefile'
             edge:
               - 'edge/**'
+              - '**/pyproject.toml'
+              - 'uv.lock'
+              - 'Makefile'
             deploy:
               - 'deploy/**'
               - 'host/**'
+              - 'link/**'
               - 'web/**'
               - 'skills/**'
               - '**/pyproject.toml'
@@ -132,7 +140,7 @@ jobs:
 
   test-host:
     needs: changes
-    if: needs.changes.outputs.host == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.host == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -192,7 +200,7 @@ jobs:
 
   test-web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -221,7 +229,7 @@ jobs:
 
   test-link:
     needs: changes
-    if: needs.changes.outputs.link == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.link == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -244,7 +252,7 @@ jobs:
 
   test-edge:
     needs: changes
-    if: needs.changes.outputs.edge == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.edge == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -276,9 +284,18 @@ jobs:
           cache: pnpm
           cache-dependency-path: edge/pnpm-lock.yaml
 
+      - name: Install uv
+        if: steps.edge_present.outputs.present == 'true'
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
       - name: Setup edge
         if: steps.edge_present.outputs.present == 'true'
-        run: pnpm --dir edge install --frozen-lockfile
+        run: |
+          uv sync --all-packages --all-groups --python 3.13
+          pnpm --dir edge install --frozen-lockfile
 
       - name: test-edge
         if: steps.edge_present.outputs.present == 'true'
@@ -291,8 +308,8 @@ jobs:
   e2e:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true')
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -351,8 +368,8 @@ jobs:
   build-web:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true')
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -385,8 +402,8 @@ jobs:
   host-arch:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.host == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.host == 'true')
     runs-on: ubuntu-latest
     container:
       image: archlinux:base
@@ -436,7 +453,7 @@ jobs:
             'pnpm --dir web install --frozen-lockfile && uv sync --all-packages --all-groups --python 3.13 && make test-host'
 
   install-sh:
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -493,8 +510,8 @@ jobs:
   images:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.deploy == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.deploy == 'true')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -541,6 +558,11 @@ jobs:
           print("managed:", ", ".join(sorted(manifest)))
           EOF
 
+      - name: Image ships and resolves sevn-link
+        run: |
+          docker exec sevn-ci test -x /opt/sevn/runtimes/sevn-link/sevn-link
+          docker exec sevn-ci /app/.venv/bin/python -c 'from sevn.config import Settings; from sevn.paths import Paths; from sevn.transports.link import _resolve_binary; assert _resolve_binary(Settings(), Paths.from_env()) is not None'
+
       - name: Container logs
         if: failure()
         run: docker logs sevn-ci || true
@@ -548,8 +570,8 @@ jobs:
   linux-app:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.linux-app == 'true'
+      github.ref == 'refs/heads/main'
+      || (github.base_ref == 'main' && needs.changes.outputs.linux-app == 'true')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -610,8 +632,8 @@ jobs:
   linux-app-smoke:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.linux-app == 'true'
+      github.ref == 'refs/heads/main'
+      || (github.base_ref == 'main' && needs.changes.outputs.linux-app == 'true')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -668,8 +690,8 @@ jobs:
   apple-xcframework:
     needs: changes
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.apple == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -724,8 +746,8 @@ jobs:
   apple-test-macos:
     needs: [changes, apple-xcframework]
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.apple == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -780,8 +802,8 @@ jobs:
   apple-test-link-ios:
     needs: [changes, apple-xcframework]
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.apple == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -823,8 +845,8 @@ jobs:
   apple-build-macos:
     needs: [changes, apple-xcframework]
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.apple == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -848,8 +870,8 @@ jobs:
   apple-build-ios:
     needs: [changes, apple-xcframework]
     if: >-
-      (github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main'))
-      && needs.changes.outputs.apple == 'true'
+      github.event_name == 'push'
+      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
     runs-on: macos-15
     timeout-minutes: 30
     steps:

@@ -8,7 +8,7 @@ type SmokePage = {
     role: "button",
     options: { name: string },
   ) => { click: () => Promise<unknown> };
-  getByText: (text: RegExp) => unknown;
+  getByText: (text: RegExp) => { last: () => unknown };
 };
 
 type ExpectVisible = (actual: unknown) => {
@@ -32,7 +32,7 @@ async function runSmoke(page: SmokePage, expect: ExpectVisible): Promise<void> {
     timeout: 10_000,
   });
   await page.getByRole("button", { name: "Ping" }).click();
-  await expect(page.getByText(/event #\d+ — system\.ping/)).toBeVisible({
+  await expect(page.getByText(/event #\d+ — system\.ping/).last()).toBeVisible({
     timeout: 10_000,
   });
 }
