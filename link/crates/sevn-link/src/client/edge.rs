@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 
+use rand_core::{OsRng, RngCore};
 use sevn_link_proto::handshake::{
     HandshakeError, b64u_encode, peer_hello_message, presence_message,
 };
@@ -26,15 +27,22 @@ pub fn peer_socket_url(edge_url: &str, host_id: &str) -> Result<String, String> 
     Ok(format!("{base}/v1/peer/{host_id}"))
 }
 
+fn new_edge_nonce() -> String {
+    let mut bytes = [0_u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    b64u_encode(&bytes)
+}
+
 /// Sign a peer hello with the device key behind `HandshakeSigner`:
-/// `"sevn-v1|peer|" || host_id || device_id || ts`. Returns the base64url signature.
+/// `"sevn-v1|peer|" || host_id || device_id || ts || "|" || nonce`.
 pub fn sign_peer_hello(
     signer: &dyn HandshakeSigner,
     host_id: &str,
     device_id: &str,
     ts: i64,
+    nonce: &str,
 ) -> Result<String, HandshakeError> {
-    let signature = signer.sign(peer_hello_message(host_id, device_id, ts));
+    let signature = signer.sign(peer_hello_message(host_id, device_id, ts, nonce));
     if signature.len() != 64 {
         return Err(HandshakeError::BadSignature);
     }
@@ -48,11 +56,13 @@ pub fn peer_hello_frame(
     device_id: &str,
     ts: i64,
 ) -> Result<Value, HandshakeError> {
+    let nonce = new_edge_nonce();
     Ok(json!({
         "t": "hello",
         "device_id": device_id,
         "ts": ts,
-        "sig": sign_peer_hello(signer, host_id, device_id, ts)?,
+        "nonce": nonce,
+        "sig": sign_peer_hello(signer, host_id, device_id, ts, &nonce)?,
     }))
 }
 
@@ -63,13 +73,15 @@ pub fn presence_query(
     device_id: &str,
     ts: i64,
 ) -> Result<Value, HandshakeError> {
-    let signature = signer.sign(presence_message(host_id, device_id, ts));
+    let nonce = new_edge_nonce();
+    let signature = signer.sign(presence_message(host_id, device_id, ts, &nonce));
     if signature.len() != 64 {
         return Err(HandshakeError::BadSignature);
     }
     Ok(json!({
         "device": device_id,
         "ts": ts,
+        "nonce": nonce,
         "sig": b64u_encode(&signature),
     }))
 }

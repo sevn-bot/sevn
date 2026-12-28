@@ -23,6 +23,7 @@ from sevn.contracts.errors import ProtocolError
 from sevn.identity.keys import fingerprint as _key_fingerprint
 
 NONCE_BYTES = 32
+EDGE_NONCE_BYTES = 16
 _CHAL = b"sevn-v1|chal|ws|"
 _AUTH = b"sevn-v1|auth|ws|"
 _DTLS_CHAL = b"sevn-v1|chal|"
@@ -132,28 +133,42 @@ def normalize_dtls_fp(value: str) -> str:
     return text
 
 
-def peer_hello_message(host_id: str, device_id: str, ts: int) -> bytes:
-    """``"sevn-v1|peer|" || host_id || device_id || ts`` (plan 0080 D4)."""
-    return _PEER + host_id.encode("utf-8") + device_id.encode("utf-8") + str(ts).encode("ascii")
+def peer_hello_message(host_id: str, device_id: str, ts: int, nonce: str) -> bytes:
+    """``"sevn-v1|peer|" || host_id || device_id || ts || "|" || nonce`` (plan 0080 D4)."""
+    return (
+        _PEER
+        + host_id.encode("utf-8")
+        + device_id.encode("utf-8")
+        + str(ts).encode("ascii")
+        + b"|"
+        + nonce.encode("ascii")
+    )
 
 
-def presence_message(host_id: str, device_id: str, ts: int) -> bytes:
-    """``"sevn-v1|presence|" || host_id || device_id || ts`` (plan 0080 D4)."""
-    return _PRESENCE + host_id.encode("utf-8") + device_id.encode("utf-8") + str(ts).encode("ascii")
+def presence_message(host_id: str, device_id: str, ts: int, nonce: str) -> bytes:
+    """``"sevn-v1|presence|" || host_id || device_id || ts || "|" || nonce`` (plan 0080 D4)."""
+    return (
+        _PRESENCE
+        + host_id.encode("utf-8")
+        + device_id.encode("utf-8")
+        + str(ts).encode("ascii")
+        + b"|"
+        + nonce.encode("ascii")
+    )
 
 
 def verify_peer_hello(
-    device_pubkey: bytes, host_id: str, device_id: str, ts: int, signature: str
+    device_pubkey: bytes, host_id: str, device_id: str, ts: int, nonce: str, signature: str
 ) -> None:
     """Verify the signed peer hello relayed by the edge (D4)."""
-    _verify(device_pubkey, signature, lambda: peer_hello_message(host_id, device_id, ts))
+    _verify(device_pubkey, signature, lambda: peer_hello_message(host_id, device_id, ts, nonce))
 
 
 def verify_presence(
-    device_pubkey: bytes, host_id: str, device_id: str, ts: int, signature: str
+    device_pubkey: bytes, host_id: str, device_id: str, ts: int, nonce: str, signature: str
 ) -> None:
     """Verify a signed presence query relayed by the edge (D4)."""
-    _verify(device_pubkey, signature, lambda: presence_message(host_id, device_id, ts))
+    _verify(device_pubkey, signature, lambda: presence_message(host_id, device_id, ts, nonce))
 
 
 def dtls_challenge_message(nonce: bytes, client_fp: str, host_fp: str) -> bytes:

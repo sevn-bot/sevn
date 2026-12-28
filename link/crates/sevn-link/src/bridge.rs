@@ -507,6 +507,7 @@ impl Bridge {
                         let payload = json!({
                             "device_id": value.get("device_id").cloned().unwrap_or(Value::Null),
                             "ts": value.get("ts").cloned().unwrap_or(Value::Null),
+                            "nonce": value.get("nonce").cloned().unwrap_or(Value::Null),
                             "sig": value.get("sig").cloned().unwrap_or(Value::Null),
                         });
                         self.write(&Frame::EdgeRequest {

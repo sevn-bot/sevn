@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import secrets
 import time
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -31,10 +32,12 @@ async def _paired(
 
 
 def _peer_hello(host_id: str, device: Any, ts: int) -> dict[str, object]:
+    nonce = b64u(secrets.token_bytes(16))
     return {
         "device_id": device.id,
         "ts": ts,
-        "sig": b64u(device.key.sign(handshake.peer_hello_message(host_id, device.id, ts))),
+        "nonce": nonce,
+        "sig": b64u(device.key.sign(handshake.peer_hello_message(host_id, device.id, ts, nonce))),
     }
 
 
@@ -47,7 +50,9 @@ async def test_peer_hello_accepts_only_live_signed_device(
         ts = int(time.time())
         hello = _peer_hello(host_id, device, ts)
         assert await edge.verify_peer_hello(host_id, hello) is True
+        assert await edge.verify_peer_hello(host_id, hello) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "sig": ""}) is False
+        assert await edge.verify_peer_hello(host_id, {**hello, "nonce": ""}) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "sig": b64u(b"x" * 64)}) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "ts": ts - 61}) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "device_id": "dev_unknown"}) is False
@@ -64,13 +69,20 @@ async def test_presence_accepts_only_live_signed_device(
     try:
         host_id = host.hub.identity.host_id
         ts = int(time.time())
-        sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts)))
-        assert await edge.verify_presence(host_id, device.id, ts, sig) is True
-        assert await edge.verify_presence(host_id, device.id, ts, "AAAA") is False
-        assert await edge.verify_presence(host_id, device.id, ts - 61, sig) is False
-        assert await edge.verify_presence(host_id, "dev_other", ts, sig) is False
+        nonce = b64u(secrets.token_bytes(16))
+        sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts, nonce)))
+        assert await edge.verify_presence(host_id, device.id, ts, nonce, sig) is True
+        assert await edge.verify_presence(host_id, device.id, ts, nonce, sig) is False
+        assert await edge.verify_presence(host_id, device.id, ts, nonce, "AAAA") is False
+        assert await edge.verify_presence(host_id, device.id, ts, "bad", sig) is False
+        assert await edge.verify_presence(host_id, device.id, ts - 61, nonce, sig) is False
+        assert await edge.verify_presence(host_id, "dev_other", ts, nonce, sig) is False
         await device_service.revoke(device.id, allow_last_owner=True)
-        assert await edge.verify_presence(host_id, device.id, ts, sig) is False
+        fresh_nonce = b64u(secrets.token_bytes(16))
+        fresh_sig = b64u(
+            device.key.sign(handshake.presence_message(host_id, device.id, ts, fresh_nonce))
+        )
+        assert await edge.verify_presence(host_id, device.id, ts, fresh_nonce, fresh_sig) is False
     finally:
         await stack.aclose()
 
@@ -233,8 +245,9 @@ async def test_link_supervisor_edge_request_roundtrip(
                 "hello": _peer_hello(host_id, device, ts),
             }
         else:
-            sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts)))
-            payload = {"device_id": device.id, "ts": ts, "sig": sig}
+            nonce = b64u(secrets.token_bytes(16))
+            sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts, nonce)))
+            payload = {"device_id": device.id, "ts": ts, "nonce": nonce, "sig": sig}
         supervisor = link_transport.LinkSupervisor(
             paths=Paths.from_env(), hub=host.hub, settings=Settings()
         )

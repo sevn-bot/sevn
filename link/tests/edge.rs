@@ -428,6 +428,7 @@ async fn edge_bridge_gates_peer_hello_and_relays_hooks_and_presence() {
             Frame::EdgeRequest { id, kind, payload } => {
                 assert_eq!(kind, "presence.query");
                 assert_eq!(payload["device_id"], "dev_x");
+                assert_eq!(payload["nonce"], "AAAAAAAAAAAAAAAAAAAAAA");
                 write_frame(
                     &mut stream,
                     &Frame::EdgeResponse {
@@ -506,6 +507,7 @@ async fn edge_bridge_gates_peer_hello_and_relays_hooks_and_presence() {
                 "id": "pres_1",
                 "device_id": "dev_x",
                 "ts": 125,
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
                 "sig": "c2ln"
             })
             .to_string()

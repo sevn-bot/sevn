@@ -301,6 +301,7 @@ test("presence requires signed query", async () => {
   const query = new URLSearchParams({
     device: "dev_phone",
     ts: String(ts),
+    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
     sig: "c2ln",
   });
   const pending = env.mf.dispatchFetch(
@@ -311,6 +312,7 @@ test("presence requires signed query", async () => {
   );
   expect(queryFrame.device_id).toBe("dev_phone");
   expect(queryFrame.ts).toBe(ts);
+  expect(queryFrame.nonce).toBe("AAAAAAAAAAAAAAAAAAAAAA");
   expect(queryFrame.sig).toBe("c2ln");
   host.send({ t: "presence.result", id: queryFrame.id, online: true });
   const response = await pending;

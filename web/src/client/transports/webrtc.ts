@@ -4,7 +4,7 @@ import {
   HandshakeRejected,
   readDtlsFingerprints,
 } from "../handshake.ts";
-import { type DeviceKey, fingerprint } from "../keys.ts";
+import { type DeviceKey, fingerprint, toBase64Url } from "../keys.ts";
 import { platform } from "../platform.ts";
 
 export type LinkMethod = "link.offer" | "link.candidate" | "link.close";
@@ -326,15 +326,16 @@ function edgeBase(edgeUrl: string): { ws: string; http: string } {
   return { ws, http };
 }
 
-/** Sign the peer hello: Ed25519 over `"sevn-v1|peer|" || host_id || device_id || ts`. */
+/** Sign the peer hello: Ed25519 over `"sevn-v1|peer|" || host_id || device_id || ts || "|" || nonce`. */
 export async function signPeerHello(
   deviceKey: DeviceKey,
   hostId: string,
   deviceId: string,
   ts: number,
+  nonce: string,
 ): Promise<string> {
   const message = new TextEncoder().encode(
-    `${PEER_HELLO_PREFIX}${hostId}${deviceId}${ts}`,
+    `${PEER_HELLO_PREFIX}${hostId}${deviceId}${ts}|${nonce}`,
   );
   return platform().keys.sign(deviceKey, message);
 }
@@ -519,15 +520,20 @@ export class EdgeWebRtcTransport {
   private async onSocketOpen(): Promise<void> {
     try {
       const ts = Math.floor(Date.now() / 1000);
+      const nonceBytes = new Uint8Array(16);
+      crypto.getRandomValues(nonceBytes);
+      const nonce = toBase64Url(nonceBytes);
       this.sendSignal({
         t: "hello",
         device_id: this.options.deviceId,
         ts,
+        nonce,
         sig: await signPeerHello(
           this.options.deviceKey,
           this.options.hostId,
           this.options.deviceId,
           ts,
+          nonce,
         ),
       });
     } catch {

@@ -1508,19 +1508,21 @@ function start(
     fail(error);
   }
 
-  function dial(direct: boolean): WebSocket | null {
-    if (direct && edge !== undefined && device !== undefined) {
+  function dial(
+    preferDirect: boolean,
+  ): { socket: WebSocket; direct: boolean } | null {
+    if (preferDirect && edge !== undefined && device !== undefined) {
       try {
-        return new WebSocket(url);
+        return { socket: new WebSocket(url), direct: true };
       } catch {
         directFirst = false;
       }
     }
     try {
       if (edge !== undefined && device !== undefined) {
-        return edgeSocket(edge, device, lastSeq);
+        return { socket: edgeSocket(edge, device, lastSeq), direct: false };
       }
-      return new WebSocket(url);
+      return { socket: new WebSocket(url), direct: false };
     } catch (error) {
       // A connect-src violation surfaces as a SecurityError from the constructor.
       if (error instanceof DOMException && error.name === "SecurityError") {
@@ -1594,11 +1596,13 @@ function start(
     if (stopped) {
       return;
     }
-    const direct = edge !== undefined && device !== undefined && directFirst;
-    const next = dial(direct);
-    if (next === null) {
+    const opened = dial(
+      edge !== undefined && device !== undefined && directFirst,
+    );
+    if (opened === null) {
       return;
     }
+    const { socket: next, direct } = opened;
     socket = next;
     next.binaryType = "arraybuffer";
     if (connectTimer !== undefined) {

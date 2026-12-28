@@ -780,12 +780,14 @@ class LinkSupervisor:
         elif kind == "presence.query":
             device_id = request.get("device_id")
             ts = request.get("ts")
+            nonce = request.get("nonce")
             sig = request.get("sig")
             online = (
                 await verify_presence(
                     host_id,
                     device_id,
                     ts,
+                    nonce,
                     sig,
                 )
                 if isinstance(device_id, str) and isinstance(sig, str)

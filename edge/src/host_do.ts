@@ -538,6 +538,7 @@ export class HostDO {
       id,
       device_id: query.deviceId,
       ts: query.ts,
+      nonce: query.nonce,
       sig: query.sig,
     });
     const frame = await waiting;

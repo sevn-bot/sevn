@@ -182,16 +182,22 @@ def validate_push(payload: object) -> bool:
     return token is None or isinstance(token, str)
 
 
-def validate_presence(params: Any) -> tuple[str, int, str] | None:
+def validate_presence(params: Any) -> tuple[str, int, str, str] | None:
     device = str(params.get("device") or "")
     ts_text = str(params.get("ts") or "")
+    nonce = str(params.get("nonce") or "")
     sig = str(params.get("sig") or "")
-    if device == "" or sig == "" or re.fullmatch(r"\d+", ts_text) is None:
+    if (
+        device == ""
+        or sig == ""
+        or re.fullmatch(r"[A-Za-z0-9_-]{22}", nonce) is None
+        or re.fullmatch(r"\d+", ts_text) is None
+    ):
         return None
     ts = int(ts_text)
     if not skew_ok(ts):
         return None
-    return device, ts, sig
+    return device, ts, nonce, sig
 
 
 async def _read_limited_body(request: Request, limit: int) -> bytes:
@@ -322,16 +328,29 @@ class Hub:
     def host(self, host_id: str) -> Host | None:
         return self.hosts.get(host_id)
 
-    async def wait_for(self, host: Host, request_id: str, limit: float) -> dict[str, object]:
+    def register_wait(self, host: Host, request_id: str) -> asyncio.Future[dict[str, object]]:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, object]] = loop.create_future()
         host.pending[request_id] = future
+        return future
+
+    async def wait_for_future(
+        self,
+        host: Host,
+        request_id: str,
+        future: asyncio.Future[dict[str, object]],
+        limit: float,
+    ) -> dict[str, object]:
         try:
             return await asyncio.wait_for(future, timeout=limit)
         except TimeoutError:
             return {"t": "timeout"}
         finally:
             host.pending.pop(request_id, None)
+
+    async def wait_for(self, host: Host, request_id: str, limit: float) -> dict[str, object]:
+        future = self.register_wait(host, request_id)
+        return await self.wait_for_future(host, request_id, future, limit)
 
     def known_peer(self, host_id: str, device_id: str) -> bool:
         host = self.hosts.get(host_id)
@@ -676,7 +695,7 @@ def create_app(
             if value is not None:
                 headers[name] = value
         request_id = f"req_{uuid.uuid4()}"
-        waiting = asyncio.create_task(hub.wait_for(host, request_id, HOOK_TIMEOUT_S))
+        future = hub.register_wait(host, request_id)
         try:
             await host.send(
                 {
@@ -688,9 +707,10 @@ def create_app(
                 }
             )
         except (WebSocketDisconnect, RuntimeError, OSError):
-            waiting.cancel()
+            host.pending.pop(request_id, None)
+            future.cancel()
             return JSONResponse({"error": "host_offline"}, status_code=503)
-        frame = await waiting
+        frame = await hub.wait_for_future(host, request_id, future, HOOK_TIMEOUT_S)
         if frame.get("t") == "timeout":
             return JSONResponse({"error": "host_timeout"}, status_code=504)
         status = frame.get("status")
@@ -707,9 +727,9 @@ def create_app(
         host = hub.host(host_id)
         if host is None:
             return JSONResponse({"error": "host_offline"}, status_code=503)
-        device_id, ts, sig = query
+        device_id, ts, nonce, sig = query
         request_id = f"pres_{uuid.uuid4()}"
-        waiting = asyncio.create_task(hub.wait_for(host, request_id, PRESENCE_TIMEOUT_S))
+        future = hub.register_wait(host, request_id)
         try:
             await host.send(
                 {
@@ -717,13 +737,15 @@ def create_app(
                     "id": request_id,
                     "device_id": device_id,
                     "ts": ts,
+                    "nonce": nonce,
                     "sig": sig,
                 }
             )
         except (WebSocketDisconnect, RuntimeError, OSError):
-            waiting.cancel()
+            host.pending.pop(request_id, None)
+            future.cancel()
             return JSONResponse({"error": "host_offline"}, status_code=503)
-        frame = await waiting
+        frame = await hub.wait_for_future(host, request_id, future, PRESENCE_TIMEOUT_S)
         if frame.get("t") == "timeout":
             return JSONResponse({"error": "host_timeout"}, status_code=504)
         return JSONResponse({"online": frame.get("online") is True, "host_id": host_id})

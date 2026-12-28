@@ -417,7 +417,8 @@ def test_presence_requires_signed_query(tmp_path: Path) -> None:
 
         def get() -> None:
             response = httpx.get(
-                f"{edge.http}/v1/presence/{HOST_ID}?device=dev_phone&ts={ts}&sig=c2ln",
+                f"{edge.http}/v1/presence/{HOST_ID}?device=dev_phone&ts={ts}"
+                "&nonce=AAAAAAAAAAAAAAAAAAAAAA&sig=c2ln",
                 timeout=5.0,
             )
             result["status"] = response.status_code
@@ -428,6 +429,7 @@ def test_presence_requires_signed_query(tmp_path: Path) -> None:
         query = recv_until(host, lambda frame: frame.get("t") == "presence.query")
         assert query["device_id"] == "dev_phone"
         assert query["ts"] == ts and query["sig"] == "c2ln"
+        assert query["nonce"] == "AAAAAAAAAAAAAAAAAAAAAA"
         host.send(json.dumps({"t": "presence.result", "id": query["id"], "online": True}))
         thread.join(timeout=5)
         assert result["status"] == 200
@@ -1112,3 +1114,40 @@ def test_untrusted_forwarded_header_uses_socket_address(
         for peer in peers:
             peer.close()
         host.close()
+
+
+async def test_hook_and_presence_register_waiter_before_sending(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    class ImmediateHost(selfhost_main.Host):
+        async def send(self, frame: dict[str, object]) -> None:
+            request_id = str(frame.get("id", ""))
+            future = self.pending.get(request_id)
+            assert future is not None, "waiter must be registered before the frame is sent"
+            if frame.get("t") == "hook":
+                future.set_result({"t": "hook.response", "status": 202, "body": "ok"})
+            else:
+                future.set_result({"t": "presence.result", "online": True})
+
+    app = selfhost_main.create_app(
+        db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+    )
+    hub = app.state.hub
+    hub.hosts[HOST_ID] = ImmediateHost(host_id=HOST_ID, ws=Any)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://edge"
+    ) as client:
+        hook = await client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}")
+        assert hook.status_code == 202
+        assert hook.text == "ok"
+        presence = await client.get(
+            f"/v1/presence/{HOST_ID}",
+            params={
+                "device": "dev_phone",
+                "ts": str(int(time.time())),
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                "sig": "c2ln",
+            },
+        )
+        assert presence.status_code == 200
+        assert presence.json() == {"online": True, "host_id": HOST_ID}

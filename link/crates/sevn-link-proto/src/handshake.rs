@@ -109,14 +109,14 @@ pub fn host_hello_message(host_id: &str, ts: i64) -> Vec<u8> {
     format!("sevn-v1|edge|{host_id}{ts}").into_bytes()
 }
 
-/// Peer hello relayed by the edge: `"sevn-v1|peer|" || host_id || device_id || ts` (D4).
-pub fn peer_hello_message(host_id: &str, device_id: &str, ts: i64) -> Vec<u8> {
-    format!("sevn-v1|peer|{host_id}{device_id}{ts}").into_bytes()
+/// Peer hello relayed by the edge: `"sevn-v1|peer|" || host_id || device_id || ts || "|" || nonce` (D4).
+pub fn peer_hello_message(host_id: &str, device_id: &str, ts: i64, nonce: &str) -> Vec<u8> {
+    format!("sevn-v1|peer|{host_id}{device_id}{ts}|{nonce}").into_bytes()
 }
 
-/// Presence query signature: `"sevn-v1|presence|" || host_id || device_id || ts` (D4).
-pub fn presence_message(host_id: &str, device_id: &str, ts: i64) -> Vec<u8> {
-    format!("sevn-v1|presence|{host_id}{device_id}{ts}").into_bytes()
+/// Presence query signature: `"sevn-v1|presence|" || host_id || device_id || ts || "|" || nonce` (D4).
+pub fn presence_message(host_id: &str, device_id: &str, ts: i64, nonce: &str) -> Vec<u8> {
+    format!("sevn-v1|presence|{host_id}{device_id}{ts}|{nonce}").into_bytes()
 }
 
 /// Host HTTP auth for `/v1/push` and `/v1/turn`:

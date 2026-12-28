@@ -813,3 +813,65 @@ test("a dual-URL edge profile tries direct first and falls back to the edge", as
     vi.unstubAllGlobals();
   }
 });
+
+test("a synchronous direct dial failure still handles the edge fallback as edge", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  class ThrowingDirectSocket extends FakeEdgeSocket {
+    constructor(url: string) {
+      if (url === "wss://mac.tailnet.ts.net/ws") {
+        throw new Error("direct blocked");
+      }
+      super(url);
+    }
+  }
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal(
+    "WebSocket",
+    ThrowingDirectSocket as unknown as typeof WebSocket,
+  );
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(JSON.stringify({ error: "turn_unavailable" }), {
+        status: 503,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "wss://mac.tailnet.ts.net/ws",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    preferDirect: true,
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for edge peer socket");
+      }
+    });
+    const edgeSocket = FakeEdgeSocket.instances[0];
+    expect(edgeSocket?.url).toContain("wss://edge.example/v1/peer/host_edge");
+    edgeSocket?.open();
+    edgeSocket?.message({ t: "peer.accepted" });
+    await vi.waitFor(() => {
+      if (!statuses.includes("edge_unreachable")) {
+        throw new Error("waiting for edge failure mapping");
+      }
+    });
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});
