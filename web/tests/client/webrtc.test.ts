@@ -763,3 +763,53 @@ test("edge_closed and offline edge failures do not claim the network blocks WebR
     vi.unstubAllGlobals();
   }
 });
+
+test("a dual-URL edge profile tries direct first and falls back to the edge", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const statuses: string[] = [];
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  vi.stubGlobal("WebSocket", FakeEdgeSocket as unknown as typeof WebSocket);
+  FakePeerConnection.instances = [];
+  FakeEdgeSocket.instances = [];
+  const { connection } = openConnection({
+    url: "wss://mac.tailnet.ts.net/ws",
+    device: {
+      id: "dev_edge",
+      key: device.pair.privateKey,
+      hostPubkey: host.pubkey,
+      hostFp: host.fp,
+    },
+    edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+    preferDirect: true,
+    onStatus: (status) => statuses.push(status),
+  });
+  try {
+    await vi.waitFor(() => {
+      if (FakeEdgeSocket.instances.length === 0) {
+        throw new Error("waiting for direct socket");
+      }
+    });
+    expect(FakeEdgeSocket.instances[0]?.url).toBe(
+      "wss://mac.tailnet.ts.net/ws",
+    );
+    FakeEdgeSocket.instances[0]?.emit("close", { code: 1006, reason: "" });
+    await vi.waitFor(
+      () => {
+        if (FakeEdgeSocket.instances.length < 2) {
+          throw new Error("waiting for edge fallback");
+        }
+      },
+      { timeout: 3000 },
+    );
+    expect(FakeEdgeSocket.instances[1]?.url).toContain(
+      "wss://edge.example/v1/peer/host_edge",
+    );
+    expect(statuses).toContain("reconnecting");
+  } finally {
+    connection.close();
+    vi.unstubAllGlobals();
+  }
+});

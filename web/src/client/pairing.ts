@@ -193,6 +193,7 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
       name: hostName(url),
       host_pubkey: paired.host_pubkey,
       host_pubkey_fp: hostFp,
+      // Edge profiles keep direct_url as well; clients try direct first when reachable.
       transport: edgeUrl === undefined ? "direct" : "edge",
       direct_url: url,
       allow_plain_ws: options.allowPlainWs === true,

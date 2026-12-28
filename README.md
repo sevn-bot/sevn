@@ -324,7 +324,7 @@ Remote WebRTC uses STUN and TURN credentials issued by the edge (`POST /v1/turn`
 
 **What the edge can read.** Treat the edge as untrusted. It routes SDP/ICE metadata and presence, forwards third-party webhook bodies in plaintext (they are signed, not encrypted; bodies are forwarded once and never stored or logged), holds push registrations and sealed push envelopes (ciphertext), and issues short-lived TURN credentials. It never sees conversation content, secrets, files, push plaintext or device private keys. Webhook route URLs are `https://<edge>/v1/hooks/<host_id>/<route_id>` and the host verifies the HMAC as before. Web browsers and Linux/Tauri clients do not have an APNs token; the host skips token-less push registrations and sends nothing to the edge for them. The iOS app (plan 0090) registers its APNs token through `push.register`; provider JWTs minted by the edge are cached and reused within Apple's refresh window.
 
-Set `[edge] url = "https://edge.example"` in `config.toml` to include the edge in new QR codes; a host profile can also carry both a direct URL (tried first on LAN/tailnet) and `edge_url`.
+Set `[edge] url = "https://edge.example"` in `config.toml` to include the edge in new QR codes; a host profile can also carry both a direct URL (tried first on LAN/tailnet, falling back to the edge when the direct path is unreachable) and `edge_url`.
 
 ## Self-hosted edge
 

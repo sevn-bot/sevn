@@ -28,6 +28,7 @@ export type { ScreencastFrame, ScreencastHandler } from "./screencast.ts";
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
+const DIRECT_FALLBACK_TIMEOUT_MS = 3_000;
 const EDGE_UNREACHABLE_REASONS = new Set([
   "ice_failed",
   "ice_timeout",
@@ -1026,6 +1027,8 @@ export type ConnectOptions = {
   device?: DeviceAuth;
   /** Plan 0080 D4/D6: connect through the edge WebRTC transport instead of a direct socket. */
   edge?: EdgeConnectOptions;
+  /** An edge profile that also has a usable direct URL tries that direct path first. */
+  preferDirect?: boolean;
   /** `auto` upgrades to local WebRTC when the host advertises `link` (0065 D7). */
   transport?: "auto" | "ws";
   /** Test override for the 5 s ICE fallback (0065 D7). */
@@ -1281,6 +1284,9 @@ function start(
   const token = options.token;
   const device = options.device;
   const edge = options.edge;
+  const preferDirect =
+    edge !== undefined && device !== undefined && options.preferDirect === true;
+  let directFirst = preferDirect;
   let lastSeq = options.lastSeq ?? 0;
   let nextSeq = lastSeq + 1;
   // Only the first welcome may skip ahead to the host's seq. After a
@@ -1502,7 +1508,14 @@ function start(
     fail(error);
   }
 
-  function dial(): WebSocket | null {
+  function dial(direct: boolean): WebSocket | null {
+    if (direct && edge !== undefined && device !== undefined) {
+      try {
+        return new WebSocket(url);
+      } catch {
+        directFirst = false;
+      }
+    }
     try {
       if (edge !== undefined && device !== undefined) {
         return edgeSocket(edge, device, lastSeq);
@@ -1581,7 +1594,8 @@ function start(
     if (stopped) {
       return;
     }
-    const next = dial();
+    const direct = edge !== undefined && device !== undefined && directFirst;
+    const next = dial(direct);
     if (next === null) {
       return;
     }
@@ -1590,20 +1604,26 @@ function start(
     if (connectTimer !== undefined) {
       clearTimeout(connectTimer);
     }
-    connectTimer = setTimeout(() => {
-      connectTimer = undefined;
-      if (stopped || socket !== next) {
-        return;
-      }
-      socket = null;
-      next.close();
-      onClose(1006);
-    }, CONNECT_TIMEOUT_MS);
+    connectTimer = setTimeout(
+      () => {
+        connectTimer = undefined;
+        if (stopped || socket !== next) {
+          return;
+        }
+        socket = null;
+        if (direct) {
+          directFirst = false;
+        }
+        next.close();
+        onClose(1006);
+      },
+      direct ? DIRECT_FALLBACK_TIMEOUT_MS : CONNECT_TIMEOUT_MS,
+    );
     next.addEventListener("open", () => {
       if (socket !== next) {
         return;
       }
-      if (edge !== undefined) {
+      if (edge !== undefined && !direct) {
         // The edge transport already completed the DTLS-bound hello/challenge/auth.
         return;
       }
@@ -1633,7 +1653,12 @@ function start(
       }
       socket = null;
       const reason = (event as { reason?: unknown }).reason;
-      if (edge !== undefined) {
+      const code = closeCode(event);
+      if (direct) {
+        if (code !== 4001 && code !== 4002 && code !== 4003) {
+          directFirst = false;
+        }
+      } else if (edge !== undefined) {
         if (reason === "identity_changed") {
           halt(new HostIdentityChanged(), "identity_changed");
           return;
@@ -1648,7 +1673,7 @@ function start(
           return;
         }
       }
-      onClose(closeCode(event));
+      onClose(code);
     });
   }
 
