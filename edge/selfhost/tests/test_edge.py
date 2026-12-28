@@ -1315,3 +1315,41 @@ async def test_oversized_timestamp_digits_are_rejected_without_500(tmp_path: Pat
             },
         )
         assert presence.status_code == 401
+        huge_json = b'{"x":' + b"9" * 5000 + b"}"
+        turn_json = await client.post(
+            "/v1/turn", content=huge_json, headers={"content-type": "application/json"}
+        )
+        assert turn_json.status_code == 400
+        assert turn_json.json() == {"error": "invalid_params"}
+
+
+def test_huge_json_integer_websocket_frames_do_not_crash_edges(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    huge_frame = '{"t":"hello","x":' + "9" * 5000 + "}"
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        unauthenticated = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+        unauthenticated.send(huge_frame)
+        assert close_code(unauthenticated) == 4001
+        host = hello_host(edge, HOST_ID, key)
+        host.send(huge_frame)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send('{"t":"hello","device_id":"dev_phone","ts":1,"sig":"x","x":' + "9" * 5000 + "}")
+        assert close_code(peer) == 4001
+        # The authenticated host loop stays alive after the malformed frame.
+        healthy = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        healthy.send(
+            json.dumps(
+                {"t": "hello", "device_id": "dev_healthy", "ts": int(time.time()), "sig": "x"}
+            )
+        )
+        hello = recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "peer.hello"
+                and (frame.get("hello") or {}).get("device_id") == "dev_healthy"
+            ),
+        )
+        host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+        healthy.close()
+        host.close()

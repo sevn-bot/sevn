@@ -628,7 +628,7 @@ def create_app(
             return cors_json(mint_turn(secret, urls, host_id, "host"))
         try:
             body = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except ValueError:
             return cors_json({"error": "invalid_params"}, 400)
         if not isinstance(body, dict):
             return cors_json({"error": "invalid_params"}, 400)
@@ -659,7 +659,7 @@ def create_app(
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except ValueError:
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
         if not validate_push(payload):
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
@@ -789,7 +789,7 @@ def create_app(
 def _parse_object(raw: str) -> dict[str, object] | None:
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError:
+    except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
 
