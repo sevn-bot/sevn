@@ -326,7 +326,8 @@ async def test_daily_judge_budget_stops_scoring(
             kind="online",
             suite="online",
             bot_id=bot["id"],
-            started_at=datetime.now(UTC) - timedelta(days=days_ago, minutes=5),
+            # The budget is per UTC day: minutes ago can be yesterday just after midnight.
+            started_at=datetime.now(UTC) - timedelta(days=days_ago),
         )
         insert_score(tmp_path, spent, evaluator="LLMJudge", cost_usd=0.02)
         await finished_turn(tmp_path, client, bot["id"], "do the thing")

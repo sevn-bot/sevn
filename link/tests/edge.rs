@@ -442,6 +442,9 @@ async fn edge_bridge_gates_peer_hello_and_relays_hooks_and_presence() {
             }
             other => panic!("expected presence request, got {other:?}"),
         }
+        // Hand the socket back open: sevn-link exits when the host hangs up, and could do so
+        // before it has passed the last frame on to the edge.
+        stream
     });
 
     let edge_task = tokio::spawn(async move {
@@ -1270,9 +1273,10 @@ async fn edge_bridge_notifies_host_once_on_turn_failure_and_peer_error() {
         let (stream, _) = edge_listener.accept().await.expect("edge accept");
         let mut ws = accept_async(stream).await.expect("ws accept");
         edge_hello(&mut ws).await;
+        // Accept both first: edge_accept_peer drops other replies, such as an early peer.close.
         edge_accept_peer(&mut ws, "peer_turn").await;
-        edge_offer(&mut ws, "peer_turn", &offer, false).await;
         edge_accept_peer(&mut ws, "peer_error").await;
+        edge_offer(&mut ws, "peer_turn", &offer, false).await;
         edge_offer(&mut ws, "peer_error", "not-a-valid-sdp", false).await;
         let mut closes = Vec::new();
         while closes.len() < 2 {
@@ -1519,6 +1523,9 @@ async fn edge_bridge_forwards_host_conn_close_to_the_edge_peer() {
                 Ok(None) | Err(_) => break,
             }
         }
+        // Hand the socket back open: sevn-link exits when the host hangs up, and could do so
+        // before it has passed the last frame on to the edge.
+        stream
     });
     let offer = edge_offer_sdp();
     let edge_task = tokio::spawn(async move {
