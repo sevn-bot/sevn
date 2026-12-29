@@ -20,7 +20,7 @@ from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import SchemaValidator, core_schema
 
-from sevn.computer import caps
+from sevn.computer import caps, control
 from sevn.computer.errors import ComputerError
 from sevn.computer.gateway import (
     ActionResult,
@@ -172,6 +172,7 @@ class ComputerToolset(AbstractToolset[None]):
         memory = memory_for(self._agent_id)
         try:
             bot, _ = await require_enabled(self._bot.id)
+            control.require_not_paused(bot.id)
             args = memory.restore(ctx.tool_call_id or "", name, tool_args)
             if args is None:
                 raise ComputerError(

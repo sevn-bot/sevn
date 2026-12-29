@@ -348,6 +348,12 @@ async def test_control_pauses_cua_calls(tmp_path: Path, monkeypatch: pytest.Monk
             assert value["error"] == "paused_by_user"
             assert driver.tool_calls() == []
 
+            risky = await run_target(host, [SEARCH, ("kill_app", {"pid": 502})])
+            [blocked] = risky.returned("kill_app")
+            assert blocked["error"] == "paused_by_user"
+            assert risky.approvals() == [], "paused risky calls must not ask for approval"
+            assert driver.tool_calls() == []
+
             released, _ = await request(
                 host.client,
                 "screen.control",
@@ -857,8 +863,14 @@ async def test_pause_blocks_mcp_bridge_and_claude(
             session_id = ok(opened)["session_id"]
             async with bridge_client(host) as bridge:
                 failed, answer = await bridge.call("list_windows", {})
-            assert failed is True
-            assert answer["error"] == "paused_by_user"
+                assert failed is True
+                assert answer["error"] == "paused_by_user"
+                risky_failed, risky = await asyncio.wait_for(
+                    bridge.call("kill_app", {"pid": 502}), timeout=5
+                )
+                assert risky_failed is True
+                assert risky["error"] == "paused_by_user"
+            assert host.cards() == [], "paused risky calls must not show an approval card"
             assert driver.tool_calls() == []
 
             freed, _ = await request(
@@ -889,10 +901,18 @@ async def test_pause_blocks_claude_gate(tmp_path: Path, monkeypatch: pytest.Monk
                 {"bot_id": host.bot.id, "source": "browser", "mode": "control"},
             )
             assert ok(opened)["session_id"]
-            fake = await claude_turn(host, [computer_call("list_windows", {})])
-            [result] = fake.tool_results
-            assert result["is_error"]
-            assert result["text"] == PAUSED_MESSAGE
+            fake = await claude_turn(
+                host,
+                [
+                    computer_call("list_windows", {}),
+                    computer_call("kill_app", {"pid": 502}),
+                ],
+            )
+            assert len(fake.tool_results) == 2
+            for result in fake.tool_results:
+                assert result["is_error"]
+                assert result["text"] == PAUSED_MESSAGE
+            assert host.cards() == [], "paused risky calls must not show an approval card"
             assert driver.tool_calls() == []
     finally:
         driver.cleanup()
@@ -1786,3 +1806,40 @@ async def test_finish_releases_control_and_audits_when_db_write_fails(
             item.get("action") == "screen.close" and item.get("session_id") == session_id
             for item in payloads
         )
+
+
+async def test_audit_event_failure_does_not_fail_screen_open_or_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        original_emit = host.hub.emit
+
+        async def fail_audit(type_: str, entity: str, payload: dict[str, object]) -> object:
+            if type_ == "audit":
+                raise RuntimeError("audit event unavailable")
+            return await original_emit(type_, entity, payload)
+
+        monkeypatch.setattr(host.hub, "emit", fail_audit)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        session_id = ok(opened)["session_id"]
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            actions = [
+                action
+                for (action,) in db.execute(
+                    "SELECT action FROM audit_log WHERE session_id = ? ORDER BY id",
+                    (session_id,),
+                )
+            ]
+            event_count = db.execute("SELECT COUNT(*) FROM events WHERE type = 'audit'").fetchone()[
+                0
+            ]
+        assert actions == ["screen.open", "screen.close"]
+        assert event_count == 0

@@ -287,6 +287,11 @@ def is_paused(bot_id: str) -> bool:
     return paused.get(bot_id, False)
 
 
+def require_not_paused(bot_id: str) -> None:
+    if paused.get(bot_id, False):
+        raise ComputerError("paused_by_user", PAUSED_MESSAGE)
+
+
 def set_paused(bot_id: str, value: bool) -> None:
     if value:
         paused[bot_id] = True

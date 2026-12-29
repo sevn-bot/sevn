@@ -39,22 +39,22 @@ async def record(
             )
             row.session_id = session_id
             await session.commit()
-    except Exception:  # noqa: BLE001 — audit append failure is logged, never the input
+        if hub is not None:
+            payload: dict[str, object] = {
+                "action": action,
+                "session_id": session_id,
+                "bot_id": bot_id,
+                "device_id": device_id,
+            }
+            if source is not None:
+                payload["source"] = source
+            if mode is not None:
+                payload["mode"] = mode
+            await hub.emit("audit", session_id, payload)
+    except Exception:  # noqa: BLE001 — audit storage/event failures are logged, never fail input
         from sevn.log import logger
 
-        logger.warning("screen audit append failed: {action}", action=action)
-    if hub is not None:
-        payload: dict[str, object] = {
-            "action": action,
-            "session_id": session_id,
-            "bot_id": bot_id,
-            "device_id": device_id,
-        }
-        if source is not None:
-            payload["source"] = source
-        if mode is not None:
-            payload["mode"] = mode
-        await hub.emit("audit", session_id, payload)
+        logger.warning("screen audit failed: {action}", action=action)
     return row
 
 

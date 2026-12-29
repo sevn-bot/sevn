@@ -103,6 +103,7 @@ class ClaudeGate:
     async def review(self, name: str, args: Args) -> Args | None:
         """What a card should show when the call needs approval; refusals raise."""
         bot, _ = await require_enabled(self._bot_id)
+        control.require_not_paused(self._bot_id)
         tool = name.removeprefix(CLAUDE_PREFIX)
         if tool not in self._tools:
             raise ComputerError("unknown_tool", f"{tool} is not an available computer tool")
@@ -114,9 +115,8 @@ class ClaudeGate:
 
     async def admit(self, name: str, args: Args, call_id: str) -> None:
         """Last step before the call runs: switches, daemon, then the log row."""
+        control.require_not_paused(self._bot_id)
         await self.start()
-        if control.is_paused(self._bot_id):
-            raise ComputerError("paused_by_user", control.PAUSED_MESSAGE)
         tool = name.removeprefix(CLAUDE_PREFIX)
         memory = memory_for(self._agent_id)
         action_id = await begin(self._bot_id, self._agent_id, tool, args, memory)

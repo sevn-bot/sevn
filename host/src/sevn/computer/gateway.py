@@ -333,8 +333,7 @@ async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> Actio
     if in_case(agent_id):
         raise ComputerError("disabled", not_run(tool))
     _, settings = await require_enabled(bot_id)
-    if control.is_paused(bot_id):
-        raise ComputerError("paused_by_user", control.PAUSED_MESSAGE)
+    control.require_not_paused(bot_id)
     offered = (await catalog(settings, agent_id)).get(tool)
     if offered is None:
         raise ComputerError("unknown_tool", f"{tool} is not an available computer tool")
