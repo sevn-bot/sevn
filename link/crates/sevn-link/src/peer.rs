@@ -101,6 +101,7 @@ struct ChannelState {
 }
 
 struct PeerVideo {
+    source: Option<CaptureSource>,
     track: Option<VideoTrack>,
     mid: Option<Mid>,
     want_viewer: bool,
@@ -108,31 +109,36 @@ struct PeerVideo {
 
 impl PeerVideo {
     fn new(source: Option<CaptureSource>) -> Self {
-        let track = source.and_then(|source| {
-            if matches!(source, CaptureSource::Disabled) {
-                return None;
-            }
-            match VideoTrack::new(source) {
-                Ok(track) => Some(track),
-                Err(err) => {
-                    warn!(error = %err, "video encoder unavailable");
-                    None
-                }
-            }
-        });
+        let source = source.filter(|source| !matches!(source, CaptureSource::Disabled));
         Self {
-            track,
+            source,
+            track: None,
             mid: None,
             want_viewer: false,
         }
     }
 
     fn attach(&mut self, now: Instant) -> Result<(), ScreenError> {
-        let Some(track) = self.track.as_mut() else {
-            return Err(ScreenError::Unsupported(
-                "screen capture is unavailable".to_owned(),
-            ));
-        };
+        if self.track.is_none() {
+            let Some(source) = self.source.clone() else {
+                return Err(ScreenError::Unsupported(
+                    "screen capture is unavailable".to_owned(),
+                ));
+            };
+            match VideoTrack::new(source) {
+                Ok(track) => self.track = Some(track),
+                Err(err) => {
+                    warn!(error = %err, "video encoder unavailable");
+                    return Err(ScreenError::Unsupported(
+                        "screen capture is unavailable".to_owned(),
+                    ));
+                }
+            }
+        }
+        let track = self
+            .track
+            .as_mut()
+            .ok_or_else(|| ScreenError::Unsupported("screen capture is unavailable".to_owned()))?;
         track.attach_viewer(now)?;
         self.want_viewer = true;
         Ok(())

@@ -1,6 +1,6 @@
 //! Normalized DataChannel input validation and injection (plan 0075 D4).
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub mod macos;
 pub mod x11;
@@ -49,122 +49,6 @@ pub fn check_paste(text: &str) -> Result<(), InputError> {
         return Err(InputError::PasteTooLarge);
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum InputEvent {
-    Move { x: f64, y: f64 },
-    Down { x: f64, y: f64, button: u8 },
-    Up { x: f64, y: f64, button: u8 },
-    Wheel { x: f64, y: f64, dx: f64, dy: f64 },
-    Key { key: String, mods: Vec<String> },
-    Text { text: String },
-    Paste { text: String },
-}
-
-fn required_number(value: &Value, name: &str) -> Result<f64, InputError> {
-    value
-        .get(name)
-        .and_then(Value::as_f64)
-        .filter(|number| number.is_finite())
-        .ok_or_else(|| InputError::InvalidParams(format!("{name} must be a number")))
-}
-
-fn normalized(value: &Value, name: &str) -> Result<f64, InputError> {
-    let number = required_number(value, name)?;
-    if !(0.0..=1.0).contains(&number) {
-        return Err(InputError::InvalidParams(format!(
-            "{name} must be between 0 and 1"
-        )));
-    }
-    Ok(number)
-}
-
-/// Parse and validate one DataChannel `stream:input` JSON event.
-pub fn parse_event(value: &Value) -> Result<InputEvent, InputError> {
-    let kind = value
-        .get("t")
-        .and_then(Value::as_str)
-        .ok_or_else(|| InputError::InvalidParams("missing event type".to_owned()))?;
-    match kind {
-        "move" => Ok(InputEvent::Move {
-            x: normalized(value, "x")?,
-            y: normalized(value, "y")?,
-        }),
-        "down" | "up" => {
-            let button = value.get("button").and_then(Value::as_u64).unwrap_or(0);
-            if button > 2 {
-                return Err(InputError::InvalidParams("button must be 0..2".to_owned()));
-            }
-            let x = normalized(value, "x")?;
-            let y = normalized(value, "y")?;
-            if kind == "down" {
-                Ok(InputEvent::Down {
-                    x,
-                    y,
-                    button: button as u8,
-                })
-            } else {
-                Ok(InputEvent::Up {
-                    x,
-                    y,
-                    button: button as u8,
-                })
-            }
-        }
-        "wheel" => Ok(InputEvent::Wheel {
-            x: normalized(value, "x")?,
-            y: normalized(value, "y")?,
-            dx: value.get("dx").and_then(Value::as_f64).unwrap_or(0.0),
-            dy: value.get("dy").and_then(Value::as_f64).unwrap_or(0.0),
-        }),
-        "key" => {
-            let key = value
-                .get("key")
-                .and_then(Value::as_str)
-                .filter(|key| !key.is_empty() && key.len() <= 64)
-                .ok_or_else(|| InputError::InvalidParams("key must be 1..64 bytes".to_owned()))?;
-            let mods = value
-                .get("mods")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(InputEvent::Key {
-                key: key.to_owned(),
-                mods,
-            })
-        }
-        "text" | "paste" => {
-            let text = value
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| InputError::InvalidParams("text must be a string".to_owned()))?;
-            if text.is_empty() {
-                return Err(InputError::InvalidParams(
-                    "text must not be empty".to_owned(),
-                ));
-            }
-            check_paste(text)?;
-            if kind == "paste" {
-                Ok(InputEvent::Paste {
-                    text: text.to_owned(),
-                })
-            } else {
-                Ok(InputEvent::Text {
-                    text: text.to_owned(),
-                })
-            }
-        }
-        other => Err(InputError::InvalidParams(format!(
-            "unknown input type {other}"
-        ))),
-    }
 }
 
 pub fn selftest_map(args: &[String]) -> Result<(), String> {

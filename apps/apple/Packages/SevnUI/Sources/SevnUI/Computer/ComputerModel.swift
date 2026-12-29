@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 import Foundation
 import SevnContracts
@@ -23,6 +24,7 @@ public final class ComputerModel: ObservableObject {
     public let session: Session
     public let botID: String
     public let media: (any ScreenVideoMedia)?
+    let videoContext = CIContext()
 
     @Published public var sources: [ScreenSourceInfo] = []
     @Published public var selectedSource: ScreenSourceName = .host

@@ -16,10 +16,6 @@ export function openBrowserView(): void {
   );
 }
 
-export function openComputerView(source?: ScreenSourceName): void {
-  window.dispatchEvent(new CustomEvent(OPEN_VIEW, { detail: { source } }));
-}
-
 export function useOpenBrowserView(
   onOpen: (source?: ScreenSourceName) => void,
 ): void {

@@ -105,7 +105,6 @@ public struct ComputerExpandedView: View {
 
 public struct ScreenVideoSurface: View {
     @ObservedObject public var model: ComputerModel
-    private let context = CIContext()
 
     public init(model: ComputerModel) {
         self.model = model
@@ -132,7 +131,9 @@ public struct ScreenVideoSurface: View {
 
     private func image(from frame: ScreenVideoFrame) -> NSImage? {
         let ci = CIImage(cvPixelBuffer: frame.pixelBuffer)
-        guard let cg = context.createCGImage(ci, from: ci.extent) else { return nil }
+        guard let cg = model.videoContext.createCGImage(ci, from: ci.extent) else {
+            return nil
+        }
         return NSImage(
             cgImage: cg,
             size: NSSize(width: ci.extent.width, height: ci.extent.height)

@@ -222,6 +222,30 @@ _X11_KEY_NAMES: Final[dict[str, str]] = {
     "f11": "F11",
     "f12": "F12",
 }
+_MODIFIER_KEYS: Final = frozenset(
+    {
+        "shift",
+        "shiftleft",
+        "shiftright",
+        "control",
+        "controlleft",
+        "controlright",
+        "ctrl",
+        "alt",
+        "altleft",
+        "altright",
+        "option",
+        "opt",
+        "meta",
+        "metaleft",
+        "metaright",
+        "cmd",
+        "command",
+        "super",
+        "win",
+        "fn",
+    }
+)
 _X11_MODS: Final[dict[str, str]] = {
     "ctrl": "Control_L",
     "control": "Control_L",
@@ -268,14 +292,6 @@ def set_paused(bot_id: str, value: bool) -> None:
         paused[bot_id] = True
     else:
         paused.pop(bot_id, None)
-
-
-def clear_bot(bot_id: str) -> None:
-    paused.pop(bot_id, None)
-    _held.clear()
-    _held_points.clear()
-    with _x11_wheel_lock:
-        _x11_wheel_remaining.clear()
 
 
 def _finite_number(
@@ -406,6 +422,10 @@ async def inject_input(
     else:
         raise ComputerError("unsupported_platform", "screen input is not supported here")
     _ = kind
+
+
+def _is_modifier_key(key: str) -> bool:
+    return key.strip().lower() in _MODIFIER_KEYS
 
 
 def _mod_names(event: dict[str, object]) -> list[str]:
@@ -660,6 +680,8 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
         post_unicode(cast("str", event.get("text", "")), flags)
     elif kind == "key":
         key = cast("str", event.get("key", ""))
+        if _is_modifier_key(key):
+            return
         resolved = _mac_keycode(key)
         if resolved is not None:
             keycode, extra = resolved
@@ -797,6 +819,8 @@ def _inject_x11(
                     xtst.XTestFakeButtonEvent(display, button, 0, 0)
         elif kind == "key":
             key = cast("str", event.get("key", ""))
+            if _is_modifier_key(key):
+                return
             mods = _mod_names(event)
             mod_codes: list[int] = []
             for name in mods:

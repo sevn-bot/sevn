@@ -1092,6 +1092,10 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
     for key, keycode in (("Delete", 117), ("Backspace", 51)):
         control._inject_macos({"t": "key", "key": key}, 0.0, 0.0, 100, 100)
         assert key_events[-2:] == [(keycode, True), (keycode, False)], key
+    sent = len(key_events)
+    for key in ("Shift", "Control", "Alt", "Meta"):
+        control._inject_macos({"t": "key", "key": key, "mods": [key.lower()]}, 0.0, 0.0, 100, 100)
+    assert len(key_events) == sent, "pure modifier taps are no-ops on macOS"
 
 
 def test_x11_injection_maps_drags_buttons_and_forward_delete(
@@ -1162,6 +1166,10 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
     assert key_events[-2:] == [(0xFF, 1), (0xFF, 0)]
     control._inject_x11({"t": "key", "key": "Backspace"}, 0.0, 0.0, 100, 100)
     assert key_events[-2:] == [(0x08, 1), (0x08, 0)]
+    sent = len(key_events)
+    for key in ("Shift", "Control", "Alt", "Meta"):
+        control._inject_x11({"t": "key", "key": key, "mods": [key.lower()]}, 0.0, 0.0, 100, 100)
+    assert len(key_events) == sent, "pure modifier taps are no-ops on X11"
     control.clear_x11_wheel("")
     buttons.clear()
     control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 80, "dy": -80}, 0.5, 0.5, 100, 100)
@@ -1312,7 +1320,7 @@ def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(
         asyncio.run(control.release_held("bot_a", "desktop", "scr_b", 100, 100))
         assert "scr_b" not in control._x11_wheel_remaining
         control._x11_wheel_clicks("scr_c", "x", 20)
-        control.clear_bot("bot_a")
+        control.clear_x11_wheel("scr_c")
         assert control._x11_wheel_remaining == {}
     finally:
         control._x11_wheel_remaining.clear()
