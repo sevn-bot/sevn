@@ -542,8 +542,8 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
     if session is None:
         raise ComputerError("not_found", "the bot's browser is not running")
     kind = cast("str", event["t"])
-    x = cast("float", event.get("x", 0.0)) * max(1, width)
-    y = cast("float", event.get("y", 0.0)) * max(1, height)
+    x = float(map_point(cast("float", event.get("x", 0.0)), width))
+    y = float(map_point(cast("float", event.get("y", 0.0)), height))
     mapped: dict[str, object]
     if kind == "move":
         mapped = {"type": "move", "x": x, "y": y}

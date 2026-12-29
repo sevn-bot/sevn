@@ -832,7 +832,7 @@ async def test_open_screen_cleans_up_when_connection_closes_before_hook(
         assert is_paused(bot["id"]) is False
         with sqlite3.connect(tmp_path / "sevn.db") as db:
             rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
-        assert rows and all(row[0] is not None for row in rows)
+        assert rows == []
 
 
 async def test_send_input_aborts_when_session_closes_during_dimension_refresh(
@@ -881,6 +881,67 @@ async def test_send_input_aborts_when_session_closes_during_dimension_refresh(
         assert error_body(response)["code"] == "not_found"
         assert injected == []
         assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert session_id not in control._held
+
+
+async def test_injection_and_release_are_serialized_per_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+    from sevn.computer.control import is_paused
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    order: list[str] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocking_inject(
+        _bot_id: str,
+        _source: str,
+        event: dict[str, object],
+        _width: int,
+        _height: int,
+    ) -> None:
+        kind = str(event["t"])
+        if kind == "down":
+            order.append("down-start")
+            started.set()
+            await release.wait()
+            order.append("down-end")
+        else:
+            order.append(kind)
+
+    monkeypatch.setattr(control, "inject_input", blocking_inject)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        other, _ = host.open()
+        await handshake(other, host.token)
+        input_task = asyncio.create_task(
+            request(
+                client,
+                "screen.input",
+                {
+                    "session_id": session_id,
+                    "event": {"t": "down", "x": 0.5, "y": 0.5, "button": 0},
+                },
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        stop_task = asyncio.create_task(request(other, "screen.stop_bot", {"bot_id": bot["id"]}))
+        await asyncio.sleep(0.05)
+        assert order == ["down-start"], "release must wait for the in-flight down"
+        release.set()
+        await asyncio.wait_for(input_task, timeout=2)
+        await asyncio.wait_for(stop_task, timeout=2)
+        assert order == ["down-start", "down-end", "up"]
         assert is_paused(bot["id"]) is False
         assert session_id not in control._held
 
@@ -1035,6 +1096,15 @@ def test_browser_input_mapping_forwards_click_count(monkeypatch: pytest.MonkeyPa
         )
     )
     assert captured == [{"type": "down", "x": 50.0, "y": 50.0, "button": 0, "clickCount": 2}]
+    asyncio.run(
+        control._inject_browser(
+            "bot_test",
+            {"t": "move", "x": 1.0, "y": 1.0},
+            100,
+            100,
+        )
+    )
+    assert captured[-1] == {"type": "move", "x": 99.0, "y": 99.0}
 
 
 @pytest.mark.skipif(

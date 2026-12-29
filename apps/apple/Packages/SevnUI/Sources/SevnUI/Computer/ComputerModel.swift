@@ -26,6 +26,11 @@ public final class ComputerModel: ObservableObject {
     public let media: (any ScreenVideoMedia)?
     let videoContext = CIContext()
     private let mediaOwner = UUID()
+    private enum ErrorSource {
+        case operation
+        case snapshot
+    }
+    private var errorSource: ErrorSource?
 
     @Published public var sources: [ScreenSourceInfo] = []
     @Published public var selectedSource: ScreenSourceName = .host
@@ -72,6 +77,11 @@ public final class ComputerModel: ObservableObject {
         return current.reason ?? "This source is unavailable."
     }
 
+    private func setError(_ message: String?, source: ErrorSource = .operation) {
+        errorMessage = message
+        errorSource = message == nil ? nil : source
+    }
+
     private func refreshTransportAvailability() async {
         liveVideoUnavailableMessage = await session.connection.liveVideoUnavailableReason()
     }
@@ -86,9 +96,9 @@ public final class ComputerModel: ObservableObject {
                 }
             }
             await refreshTransportAvailability()
-            errorMessage = nil
+            setError(nil)
         } catch {
-            errorMessage = error.localizedDescription
+            setError(error.localizedDescription)
         }
     }
 
@@ -101,7 +111,7 @@ public final class ComputerModel: ObservableObject {
         }
         selectedSource = source
         thumbnail = nil
-        errorMessage = nil
+        setError(nil)
         await refreshSnapshot()
     }
 
@@ -119,10 +129,14 @@ public final class ComputerModel: ObservableObject {
                 source: selectedSource
             )
             thumbnail = Data(base64Encoded: snapshot.data)
-            errorMessage = nil
+            if errorSource == .snapshot {
+                setError(nil)
+            }
         } catch {
             thumbnail = nil
-            errorMessage = error.localizedDescription
+            if errorSource == nil || errorSource == .snapshot {
+                setError(error.localizedDescription, source: .snapshot)
+            }
         }
     }
 
@@ -141,7 +155,7 @@ public final class ComputerModel: ObservableObject {
         guard let current = currentSource, current.available else { return }
         let source = selectedSource
         if source == .browser {
-            errorMessage = "Browser source is shown on the web panel."
+            setError("Browser source is shown on the web panel.")
             return
         }
         openGeneration &+= 1
@@ -153,7 +167,7 @@ public final class ComputerModel: ObservableObject {
             return
         }
         if let reason = liveVideoUnavailableMessage {
-            errorMessage = reason
+            setError(reason)
             return
         }
         do {
@@ -170,7 +184,7 @@ public final class ComputerModel: ObservableObject {
             }
             sessionID = opened.session_id
             expanded = true
-            errorMessage = nil
+            setError(nil)
             media?.start(owner: mediaOwner) { [weak self] frame in
                 Task { @MainActor in
                     self?.latestFrame = frame
@@ -178,7 +192,7 @@ public final class ComputerModel: ObservableObject {
             }
         } catch {
             guard openGeneration == generation else { return }
-            errorMessage = error.localizedDescription
+            setError(error.localizedDescription)
             expanded = false
             sessionID = nil
         }
@@ -203,7 +217,7 @@ public final class ComputerModel: ObservableObject {
                     sessionID: openID
                 )
             } catch {
-                errorMessage = error.localizedDescription
+                setError(error.localizedDescription)
                 return false
             }
         }
@@ -223,9 +237,9 @@ public final class ComputerModel: ObservableObject {
                 on: !controlOn
             )
             controlOn = result.control
-            errorMessage = nil
+            setError(nil)
         } catch {
-            errorMessage = error.localizedDescription
+            setError(error.localizedDescription)
         }
     }
 
@@ -233,9 +247,9 @@ public final class ComputerModel: ObservableObject {
         guard let openID = sessionID, controlOn else { return }
         do {
             _ = try await session.calls.screenInput(sessionID: openID, event: event)
-            errorMessage = nil
+            setError(nil)
         } catch {
-            errorMessage = error.localizedDescription
+            setError(error.localizedDescription)
         }
     }
 
@@ -254,9 +268,9 @@ public final class ComputerModel: ObservableObject {
                 latestFrame = nil
                 media?.stop(owner: mediaOwner)
             }
-            errorMessage = nil
+            setError(nil)
         } catch {
-            errorMessage = error.localizedDescription
+            setError(error.localizedDescription)
         }
     }
 

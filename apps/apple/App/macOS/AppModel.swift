@@ -436,7 +436,7 @@ struct MacRootView: View {
                 Divider()
                 if let session = model.session, let bot = model.chat?.selectedBot {
                     SettingsView(session: session, bot: bot, media: model.screenMedia)
-                        .id(bot.id)
+                        .id("\(bot.id)-\(ObjectIdentifier(session).hashValue)")
                 } else {
                     Text("Select a bot first")
                         .foregroundStyle(SevnBrand.mutedText)

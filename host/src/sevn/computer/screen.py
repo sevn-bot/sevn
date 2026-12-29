@@ -138,6 +138,15 @@ class _Live:
 
 _sessions: dict[str, _Live] = {}
 _hooked_owners: set[int] = set()
+_input_locks: dict[str, asyncio.Lock] = {}
+
+
+def _input_lock(session_id: str) -> asyncio.Lock:
+    lock = _input_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _input_locks[session_id] = lock
+    return lock
 
 
 def host_platform() -> str:
@@ -389,6 +398,7 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
             source=live.source,
             mode=live.mode,
         )
+    _input_locks.pop(session_id, None)
     logger.info(
         "screen session ended: session={session_id} source={source} reason={reason}",
         session_id=session_id,
@@ -400,11 +410,12 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
 
 async def _release_control(live: _Live) -> bool:
     """Return whether the bot is still paused by another control session."""
-    width, height = await _refresh_live_dimensions(live)
-    try:
-        await control.release_held(live.bot_id, live.source, live.session_id, width, height)
-    except Exception:  # noqa: BLE001 — teardown must not block session close
-        logger.warning("screen held-input release failed")
+    async with _input_lock(live.session_id):
+        width, height = await _refresh_live_dimensions(live)
+        try:
+            await control.release_held(live.bot_id, live.source, live.session_id, width, height)
+        except Exception:  # noqa: BLE001 — teardown must not block session close
+            logger.warning("screen held-input release failed")
     still_controlled = any(
         item.control_on and item.bot_id == live.bot_id for item in _sessions.values()
     )
@@ -607,6 +618,10 @@ async def open_screen(
         )
     hub = ctx.hub
     device_id = ctx.device_id
+    settings = await asyncio.to_thread(Settings.load)
+    size = await _source_dimensions(bot_id, source, settings)
+    if _ctx_closed(ctx):
+        raise _protocol_error("forbidden", "connection closed")
     session_id = new_id("scr_")
     now = utcnow()
     async with db_session() as session:
@@ -622,8 +637,6 @@ async def open_screen(
             )
         )
         await session.commit()
-    settings = await asyncio.to_thread(Settings.load)
-    size = await _source_dimensions(bot_id, source, settings)
     live = _Live(
         session_id=session_id,
         bot_id=bot_id,
@@ -749,22 +762,25 @@ async def send_input(
     except ComputerError as exc:
         raise _protocol_error(error_code(exc.code), exc.message) from None
     width, height = await _refresh_live_dimensions(live)
-    current = _sessions.get(session_id)
-    if current is not live:
-        raise _protocol_error("not_found", "screen session not found")
-    if not live.control_on:
-        raise _protocol_error("not_interactive", "take control before sending input")
-    control.remember_held(session_id, clean)
-    try:
-        with control.input_session(session_id):
-            await control.inject_input(live.bot_id, live.source, clean, width, height)
-    except ComputerError as exc:
-        raise _protocol_error(error_code(exc.code), exc.message) from None
-    except Exception:  # noqa: BLE001 — never return raw driver errors to clients
-        logger.warning("screen input injection failed")
-        raise _protocol_error("input_failed", "could not send input to the screen") from None
-    control.mark_held_for_release(session_id, clean)
-    return True
+    async with _input_lock(session_id):
+        current = _sessions.get(session_id)
+        if current is not live:
+            raise _protocol_error("not_found", "screen session not found")
+        if await restricted_host():
+            raise _protocol_error("control_unavailable", _RESTRICTED_CONTROL_REASON)
+        if not live.control_on:
+            raise _protocol_error("not_interactive", "take control before sending input")
+        control.remember_held(session_id, clean)
+        try:
+            with control.input_session(session_id):
+                await control.inject_input(live.bot_id, live.source, clean, width, height)
+        except ComputerError as exc:
+            raise _protocol_error(error_code(exc.code), exc.message) from None
+        except Exception:  # noqa: BLE001 — never return raw driver errors to clients
+            logger.warning("screen input injection failed")
+            raise _protocol_error("input_failed", "could not send input to the screen") from None
+        control.mark_held_for_release(session_id, clean)
+        return True
 
 
 def _sidecar_failure(stderr: bytes) -> tuple[ErrorCode, str]:

@@ -542,6 +542,12 @@ final class ComputerTests: XCTestCase {
             XCTAssertFalse(media.started)
             XCTAssertEqual(model.errorMessage, message)
             XCTAssertNoThrow(try panel.inspect().find(text: message))
+            await model.refreshSnapshot()
+            XCTAssertEqual(
+                model.errorMessage,
+                message,
+                "a successful snapshot poll must not clear an expand error"
+            )
             await session.stop()
         }
     }
