@@ -42,10 +42,11 @@ def test_fly_toml_has_volume_and_health() -> None:
     assert any(item.get("path") == "/health" for item in checks)
 
 
-def test_ci_workflow_runs_make_ci_without_secrets() -> None:
+def test_ci_workflow_runs_every_make_ci_part_without_secrets() -> None:
     text = (repo_root() / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "ubuntu-latest" in text
-    assert "make ci" in text
+    for target in ("ci-fast", "test-host", "test-web", "test-link", "test-edge", "e2e", "build"):
+        assert re.search(rf"\bmake {target}$", text, re.MULTILINE), target
     assert "permissions:" in text
     assert re.search(r"contents:\s*read", text)
     assert "${{ secrets" not in text

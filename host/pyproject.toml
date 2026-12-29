@@ -42,6 +42,7 @@ dev = [
   "pyright",
   "pytest",
   "pytest-asyncio",
+  "pytest-xdist",
   "ruff",
 ]
 
