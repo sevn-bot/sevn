@@ -874,6 +874,7 @@ async def test_pause_blocks_mcp_bridge_and_claude(
 
 
 async def test_pause_blocks_claude_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sevn.computer.control import PAUSED_MESSAGE
     from support.claude_turn import claude_turn, computer_call
 
     load_modules("sevn.http")
@@ -891,9 +892,29 @@ async def test_pause_blocks_claude_gate(tmp_path: Path, monkeypatch: pytest.Monk
             fake = await claude_turn(host, [computer_call("list_windows", {})])
             [result] = fake.tool_results
             assert result["is_error"]
+            assert result["text"] == PAUSED_MESSAGE
             assert driver.tool_calls() == []
     finally:
         driver.cleanup()
+
+
+def test_claude_sdk_hook_surfaces_paused_reason_as_denial_message() -> None:
+    from claude_agent_sdk import PermissionResultDeny, ToolPermissionContext
+    from sevn.computer.control import PAUSED_MESSAGE
+    from sevn.runtime.runtimes.claude import _Refusal, _sdk_hook
+
+    async def ask(_tool: str, _args: object, _request_id: str) -> _Refusal:
+        return _Refusal(PAUSED_MESSAGE)
+
+    denied = asyncio.run(
+        _sdk_hook(ask)(
+            "mcp__cua-driver__list_windows",
+            {},
+            ToolPermissionContext(tool_use_id="toolu_paused"),
+        )
+    )
+    assert isinstance(denied, PermissionResultDeny)
+    assert denied.message == PAUSED_MESSAGE
 
 
 async def test_pause_stops_call_waiting_for_approval(
@@ -1007,8 +1028,12 @@ def test_input_contract_accepts_drag_button_and_dom_ids() -> None:
     assert drag == {"t": "move", "x": 0.25, "y": 0.75, "button": 2}
     plain = validate_event({"t": "move", "x": 0.25, "y": 0.75})
     assert plain == {"t": "move", "x": 0.25, "y": 0.75}
-    with pytest.raises(ComputerError):
-        validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": True})
+    for raw, expected in ((0, 0), (3, 3), (4, 4), ("back", "back"), ("forward", "forward")):
+        event = validate_event({"t": "down", "x": 0.25, "y": 0.75, "button": raw})
+        assert event["button"] == expected
+    for invalid in (True, -1, 5, "side", "9"):
+        with pytest.raises(ComputerError):
+            validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": invalid})
 
 
 def test_mac_injection_maps_drags_buttons_and_forward_delete(
@@ -1053,6 +1078,9 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
         ({"t": "up", "x": 0.2, "y": 0.3, "button": 2}, 4, 1),
         ({"t": "down", "x": 0.2, "y": 0.3, "button": 1}, 25, 2),
         ({"t": "up", "x": 0.2, "y": 0.3, "button": 1}, 26, 2),
+        ({"t": "move", "x": 0.2, "y": 0.3, "button": 3}, 27, 3),
+        ({"t": "down", "x": 0.2, "y": 0.3, "button": 4}, 25, 4),
+        ({"t": "up", "x": 0.2, "y": 0.3, "button": 3}, 26, 3),
     ):
         control._inject_macos(event, 0.2, 0.3, 100, 100)
         assert mouse_events[-1] == (phase, button), event
@@ -1126,6 +1154,10 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
     assert buttons[-1] == (3, 0), "canonical held-button string releases right"
     control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": "1"}, 0.5, 0.5, 100, 100)
     assert buttons[-1] == (2, 0), "canonical held-button string releases middle"
+    for raw, x11_button in ((3, 8), (4, 9), ("back", 8), ("forward", 9)):
+        control._inject_x11({"t": "down", "x": 0.5, "y": 0.5, "button": raw}, 0.5, 0.5, 100, 100)
+        control._inject_x11({"t": "up", "x": 0.5, "y": 0.5, "button": raw}, 0.5, 0.5, 100, 100)
+        assert buttons[-2:] == [(x11_button, 1), (x11_button, 0)], raw
     control._inject_x11({"t": "key", "key": "Delete"}, 0.0, 0.0, 100, 100)
     assert key_events[-2:] == [(0xFF, 1), (0xFF, 0)]
     control._inject_x11({"t": "key", "key": "Backspace"}, 0.0, 0.0, 100, 100)
@@ -1139,6 +1171,62 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
     assert buttons == [], "small pixel deltas accumulate before emitting a click"
     control._inject_x11({"t": "wheel", "x": 0.5, "y": 0.5, "dx": 20, "dy": 20}, 0.5, 0.5, 100, 100)
     assert [button for button, press in buttons if press == 1] == [7, 5]
+
+
+def test_x11_text_and_paste_reject_unmapped_unicode_without_partial_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sevn.computer import control
+    from sevn.computer.errors import ComputerError
+
+    key_events: list[tuple[int, int]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    keysyms = {b"h": 0x68, b"i": 0x69, b"space": 0x20}
+
+    class FakeX11:
+        def __init__(self) -> None:
+            self.XOpenDisplay = Fn(lambda *_args: 1)
+            self.XCloseDisplay = Fn()
+            self.XStringToKeysym = Fn(lambda name: keysyms.get(name, 0))
+            self.XKeysymToKeycode = Fn(
+                lambda _display, sym: int(sym) if 0x20 <= int(sym) <= 0x7E else 0
+            )
+            self.XFlush = Fn()
+
+    class FakeXtst:
+        def __init__(self) -> None:
+            self.XTestFakeMotionEvent = Fn()
+            self.XTestFakeButtonEvent = Fn()
+            self.XTestFakeKeyEvent = Fn(
+                lambda _d, code, press, _delay: key_events.append((int(code), int(press)))
+            )
+
+    x11 = FakeX11()
+    xtst = FakeXtst()
+    monkeypatch.setattr(
+        control.ctypes,
+        "CDLL",
+        lambda name: x11 if name == "libX11.so.6" else xtst,
+    )
+    control._inject_x11({"t": "text", "text": "hi"}, 0.0, 0.0, 100, 100)
+    assert key_events == [(0x68, 1), (0x68, 0), (0x69, 1), (0x69, 0)]
+    for kind, text in (("text", "hi é"), ("paste", "hi 😀")):
+        key_events.clear()
+        with pytest.raises(ComputerError) as caught:
+            control._inject_x11({"t": kind, "text": text}, 0.0, 0.0, 100, 100)
+        assert caught.value.code == "unsupported_platform"
+        assert key_events == [], "unmapped text must fail before typing any character"
+    sym, shift = control._x11_char_keysym(x11, "é")
+    assert (sym, shift) == (0xE9, False)
 
 
 def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(

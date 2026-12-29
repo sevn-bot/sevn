@@ -73,7 +73,16 @@ from sevn.tools.registry import TurnDeps
 _INTERRUPTED = frozenset({"aborted_streaming", "aborted_tools"})
 _DENY = "Permission denied. Request permission again and retry the same tool."
 
-type _Ask = Callable[[str, object, object], str | Awaitable[str]]
+
+@dataclass(frozen=True)
+class _Refusal:
+    """A denied permission with a reason the model should see."""
+
+    message: str
+
+
+type _Decision = str | _Refusal
+type _Ask = Callable[[str, object, object], _Decision | Awaitable[_Decision]]
 
 
 class ClaudeClient(Protocol):
@@ -255,7 +264,7 @@ class ClaudeRuntime:
         await install_skills(bot, "claude")
         client = self._client_for(agent.id)
 
-        async def _can_use_tool(tool: str, args: object, request_id: object) -> str:
+        async def _can_use_tool(tool: str, args: object, request_id: object) -> _Decision:
             return await self._ask(agent.id, tool, args, request_id)
 
         def deps() -> TurnDeps:
@@ -354,7 +363,7 @@ class ClaudeRuntime:
             self._owned[agent_id] = found
         return found
 
-    async def _ask(self, agent_id: str, tool: str, args: object, request_id: object) -> str:
+    async def _ask(self, agent_id: str, tool: str, args: object, request_id: object) -> _Decision:
         if await restricted_host():
             return "deny"
         turn = self._turns.get(agent_id)
@@ -373,7 +382,7 @@ class ClaudeRuntime:
 
     async def _ask_computer(
         self, agent_id: str, turn_id: str, tool: str, args: dict[str, object], call_id: str
-    ) -> str:
+    ) -> _Decision:
         """Run a driver call without a card unless it is risky, and log it (plan 0060 D11)."""
         computer = self._computer.get(agent_id)
         if computer is None or not computer.servers:
@@ -388,6 +397,8 @@ class ClaudeRuntime:
             await computer.admit(tool, args, call_id)
         except ComputerError as exc:
             logger.warning("computer action refused: {code}", code=exc.code)
+            if exc.code == "paused_by_user":
+                return _Refusal(exc.message)
             return "deny"
         return "approve"
 
@@ -545,12 +556,14 @@ def _sdk_hook(callback: object) -> CanUseTool:
         decision = await _invoke_ask(callback, tool_name, tool_input, request_id)
         if decision == "approve":
             return PermissionResultAllow()
+        if isinstance(decision, _Refusal):
+            return PermissionResultDeny(message=decision.message, interrupt=False)
         return PermissionResultDeny(message=_DENY, interrupt=False)
 
     return cast("CanUseTool", _hook)
 
 
-async def _invoke_ask(callback: object, tool: str, args: object, request_id: str) -> str:
+async def _invoke_ask(callback: object, tool: str, args: object, request_id: str) -> _Decision:
     if not callable(callback):
         return "deny"
     ask = cast("_Ask", callback)
@@ -559,6 +572,8 @@ async def _invoke_ask(callback: object, tool: str, args: object, request_id: str
         outcome = await outcome
     if outcome == "approve":
         return "approve"
+    if isinstance(outcome, _Refusal):
+        return outcome
     return "deny"
 
 

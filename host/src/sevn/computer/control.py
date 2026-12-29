@@ -324,12 +324,8 @@ def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
             clean["y"] = _normalized(event, "y")
             if kind in {"move", "down", "up"}:
                 button = event.get("button")
-                if button is not None and (
-                    isinstance(button, bool) or not isinstance(button, int | str)
-                ):
-                    raise ComputerError("invalid_params", "input button must be a button id")
-                if isinstance(button, str) and len(button) > 16:
-                    raise ComputerError("invalid_params", "input button is too long")
+                if button is not None:
+                    _check_button(button)
                 if kind in {"down", "up"} or button is not None:
                     clean["button"] = button
             if kind == "wheel":
@@ -441,21 +437,43 @@ def _mac_keycode(key: str) -> tuple[int, int] | None:
     return None
 
 
+_BUTTON_NAMES: Final[dict[str, int]] = {
+    "left": 0,
+    "middle": 1,
+    "right": 2,
+    "back": 3,
+    "forward": 4,
+}
+
+
+def _check_button(value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int | str):
+        raise ComputerError("invalid_params", "input button must be a button id")
+    if isinstance(value, str):
+        if len(value) > 16:
+            raise ComputerError("invalid_params", "input button is too long")
+        name = value.strip().lower()
+        if name not in _BUTTON_NAMES and not (
+            name.isascii() and name.isdigit() and 0 <= int(name) <= 4
+        ):
+            raise ComputerError(
+                "invalid_params",
+                "input button must be left, middle, right, back, forward or 0 to 4",
+            )
+    elif not 0 <= value <= 4:
+        raise ComputerError(
+            "invalid_params",
+            "input button must be left, middle, right, back, forward or 0 to 4",
+        )
+
+
 def _button_id(value: object) -> int:
     """Normalize a DOM button id or button name to its DOM button id."""
     if isinstance(value, str):
         name = value.strip().lower()
-        if name == "right":
-            return 2
-        if name == "middle":
-            return 1
-        if name == "left":
-            return 0
-        if name == "back":
-            return 3
-        if name == "forward":
-            return 4
-        if name.isdigit():
+        if name in _BUTTON_NAMES:
+            return _BUTTON_NAMES[name]
+        if name.isascii() and name.isdigit():
             return int(name)
         return 0
     if isinstance(value, int) and not isinstance(value, bool):
@@ -470,6 +488,8 @@ def _mac_button(value: object) -> tuple[int, int, int]:
         return 1, 3, 4
     if number == 1:
         return 2, 25, 26
+    if number in {3, 4}:
+        return number, 25, 26
     return 0, 1, 2
 
 
@@ -599,7 +619,7 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             post_mouse(5, 0)
         else:
             button, _, _ = _mac_button(raw_button)
-            drag_phase = {0: 6, 1: 7, 2: 27}.get(button, 6)
+            drag_phase = {0: 6, 1: 7}.get(button, 27)
             post_mouse(drag_phase, button)
     elif kind in {"down", "up"}:
         button, down_phase, up_phase = _mac_button(event.get("button"))
@@ -694,8 +714,26 @@ def _x11_char_keysym(x11: ctypes.CDLL, char: str) -> tuple[int, bool]:
     encoded = char.encode("utf-8")
     sym = int(x11.XStringToKeysym(encoded)) if len(encoded) == 1 else 0
     if sym == 0:
-        sym = 0x01000000 | ord(char)
+        codepoint = ord(char)
+        sym = codepoint if 0x20 <= codepoint <= 0xFF else 0x01000000 | codepoint
     return sym, False
+
+
+_X11_BUTTONS: Final[dict[int, int]] = {0: 1, 1: 2, 2: 3, 3: 8, 4: 9}
+
+
+def _x11_text_keys(x11: ctypes.CDLL, display: int, text: str) -> list[tuple[int, bool]]:
+    """Resolve every character before sending any, so text is never silently dropped."""
+    keys: list[tuple[int, bool]] = []
+    for char in text:
+        key_sym, shift = _x11_char_keysym(x11, char)
+        if key_sym == 0 or int(x11.XKeysymToKeycode(display, key_sym)) == 0:
+            raise ComputerError(
+                "unsupported_platform",
+                "the X11 keymap cannot type every character in this text",
+            )
+        keys.append((key_sym, shift))
+    return keys
 
 
 def _inject_x11(
@@ -743,8 +781,8 @@ def _inject_x11(
         if kind in {"move", "down", "up", "wheel"}:
             xtst.XTestFakeMotionEvent(display, -1, px, py, 0)
         if kind in {"down", "up"}:
-            button = _button_id(event.get("button")) + 1
-            xtst.XTestFakeButtonEvent(display, max(1, button), 1 if kind == "down" else 0, 0)
+            number = _X11_BUTTONS.get(_button_id(event.get("button")), 1)
+            xtst.XTestFakeButtonEvent(display, number, 1 if kind == "down" else 0, 0)
         elif kind == "wheel":
             dx = cast("float", event.get("dx", 0.0))
             dy = cast("float", event.get("dy", 0.0))
@@ -780,14 +818,18 @@ def _inject_x11(
                     key_sym, shift = _x11_char_keysym(x11, key)
                 else:
                     key_sym = int(x11.XStringToKeysym(key.encode("utf-8")))
-                _x11_send_key(display, x11, xtst, key_sym, shift and "shift" not in mods)
+                sent = _x11_send_key(display, x11, xtst, key_sym, shift and "shift" not in mods)
+                if not sent:
+                    raise ComputerError(
+                        "unsupported_platform",
+                        "the X11 keymap cannot type that key",
+                    )
             finally:
                 for code in reversed(mod_codes):
                     xtst.XTestFakeKeyEvent(display, code, 0, 0)
         elif kind in {"text", "paste"}:
             text = cast("str", event.get("text", ""))
-            for char in text:
-                key_sym, shift = _x11_char_keysym(x11, char)
+            for key_sym, shift in _x11_text_keys(x11, display, text):
                 _x11_send_key(display, x11, xtst, key_sym, shift)
         x11.XFlush(display)
     finally:

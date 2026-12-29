@@ -121,7 +121,8 @@ class FakeClaudeClient:
             outcome = await self._can_use_tool(name, args, call_id)
             self.permission_results.append(outcome)
             if outcome != "approve":
-                return "the user doesn't want to take this action", True
+                reason = getattr(outcome, "message", "the user doesn't want to take this action")
+                return str(reason), True
         result = await self._call_server(str(item["server"]), str(item["tool"]), args)
         event = {**event, "tool_input": args}
         if result.is_error:
