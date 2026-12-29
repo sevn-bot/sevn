@@ -10,7 +10,7 @@ import { HostDO } from "./host_do.ts";
 import { log } from "./log.ts";
 import { parsePushRequest, sendApns } from "./push.ts";
 import { verifyHostHttp } from "./signal.ts";
-import { mintCredentials } from "./turn.ts";
+import { mintCredentials, TurnConfigError } from "./turn.ts";
 
 export { HostDO };
 
@@ -78,7 +78,11 @@ async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
       const credentials = await mintCredentials(env, hostAuth.hostId, "host");
       log("turn.issued", { host_id: hostAuth.hostId, status: 200 });
       return cors(json({ ...credentials }));
-    } catch {
+    } catch (error) {
+      log("turn.unavailable", {
+        host_id: hostAuth.hostId,
+        status: error instanceof TurnConfigError ? 503 : 502,
+      });
       return cors(json({ error: "turn_unavailable" }, 503));
     }
   }
@@ -112,7 +116,11 @@ async function handleTurn(request: Request, env: EdgeEnv): Promise<Response> {
     const credentials = await mintCredentials(env, hostId, deviceId);
     log("turn.issued", { host_id: hostId, status: 200 });
     return cors(json({ ...credentials }));
-  } catch {
+  } catch (error) {
+    log("turn.unavailable", {
+      host_id: hostId,
+      status: error instanceof TurnConfigError ? 503 : 502,
+    });
     return cors(json({ error: "turn_unavailable" }, 503));
   }
 }

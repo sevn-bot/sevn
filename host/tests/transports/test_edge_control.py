@@ -227,6 +227,25 @@ def test_parse_turn_credentials_rejects_bad_payloads() -> None:
         assert edge.parse_turn_credentials(bad) is None
 
 
+def test_parse_turn_credentials_accepts_cloudflare_realtime_forms() -> None:
+    username = "g26b1074e1.ASucXudeOkXwNPKp1ohmEDV8jAieB4b3c6m3t9dVTP8OUepixHMob9HYdQfAFRCKi9CClG4"
+    urls = [
+        "turn:turn.cloudflare.com:3478?transport=udp",
+        "turn:turn.cloudflare.com:3478?transport=tcp",
+        "turns:turn.cloudflare.com:5349?transport=tcp",
+        "turn:turn.cloudflare.com:443?transport=udp",
+        "turn:turn.cloudflare.com:80?transport=tcp",
+        "turns:turn.cloudflare.com:443?transport=tcp",
+    ]
+    good = {
+        "urls": urls,
+        "username": username,
+        "credential": "credential",
+        "ttl": 3600,
+    }
+    assert edge.parse_turn_credentials(good) == good
+
+
 @pytest.mark.parametrize("kind", ["peer.hello", "presence.query"])
 async def test_link_supervisor_edge_request_roundtrip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str

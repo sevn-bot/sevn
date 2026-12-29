@@ -157,6 +157,39 @@ test("turn endpoint refuses unknown peers and sets attributable username", async
   host.close();
 });
 
+test("turn misconfiguration is a retryable 503 without turn.example credentials", async () => {
+  const edgeEnv = await createEdgeEnv({
+    TURN_SECRET: "",
+    TURN_URLS: "",
+    TURN_KEY_ID: "kid_partial",
+    TURN_KEY_API_TOKEN: "",
+  });
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const raw = JSON.stringify({ host_id: HOST_ID });
+  const ts = Math.floor(Date.now() / 1000);
+  const response = await edgeEnv.mf.dispatchFetch(
+    "http://edge.example/v1/turn",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-Sevn-Host": HOST_ID,
+        "X-Sevn-Ts": String(ts),
+        "X-Sevn-Sig": await signEd25519(
+          key.privateKey,
+          await pushMessage(HOST_ID, ts, text(raw)),
+        ),
+      },
+      body: raw,
+    },
+  );
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "turn_unavailable" });
+  expect(edgeEnv.logs()).not.toContain("turn.example");
+});
+
 test("hooks forwarded raw and status returned", async () => {
   env = await createEdgeEnv();
   const key = await newEd25519();

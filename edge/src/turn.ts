@@ -1,5 +1,9 @@
-/** TURN credentials (plan 0080 D6, D12): 1 h TTL, attributable username, HMAC-SHA1. */
+/** TURN credentials (plan 0080 D6, D12): 1 h TTL, attributable, HMAC or Realtime TURN. */
 const TTL_S = 3600;
+const CLOUDFLARE_TURN_ORIGIN = "https://rtc.live.cloudflare.com";
+const TURN_FETCH_TIMEOUT_MS = 4_000;
+const MAX_USERNAME_LENGTH = 126;
+const MAX_CUSTOM_IDENTIFIER = 64;
 const encoder = new TextEncoder();
 
 export type TurnCredentials = {
@@ -9,19 +13,31 @@ export type TurnCredentials = {
   ttl: number;
 };
 
+export class TurnConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TurnConfigError";
+  }
+}
+
+export class TurnUnavailableError extends Error {
+  constructor(message = "turn_unavailable") {
+    super(message);
+    this.name = "TurnUnavailableError";
+  }
+}
+
 export function turnUrls(env: { TURN_URLS?: string }): string[] {
   const configured = (env.TURN_URLS ?? "")
     .split(",")
     .map((item) => item.trim())
     .filter((item) => item !== "");
-  if (configured.length > 0) {
-    return configured;
+  if (configured.length === 0) {
+    throw new TurnConfigError(
+      "TURN_URLS is required when using the static TURN_SECRET mode",
+    );
   }
-  return [
-    "turn:turn.example:3478?transport=udp",
-    "turn:turn.example:3478?transport=tcp",
-    "turns:turn.example:443?transport=tcp",
-  ];
+  return configured;
 }
 
 async function hmacSha1Base64(
@@ -45,20 +61,141 @@ async function hmacSha1Base64(
   return btoa(text);
 }
 
+type CloudflareIceServer = {
+  urls?: unknown;
+  username?: unknown;
+  credential?: unknown;
+};
+
+function parseCloudflareIceServers(value: unknown): {
+  urls: string[];
+  username: string;
+  credential: string;
+} {
+  if (typeof value !== "object" || value === null) {
+    throw new TurnUnavailableError();
+  }
+  const record = value as { iceServers?: unknown };
+  if (!Array.isArray(record.iceServers)) {
+    throw new TurnUnavailableError();
+  }
+  for (const raw of record.iceServers as CloudflareIceServer[]) {
+    if (typeof raw !== "object" || raw === null) {
+      continue;
+    }
+    if (
+      typeof raw.username !== "string" ||
+      raw.username === "" ||
+      raw.username.length > MAX_USERNAME_LENGTH ||
+      typeof raw.credential !== "string" ||
+      raw.credential === "" ||
+      !Array.isArray(raw.urls)
+    ) {
+      continue;
+    }
+    const urls = (raw.urls as unknown[]).filter(
+      (item): item is string => typeof item === "string" && item.trim() !== "",
+    );
+    if (urls.length !== raw.urls.length || urls.length === 0) {
+      throw new TurnUnavailableError();
+    }
+    return {
+      urls,
+      username: raw.username,
+      credential: raw.credential,
+    };
+  }
+  throw new TurnUnavailableError();
+}
+
+function customIdentifier(hostId: string, who: string): string {
+  const value = who === "host" ? hostId : `${hostId}:${who}`;
+  return value.slice(0, MAX_CUSTOM_IDENTIFIER);
+}
+
+async function cloudflareCredentials(
+  keyId: string,
+  apiToken: string,
+  hostId: string,
+  who: string,
+  fetchImpl: typeof fetch,
+): Promise<TurnCredentials> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, TURN_FETCH_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetchImpl(
+      `${CLOUDFLARE_TURN_ORIGIN}/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          ttl: TTL_S,
+          customIdentifier: customIdentifier(hostId, who),
+        }),
+        signal: controller.signal,
+      },
+    );
+  } catch {
+    throw new TurnUnavailableError();
+  } finally {
+    clearTimeout(timer);
+  }
+  if (response.status !== 201) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // body already consumed or gone
+    }
+    throw new TurnUnavailableError();
+  }
+  let parsed: unknown;
+  try {
+    parsed = await response.json();
+  } catch {
+    throw new TurnUnavailableError();
+  }
+  return { ...parseCloudflareIceServers(parsed), ttl: TTL_S };
+}
+
 export async function mintCredentials(
-  env: { TURN_SECRET?: string; TURN_URLS?: string },
+  env: {
+    TURN_SECRET?: string;
+    TURN_URLS?: string;
+    TURN_KEY_ID?: string;
+    TURN_KEY_API_TOKEN?: string;
+  },
   hostId: string,
   who: string,
   now = Math.floor(Date.now() / 1000),
+  fetchImpl: typeof fetch = fetch,
 ): Promise<TurnCredentials> {
+  const keyId = env.TURN_KEY_ID ?? "";
+  const apiToken = env.TURN_KEY_API_TOKEN ?? "";
+  if ((keyId === "") !== (apiToken === "")) {
+    throw new TurnConfigError(
+      "TURN_KEY_ID and TURN_KEY_API_TOKEN must both be set (or use TURN_SECRET with TURN_URLS)",
+    );
+  }
+  if (keyId !== "") {
+    return cloudflareCredentials(keyId, apiToken, hostId, who, fetchImpl);
+  }
   const secret = env.TURN_SECRET ?? "";
   if (secret === "") {
-    throw new Error("turn_secret_unset");
+    throw new TurnConfigError(
+      "configure TURN_KEY_ID and TURN_KEY_API_TOKEN, or TURN_SECRET and TURN_URLS",
+    );
   }
+  const urls = turnUrls(env);
   const exp = now + TTL_S;
   const username = `${exp}:${hostId}:${who}`;
   return {
-    urls: turnUrls(env),
+    urls,
     username,
     credential: await hmacSha1Base64(secret, username),
     ttl: TTL_S,

@@ -45,6 +45,35 @@ fn turn_credentials_used_for_remote() {
     assert!(TurnCredentials::from_json(&json!({"urls": []})).is_err());
 }
 
+#[test]
+fn turn_credentials_accept_cloudflare_realtime_urls_and_opaque_username() {
+    let username =
+        "g26b1074e1.ASucXudeOkXwNPKp1ohmEDV8jAieB4b3c6m3t9dVTP8OUepixHMob9HYdQfAFRCKi9CClG4";
+    assert!(username.len() <= 126);
+    let urls = [
+        "turn:turn.cloudflare.com:3478?transport=udp",
+        "turn:turn.cloudflare.com:3478?transport=tcp",
+        "turns:turn.cloudflare.com:5349?transport=tcp",
+        "turn:turn.cloudflare.com:443?transport=udp",
+        "turn:turn.cloudflare.com:80?transport=tcp",
+        "turns:turn.cloudflare.com:443?transport=tcp",
+    ];
+    let response = json!({
+        "urls": urls,
+        "username": username,
+        "credential": "credential",
+        "ttl": 3600
+    });
+    let creds = TurnCredentials::from_json(&response).expect("credentials");
+    assert_eq!(creds.username, username);
+    let endpoints = creds.endpoints();
+    assert_eq!(endpoints.len(), urls.len());
+    assert!(endpoints.iter().any(|e| e.udp() && e.port == 443));
+    assert!(endpoints.iter().any(|e| e.tcp() && e.port == 80));
+    assert!(endpoints.iter().any(|e| e.tls() && e.port == 5349));
+    assert!(endpoints.iter().any(|e| e.tls() && e.port == 443));
+}
+
 #[tokio::test]
 async fn edge_client_reconnects_and_signs_hello() {
     let seed = [23u8; 32];

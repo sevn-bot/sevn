@@ -4,6 +4,8 @@ export type EdgeEnv = {
   HOST_DO: DurableObjectNamespace;
   TURN_SECRET?: string;
   TURN_URLS?: string;
+  TURN_KEY_ID?: string;
+  TURN_KEY_API_TOKEN?: string;
   APNS_KEY_P8?: string;
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
