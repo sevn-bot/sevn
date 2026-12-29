@@ -7,7 +7,7 @@ import {
   HostIdentityChanged,
   Unauthorized,
 } from "../../client/errors.ts";
-import type { PairLink } from "../../client/pairing.ts";
+import { type PairLink, parsePairUri } from "../../client/pairing.ts";
 import { QrScanner, scannerAvailable } from "./QrScanner.tsx";
 
 export type PairInput = {
@@ -41,6 +41,7 @@ export function PairingPage({
 }: {
   pair: (input: PairInput) => Promise<PairedHost>;
 }) {
+  const [linkText, setLinkText] = useState("");
   const [url, setUrl] = useState("");
   const [code, setCode] = useState("");
   const [edgeUrl, setEdgeUrl] = useState("");
@@ -62,6 +63,7 @@ export function PairingPage({
     setPaired(null);
     try {
       setPaired(await pair(input));
+      setLinkText("");
       setUrl("");
       setCode("");
       setEdgeUrl("");
@@ -83,18 +85,19 @@ export function PairingPage({
     }
   }
 
-  function onScanned(link: PairLink): void {
-    setScanning(false);
-    const target = link.direct_url ?? url.trim();
-    if (target === "") {
+  function pairLink(link: PairLink): void {
+    const target = link.direct_url ?? "";
+    if (target === "" && link.edge_url == null) {
       setFailure({
         kind: "other",
         message:
-          "This QR code has no host address. Pairing needs a direct host address; enter it, then scan again.",
+          "This pairing link has no host address or edge URL. Start a new pairing on the host and paste the full link.",
       });
       return;
     }
     setUrl(target);
+    setCode(link.ticket);
+    setEdgeUrl(link.edge_url ?? "");
     setScanned(link);
     void run({
       url: target,
@@ -107,22 +110,61 @@ export function PairingPage({
     });
   }
 
+  function onScanned(link: PairLink): void {
+    setScanning(false);
+    pairLink(link);
+  }
+
+  function parsePastedLink(): PairLink | null {
+    for (const candidate of [linkText, url, code]) {
+      const text = candidate.trim();
+      if (!text.startsWith("sevn://pair?")) {
+        continue;
+      }
+      try {
+        return parsePairUri(text);
+      } catch {
+        setFailure({
+          kind: "other",
+          message:
+            "That is not a valid sevn pairing link. Paste the whole link or scan its QR code.",
+        });
+        return null;
+      }
+    }
+    return null;
+  }
+
   return (
     <section className="max-w-xl space-y-4">
       <h1 className="text-lg font-medium">Add a host</h1>
       <p className="text-sm text-zinc-400">
         On the other host, open Settings → Devices or run <code>sevn pair</code>
-        , then enter its address and the short code here.
+        , then paste or scan the full pairing link here. On a direct connection
+        you can also enter the host address and the short code.
       </p>
       <p className="text-xs text-zinc-500">
-        Pairing connects directly to the host address. An edge URL is saved for
-        later connections; edge-only hosts must be paired while a direct path to
-        the host is reachable.
+        Edge-only hosts (including fly.io) need the full{" "}
+        <code>sevn://pair?…</code> link, pasted or scanned: the short code is
+        guessable and is not accepted over the edge.
       </p>
       <form
         className="space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
+          const pasted = parsePastedLink();
+          if (pasted !== null) {
+            pairLink(pasted);
+            return;
+          }
+          if (linkText.trim() !== "" && scanned === null) {
+            setFailure({
+              kind: "other",
+              message:
+                "That is not a valid sevn pairing link. Paste the whole link or scan its QR code.",
+            });
+            return;
+          }
           void run({
             url: socketAddress(url),
             code: scanned?.ticket ?? normaliseCode(code),
@@ -142,6 +184,18 @@ export function PairingPage({
           });
         }}
       >
+        <label className="block text-sm">
+          Pairing link (paste or scan)
+          <input
+            className="mt-1 block w-full rounded bg-zinc-900 px-2 py-1 font-mono"
+            placeholder="sevn://pair?..."
+            autoComplete="off"
+            value={linkText}
+            onChange={(event) => {
+              setLinkText(event.target.value);
+            }}
+          />
+        </label>
         <label className="block text-sm">
           Host address
           <input
@@ -309,7 +363,9 @@ function describe(error: unknown): Failure {
     return {
       kind: "other",
       message:
-        "The host refused this code: it is wrong, already used, or expired. Start a new pairing on the host.",
+        error.message === "the host refused this pairing link"
+          ? "The host refused this pairing link: it is wrong, already used, or expired. Start a new pairing on the host."
+          : "The host refused this code: it is wrong, already used, or expired. Start a new pairing on the host.",
     };
   }
   if (error instanceof HostIdentityChanged) {

@@ -30,7 +30,8 @@ export type HostProfile = {
   edge_url?: string;
   /** The host's X25519 push key from `paired` (plan 0080 D7). */
   host_push_pubkey?: string;
-  direct_url: string;
+  /** The host's direct WebSocket URL; absent for an edge-only profile. */
+  direct_url?: string;
   /** CIDR ranges a `ws://` URL may point into; replaces the default when present. */
   private_networks?: string[];
   allow_plain_ws: boolean;
@@ -229,7 +230,23 @@ export function sameProfileOrigin(
   left: HostProfile,
   right: HostProfile,
 ): boolean {
-  return new URL(left.direct_url).origin === new URL(right.direct_url).origin;
+  if (left.direct_url !== undefined && right.direct_url !== undefined) {
+    try {
+      return (
+        new URL(left.direct_url).origin === new URL(right.direct_url).origin
+      );
+    } catch {
+      return false;
+    }
+  }
+  if (left.direct_url === undefined && right.direct_url === undefined) {
+    return (
+      left.host_id === right.host_id &&
+      left.edge_url !== undefined &&
+      left.edge_url === right.edge_url
+    );
+  }
+  return false;
 }
 
 /** Refuse a profile whose host key or origin differs from the stored one for that host. */

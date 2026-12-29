@@ -157,3 +157,63 @@ test("an origin refusal shows a [http] line and reachability/allowed_hosts hint"
   expect(document.body.textContent ?? "").toContain("[http]");
   expect(document.body.textContent ?? "").not.toContain("http.allowed_origins");
 });
+
+test("pasting a full edge-only pairing link pairs through the edge with its k= and h=", async () => {
+  const testing = await import("@testing-library/react");
+  const calls: Array<Record<string, unknown>> = [];
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: (input: Record<string, unknown>) => {
+        calls.push(input);
+        return Promise.resolve({ host_id: "host_edge", name: "Edge host" });
+      },
+    }),
+  );
+  const link =
+    "sevn://pair?h=host_edge&k=fp_edge&t=full-ticket-value-000000000000000000000000&e=https%3A%2F%2Fedge.example";
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+    { target: { value: link } },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Edge host");
+  expect(calls[0]).toMatchObject({
+    url: "",
+    code: "full-ticket-value-000000000000000000000000",
+    expectedFp: "fp_edge",
+    expectedHostId: "host_edge",
+    edgeUrl: "https://edge.example",
+  });
+  expect(document.body.textContent ?? "").toContain("short code");
+  expect(document.body.textContent ?? "").toContain("full");
+});
+
+test("a full link can also be pasted into the host address field", async () => {
+  const testing = await import("@testing-library/react");
+  const calls: Array<Record<string, unknown>> = [];
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: (input: Record<string, unknown>) => {
+        calls.push(input);
+        return Promise.resolve({ host_id: "host_edge", name: "Edge host" });
+      },
+    }),
+  );
+  const link =
+    "sevn://pair?h=host_edge&k=fp_edge&t=ticket123&e=https%3A%2F%2Fedge.example";
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Host address"),
+    { target: { value: link } },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Edge host");
+  expect(calls[0]).toMatchObject({
+    url: "",
+    code: "ticket123",
+    expectedFp: "fp_edge",
+    expectedHostId: "host_edge",
+    edgeUrl: "https://edge.example",
+  });
+});

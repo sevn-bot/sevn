@@ -266,6 +266,19 @@ async def test_qr_uri_has_direct_url_from_allowed_hosts(
         assert explicit_query["d"] == ["wss://linux.tailnet.ts.net/ws"]
 
 
+async def test_public_mode_pairing_omits_direct_url_but_keeps_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = '\n[edge]\nurl = "https://edge.example"\n'
+    with monkeypatch.context() as patch:
+        patch.setenv("SEVN_PUBLIC_MODE", "1")
+        async with _host(tmp_path, patch, config) as host:
+            owner = await owner_client(host)
+            started = await start_pairing(owner)
+            assert "d" not in parse_qs(urlsplit(started["qr_uri"]).query)
+            assert parse_qs(urlsplit(started["qr_uri"]).query)["e"] == ["https://edge.example"]
+
+
 async def test_qr_uri_without_remote_host_has_no_direct_url(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -489,6 +502,26 @@ def test_cli_pair_includes_configured_edge_url(
     assert uri is not None, result.output
     query = parse_qs(urlsplit(uri.group(0)).query)
     assert query["e"] == ["https://edge.example"]
+
+
+def test_cli_pair_public_mode_prints_edge_without_direct_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    with monkeypatch.context() as patch:
+        patch.setenv("SEVN_PUBLIC_MODE", "1")
+        patch.setenv("SEVN_EDGE__URL", "https://edge.example")
+        asyncio.run(_with_host(tmp_path, patch, lambda _host: _noop()))
+        from sevn.cli import app
+
+        result = CliRunner().invoke(app, ["pair", "--scope", "member", "--home", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    uri = re.search(r"sevn://pair\?\S+", result.output)
+    assert uri is not None, result.output
+    query = parse_qs(urlsplit(uri.group(0)).query)
+    assert query["e"] == ["https://edge.example"]
+    assert "d" not in query
 
 
 async def _noop() -> None:

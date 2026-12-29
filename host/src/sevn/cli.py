@@ -673,6 +673,7 @@ async def _pair_ticket(settings: Settings, scope: Scope, name: str | None) -> Ti
         scope=scope,
         name=name,
         edge_url=settings.edge.url,
+        public_mode=settings.public_mode,
     )
 
 

@@ -36,6 +36,7 @@ from sevn.contracts.errors import ErrorCode, ProtocolError
 from sevn.contracts.frames import PairComplete, Paired
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
+from sevn.identity import pair_edge
 from sevn.identity.devices import PLATFORM_LIMIT, clean_name
 from sevn.identity.handshake import b64u, unb64u
 from sevn.identity.keys import HostIdentity
@@ -49,9 +50,11 @@ from sevn.store.models import Device, PairingAttempt, PairingTicket, PushRegistr
 __all__ = [
     "CROCKFORD",
     "TICKET_TTL",
+    "EdgePairing",
     "PairingError",
     "Ticket",
     "complete",
+    "complete_edge",
     "default_direct_url",
     "pair_uri",
     "start",
@@ -78,6 +81,15 @@ class PairingError(ProtocolError):
 
 
 @dataclass(frozen=True, slots=True)
+class EdgePairing:
+    """A sealed edge pairing response plus the domain model it carries."""
+
+    paired: Paired
+    ct: str
+    sig: str
+
+
+@dataclass(frozen=True, slots=True)
 class Ticket:
     """A fresh ticket. The only place the ticket and code exist in clear."""
 
@@ -99,6 +111,7 @@ async def start(
     name: str | None = None,
     direct_url: str | None = None,
     edge_url: str | None = None,
+    public_mode: bool = False,
 ) -> Ticket:
     """Mint a ticket. Who may mint which scope is the caller's check."""
     ticket = secrets.token_urlsafe(32)
@@ -123,7 +136,11 @@ async def start(
         )
         await session.commit()
     logger.info("pairing ticket issued for scope {}", scope)
-    direct = direct_url if direct_url is not None else default_direct_url(http)
+    direct = (
+        direct_url
+        if direct_url is not None
+        else (None if public_mode else default_direct_url(http))
+    )
     return Ticket(
         ticket=ticket,
         short_code=code,
@@ -173,64 +190,156 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
             await session.commit()
             logger.warning("pairing refused: host attempt limit reached")
             raise PairingError("rate_limited", _RATE_LIMITED)
-        pubkey = _device_key(frame.device_pubkey_ed25519)
-        pubkey_x = (
-            _device_x25519(frame.device_pubkey_x25519)
-            if frame.device_pubkey_x25519 is not None
-            else None
+        device_fields = _validate_device_fields(
+            frame.device_pubkey_ed25519,
+            frame.device_pubkey_x25519,
+            frame.device_name,
+            frame.platform,
         )
         row = await _find(session, frame.ticket, identity.host_id, now)
-        claimed = False
-        if row is not None:
-            result = cast(
-                "CursorResult[Any]",
-                await session.execute(
-                    update(PairingTicket)
-                    .where(PairingTicket.id == row.id)
-                    .where(PairingTicket.used_at.is_(None))
-                    .values(used_at=now)
-                ),
-            )
-            claimed = result.rowcount == 1
-        if row is None or not claimed:
+        stored = (
+            await _claim_and_store(session, row, device_fields, now) if row is not None else None
+        )
+        if stored is None:
             if is_code:
                 await _record_failure(session, identity.host_id, now)
             await session.commit()
             logger.warning("pairing refused: invalid ticket")
             raise PairingError("unauthorized", _BAD_TICKET)
-        scope = cast("Scope", row.scope)
-        device = Device(
-            id=new_id("dev_"),
-            name=row.name or clean_name(frame.device_name) or "Device",
-            platform=clean_name(frame.platform, limit=PLATFORM_LIMIT) or "unknown",
-            pubkey_ed25519=b64u(pubkey),
-            # Plan 0080 D2/D7: the device's independent X25519 push key for this host.
-            pubkey_x25519=b64u(pubkey_x) if pubkey_x is not None else None,
-            scope=scope,
-            created_at=now,
-            last_seen=None,
-            revoked_at=None,
-        )
-        session.add(device)
-        if pubkey_x is not None:
-            session.add(
-                PushRegistration(
-                    id=new_id("push_"),
-                    device_id=device.id,
-                    pubkey_x25519=b64u(pubkey_x),
-                    token=None,
-                    platform=clean_name(frame.platform, limit=PLATFORM_LIMIT) or "unknown",
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        session.add(PairingAttempt(id=new_id("pat_"), ok=True, created_at=now))
         await session.commit()
-    logger.info("device {} paired with scope {}", device.id, scope)
+    device_id, scope = stored
+    paired = await _paired_for(identity, device_id, scope)
+    logger.info("device {} paired with scope {}", device_id, scope)
+    return paired
+
+
+async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing | None:
+    """Complete pairing from a sealed ``pair.hello`` frame; every refusal returns ``None``."""
+    if not isinstance(hello, dict):
+        return None
+    pair_id = hello.get("pair_id")
+    if not isinstance(pair_id, str) or not pair_id:
+        return None
+    now = utcnow()
+    async with open_session() as session:
+        rows = await session.scalars(
+            select(PairingTicket)
+            .where(PairingTicket.host_id == identity.host_id)
+            .where(PairingTicket.used_at.is_(None))
+            .where(PairingTicket.expires_at > now)
+            .order_by(PairingTicket.created_at.desc())
+        )
+        selected: PairingTicket | None = None
+        digest: bytes | None = None
+        for row in rows:
+            try:
+                candidate = bytes.fromhex(row.ticket_hash)
+            except ValueError:
+                continue
+            if len(candidate) != 32:
+                continue
+            keys = pair_edge.derive_keys(candidate, identity.host_id)
+            if secrets.compare_digest(pair_id, keys.pair_id):
+                selected = row
+                digest = candidate
+                break
+        if selected is None or digest is None:
+            return None
+        opened = pair_edge.open_request(hello, digest, identity.host_id)
+        if opened is None:
+            return None
+        try:
+            device_fields = _validate_device_fields(
+                opened.fields["device_pubkey_ed25519"],
+                opened.fields.get("device_pubkey_x25519"),
+                opened.fields["device_name"],
+                opened.fields["platform"],
+            )
+        except (PairingError, KeyError):
+            return None
+        stored = await _claim_and_store(session, selected, device_fields, now)
+        if stored is None:
+            return None
+        await session.commit()
+    device_id, scope = stored
+    paired = await _paired_for(identity, device_id, scope)
+    sealed = pair_edge.seal_response(
+        digest,
+        identity,
+        opened.nonce_b64,
+        paired.model_dump(mode="json", exclude_none=True),
+    )
+    logger.info("edge device {} paired with scope {}", device_id, scope)
+    return EdgePairing(paired=paired, ct=sealed.ct, sig=sealed.sig)
+
+
+def _validate_device_fields(
+    device_pubkey_ed25519: str,
+    device_pubkey_x25519: str | None,
+    device_name: object,
+    platform: object,
+) -> tuple[bytes, bytes | None, str, str]:
+    pubkey = _device_key(device_pubkey_ed25519)
+    pubkey_x = _device_x25519(device_pubkey_x25519) if device_pubkey_x25519 is not None else None
+    name = clean_name(device_name) if isinstance(device_name, str) else ""
+    platform_name = clean_name(platform, limit=PLATFORM_LIMIT) if isinstance(platform, str) else ""
+    return pubkey, pubkey_x, name, platform_name
+
+
+async def _claim_and_store(
+    session: AsyncSession,
+    row: PairingTicket,
+    device_fields: tuple[bytes, bytes | None, str, str],
+    now: datetime,
+) -> tuple[str, Scope] | None:
+    """Atomically claim one ticket row and store its device (shared by both paths)."""
+    result = cast(
+        "CursorResult[Any]",
+        await session.execute(
+            update(PairingTicket)
+            .where(PairingTicket.id == row.id)
+            .where(PairingTicket.used_at.is_(None))
+            .values(used_at=now)
+        ),
+    )
+    if result.rowcount != 1:
+        return None
+    pubkey, pubkey_x, requested_name, requested_platform = device_fields
+    scope = cast("Scope", row.scope)
+    device = Device(
+        id=new_id("dev_"),
+        name=row.name or requested_name or "Device",
+        platform=requested_platform or "unknown",
+        pubkey_ed25519=b64u(pubkey),
+        # Plan 0080 D2/D7: the device's independent X25519 push key for this host.
+        pubkey_x25519=b64u(pubkey_x) if pubkey_x is not None else None,
+        scope=scope,
+        created_at=now,
+        last_seen=None,
+        revoked_at=None,
+    )
+    session.add(device)
+    if pubkey_x is not None:
+        session.add(
+            PushRegistration(
+                id=new_id("push_"),
+                device_id=device.id,
+                pubkey_x25519=b64u(pubkey_x),
+                token=None,
+                platform=requested_platform or "unknown",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    session.add(PairingAttempt(id=new_id("pat_"), ok=True, created_at=now))
+    return device.id, scope
+
+
+async def _paired_for(identity: HostIdentity, device_id: str, scope: Scope) -> Paired:
     push_pubkey = await asyncio.to_thread(_host_push_pubkey)
     return Paired(
         t="paired",
-        device_id=device.id,
+        device_id=device_id,
         host_id=identity.host_id,
         host_pubkey=b64u(identity.public_key),
         scope=scope,

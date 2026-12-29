@@ -87,9 +87,10 @@ function TicketView({ ticket }: { ticket: Ticket }) {
       <QrCode value={ticket.qr_uri} label="Pairing QR code" />
       <div className="space-y-2 text-sm">
         <p>
-          Scan the QR code with the new device, or open sevn on it and enter the
-          short code
-          {address === null ? "." : " with this host's address:"}
+          Scan or paste the full pairing link on the new device
+          {address === null
+            ? ". The short code is not accepted over the edge."
+            : ", or enter the short code with this host's address:"}
         </p>
         {address !== null ? (
           <p className="font-mono break-all">{address}</p>

@@ -984,3 +984,110 @@ test("malformed percent escapes return not_found instead of throwing", async () 
     expect(await response.json()).toEqual({ error: "not_found" });
   }
 });
+
+test("pair.hello is relayed to the host, sealed reply closes the socket, and not accepted", async () => {
+  const env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "pair.hello",
+    pair_id: "ux4mEqFBmLIJOYc5B31aKw",
+    nonce: "sevn-test-vector-pair-nonce-0001",
+    ct: "Y3Q",
+  });
+  const request = await host.waitFor(
+    (message) =>
+      message.t === "pair.hello" &&
+      (message.hello as Record<string, unknown>)?.pair_id ===
+        "ux4mEqFBmLIJOYc5B31aKw",
+  );
+  expect(request.peer).toBeTruthy();
+  expect(await host.messages.filter((m) => m.t === "peer.hello")).toHaveLength(
+    0,
+  );
+  const pairId = String(request.peer);
+  host.send({
+    t: "pair.paired",
+    peer: pairId,
+    ct: "c2VhbGVk",
+    sig: "c2ln",
+  });
+  const reply = await peer.waitFor((message) => message.t === "pair.paired");
+  expect(reply).toEqual({ t: "pair.paired", ct: "c2VhbGVk", sig: "c2ln" });
+  const closed = await peer.waitClosed(2000);
+  expect(closed.code).toBe(1000);
+  expect(closed.reason).toBe("paired");
+  const refused = await env.mf.dispatchFetch("http://edge.example/v1/turn", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ host_id: HOST_ID, device_id: "dev_phone" }),
+  });
+  expect(refused.status).toBe(403);
+  host.close();
+});
+
+test("pair.hello host refusal sends the same pair.reject and closes 4001", async () => {
+  const env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "pair.hello",
+    pair_id: "unknown",
+    nonce: "bg",
+    ct: "Y3Q",
+  });
+  const request = await host.waitFor((message) => message.t === "pair.hello");
+  host.send({ t: "pair.reject", peer: request.peer });
+  expect(await peer.waitFor((message) => message.t === "pair.reject")).toEqual({
+    t: "pair.reject",
+  });
+  const closed = await peer.waitClosed(2000);
+  expect(closed.code).toBe(4001);
+  expect(closed.reason).toBe("unauthorized");
+  host.close();
+});
+
+test("pair.hello is counted in pending peer caps and secrets never appear in logs", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const canary = `canary-pair-ct-${"z".repeat(24)}`;
+  const headers = { "CF-Connecting-IP": "198.51.100.77" };
+  const pending = [];
+  for (let index = 0; index < 8; index += 1) {
+    const peer = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`, headers);
+    peer.send({
+      t: "pair.hello",
+      pair_id: `pair_${index}`,
+      nonce: "bg",
+      ct: canary,
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "pair.hello" &&
+        (message.hello as Record<string, unknown>)?.pair_id === `pair_${index}`,
+    );
+    pending.push(peer);
+  }
+  const blocked = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`, headers);
+  blocked.send({
+    t: "pair.hello",
+    pair_id: "pair_over",
+    nonce: "bg",
+    ct: canary,
+  });
+  const closed = await blocked.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  expect(edgeEnv.logs()).not.toContain(canary);
+  for (const peer of pending) {
+    peer.close();
+  }
+  host.close();
+});

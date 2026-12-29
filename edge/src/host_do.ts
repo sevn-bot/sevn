@@ -29,12 +29,20 @@ type Peer = {
   acceptTimer?: ReturnType<typeof setTimeout>;
 };
 
+type PairPending = {
+  id: string;
+  ws: WebSocket;
+  clientKey: string;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 type Host = {
   ws: WebSocket;
   hostId: string;
   authed: boolean;
   authTimer?: ReturnType<typeof setTimeout>;
   peers: Map<string, Peer>;
+  pairs: Map<string, PairPending>;
   pending: Map<string, Pending>;
 };
 
@@ -104,6 +112,31 @@ function decodeSegment(value: string): string | null {
     }
     throw error;
   }
+}
+
+function validPairHello(frame: Record<string, unknown>): boolean {
+  return (
+    typeof frame.pair_id === "string" &&
+    frame.pair_id !== "" &&
+    frame.pair_id.length <= 128 &&
+    typeof frame.nonce === "string" &&
+    frame.nonce !== "" &&
+    frame.nonce.length <= 128 &&
+    typeof frame.ct === "string" &&
+    frame.ct !== "" &&
+    frame.ct.length <= 16 * 1024
+  );
+}
+
+function closePendingPairs(host: Host, code: number, reason: string): void {
+  for (const pair of host.pairs.values()) {
+    if (pair.timer !== undefined) {
+      clearTimeout(pair.timer);
+      pair.timer = undefined;
+    }
+    closeSocket(pair.ws, code, reason);
+  }
+  host.pairs.clear();
 }
 
 function parseObject(text: string): Record<string, unknown> | null {
@@ -212,6 +245,7 @@ export class HostDO {
         closeSocket(peer.ws, 1011, "host_closed");
       }
       previous.peers.clear();
+      closePendingPairs(previous, 1011, "host_closed");
       for (const pending of previous.pending.values()) {
         pending.resolve({ t: "error" });
       }
@@ -232,6 +266,7 @@ export class HostDO {
       hostId,
       authed: false,
       peers: new Map(),
+      pairs: new Map(),
       pending: new Map(),
     };
     host.authTimer = setTimeout(() => {
@@ -259,6 +294,7 @@ export class HostDO {
         closeSocket(peer.ws, 1011, "host_closed");
       }
       host.peers.clear();
+      closePendingPairs(host, 1011, "host_closed");
       for (const pending of host.pending.values()) {
         pending.resolve({ t: "error" });
       }
@@ -302,8 +338,9 @@ export class HostDO {
     const server = pair[1];
     acceptSocket(server);
     let peer: Peer | null = null;
+    let pairing: PairPending | null = null;
     const authTimer = setTimeout(() => {
-      if (peer === null) {
+      if (peer === null && pairing === null) {
         closeSocket(server, 4001, "unauthorized");
       }
     }, PEER_AUTH_TIMEOUT_MS);
@@ -317,7 +354,61 @@ export class HostDO {
       if (frame === null) {
         return;
       }
+      if (pairing !== null) {
+        // A pairing peer never becomes a signalling peer; refuse any extra frame.
+        if (pairing.timer !== undefined) {
+          clearTimeout(pairing.timer);
+          pairing.timer = undefined;
+        }
+        this.host?.pairs.delete(pairing.id);
+        sendJson(server, { t: "pair.reject" });
+        closeSocket(server, 4001, "unauthorized");
+        return;
+      }
       const host = this.host;
+      if (peer === null && frame.t === "pair.hello") {
+        if (host === null || !host.authed || !validPairHello(frame)) {
+          clearTimeout(authTimer);
+          sendJson(server, { t: "pair.reject" });
+          closeSocket(server, 4001, "unauthorized");
+          return;
+        }
+        const pendingPeers = [...host.peers.values()].filter(
+          (item) => !item.accepted,
+        );
+        const pendingForClient =
+          pendingPeers.filter((item) => item.clientKey === clientKey).length +
+          [...host.pairs.values()].filter(
+            (item) => item.clientKey === clientKey,
+          ).length;
+        if (
+          pendingForClient >= MAX_PENDING_PEERS_PER_CLIENT ||
+          pendingPeers.length + host.pairs.size >= MAX_PENDING_PEERS_PER_HOST ||
+          !this.allowPeerHello(clientKey)
+        ) {
+          clearTimeout(authTimer);
+          closeSocket(server, 1011, "busy");
+          return;
+        }
+        clearTimeout(authTimer);
+        const created: PairPending = {
+          id: randomId("peer"),
+          ws: server,
+          clientKey,
+        };
+        created.timer = setTimeout(() => {
+          if (host.pairs.get(created.id) !== created) {
+            return;
+          }
+          host.pairs.delete(created.id);
+          sendJson(created.ws, { t: "pair.reject" });
+          closeSocket(created.ws, 4001, "unauthorized");
+        }, PEER_ACCEPT_TIMEOUT_MS);
+        pairing = created;
+        host.pairs.set(created.id, created);
+        sendJson(host.ws, { t: "pair.hello", peer: created.id, hello: frame });
+        return;
+      }
       if (host === null || !host.authed) {
         closeSocket(server, 1011, "host_offline");
         return;
@@ -334,12 +425,14 @@ export class HostDO {
         const pending = [...host.peers.values()].filter(
           (item) => !item.accepted,
         );
-        const pendingForClient = pending.filter(
-          (item) => item.clientKey === clientKey,
-        ).length;
+        const pendingForClient =
+          pending.filter((item) => item.clientKey === clientKey).length +
+          [...host.pairs.values()].filter(
+            (item) => item.clientKey === clientKey,
+          ).length;
         if (
           pendingForClient >= MAX_PENDING_PEERS_PER_CLIENT ||
-          pending.length >= MAX_PENDING_PEERS_PER_HOST ||
+          pending.length + host.pairs.size >= MAX_PENDING_PEERS_PER_HOST ||
           !this.allowPeerHello(clientKey)
         ) {
           clearTimeout(authTimer);
@@ -387,6 +480,15 @@ export class HostDO {
     server.addEventListener("close", () => {
       clearTimeout(authTimer);
       const host = this.host;
+      if (pairing !== null) {
+        if (pairing.timer !== undefined) {
+          clearTimeout(pairing.timer);
+          pairing.timer = undefined;
+        }
+        if (host !== null) {
+          host.pairs.delete(pairing.id);
+        }
+      }
       if (peer !== null && peer.acceptTimer !== undefined) {
         clearTimeout(peer.acceptTimer);
         peer.acceptTimer = undefined;
@@ -443,6 +545,36 @@ export class HostDO {
       this.replaceHost(host);
       log("host.authenticated", { host_id: host.hostId });
       sendJson(host.ws, { t: "hello.ok" });
+      return;
+    }
+    if (frame.t === "pair.paired" || frame.t === "pair.reject") {
+      const pairId = typeof frame.peer === "string" ? frame.peer : "";
+      const pending = host.pairs.get(pairId);
+      if (pending === undefined) {
+        return;
+      }
+      if (pending.timer !== undefined) {
+        clearTimeout(pending.timer);
+        pending.timer = undefined;
+      }
+      host.pairs.delete(pairId);
+      if (
+        frame.t === "pair.paired" &&
+        typeof frame.ct === "string" &&
+        frame.ct !== "" &&
+        typeof frame.sig === "string" &&
+        frame.sig !== ""
+      ) {
+        sendJson(pending.ws, {
+          t: "pair.paired",
+          ct: frame.ct,
+          sig: frame.sig,
+        });
+        closeSocket(pending.ws, 1000, "paired");
+      } else {
+        sendJson(pending.ws, { t: "pair.reject" });
+        closeSocket(pending.ws, 4001, "unauthorized");
+      }
       return;
     }
     if (

@@ -18,7 +18,7 @@ from sevn.protocol.hub import Hub
 from sevn.routines.webhooks import MAX_BODY, WebhookError
 from sevn.transports import edge
 from support.memory import memory_host
-from support.pairing import b64u, owner_client, pair_device
+from support.pairing import b64u, new_device, owner_client, pair_device
 
 
 async def _paired(
@@ -375,6 +375,73 @@ async def test_link_supervisor_rejects_unsigned_peer_hello(
             (
                 link_transport.KIND_EDGE_RESPONSE,
                 {"id": "c1", "kind": "peer.hello", "payload": {"accept": False}},
+            )
+        ]
+    finally:
+        await stack.aclose()
+
+
+async def test_link_supervisor_pair_hello_returns_sealed_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+    from support.pair_edge import build_hello, open_response
+    from support.pairing import start_pairing
+
+    stack, host, _device = await _paired(tmp_path, monkeypatch)
+    try:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        fields = {
+            "device_pubkey_ed25519": device.pubkey,
+            "device_name": "Phone",
+            "platform": "web",
+        }
+        nonce = secrets.token_bytes(32)
+        hello = build_hello(started["ticket"], host.hub.identity.host_id, fields, nonce=nonce)
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        await supervisor._on_edge_request(
+            {"id": "c1", "kind": "pair.hello", "payload": {"hello": hello}}
+        )
+        assert len(sent) == 1
+        kind_code, response = sent[0]
+        assert kind_code == link_transport.KIND_EDGE_RESPONSE
+        assert response["id"] == "c1" and response["kind"] == "pair.hello"
+        payload = response["payload"]
+        assert isinstance(payload, dict) and payload.get("ok") is True
+        parsed = open_response(
+            {"ct": payload["ct"], "sig": payload["sig"]},
+            started["ticket"],
+            host.hub.identity.host_id,
+            nonce,
+            host.hub.identity.public_key,
+        )
+        assert parsed["host_id"] == host.hub.identity.host_id
+        assert parsed["scope"] == "member"
+        # A replayed request gets the same generic refusal payload.
+        sent.clear()
+        await supervisor._on_edge_request(
+            {"id": "c2", "kind": "pair.hello", "payload": {"hello": hello}}
+        )
+        assert sent == [
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {
+                    "id": "c2",
+                    "kind": "pair.hello",
+                    "payload": {"ok": False},
+                },
             )
         ]
     finally:
