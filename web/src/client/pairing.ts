@@ -227,6 +227,16 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
         } else {
           paired = await tryEdge();
         }
+      } else if (
+        complete.expectedFp === undefined ||
+        complete.expectedFp === "" ||
+        complete.expectedHostId === undefined ||
+        complete.expectedHostId === "" ||
+        isShortCode(complete.ticket)
+      ) {
+        // A short code cannot pair over the edge; show the direct-URL rule first so the
+        // owner can opt into plain ws:// or paste the full link.
+        throw new DirectUrlRefused(directUrl, check.reason);
       } else {
         paired = await tryEdge();
       }
