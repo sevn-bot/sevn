@@ -220,7 +220,7 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         return None
     frame = cast("Mapping[str, object]", hello)
     pair_id = frame.get("pair_id")
-    if not isinstance(pair_id, str) or not pair_id:
+    if not isinstance(pair_id, str) or not pair_id or not pair_id.isascii():
         return None
     now = utcnow()
     async with open_session() as session:

@@ -46,7 +46,7 @@ async def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
 
 def _rows(db: Path, table: str) -> list[tuple[object, ...]]:
     with sqlite3.connect(db) as connection:
-        return connection.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
+        return connection.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 — table names from this test
 
 
 def _device_fields(device: Any, *, name: str = "Phone", platform: str = "web") -> dict[str, Any]:
@@ -181,6 +181,8 @@ def test_pair_edge_rejects_tampering_direction_and_wrong_key() -> None:
             nonce,
             raw_pub(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(doc["host"]["seed_hex"]))),
         )
+    # A non-ASCII pair id is a uniform refusal, not a compare_digest TypeError.
+    assert pair_edge.open_request({**hello, "pair_id": "pair-\u00e9"}, digest, host_id) is None
     # Direction swapping explicitly yields the wrong key/AAD when opened as request.
     assert (
         pair_edge.open_request(
@@ -251,6 +253,13 @@ async def test_complete_edge_refuses_tampered_expired_used_and_short_code(
         fields = _device_fields(device)
         nonce = secrets.token_bytes(32)
         good = build_hello(started["ticket"], host_id, fields, nonce=nonce)
+        # A malformed non-ASCII pair id is a uniform refusal and does not spend the ticket.
+        assert (
+            await pairing.complete_edge(
+                {**good, "pair_id": "pair-\u00e9"}, identity=host.hub.identity
+            )
+            is None
+        )
         # Tampered ciphertext.
         tampered = bytearray(unb64u(good["ct"]))
         tampered[0] ^= 1

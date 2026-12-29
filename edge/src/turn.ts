@@ -121,46 +121,53 @@ async function cloudflareCredentials(
   fetchImpl: typeof fetch,
 ): Promise<TurnCredentials> {
   const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, TURN_FETCH_TIMEOUT_MS);
-  let response: Response;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new TurnUnavailableError());
+    }, TURN_FETCH_TIMEOUT_MS);
+  });
   try {
-    response = await fetchImpl(
-      `${CLOUDFLARE_TURN_ORIGIN}/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiToken}`,
-          "Content-Type": "application/json",
+    const response = await Promise.race([
+      fetchImpl(
+        `${CLOUDFLARE_TURN_ORIGIN}/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ttl: TTL_S,
+            customIdentifier: customIdentifier(hostId, who),
+          }),
+          signal: controller.signal,
         },
-        body: JSON.stringify({
-          ttl: TTL_S,
-          customIdentifier: customIdentifier(hostId, who),
-        }),
-        signal: controller.signal,
-      },
-    );
-  } catch {
-    throw new TurnUnavailableError();
-  } finally {
-    clearTimeout(timer);
-  }
-  if (response.status !== 201) {
-    try {
-      await response.body?.cancel();
-    } catch {
-      // body already consumed or gone
+      ),
+      timeout,
+    ]);
+    if (response.status !== 201) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // body already consumed or gone
+      }
+      throw new TurnUnavailableError();
+    }
+    // Keep the timeout armed through body parsing so a stalled 201 cannot hang the route.
+    const parsed = await Promise.race([response.json(), timeout]);
+    return { ...parseCloudflareIceServers(parsed), ttl: TTL_S };
+  } catch (error) {
+    if (error instanceof TurnUnavailableError) {
+      throw error;
     }
     throw new TurnUnavailableError();
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
-  let parsed: unknown;
-  try {
-    parsed = await response.json();
-  } catch {
-    throw new TurnUnavailableError();
-  }
-  return { ...parseCloudflareIceServers(parsed), ttl: TTL_S };
 }
 
 export async function mintCredentials(

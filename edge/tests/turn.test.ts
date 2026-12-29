@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { mintCredentials, type TurnCredentials } from "../src/turn.ts";
 
 const HOST_ID = "host_5giyhl5vrqjpbthvtlx5xf2va4";
@@ -172,5 +172,34 @@ test("Cloudflare TURN upstream failures and malformed replies are retryable with
     expect(text).not.toContain(upstreamBody);
     expect(text).not.toContain(USERNAME);
     expect(text).toMatch(/turn/i);
+  }
+});
+
+test("Cloudflare TURN timeout covers a stalled 201 response body", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetchImpl = (async () => {
+      const response = new Response("slow", { status: 201 });
+      Object.defineProperty(response, "json", {
+        value: () => new Promise(() => undefined),
+      });
+      return response;
+    }) as typeof fetch;
+    let settled = false;
+    const promise = mintCredentials(
+      { TURN_KEY_ID: KEY_ID, TURN_KEY_API_TOKEN: API_TOKEN },
+      HOST_ID,
+      "host",
+      1_900_000_000,
+      fetchImpl,
+    ).finally(() => {
+      settled = true;
+    });
+    const rejection = expect(promise).rejects.toThrow(/turn/i);
+    await vi.advanceTimersByTimeAsync(4_000);
+    await rejection;
+    expect(settled).toBe(true);
+  } finally {
+    vi.useRealTimers();
   }
 });

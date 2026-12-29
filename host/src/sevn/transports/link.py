@@ -795,15 +795,13 @@ class LinkSupervisor:
             )
             response = {"online": online}
         elif kind == "pair.hello":
-            from sqlalchemy.exc import SQLAlchemyError
-
             from sevn.identity import pairing
 
             try:
                 paired = await pairing.complete_edge(
                     request.get("hello"), identity=self.hub.identity
                 )
-            except (SQLAlchemyError, OSError, ValueError):
+            except Exception:  # noqa: BLE001 — every edge pairing request must get a refusal
                 logger.error("edge pairing failed")
                 paired = None
             response = (

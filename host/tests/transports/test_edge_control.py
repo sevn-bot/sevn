@@ -453,6 +453,14 @@ async def test_link_supervisor_pair_hello_returns_sealed_response(
         await supervisor._on_edge_request(
             {"id": "c2", "kind": "pair.hello", "payload": {"hello": hello}}
         )
+        # A malformed frame is also always answered with the generic refusal.
+        await supervisor._on_edge_request(
+            {
+                "id": "c3",
+                "kind": "pair.hello",
+                "payload": {"hello": {"pair_id": "pair-\u00e9"}},
+            }
+        )
         assert sent == [
             (
                 link_transport.KIND_EDGE_RESPONSE,
@@ -461,7 +469,15 @@ async def test_link_supervisor_pair_hello_returns_sealed_response(
                     "kind": "pair.hello",
                     "payload": {"ok": False},
                 },
-            )
+            ),
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {
+                    "id": "c3",
+                    "kind": "pair.hello",
+                    "payload": {"ok": False},
+                },
+            ),
         ]
     finally:
         await stack.aclose()

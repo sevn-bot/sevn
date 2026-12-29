@@ -179,9 +179,11 @@ def open_request(hello: object, ticket_hash: bytes, host_id: str) -> OpenedReque
     ct_b64 = frame.get("ct")
     if not all(isinstance(item, str) and item for item in (pair_id, nonce_b64, ct_b64)):
         return None
+    pair_text = cast("str", pair_id)
+    if not pair_text.isascii():
+        return None
     try:
         keys = derive_keys(ticket_hash, host_id)
-        pair_text = cast("str", pair_id)
         nonce_text = cast("str", nonce_b64)
         ct_text = cast("str", ct_b64)
         if not secrets.compare_digest(pair_text, keys.pair_id):
