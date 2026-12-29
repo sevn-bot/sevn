@@ -3284,6 +3284,56 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(promoted)
         pump.cancel()
     }
+
+    func testFallbackConnectionCloseDuringSuspendedInitialConnectSkipsConnect() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await primary.blockUpdates()
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        let task = Task { try await connection.connect() }
+        let suspended = await waitUntilAsync { await primary.isWaitingForUpdates }
+        XCTAssertTrue(suspended, "initial connect must be suspended in startPump")
+        await connection.close()
+        await primary.releaseUpdates()
+        do {
+            try await task.value
+            XCTFail("connect must fail after close")
+        } catch {
+            XCTAssertEqual(error as? ConnectionError, .closed)
+        }
+        let primaryConnects = await primary.connectCount
+        let fallbackConnects = await fallback.connectCount
+        let status = await connection.status()
+        XCTAssertEqual(primaryConnects, 0, "closed connection must not start the primary")
+        XCTAssertEqual(fallbackConnects, 0, "closed connection must not start the fallback")
+        XCTAssertEqual(status, .closed)
+    }
+
+    func testFallbackConnectionCloseDuringSuspendedSwitchSkipsFallbackConnect() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await fallback.blockUpdates()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        let connected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(connected)
+        await primary.emitStatus(.reconnecting)
+        let suspended = await waitUntilAsync { await fallback.isWaitingForUpdates }
+        XCTAssertTrue(suspended, "fallback switch must be suspended in startPump")
+        await connection.close()
+        await fallback.releaseUpdates()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let fallbackConnects = await fallback.connectCount
+        let status = await connection.status()
+        XCTAssertEqual(fallbackConnects, 0, "closed connection must not start the fallback")
+        XCTAssertEqual(status, .closed)
+    }
 #endif
 }
 

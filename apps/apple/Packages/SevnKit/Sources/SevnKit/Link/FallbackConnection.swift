@@ -167,9 +167,18 @@ public actor FallbackConnection: Connection {
         }
         if mode == .primary {
             await startPump(for: .primary)
+            if closing {
+                throw ConnectionError.closed
+            }
+            if Task.isCancelled {
+                throw CancellationError()
+            }
             do {
                 try await primary.connect()
             } catch {
+                if closing {
+                    throw ConnectionError.closed
+                }
                 if Task.isCancelled {
                     throw CancellationError()
                 }
@@ -177,9 +186,23 @@ public actor FallbackConnection: Connection {
                     await switchToFallback()
                 }
             }
+            if closing {
+                await primary.close()
+                throw ConnectionError.closed
+            }
+            if Task.isCancelled {
+                await primary.close()
+                throw CancellationError()
+            }
             if mode == .primary {
                 return
             }
+        }
+        if closing {
+            throw ConnectionError.closed
+        }
+        if Task.isCancelled {
+            throw CancellationError()
         }
         try await connectFallback()
     }
@@ -201,6 +224,7 @@ public actor FallbackConnection: Connection {
             await oldPrimary.close()
         }
         await startPump(for: .fallback)
+        guard !closing, mode == .fallback else { return }
         setStatus(.reconnecting)
         let (task, id) = ensureFallbackTask(seq: seq)
         Task { [weak self] in
@@ -237,6 +261,12 @@ public actor FallbackConnection: Connection {
     }
 
     private func connectFallback() async throws {
+        if closing {
+            throw ConnectionError.closed
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         let (task, id) = ensureFallbackTask(seq: lastSeq)
         do {
             try await task.value
@@ -245,6 +275,10 @@ public actor FallbackConnection: Connection {
             clearFallbackTask(id: id)
             recordFallbackFailure(error, id: id)
             throw error
+        }
+        if closing {
+            await fallback.close()
+            throw ConnectionError.closed
         }
     }
 
@@ -298,18 +332,22 @@ public actor FallbackConnection: Connection {
     }
 
     private func attemptPrimaryRetry(generation: Int) async -> Bool {
-        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        guard mode == .fallback, !closing, !Task.isCancelled,
+              retryGeneration == generation else { return false }
         await primary.close()
-        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        guard mode == .fallback, !closing, !Task.isCancelled,
+              retryGeneration == generation else { return false }
         await primary.setLastSeq(lastSeq)
-        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        guard mode == .fallback, !closing, !Task.isCancelled,
+              retryGeneration == generation else { return false }
         primaryStandbyReturned = false
         primaryStandbyReady = false
         primaryStandbyFailed = false
         pendingPrimaryWelcome = nil
         standbyEvents.removeAll()
         await startPump(for: .primary)
-        guard mode == .fallback, !closing, retryGeneration == generation else {
+        guard mode == .fallback, !closing, !Task.isCancelled,
+              retryGeneration == generation else {
             invalidatePrimaryPump()
             return false
         }
@@ -317,9 +355,18 @@ public actor FallbackConnection: Connection {
             try await primary.connect()
         } catch {
             invalidatePrimaryPump()
+            if closing {
+                await primary.close()
+            }
             return false
         }
-        guard mode == .fallback, !closing, retryGeneration == generation else { return false }
+        guard mode == .fallback, !closing, !Task.isCancelled,
+              retryGeneration == generation else {
+            if closing {
+                await primary.close()
+            }
+            return false
+        }
         primaryStandbyReturned = true
         signalStandbyWait()
         while !Task.isCancelled, mode == .fallback, !closing,

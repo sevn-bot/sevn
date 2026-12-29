@@ -24,6 +24,9 @@ actor FakeConnection: Connection {
     private var operationLog: [String] = []
     private var holdingEvents = false
     private var heldEvents: [(seq: Int, kind: String, data: JSONObject)] = []
+    private var updatesBlocked = false
+    private var updatesWaiters: [CheckedContinuation<Void, Never>] = []
+    private var updatesWaiting = false
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
@@ -105,6 +108,17 @@ actor FakeConnection: Connection {
     }
 
     func updates() async -> AsyncStream<ConnectionUpdate> {
+        if updatesBlocked {
+            updatesWaiting = true
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if updatesBlocked {
+                    updatesWaiters.append(continuation)
+                } else {
+                    continuation.resume()
+                }
+            }
+            updatesWaiting = false
+        }
         let id = UUID()
         return AsyncStream { continuation in
             continuations[id] = continuation
@@ -125,6 +139,21 @@ actor FakeConnection: Connection {
 
     func emitStatus(_ status: ConnectionStatus) {
         emit(.status(status))
+    }
+
+    var isWaitingForUpdates: Bool { updatesWaiting }
+
+    func blockUpdates() {
+        updatesBlocked = true
+    }
+
+    func releaseUpdates() {
+        updatesBlocked = false
+        let waiters = updatesWaiters
+        updatesWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     func setHoldingEvents(_ hold: Bool) {
