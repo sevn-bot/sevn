@@ -5,6 +5,7 @@ import {
   connectPeer,
   createEdgeEnv,
   type EdgeEnv,
+  evictHost,
   hostHelloMessage,
   newEd25519,
   openSocket,
@@ -587,6 +588,9 @@ test("unauthenticated peer has a bounded first-frame timeout", async () => {
   await env.kv.put(HOST_ID, key.pubkey);
   const host = await connectHost(env, HOST_ID, key);
   const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  // A malformed first frame is ignored by the edge; the auth deadline still closes it.
+  // (The Miniflare client only delivers a server close to a socket that has sent data.)
+  peer.send("not-json");
   const started = Date.now();
   const closed = await peer.waitClosed(6500);
   expect(closed.code).toBe(4001);
@@ -1123,4 +1127,217 @@ test("pair.hello is counted in pending peer caps and secrets never appear in log
     peer.close();
   }
   host.close();
+});
+
+test("hibernated host and accepted peer keep signalling, hooks and presence after real eviction", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const { socket: peer, peerId } = await connectPeer(
+    edgeEnv,
+    HOST_ID,
+    "dev_phone",
+    host,
+  );
+  await peer.waitFor((message) => message.t === "peer.accepted");
+  await evictHost(edgeEnv);
+
+  peer.send({ type: "offer", sdp: "v=0 after wake" });
+  const relayed = await host.waitFor(
+    (message) =>
+      message.t === "signal" &&
+      (message.signal as Record<string, unknown>)?.sdp === "v=0 after wake",
+  );
+  expect(relayed.peer).toBe(peerId);
+  host.send({
+    t: "signal",
+    peer: peerId,
+    signal: { type: "answer", sdp: "v=0 answer after wake" },
+  });
+  expect((await peer.waitFor((message) => message.type === "answer")).sdp).toBe(
+    "v=0 answer after wake",
+  );
+
+  const pendingHook = edgeEnv.mf.dispatchFetch(
+    `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+    { method: "POST", body: "wake-hook" },
+  );
+  const hook = await host.waitFor((message) => message.t === "hook");
+  expect(hook.route_id).toBe("route_1");
+  expect(new TextDecoder().decode(unb64u(String(hook.body)))).toBe("wake-hook");
+  host.send({ t: "hook.response", id: hook.id, status: 202, body: "ok" });
+  expect((await pendingHook).status).toBe(202);
+
+  const query = new URLSearchParams({
+    device: "dev_phone",
+    ts: String(Math.floor(Date.now() / 1000)),
+    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+    sig: "c2ln",
+  });
+  const pendingPresence = edgeEnv.mf.dispatchFetch(
+    `http://edge.example/v1/presence/${HOST_ID}?${query.toString()}`,
+  );
+  const presenceFrame = await host.waitFor(
+    (message) => message.t === "presence.query",
+  );
+  host.send({
+    t: "presence.result",
+    id: presenceFrame.id,
+    online: true,
+  });
+  const presence = await pendingPresence;
+  expect(presence.status).toBe(200);
+  expect(await presence.json()).toMatchObject({ online: true });
+
+  host.send({ t: "signal", peer: peerId, signal: { type: "candidate" } });
+  expect(
+    await peer.waitFor((message) => message.type === "candidate"),
+  ).toMatchObject({ type: "candidate" });
+
+  host.close();
+  const closedPeer = await peer.waitClosed(2000);
+  expect(closedPeer.code).toBe(1011);
+  expect(closedPeer.reason).toBe("host_closed");
+  peer.close();
+});
+
+test("a fresh identical host stays replaced after hibernation", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const oldHost = await connectHost(edgeEnv, HOST_ID, key);
+  const newHost = await openSocket(edgeEnv, `/v1/host/${HOST_ID}`);
+  const ts = Math.floor(Date.now() / 1000) + 1;
+  newHost.send({
+    t: "hello",
+    host_id: HOST_ID,
+    ts,
+    sig: await signEd25519(key.privateKey, hostHelloMessage(HOST_ID, ts)),
+  });
+  await newHost.waitFor((message) => message.t === "hello.ok");
+  const oldClosed = await oldHost.waitClosed(2000);
+  expect(oldClosed.code).toBe(1000);
+  expect(oldClosed.reason).toBe("replaced");
+  const { socket: peer, peerId } = await connectPeer(
+    edgeEnv,
+    HOST_ID,
+    "dev_after_replace",
+    newHost,
+  );
+  await peer.waitFor((message) => message.t === "peer.accepted");
+  await evictHost(edgeEnv);
+  expect(oldHost.closed()?.code).toBe(1000);
+  peer.send({ type: "offer", sdp: "v=0 new host" });
+  const relayed = await newHost.waitFor(
+    (message) =>
+      message.t === "signal" &&
+      (message.signal as Record<string, unknown>)?.sdp === "v=0 new host",
+  );
+  expect(relayed.peer).toBe(peerId);
+  newHost.send({
+    t: "signal",
+    peer: peerId,
+    signal: { type: "answer", sdp: "v=0 answer" },
+  });
+  expect((await peer.waitFor((message) => message.type === "answer")).sdp).toBe(
+    "v=0 answer",
+  );
+  newHost.close();
+  peer.close();
+});
+
+test("a host replaced after wake closes hibernated peers and the old host", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const oldHost = await connectHost(edgeEnv, HOST_ID, key);
+  const { socket: oldPeer } = await connectPeer(
+    edgeEnv,
+    HOST_ID,
+    "dev_before_replace",
+    oldHost,
+  );
+  await oldPeer.waitFor((message) => message.t === "peer.accepted");
+  await evictHost(edgeEnv);
+  const newHost = await openSocket(edgeEnv, `/v1/host/${HOST_ID}`);
+  const ts = Math.floor(Date.now() / 1000) + 5;
+  newHost.send({
+    t: "hello",
+    host_id: HOST_ID,
+    ts,
+    sig: await signEd25519(key.privateKey, hostHelloMessage(HOST_ID, ts)),
+  });
+  await newHost.waitFor((message) => message.t === "hello.ok");
+  const oldClosed = await oldHost.waitClosed(2000);
+  expect(oldClosed.code).toBe(1000);
+  expect(oldClosed.reason).toBe("replaced");
+  const peerClosed = await oldPeer.waitClosed(2000);
+  expect(peerClosed.code).toBe(1011);
+  expect(peerClosed.reason).toBe("host_closed");
+  const { socket: newPeer, peerId } = await connectPeer(
+    edgeEnv,
+    HOST_ID,
+    "dev_after_replace",
+    newHost,
+  );
+  await newPeer.waitFor((message) => message.t === "peer.accepted");
+  newPeer.send({ type: "offer", sdp: "v=0 replacement" });
+  const relayed = await newHost.waitFor(
+    (message) =>
+      message.t === "signal" &&
+      (message.signal as Record<string, unknown>)?.sdp === "v=0 replacement",
+  );
+  expect(relayed.peer).toBe(peerId);
+  newHost.close();
+  newPeer.close();
+});
+
+test("unauthenticated sockets are closed on wake instead of living forever", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const activeHost = await connectHost(edgeEnv, HOST_ID, key);
+  const pendingHost = await openSocket(edgeEnv, `/v1/host/${HOST_ID}`);
+  const pendingPeer = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`);
+  pendingPeer.send({
+    t: "hello",
+    device_id: "dev_pending_wake",
+    ts: Math.floor(Date.now() / 1000),
+    sig: "unverified",
+  });
+  await activeHost.waitFor((message) => message.t === "peer.hello");
+  const pendingPair = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`);
+  pendingPair.send({
+    t: "pair.hello",
+    pair_id: "pair_pending_wake",
+    nonce: "pending",
+    ct: "Y3Q",
+  });
+  await activeHost.waitFor((message) => message.t === "pair.hello");
+  await evictHost(edgeEnv);
+  activeHost.send({ t: "ping" });
+  expect((await pendingPeer.waitClosed(3000)).code).toBe(4001);
+  expect((await pendingPair.waitClosed(3000)).code).toBe(4001);
+  // The stale unauthenticated host candidate cannot take over after wake.
+  const takeoverTs = Math.floor(Date.now() / 1000) + 10;
+  pendingHost.send({
+    t: "hello",
+    host_id: HOST_ID,
+    ts: takeoverTs,
+    sig: await signEd25519(
+      key.privateKey,
+      hostHelloMessage(HOST_ID, takeoverTs),
+    ),
+  });
+  await sleep(50);
+  expect(activeHost.closed()).toBeNull();
+  activeHost.send({ t: "ping" });
+  await sleep(20);
+  expect(activeHost.closed()).toBeNull();
+  activeHost.close();
 });

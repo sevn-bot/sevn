@@ -113,6 +113,7 @@ export async function createEdgeEnv(
   const script = built.outputFiles[0]?.text ?? "";
   let logs = "";
   const mf = new Miniflare({
+    name: "sevn-edge",
     modules: true,
     script,
     compatibilityDate: "2026-08-06",
@@ -306,4 +307,16 @@ export async function connectPeer(
   const peerId = String(hello.peer);
   host.send({ t: "peer.accept", peer: peerId });
   return { socket, peerId };
+}
+
+/** Really evict the active HostDO while keeping acknowledged WebSockets hibernated. */
+export async function evictHost(env: EdgeEnv): Promise<void> {
+  const ids = await env.mf.listDurableObjectIds("HostDO", "sevn-edge");
+  if (ids.length === 0) {
+    throw new Error("HostDO instance not found to evict");
+  }
+  await env.mf.unsafeEvictDurableObject("sevn-edge", "HostDO", {
+    id: ids[0],
+    webSockets: "hibernate",
+  });
 }
