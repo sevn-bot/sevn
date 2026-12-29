@@ -1053,6 +1053,11 @@ test("pair.hello is relayed to the host, sealed reply closes the socket, and not
   });
   const reply = await peer.waitFor((message) => message.t === "pair.paired");
   expect(reply).toEqual({ t: "pair.paired", ct: "c2VhbGVk", sig: "c2ln" });
+  expect(
+    await host.waitFor(
+      (message) => message.t === "pair.delivered" && message.peer === pairId,
+    ),
+  ).toEqual({ t: "pair.delivered", peer: pairId });
   const closed = await peer.waitClosed(2000);
   expect(closed.code).toBe(1000);
   expect(closed.reason).toBe("paired");
@@ -1347,6 +1352,92 @@ test("a closed or revoked peer attachment is not restored after wake", async () 
   expect(closed.reason).toBe("revoked");
   host.close();
 });
+
+test("a disappeared pending pair tells the host to cancel, including late replies", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const peer = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "pair.hello",
+    pair_id: "pair_cancel",
+    nonce: "pending",
+    ct: "Y3Q",
+  });
+  const request = await host.waitFor((message) => message.t === "pair.hello");
+  const pairId = String(request.peer);
+  peer.close();
+  expect(
+    await host.waitFor(
+      (message) => message.t === "pair.cancel" && message.peer === pairId,
+    ),
+  ).toEqual({ t: "pair.cancel", peer: pairId });
+  host.send({
+    t: "pair.paired",
+    peer: pairId,
+    ct: "c2VhbGVk",
+    sig: "c2ln",
+  });
+  await sleep(50);
+  expect(
+    host.messages.filter(
+      (message) => message.t === "pair.cancel" && message.peer === pairId,
+    ),
+  ).toHaveLength(2);
+  host.close();
+});
+
+test("a hibernated pending pair expires at its original deadline", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const started = Date.now();
+  const peer = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "pair.hello",
+    pair_id: "pair_expiring",
+    nonce: "pending",
+    ct: "Y3Q",
+  });
+  const request = await host.waitFor((message) => message.t === "pair.hello");
+  const pairId = String(request.peer);
+  await evictHost(edgeEnv);
+  const closed = await peer.waitClosed(12_500);
+  expect(closed.code).toBe(4001);
+  expect(Date.now() - started).toBeGreaterThanOrEqual(9_500);
+  expect(
+    await host.waitFor(
+      (message) => message.t === "pair.cancel" && message.peer === pairId,
+    ),
+  ).toEqual({ t: "pair.cancel", peer: pairId });
+  // The expired pending slot is released: eight new pending pairs can arrive
+  // from the same client address.
+  const peers = [];
+  for (let index = 0; index < 8; index += 1) {
+    const next = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`);
+    next.send({
+      t: "pair.hello",
+      pair_id: `pair_after_expiry_${index}`,
+      nonce: "pending",
+      ct: "Y3Q",
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "pair.hello" &&
+        (message.hello as Record<string, unknown>)?.pair_id ===
+          `pair_after_expiry_${index}`,
+    );
+    peers.push(next);
+  }
+  for (const next of peers) {
+    next.close();
+  }
+  host.close();
+}, 20_000);
 
 test("unauthenticated sockets are closed on wake instead of living forever", async () => {
   const edgeEnv = await createEdgeEnv();

@@ -240,7 +240,7 @@ async def test_complete_edge_pairs_once_and_returns_sealed_response(
         assert parsed["device_id"].startswith("dev_")
         assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
         tickets = _rows(tmp_path / "sevn.db", "pairing_tickets")
-        assert all(row[-1] is not None for row in tickets)  # used_at set
+        assert all(row[-2] is not None for row in tickets)  # used_at set
         # Replaying the same hello refuses; both calls look the same to the edge.
         assert await pairing.complete_edge(hello, identity=host.hub.identity) is None
         # The edge path only needs the stored ticket digest, never the ticket itself.
@@ -323,6 +323,39 @@ async def test_two_devices_racing_for_one_edge_ticket_only_one_wins(
         )
         assert sum(result is not None for result in results) == 1
         assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
+
+
+async def test_rollback_edge_removes_device_and_frees_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import pairing
+
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        device = new_device()
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(device),
+            nonce=secrets.token_bytes(32),
+        )
+        result = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert result is not None
+        assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
+        assert await pairing.rollback_edge(
+            result.paired.device_id, result.ticket_id, identity=host.hub.identity
+        )
+        assert _rows(tmp_path / "sevn.db", "devices") == []
+        assert all(row[-2] is None for row in _rows(tmp_path / "sevn.db", "pairing_tickets"))
+        # The ticket can be paired again after a rolled-back delivery.
+        replay = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert replay is not None
+        assert replay.paired.device_id != result.paired.device_id
+        # Rolling back the same rows again is a no-op.
+        assert not await pairing.rollback_edge(
+            result.paired.device_id, result.ticket_id, identity=host.hub.identity
+        )
 
 
 async def test_edged_paired_device_can_auth_then_revocation_refuses(

@@ -817,6 +817,11 @@ async def _reject_pair(ws: WebSocket) -> None:
     await _safe_close(ws, 4001, "unauthorized")
 
 
+async def _notify_pair(host: Host, kind: str, peer: str) -> None:
+    with suppress(Exception):
+        await host.send({"t": kind, "peer": peer})
+
+
 async def _handle_pair_peer(
     hub: Hub,
     host: Host | None,
@@ -855,6 +860,7 @@ async def _handle_pair_peer(
         await asyncio.sleep(PEER_ACCEPT_TIMEOUT_S)
         if host.pairs.get(pair.id) is pair:
             host.pairs.pop(pair.id, None)
+            await _notify_pair(host, "pair.cancel", pair.id)
             await _reject_pair(websocket)
 
     pair.task = asyncio.create_task(expire())
@@ -872,7 +878,8 @@ async def _handle_pair_peer(
     except WebSocketDisconnect:
         pass
     finally:
-        host.pairs.pop(pair.id, None)
+        if host.pairs.pop(pair.id, None) is pair:
+            await _notify_pair(host, "pair.cancel", pair.id)
         if pair.task is not None:
             pair.task.cancel()
 
@@ -888,8 +895,11 @@ def _parse_object(raw: str) -> dict[str, object] | None:
 async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
     kind = frame.get("t")
     if kind in ("pair.paired", "pair.reject"):
-        pair = host.pairs.pop(str(frame.get("peer")), None)
+        peer = str(frame.get("peer"))
+        pair = host.pairs.pop(peer, None)
         if pair is None:
+            if kind == "pair.paired":
+                await _notify_pair(host, "pair.cancel", peer)
             return
         if pair.task is not None:
             pair.task.cancel()
@@ -900,12 +910,22 @@ async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
             and isinstance(frame.get("sig"), str)
             and bool(frame.get("sig"))
         ):
-            with suppress(Exception):
+            delivered = True
+            try:
                 await pair.ws.send_text(
                     json.dumps({"t": "pair.paired", "ct": frame["ct"], "sig": frame["sig"]})
                 )
-            await _safe_close(pair.ws, 1000, "paired")
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                delivered = False
+            if delivered:
+                await _notify_pair(host, "pair.delivered", pair.id)
+                await _safe_close(pair.ws, 1000, "paired")
+            else:
+                await _notify_pair(host, "pair.cancel", pair.id)
+                await _reject_pair(pair.ws)
         else:
+            if kind == "pair.paired":
+                await _notify_pair(host, "pair.cancel", pair.id)
             await _reject_pair(pair.ws)
         return
     if kind == "peer.close":

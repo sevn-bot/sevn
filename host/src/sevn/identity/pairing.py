@@ -58,6 +58,7 @@ __all__ = [
     "complete_edge",
     "default_direct_url",
     "pair_uri",
+    "rollback_edge",
     "start",
     "utcnow",
 ]
@@ -83,11 +84,12 @@ class PairingError(ProtocolError):
 
 @dataclass(frozen=True, slots=True)
 class EdgePairing:
-    """A sealed edge pairing response plus the domain model it carries."""
+    """A sealed edge pairing response plus the rows a refused delivery rolls back."""
 
     paired: Paired
     ct: str
     sig: str
+    ticket_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,7 +274,31 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         paired.model_dump(mode="json", exclude_none=True),
     )
     logger.info("edge device {} paired with scope {}", device_id, scope)
-    return EdgePairing(paired=paired, ct=sealed.ct, sig=sealed.sig)
+    return EdgePairing(paired=paired, ct=sealed.ct, sig=sealed.sig, ticket_id=selected.id)
+
+
+async def rollback_edge(device_id: str, ticket_id: str, *, identity: HostIdentity) -> bool:
+    """Undo an edge pairing whose sealed response never reached the device."""
+    async with open_session() as session:
+        await session.execute(
+            delete(PushRegistration).where(PushRegistration.device_id == device_id)
+        )
+        device_result = cast(
+            "CursorResult[Any]",
+            await session.execute(delete(Device).where(Device.id == device_id)),
+        )
+        ticket_result = cast(
+            "CursorResult[Any]",
+            await session.execute(
+                update(PairingTicket)
+                .where(PairingTicket.id == ticket_id)
+                .where(PairingTicket.host_id == identity.host_id)
+                .where(PairingTicket.used_at.is_not(None))
+                .values(used_at=None)
+            ),
+        )
+        await session.commit()
+    return device_result.rowcount == 1 and ticket_result.rowcount == 1
 
 
 def _validate_device_fields(

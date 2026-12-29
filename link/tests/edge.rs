@@ -1578,7 +1578,10 @@ async fn edge_bridge_forwards_host_conn_close_to_the_edge_peer() {
         .await
         .expect("edge task timeout")
         .expect("edge task");
-    let _ = host_task.await;
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), host_task)
+        .await
+        .expect("host task timeout")
+        .expect("host task");
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(&key_path);
 }
@@ -1825,12 +1828,32 @@ async fn edge_bridge_relays_pair_hello_and_returns_sealed_frame() {
                 panic!("expected edge request");
             };
             assert_eq!(kind, "pair.hello");
+            assert_eq!(request_payload["peer"], expected_id);
             assert_eq!(request_payload["hello"]["pair_id"], expected_id);
             assert_eq!(request_payload["hello"]["ct"], "Y3Q");
             write_frame(&mut stream, &Frame::EdgeResponse { id, kind, payload })
                 .await
                 .expect("write pair response");
         }
+        let lifecycle = read_frame(&mut stream)
+            .await
+            .expect("read lifecycle")
+            .expect("lifecycle frame");
+        let Frame::EdgeRequest { id, kind, payload } = lifecycle else {
+            panic!("expected lifecycle request");
+        };
+        assert_eq!(kind, "pair.cancel");
+        assert_eq!(payload["peer"], "pair_1");
+        write_frame(
+            &mut stream,
+            &Frame::EdgeResponse {
+                id,
+                kind,
+                payload: json!({"ok": true}),
+            },
+        )
+        .await
+        .expect("write lifecycle response");
     });
     let edge_task = tokio::spawn(async move {
         let (stream, _) = edge_listener.accept().await.expect("edge accept");
@@ -1869,6 +1892,13 @@ async fn edge_bridge_relays_pair_hello_and_returns_sealed_frame() {
                 }
             }
         }
+        ws.send(Message::Text(
+            json!({"t": "pair.cancel", "peer": "pair_1"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("pair cancel");
         assert_eq!(
             replies,
             vec![
@@ -1882,7 +1912,10 @@ async fn edge_bridge_relays_pair_hello_and_returns_sealed_frame() {
         .await
         .expect("edge task timeout")
         .expect("edge task");
-    let _ = host_task.await;
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), host_task)
+        .await
+        .expect("host task timeout")
+        .expect("host task");
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(&key_path);
 }

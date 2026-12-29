@@ -66,6 +66,7 @@ type SocketAttachment = {
   peerId: string;
   deviceId: string | null;
   accepted: boolean;
+  expiresAt: number | null;
 };
 
 const PRESENCE_TIMEOUT_MS = 3_000;
@@ -166,11 +167,13 @@ function parseObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
-function sendJson(ws: WebSocket, value: Record<string, unknown>): void {
+function sendJson(ws: WebSocket, value: Record<string, unknown>): boolean {
   try {
     ws.send(JSON.stringify(value));
+    return true;
   } catch {
     // socket already closed
+    return false;
   }
 }
 
@@ -200,6 +203,7 @@ function hostAttachment(
     peerId: "",
     deviceId: null,
     accepted: false,
+    expiresAt: null,
   };
 }
 
@@ -217,10 +221,15 @@ function peerAttachment(
     peerId,
     deviceId,
     accepted,
+    expiresAt: null,
   };
 }
 
-function pairAttachment(hostId: string, peerId: string): SocketAttachment {
+function pairAttachment(
+  hostId: string,
+  peerId: string,
+  expiresAt: number,
+): SocketAttachment {
   return {
     role: "pair",
     hostId,
@@ -228,6 +237,7 @@ function pairAttachment(hostId: string, peerId: string): SocketAttachment {
     peerId,
     deviceId: null,
     accepted: false,
+    expiresAt,
   };
 }
 
@@ -238,13 +248,15 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
       return null;
     }
     const raw = value as Record<string, unknown>;
+    const expiresAt = raw.expiresAt ?? null;
     if (
       (raw.role !== "host" && raw.role !== "peer" && raw.role !== "pair") ||
       typeof raw.hostId !== "string" ||
       typeof raw.authenticated !== "boolean" ||
       typeof raw.peerId !== "string" ||
       (raw.deviceId !== null && typeof raw.deviceId !== "string") ||
-      typeof raw.accepted !== "boolean"
+      typeof raw.accepted !== "boolean" ||
+      (expiresAt !== null && typeof expiresAt !== "number")
     ) {
       return null;
     }
@@ -255,6 +267,7 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
       peerId: raw.peerId,
       deviceId: raw.deviceId,
       accepted: raw.accepted,
+      expiresAt,
     };
   } catch {
     return null;
@@ -316,7 +329,11 @@ export class HostDO {
     const pairPending: Array<{ ws: WebSocket; attachment: SocketAttachment }> =
       [];
     const rejected: WebSocket[] = [];
-    const pairSockets: WebSocket[] = [];
+    const pairSockets: Array<{
+      ws: WebSocket;
+      attachment: SocketAttachment;
+    }> = [];
+    const now = Date.now();
     for (const ws of sockets) {
       const attachment = readAttachment(ws);
       if (attachment === null) {
@@ -341,10 +358,19 @@ export class HostDO {
         } else {
           rejected.push(ws);
         }
-      } else if (attachment.hostId !== "" && attachment.peerId !== "") {
-        pairPending.push({ ws, attachment });
+      } else if (attachment.role === "pair") {
+        if (
+          attachment.hostId !== "" &&
+          attachment.peerId !== "" &&
+          attachment.expiresAt !== null &&
+          attachment.expiresAt > now
+        ) {
+          pairPending.push({ ws, attachment });
+        } else {
+          pairSockets.push({ ws, attachment });
+        }
       } else {
-        pairSockets.push(ws);
+        rejected.push(ws);
       }
     }
     const active = hosts.pop();
@@ -383,7 +409,7 @@ export class HostDO {
       }
       for (const entry of pairPending) {
         if (entry.attachment.hostId !== host.hostId) {
-          pairSockets.push(entry.ws);
+          pairSockets.push(entry);
           continue;
         }
         const restored: PairPending = {
@@ -391,15 +417,22 @@ export class HostDO {
           ws: entry.ws,
           clientKey: "",
         };
-        restored.timer = this.startTimer(PEER_ACCEPT_TIMEOUT_MS, () => {
-          const current = this.host;
-          if (current === null || current.pairs.get(restored.id) !== restored) {
-            return;
-          }
-          current.pairs.delete(restored.id);
-          sendJson(restored.ws, { t: "pair.reject" });
-          this.endSocket(restored.ws, 4001, "unauthorized");
-        });
+        restored.timer = this.startDeadlineAt(
+          entry.attachment.expiresAt ?? now,
+          () => {
+            const current = this.host;
+            if (
+              current === null ||
+              current.pairs.get(restored.id) !== restored
+            ) {
+              return;
+            }
+            current.pairs.delete(restored.id);
+            sendJson(current.ws, { t: "pair.cancel", peer: restored.id });
+            sendJson(restored.ws, { t: "pair.reject" });
+            this.endSocket(restored.ws, 4001, "unauthorized");
+          },
+        );
         host.pairs.set(restored.id, restored);
       }
     } else {
@@ -407,7 +440,7 @@ export class HostDO {
         orphanPeers.push(entry.ws);
       }
       for (const entry of pairPending) {
-        pairSockets.push(entry.ws);
+        pairSockets.push(entry);
       }
     }
     for (const ws of orphanPeers) {
@@ -415,11 +448,21 @@ export class HostDO {
       closeSocket(ws, 1011, "host_closed");
       this.replyClose(ws, 1011, "host_closed");
     }
-    for (const ws of pairSockets) {
-      sendJson(ws, { t: "pair.reject" });
-      invalidateAttachment(ws);
-      closeSocket(ws, 4001, "unauthorized");
-      this.replyClose(ws, 4001, "unauthorized");
+    for (const entry of pairSockets) {
+      if (
+        this.host !== null &&
+        entry.attachment.hostId === this.host.hostId &&
+        entry.attachment.peerId !== ""
+      ) {
+        sendJson(this.host.ws, {
+          t: "pair.cancel",
+          peer: entry.attachment.peerId,
+        });
+      }
+      sendJson(entry.ws, { t: "pair.reject" });
+      invalidateAttachment(entry.ws);
+      closeSocket(entry.ws, 4001, "unauthorized");
+      this.replyClose(entry.ws, 4001, "unauthorized");
     }
     for (const ws of rejected) {
       invalidateAttachment(ws);
@@ -465,8 +508,8 @@ export class HostDO {
    * Short handshake deadline stored as an alarm so it survives hibernation and runs in an
    * event context; completed handshakes cancel it so idle keepalives never wake the object.
    */
-  private startTimer(ms: number, fn: () => void): TimerHandle {
-    const deadline: Deadline = { at: Date.now() + ms, run: fn };
+  private startDeadlineAt(at: number, fn: () => void): TimerHandle {
+    const deadline: Deadline = { at, run: fn };
     this.deadlines.add(deadline);
     this.queueAlarmSync();
     return {
@@ -475,6 +518,10 @@ export class HostDO {
         this.queueAlarmSync();
       },
     };
+  }
+
+  private startTimer(ms: number, fn: () => void): TimerHandle {
+    return this.startDeadlineAt(Date.now() + ms, fn);
   }
 
   private stopTimer(timer: TimerHandle | undefined): void {
@@ -551,6 +598,7 @@ export class HostDO {
     for (const pair of host.pairs.values()) {
       this.stopTimer(pair.timer);
       pair.timer = undefined;
+      sendJson(host.ws, { t: "pair.cancel", peer: pair.id });
       invalidateAttachment(pair.ws);
       closeSocket(pair.ws, code, reason);
     }
@@ -756,6 +804,7 @@ export class HostDO {
           this.stopTimer(pending.timer);
           pending.timer = undefined;
           host.pairs.delete(pending.id);
+          sendJson(host.ws, { t: "pair.cancel", peer: pending.id });
         }
       }
     }
@@ -775,6 +824,7 @@ export class HostDO {
           this.stopTimer(pending.timer);
           pending.timer = undefined;
           host.pairs.delete(pending.id);
+          sendJson(host.ws, { t: "pair.cancel", peer: pending.id });
         }
       }
       sendJson(ws, { t: "pair.reject" });
@@ -818,16 +868,18 @@ export class HostDO {
           ws,
           clientKey,
         };
-        created.timer = this.startTimer(PEER_ACCEPT_TIMEOUT_MS, () => {
+        const expiresAt = Date.now() + PEER_ACCEPT_TIMEOUT_MS;
+        created.timer = this.startDeadlineAt(expiresAt, () => {
           if (host.pairs.get(created.id) !== created) {
             return;
           }
           host.pairs.delete(created.id);
+          sendJson(host.ws, { t: "pair.cancel", peer: created.id });
           sendJson(created.ws, { t: "pair.reject" });
           this.endSocket(created.ws, 4001, "unauthorized");
         });
         host.pairs.set(created.id, created);
-        setAttachment(ws, pairAttachment(host.hostId, created.id));
+        setAttachment(ws, pairAttachment(host.hostId, created.id, expiresAt));
         sendJson(host.ws, { t: "pair.hello", peer: created.id, hello: frame });
         return;
       }
@@ -948,6 +1000,9 @@ export class HostDO {
       const pairId = typeof frame.peer === "string" ? frame.peer : "";
       const pending = host.pairs.get(pairId);
       if (pending === undefined) {
+        if (frame.t === "pair.paired") {
+          sendJson(host.ws, { t: "pair.cancel", peer: pairId });
+        }
         return;
       }
       this.stopTimer(pending.timer);
@@ -960,14 +1015,25 @@ export class HostDO {
         typeof frame.sig === "string" &&
         frame.sig !== ""
       ) {
-        sendJson(pending.ws, {
+        const delivered = sendJson(pending.ws, {
           t: "pair.paired",
           ct: frame.ct,
           sig: frame.sig,
         });
-        this.endSocket(pending.ws, 1000, "paired");
+        sendJson(host.ws, {
+          t: delivered ? "pair.delivered" : "pair.cancel",
+          peer: pairId,
+        });
+        this.endSocket(
+          pending.ws,
+          delivered ? 1000 : 4001,
+          delivered ? "paired" : "unauthorized",
+        );
       } else {
         sendJson(pending.ws, { t: "pair.reject" });
+        if (frame.t === "pair.paired") {
+          sendJson(host.ws, { t: "pair.cancel", peer: pairId });
+        }
         this.endSocket(pending.ws, 4001, "unauthorized");
       }
       return;

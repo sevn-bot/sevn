@@ -41,6 +41,7 @@ struct EdgePeer {
 enum PendingControl {
     PeerHello { peer: String, device_id: String },
     PairHello { peer: String },
+    PairLifecycle,
     Hook { edge_id: String },
     Presence { edge_id: String },
 }
@@ -405,6 +406,7 @@ impl Bridge {
                     self.send_edge(json!({"t": "pair.reject", "peer": peer}));
                 }
             }
+            PendingControl::PairLifecycle => {}
             PendingControl::Hook { edge_id } => {
                 if kind != "hook" {
                     return Ok(());
@@ -496,11 +498,28 @@ impl Bridge {
                         let hello = value.get("hello").cloned().unwrap_or(Value::Null);
                         let id = self.next_control_id();
                         self.pending
-                            .insert(id.clone(), PendingControl::PairHello { peer });
+                            .insert(id.clone(), PendingControl::PairHello { peer: peer.clone() });
                         self.write(&Frame::EdgeRequest {
                             id,
                             kind: "pair.hello".into(),
-                            payload: json!({"hello": hello}),
+                            payload: json!({"peer": peer, "hello": hello}),
+                        })
+                        .await?;
+                    }
+                    "pair.delivered" | "pair.cancel" => {
+                        let Some(peer) = value.get("peer").and_then(Value::as_str) else {
+                            return Ok(());
+                        };
+                        if peer.is_empty() {
+                            return Ok(());
+                        }
+                        let id = self.next_control_id();
+                        self.pending
+                            .insert(id.clone(), PendingControl::PairLifecycle);
+                        self.write(&Frame::EdgeRequest {
+                            id,
+                            kind: kind.to_owned(),
+                            payload: json!({"peer": peer}),
                         })
                         .await?;
                     }
