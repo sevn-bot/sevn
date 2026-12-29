@@ -56,8 +56,10 @@ __all__ = [
     "Ticket",
     "complete",
     "complete_edge",
+    "confirm_edge",
     "default_direct_url",
     "pair_uri",
+    "recover_pending_edges",
     "rollback_edge",
     "start",
     "utcnow",
@@ -73,6 +75,24 @@ _WINDOW = timedelta(hours=1)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _BAD_TICKET = "invalid pairing ticket"
 _RATE_LIMITED = "too many pairing attempts"
+# Edge pairing commits before the edge confirms delivery; this marker row (in the existing
+# pairing_attempts table, ok=True so it never counts as a failure) records the delivery
+# until pair.delivered arrives, so a host crash or restart can roll it back.
+_PENDING_EDGE_PREFIX = "edge-pending:"
+
+
+def _pending_edge_id(ticket_id: str, device_id: str) -> str:
+    return f"{_PENDING_EDGE_PREFIX}{ticket_id}:{device_id}"
+
+
+def _parse_pending_edge(value: str) -> tuple[str, str] | None:
+    if not value.startswith(_PENDING_EDGE_PREFIX):
+        return None
+    rest = value[len(_PENDING_EDGE_PREFIX) :]
+    ticket_id, sep, device_id = rest.partition(":")
+    if not sep or not ticket_id or not device_id:
+        return None
+    return ticket_id, device_id
 
 
 class PairingError(ProtocolError):
@@ -264,6 +284,9 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         stored = await _claim_and_store(session, selected, device_fields, now)
         if stored is None:
             return None
+        session.add(
+            PairingAttempt(id=_pending_edge_id(selected.id, stored[0]), ok=True, created_at=now)
+        )
         await session.commit()
     device_id, scope = stored
     paired = await _paired_for(identity, device_id, scope)
@@ -280,6 +303,11 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
 async def rollback_edge(device_id: str, ticket_id: str, *, identity: HostIdentity) -> bool:
     """Undo an edge pairing whose sealed response never reached the device."""
     async with open_session() as session:
+        await session.execute(
+            delete(PairingAttempt).where(
+                PairingAttempt.id == _pending_edge_id(ticket_id, device_id)
+            )
+        )
         await session.execute(
             delete(PushRegistration).where(PushRegistration.device_id == device_id)
         )
@@ -299,6 +327,47 @@ async def rollback_edge(device_id: str, ticket_id: str, *, identity: HostIdentit
         )
         await session.commit()
     return device_result.rowcount == 1 and ticket_result.rowcount == 1
+
+
+async def confirm_edge(device_id: str, ticket_id: str, *, identity: HostIdentity) -> bool:
+    """Delete the pending-delivery marker after the edge delivered the sealed response."""
+    async with open_session() as session:
+        ticket = await session.scalar(
+            select(PairingTicket.id)
+            .where(PairingTicket.id == ticket_id)
+            .where(PairingTicket.host_id == identity.host_id)
+        )
+        if ticket is None:
+            return False
+        result = cast(
+            "CursorResult[Any]",
+            await session.execute(
+                delete(PairingAttempt).where(
+                    PairingAttempt.id == _pending_edge_id(ticket_id, device_id)
+                )
+            ),
+        )
+        await session.commit()
+    return result.rowcount == 1
+
+
+async def recover_pending_edges(*, identity: HostIdentity) -> int:
+    """Roll back edge pairings left pending by a crash or restart."""
+    async with open_session() as session:
+        markers = await session.scalars(
+            select(PairingAttempt.id)
+            .where(PairingAttempt.id.like(f"{_PENDING_EDGE_PREFIX}%"))
+            .where(PairingAttempt.ok.is_(True))
+        )
+        pending = [_parse_pending_edge(value) for value in markers]
+    recovered = 0
+    for item in pending:
+        if item is None:
+            continue
+        ticket_id, device_id = item
+        if await rollback_edge(device_id, ticket_id, identity=identity):
+            recovered += 1
+    return recovered
 
 
 def _validate_device_fields(

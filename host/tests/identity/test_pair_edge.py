@@ -358,6 +358,47 @@ async def test_rollback_edge_removes_device_and_frees_ticket(
         )
 
 
+async def test_pending_edge_marker_survives_for_confirm_or_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import pairing
+
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(new_device()),
+            nonce=secrets.token_bytes(32),
+        )
+        result = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert result is not None
+        assert await pairing.confirm_edge(
+            result.paired.device_id, result.ticket_id, identity=host.hub.identity
+        )
+        assert await pairing.recover_pending_edges(identity=host.hub.identity) == 0
+        assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
+        assert _rows(tmp_path / "sevn.db", "pairing_tickets")[0][-2] is not None
+        # An unconfirmed complete_edge marker is rolled back on recovery.
+        second = await start_pairing(owner)
+        hello2 = build_hello(
+            second["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(new_device()),
+            nonce=secrets.token_bytes(32),
+        )
+        result2 = await pairing.complete_edge(hello2, identity=host.hub.identity)
+        assert result2 is not None
+        assert await pairing.recover_pending_edges(identity=host.hub.identity) == 1
+        assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
+        tickets = _rows(tmp_path / "sevn.db", "pairing_tickets")
+        assert sum(row[-2] is None for row in tickets) == 1
+        replay = await pairing.complete_edge(hello2, identity=host.hub.identity)
+        assert replay is not None
+        assert len(_rows(tmp_path / "sevn.db", "devices")) == 2
+
+
 async def test_edged_paired_device_can_auth_then_revocation_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

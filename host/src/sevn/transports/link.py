@@ -319,6 +319,31 @@ class LinkSupervisor:
         except (SQLAlchemyError, OSError, ValueError):
             logger.error("edge pairing rollback failed")
 
+    async def _confirm_edge_pair(self, pending: _PendingEdgePair) -> None:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from sevn.identity import pairing
+
+        try:
+            await pairing.confirm_edge(
+                pending.device_id, pending.ticket_id, identity=self.hub.identity
+            )
+        except (SQLAlchemyError, OSError, ValueError):
+            logger.error("edge pairing confirmation failed")
+
+    async def _recover_pending_edge_pairs(self) -> None:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from sevn.identity import pairing
+
+        try:
+            recovered = await pairing.recover_pending_edges(identity=self.hub.identity)
+        except (SQLAlchemyError, OSError, ValueError):
+            logger.error("edge pairing recovery failed")
+            return
+        if recovered:
+            logger.warning("rolled back {} undelivered edge pairing(s)", recovered)
+
     async def _finish_edge_pair(self, peer: str, *, delivered: bool) -> None:
         pending = self._pending_edge_pairs.pop(peer, None)
         if pending is None:
@@ -328,7 +353,9 @@ class LinkSupervisor:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
-        if not delivered:
+        if delivered:
+            await self._confirm_edge_pair(pending)
+        else:
             await self._rollback_edge_pair(pending)
 
     async def _drain_pending_edge_pairs(self) -> None:
@@ -349,6 +376,7 @@ class LinkSupervisor:
         if not self.enabled:
             return
         self._stopping = False
+        await self._recover_pending_edge_pairs()
         await asyncio.to_thread(self._bind_socket)
         stale_key = self.paths.run / "link-edge.key"
         if self._edge_key_path is not None:

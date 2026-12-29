@@ -67,6 +67,8 @@ type SocketAttachment = {
   deviceId: string | null;
   accepted: boolean;
   expiresAt: number | null;
+  /** Non-raw hashed client address for restored pending-pair rate limits. */
+  clientKey: string;
 };
 
 const PRESENCE_TIMEOUT_MS = 3_000;
@@ -86,7 +88,7 @@ function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }
 
-/** In-memory rate-limit key only; raw client addresses are never stored or logged. */
+/** Hashed rate-limit key; raw client addresses are never stored or logged. */
 function addressKey(address: string): string {
   let a = 0x811c9dc5;
   let b = 0x9e3779b9;
@@ -204,6 +206,7 @@ function hostAttachment(
     deviceId: null,
     accepted: false,
     expiresAt: null,
+    clientKey: "",
   };
 }
 
@@ -222,6 +225,7 @@ function peerAttachment(
     deviceId,
     accepted,
     expiresAt: null,
+    clientKey: "",
   };
 }
 
@@ -229,6 +233,7 @@ function pairAttachment(
   hostId: string,
   peerId: string,
   expiresAt: number,
+  clientKey: string,
 ): SocketAttachment {
   return {
     role: "pair",
@@ -238,6 +243,7 @@ function pairAttachment(
     deviceId: null,
     accepted: false,
     expiresAt,
+    clientKey,
   };
 }
 
@@ -249,6 +255,7 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
     }
     const raw = value as Record<string, unknown>;
     const expiresAt = raw.expiresAt ?? null;
+    const clientKey = raw.clientKey ?? "";
     if (
       (raw.role !== "host" && raw.role !== "peer" && raw.role !== "pair") ||
       typeof raw.hostId !== "string" ||
@@ -256,7 +263,8 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
       typeof raw.peerId !== "string" ||
       (raw.deviceId !== null && typeof raw.deviceId !== "string") ||
       typeof raw.accepted !== "boolean" ||
-      (expiresAt !== null && typeof expiresAt !== "number")
+      (expiresAt !== null && typeof expiresAt !== "number") ||
+      typeof clientKey !== "string"
     ) {
       return null;
     }
@@ -268,6 +276,7 @@ function readAttachment(ws: WebSocket): SocketAttachment | null {
       deviceId: raw.deviceId,
       accepted: raw.accepted,
       expiresAt,
+      clientKey,
     };
   } catch {
     return null;
@@ -415,7 +424,7 @@ export class HostDO {
         const restored: PairPending = {
           id: entry.attachment.peerId,
           ws: entry.ws,
-          clientKey: "",
+          clientKey: entry.attachment.clientKey,
         };
         restored.timer = this.startDeadlineAt(
           entry.attachment.expiresAt ?? now,
@@ -879,7 +888,10 @@ export class HostDO {
           this.endSocket(created.ws, 4001, "unauthorized");
         });
         host.pairs.set(created.id, created);
-        setAttachment(ws, pairAttachment(host.hostId, created.id, expiresAt));
+        setAttachment(
+          ws,
+          pairAttachment(host.hostId, created.id, expiresAt, clientKey),
+        );
         sendJson(host.ws, { t: "pair.hello", peer: created.id, hello: frame });
         return;
       }

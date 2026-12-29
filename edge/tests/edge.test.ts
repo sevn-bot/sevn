@@ -1324,6 +1324,47 @@ test("accepted peer with no restored host closes 1011 host_closed on wake", asyn
   wake.close();
 });
 
+test("hibernated pending pairs keep the per-client cap", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const headers = { "CF-Connecting-IP": "198.51.100.77" };
+  const pending = [];
+  for (let index = 0; index < 8; index += 1) {
+    const peer = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`, headers);
+    peer.send({
+      t: "pair.hello",
+      pair_id: `pair_cap_${index}`,
+      nonce: "pending",
+      ct: "Y3Q",
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "pair.hello" &&
+        (message.hello as Record<string, unknown>)?.pair_id ===
+          `pair_cap_${index}`,
+    );
+    pending.push(peer);
+  }
+  await evictHost(edgeEnv);
+  const blocked = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`, headers);
+  blocked.send({
+    t: "pair.hello",
+    pair_id: "pair_over_cap",
+    nonce: "pending",
+    ct: "Y3Q",
+  });
+  const closed = await blocked.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  for (const peer of pending) {
+    peer.close();
+  }
+  host.close();
+}, 5000);
+
 test("a closed or revoked peer attachment is not restored after wake", async () => {
   const edgeEnv = await createEdgeEnv();
   env = edgeEnv;
