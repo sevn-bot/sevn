@@ -1296,6 +1296,58 @@ test("a host replaced after wake closes hibernated peers and the old host", asyn
   newPeer.close();
 });
 
+test("accepted peer with no restored host closes 1011 host_closed on wake", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const { socket: peer } = await connectPeer(
+    edgeEnv,
+    HOST_ID,
+    "dev_no_host",
+    host,
+  );
+  await peer.waitFor((message) => message.t === "peer.accepted");
+  await evictHost(edgeEnv);
+  host.close();
+  await sleep(30);
+  const wake = await openSocket(edgeEnv, `/v1/peer/${HOST_ID}`);
+  const closed = await peer.waitClosed(3000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("host_closed");
+  wake.close();
+});
+
+test("a closed or revoked peer attachment is not restored after wake", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const { socket: peer, peerId } = await connectPeer(
+    edgeEnv,
+    HOST_ID,
+    "dev_revoked",
+    host,
+  );
+  await peer.waitFor((message) => message.t === "peer.accepted");
+  host.send({ t: "peer.close", peer: peerId, code: 4003, reason: "revoked" });
+  await evictHost(edgeEnv);
+  host.send({ t: "ping" });
+  const turn = await edgeEnv.mf.dispatchFetch("http://edge.example/v1/turn", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ host_id: HOST_ID, device_id: "dev_revoked" }),
+  });
+  expect(turn.status).toBe(403);
+  expect(await turn.json()).toEqual({ error: "unknown_peer" });
+  const closed = await peer.waitClosed(3000);
+  expect(closed.code).toBe(4003);
+  expect(closed.reason).toBe("revoked");
+  host.close();
+});
+
 test("unauthenticated sockets are closed on wake instead of living forever", async () => {
   const edgeEnv = await createEdgeEnv();
   env = edgeEnv;
@@ -1318,11 +1370,24 @@ test("unauthenticated sockets are closed on wake instead of living forever", asy
     nonce: "pending",
     ct: "Y3Q",
   });
-  await activeHost.waitFor((message) => message.t === "pair.hello");
+  const pairRequest = await activeHost.waitFor(
+    (message) => message.t === "pair.hello",
+  );
   await evictHost(edgeEnv);
-  activeHost.send({ t: "ping" });
+  // The host finished pairing while the object slept; its sealed reply wakes us.
+  activeHost.send({
+    t: "pair.paired",
+    peer: String(pairRequest.peer),
+    ct: "c2VhbGVk",
+    sig: "c2ln",
+  });
+  expect(
+    await pendingPair.waitFor((message) => message.t === "pair.paired"),
+  ).toEqual({ t: "pair.paired", ct: "c2VhbGVk", sig: "c2ln" });
+  const pairClosed = await pendingPair.waitClosed(3000);
+  expect(pairClosed.code).toBe(1000);
+  expect(pairClosed.reason).toBe("paired");
   expect((await pendingPeer.waitClosed(3000)).code).toBe(4001);
-  expect((await pendingPair.waitClosed(3000)).code).toBe(4001);
   // The stale unauthenticated host candidate cannot take over after wake.
   const takeoverTs = Math.floor(Date.now() / 1000) + 10;
   pendingHost.send({
