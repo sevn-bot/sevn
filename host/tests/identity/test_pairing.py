@@ -522,6 +522,7 @@ def test_cli_pair_public_mode_prints_edge_without_direct_url(
     query = parse_qs(urlsplit(uri.group(0)).query)
     assert query["e"] == ["https://edge.example"]
     assert "d" not in query
+    assert "Pairing code" not in result.output
 
 
 async def _noop() -> None:

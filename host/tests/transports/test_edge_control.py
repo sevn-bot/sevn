@@ -461,6 +461,16 @@ async def test_link_supervisor_pair_hello_returns_sealed_response(
                 "payload": {"hello": {"pair_id": "pair-\u00e9"}},
             }
         )
+        # An unexpected pairing failure is refused too, never dropping the response.
+        from sevn.identity import pairing
+
+        async def boom(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(pairing, "complete_edge", boom)
+        await supervisor._on_edge_request(
+            {"id": "c4", "kind": "pair.hello", "payload": {"hello": {}}}
+        )
         assert sent == [
             (
                 link_transport.KIND_EDGE_RESPONSE,
@@ -474,6 +484,14 @@ async def test_link_supervisor_pair_hello_returns_sealed_response(
                 link_transport.KIND_EDGE_RESPONSE,
                 {
                     "id": "c3",
+                    "kind": "pair.hello",
+                    "payload": {"ok": False},
+                },
+            ),
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {
+                    "id": "c4",
                     "kind": "pair.hello",
                     "payload": {"ok": False},
                 },

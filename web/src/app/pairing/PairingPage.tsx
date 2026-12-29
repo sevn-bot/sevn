@@ -87,18 +87,32 @@ export function PairingPage({
 
   function pairLink(link: PairLink): void {
     const target = link.direct_url ?? "";
+    setLinkText("");
+    setCode(link.ticket);
+    setEdgeUrl(link.edge_url ?? "");
+    setScanned(link);
     if (target === "" && link.edge_url == null) {
-      setFailure({
-        kind: "other",
-        message:
-          "This pairing link has no host address or edge URL. Start a new pairing on the host and paste the full link.",
+      const typed = socketAddress(url.trim());
+      if (typed === "") {
+        setFailure({
+          kind: "other",
+          message:
+            "This pairing link has no host address. Enter the host address here, then Pair.",
+        });
+        return;
+      }
+      setUrl(typed);
+      void run({
+        url: typed,
+        code: link.ticket,
+        allowPlainWs,
+        ...privateNetworks(networks),
+        expectedFp: link.host_pubkey_fp,
+        expectedHostId: link.host_id,
       });
       return;
     }
     setUrl(target);
-    setCode(link.ticket);
-    setEdgeUrl(link.edge_url ?? "");
-    setScanned(link);
     void run({
       url: target,
       code: link.ticket,
@@ -177,9 +191,7 @@ export function PairingPage({
               : {
                   expectedFp: scanned.host_pubkey_fp,
                   expectedHostId: scanned.host_id,
-                  ...(scanned.edge_url == null
-                    ? {}
-                    : { edgeUrl: scanned.edge_url }),
+                  ...(edgeUrl.trim() === "" ? {} : { edgeUrl: edgeUrl.trim() }),
                 }),
           });
         }}

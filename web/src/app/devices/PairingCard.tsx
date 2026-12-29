@@ -81,16 +81,19 @@ export function PairingCard() {
 }
 
 function TicketView({ ticket }: { ticket: Ticket }) {
-  const address = directUrl(ticket.qr_uri);
+  const link = linkUrls(ticket.qr_uri);
+  const address = link.direct;
   return (
     <div className="flex flex-wrap gap-4">
       <QrCode value={ticket.qr_uri} label="Pairing QR code" />
       <div className="space-y-2 text-sm">
         <p>
           Scan or paste the full pairing link on the new device
-          {address === null
-            ? ". The short code is not accepted over the edge."
-            : ", or enter the short code with this host's address:"}
+          {address !== null
+            ? ", or enter the short code with this host's address:"
+            : link.edge
+              ? ". The short code is not accepted over the edge."
+              : ". Enter the host address and short code if this link carries neither."}
         </p>
         {address !== null ? (
           <p className="font-mono break-all">{address}</p>
@@ -141,10 +144,11 @@ function groupCode(code: string): string {
   return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
-function directUrl(qrUri: string): string | null {
+function linkUrls(qrUri: string): { direct: string | null; edge: boolean } {
   try {
-    return parsePairUri(qrUri).direct_url;
+    const link = parsePairUri(qrUri);
+    return { direct: link.direct_url, edge: link.edge_url != null };
   } catch {
-    return null;
+    return { direct: null, edge: false };
   }
 }

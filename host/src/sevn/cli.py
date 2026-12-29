@@ -613,8 +613,10 @@ def pair(
         typer.echo(f"unknown scope {scope}: use owner, member or read_only", err=True)
         raise typer.Exit(code=2)
     ticket = _run(_pair_ticket(settings, chosen, name))
-    # The code comes first: it is what a browser user types.
-    typer.echo(f"Pairing code: {ticket.short_code}")
+    # The code comes first on direct hosts: it is what a browser user types. Public-mode
+    # links are edge-only, where the short code is not accepted.
+    if not settings.public_mode:
+        typer.echo(f"Pairing code: {ticket.short_code}")
     typer.echo(f"Scope: {chosen}, expires {ticket.expires_at:%H:%M:%S} UTC")
     typer.echo(ticket.qr_uri)
     typer.echo(_qr_text(ticket.qr_uri))

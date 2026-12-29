@@ -327,6 +327,57 @@ test("dual link falls back to the edge only when direct never opened", async () 
   expect(profile.transport).toBe("edge");
 });
 
+test("dual link uses the full handshake timeout after the direct socket opens", async () => {
+  const { pairDevice } = (await import(
+    "../../src/client/pairing.ts"
+  )) as typeof import("../../src/client/pairing.ts");
+  const { memoryProfileStore } = (await import(
+    "../../src/client/profiles.ts"
+  )) as typeof import("../../src/client/profiles.ts");
+  const host = await newHostKey();
+  ScriptedSocket.instances = [];
+  ScriptedSocket.prototype.onSend = undefined;
+  vi.stubGlobal(
+    "WebSocket",
+    class extends ScriptedSocket {
+      constructor(url: string) {
+        super(url);
+        this.onSend = (_socket, data) => {
+          const frame = JSON.parse(data) as Record<string, unknown>;
+          if (frame.t !== "pair.complete") {
+            return;
+          }
+          setTimeout(() => {
+            this.emit("message", {
+              data: JSON.stringify({
+                t: "paired",
+                device_id: "dev_slow",
+                host_id: "host_slow_00000000000000000",
+                host_pubkey: host.pubkey,
+                scope: "member",
+              }),
+            });
+            this.emit("close", { code: 1000, reason: "paired" });
+          }, 3_100);
+        };
+        queueMicrotask(() => this.open());
+      }
+    },
+  );
+  const store = memoryProfileStore();
+  const profile = await pairDevice({
+    url: "wss://host.example/ws",
+    ticket: "K7M2Q9XR",
+    deviceName: "Phone",
+    store,
+    edgeUrl: "https://edge.example",
+  });
+  expect(profile.host_id).toBe("host_slow_00000000000000000");
+  expect(ScriptedSocket.instances.map((socket) => socket.url)).toEqual([
+    "wss://host.example/ws",
+  ]);
+}, 8_000);
+
 test("direct path failure after opening never retries over the edge", async () => {
   const { pairDevice } = (await import(
     "../../src/client/pairing.ts"

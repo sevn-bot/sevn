@@ -358,7 +358,7 @@ async function exchangeDirect(
 function exchange(
   url: string,
   complete: Complete,
-  timeoutMs: number,
+  connectTimeoutMs: number,
 ): Promise<DirectOutcome> {
   const origin = originOf(url);
   return new Promise<DirectOutcome>((resolve) => {
@@ -366,6 +366,7 @@ function exchange(
     let challenged = false;
     let opened = false;
     let socket: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const onViolation = (event: Event): void => {
       // Browsers that do not throw from the constructor report the connect-src block here.
       const blocked = (event as SecurityPolicyViolationEvent).blockedURI;
@@ -373,15 +374,22 @@ function exchange(
         finish(new CspBlocked(origin));
       }
     };
-    const timer = setTimeout(() => {
-      finish(new Error("pairing timed out: the host did not answer"));
-    }, timeoutMs);
+    const armTimeout = (ms: number): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        finish(new Error("pairing timed out: the host did not answer"));
+      }, ms);
+    };
     const finish = (outcome: PairedFrame | Error): void => {
       if (settled) {
         return;
       }
       settled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
       if (typeof document !== "undefined") {
         document.removeEventListener("securitypolicyviolation", onViolation);
       }
@@ -398,6 +406,7 @@ function exchange(
       }
       resolve({ ok: true, paired: outcome });
     };
+    armTimeout(connectTimeoutMs);
     if (typeof document !== "undefined") {
       document.addEventListener("securitypolicyviolation", onViolation);
     }
@@ -416,6 +425,7 @@ function exchange(
     const live = socket;
     live.addEventListener("open", () => {
       opened = true;
+      armTimeout(complete.timeoutMs);
       live.send(
         JSON.stringify({
           t: "hello",

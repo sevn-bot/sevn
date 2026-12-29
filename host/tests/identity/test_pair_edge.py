@@ -45,8 +45,15 @@ async def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
 
 
 def _rows(db: Path, table: str) -> list[tuple[object, ...]]:
+    queries = {
+        "devices": "SELECT * FROM devices",
+        "pairing_tickets": "SELECT * FROM pairing_tickets",
+    }
+    query = queries.get(table)
+    if query is None:
+        raise AssertionError(f"unexpected table {table}")
     with sqlite3.connect(db) as connection:
-        return connection.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 — table names from this test
+        return connection.execute(query).fetchall()
 
 
 def _device_fields(device: Any, *, name: str = "Phone", platform: str = "web") -> dict[str, Any]:
