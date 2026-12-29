@@ -58,6 +58,7 @@ jobs:
               - 'web/**'
               - 'contracts/**'
               - 'Makefile'
+              - 'spikes/0004-a2ui/payloads/**'
             link:
               - 'link/**'
               - 'apps/apple/Packages/SevnLink/**'
@@ -96,6 +97,7 @@ jobs:
               - 'uv.lock'
               - 'contracts/**'
               - 'Makefile'
+              - '.github/workflows/release-linux.yml'
 
   lint-typecheck:
     runs-on: ubuntu-latest
