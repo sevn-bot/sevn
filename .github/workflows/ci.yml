@@ -53,6 +53,7 @@ jobs:
               - 'contracts/**'
               - 'deploy/**'
               - 'apps/apple/**'
+              - '.dockerignore'
             web:
               - 'web/**'
               - 'contracts/**'
