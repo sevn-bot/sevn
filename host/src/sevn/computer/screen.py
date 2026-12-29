@@ -789,13 +789,17 @@ async def send_input(
             raise _protocol_error("control_unavailable", _RESTRICTED_CONTROL_REASON)
         if not live.control_on:
             raise _protocol_error("not_interactive", "take control before sending input")
-        control.remember_held(session_id, clean)
+        newly_held = control.remember_held(session_id, clean)
         try:
             with control.input_session(session_id):
                 await control.inject_input(live.bot_id, live.source, clean, width, height)
         except ComputerError as exc:
+            if newly_held:
+                control.forget_held(session_id, clean)
             raise _protocol_error(error_code(exc.code), exc.message) from None
         except Exception:  # noqa: BLE001 — never return raw driver errors to clients
+            if newly_held:
+                control.forget_held(session_id, clean)
             logger.warning("screen input injection failed")
             raise _protocol_error("input_failed", "could not send input to the screen") from None
         control.mark_held_for_release(session_id, clean)

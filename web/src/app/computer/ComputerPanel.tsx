@@ -139,6 +139,7 @@ export function ComputerPanel({
       if (next === "connected") return;
       openEpochRef.current += 1;
       sessionRef.current = null;
+      setBusy(false);
       setExpanded(false);
       setSessionId(null);
       setControl(false);
@@ -251,6 +252,8 @@ export function ComputerPanel({
       } finally {
         setBusy(false);
       }
+    } else {
+      setBusy(false);
     }
     sessionRef.current = null;
     setExpanded(false);

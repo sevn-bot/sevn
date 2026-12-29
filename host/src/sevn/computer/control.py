@@ -920,16 +920,19 @@ async def release_held(
             logger.warning("releasing held screen button failed")
 
 
-def remember_held(session_id: str, event: dict[str, object]) -> None:
+def remember_held(session_id: str, event: dict[str, object]) -> bool:
+    """Record the press before injection; return whether this event newly held the button."""
     kind = cast("str", event["t"])
     if kind == "down":
         button = str(_button_id(event.get("button", 0)))
+        already = button in _held.get(session_id, set())
         _remember(session_id, button)
         _held_points.setdefault(session_id, {})[button] = (
             cast("float", event.get("x", 0.0)),
             cast("float", event.get("y", 0.0)),
         )
-    elif kind == "move":
+        return not already
+    if kind == "move":
         held_buttons = _held.get(session_id)
         if held_buttons:
             point = (
@@ -939,6 +942,24 @@ def remember_held(session_id: str, event: dict[str, object]) -> None:
             points = _held_points.setdefault(session_id, {})
             for button in held_buttons:
                 points[button] = point
+    return False
+
+
+def forget_held(session_id: str, event: dict[str, object]) -> None:
+    """Roll back a press whose injection failed before the button was previously held."""
+    if cast("str", event["t"]) != "down":
+        return
+    button = str(_button_id(event.get("button", 0)))
+    held = _held.get(session_id)
+    if held is not None:
+        held.discard(button)
+        if not held:
+            _held.pop(session_id, None)
+    points = _held_points.get(session_id)
+    if points is not None:
+        points.pop(button, None)
+        if not points:
+            _held_points.pop(session_id, None)
 
 
 def mark_held_for_release(session_id: str, event: dict[str, object]) -> None:

@@ -1054,6 +1054,44 @@ test.each([
   },
 );
 
+test("a host disconnect while Expand is awaiting video clears busy", async () => {
+  let resolveVideo: (() => void) | undefined;
+  const fake = fakeHost();
+  fake.host.enableScreenVideo = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveVideo = resolve;
+      }),
+  );
+  await mountPanel(fake.host);
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.filter((call) => call.method === "screen.snapshot").length,
+    ).toBeGreaterThan(0),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.host.enableScreenVideo).toHaveBeenCalledTimes(1),
+  );
+  expect(
+    (screen.getByRole("button", { name: "Expand" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  act(() => fake.emitStatus("idle"));
+  await vi.waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Expand" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  resolveVideo?.();
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(
+      false,
+    ),
+  );
+});
+
 test("a host disconnect collapses an expanded screen view", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);

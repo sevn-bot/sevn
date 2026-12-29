@@ -24,6 +24,7 @@ type Connect = (options: {
   lastSeq?: number;
   transport?: "auto" | "ws";
   iceTimeoutMs?: number;
+  screenVideoDrainMs?: number;
 }) => Promise<Connection>;
 
 class FakeChannel {
@@ -238,6 +239,41 @@ async function setupHost(caps: string[] = ["link"]): Promise<{
     });
   });
   return { server, wsRequests, socket: () => socket };
+}
+
+type LoggedEvent = {
+  s: number;
+  k: string;
+  d: Record<string, unknown>;
+};
+
+async function openFirstLink(connection: Connection): Promise<{
+  pc: FakePeerConnection;
+  events: LoggedEvent[];
+}> {
+  const events: LoggedEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  await vi.waitFor(() => {
+    if (FakePeerConnection.instances.length !== 1) {
+      throw new Error("waiting for RTCPeerConnection");
+    }
+  });
+  const pc = FakePeerConnection.instances[0];
+  if (pc === undefined) {
+    throw new Error("missing RTCPeerConnection");
+  }
+  await vi.waitFor(() => {
+    if (pc.remoteDescription === null) {
+      throw new Error("waiting for remote answer");
+    }
+  });
+  pc.openAll();
+  await vi.waitFor(() => {
+    if (!events.some((event) => event.k === "transport.webrtc")) {
+      throw new Error("waiting for transport.webrtc");
+    }
+  });
+  return { pc, events };
 }
 
 test("auto upgrades when caps.link", async () => {
@@ -631,6 +667,391 @@ test("enableScreenVideo negotiates the local link on a direct edge connection", 
       wsRequests.some((frame) => frame.t === "req" && frame.m === "link.offer"),
     ).toBe(true);
     expect(FakePeerConnection.instances).toHaveLength(1);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("enableScreenVideo waits for a pending link call before switching", async () => {
+  const { connect } = await loadClient();
+  const { server } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    const { pc } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const pending = connection.call("system.ping", {
+      note: "pending",
+      op_id: "op_pending",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const request = frameOf(rpc.sent[0]);
+    expect(request.m).toBe("system.ping");
+    const video = connection.enableScreenVideo?.();
+    expect(video).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(FakePeerConnection.instances).toHaveLength(1);
+    expect(pc.closed).toBe(false);
+    expect(rpc.closed).toBe(false);
+    rpc.onmessage?.({
+      data: JSON.stringify({ t: "res", id: request.id, r: { seq: 41 } }),
+    });
+    await expect(pending).resolves.toEqual({ seq: 41 });
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 2) {
+        throw new Error("waiting for the video peer");
+      }
+    });
+    const second = FakePeerConnection.instances[1];
+    if (second === undefined) {
+      throw new Error("missing video peer");
+    }
+    await vi.waitFor(() => {
+      if (second.remoteDescription === null) {
+        throw new Error("waiting for video answer");
+      }
+    });
+    second.openAll();
+    await video;
+    expect(second.addedTransceivers).toEqual([
+      { kind: "video", direction: "recvonly" },
+    ]);
+    expect(pc.closed).toBe(true);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a new call during a screen-video drain uses the WebSocket", async () => {
+  const { connect } = await loadClient();
+  const { server, wsRequests } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    const { pc } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const pending = connection.call("system.ping", {
+      note: "before",
+      op_id: "op_before",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const request = frameOf(rpc.sent[0]);
+    const video = connection.enableScreenVideo?.();
+    const during = connection.call("system.ping", {
+      note: "during",
+      op_id: "op_during",
+    });
+    await expect(during).resolves.toEqual({ seq: 7 });
+    expect(rpc.sent).toHaveLength(1);
+    expect(
+      wsRequests.some(
+        (frame) =>
+          frame.t === "req" &&
+          frame.m === "system.ping" &&
+          JSON.stringify(frame.p).includes("during"),
+      ),
+    ).toBe(true);
+    expect(pc.closed).toBe(false);
+    rpc.onmessage?.({
+      data: JSON.stringify({ t: "res", id: request.id, r: { seq: 42 } }),
+    });
+    await expect(pending).resolves.toEqual({ seq: 42 });
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 2) {
+        throw new Error("waiting for the video peer");
+      }
+    });
+    const second = FakePeerConnection.instances[1];
+    if (second === undefined) {
+      throw new Error("missing video peer");
+    }
+    await vi.waitFor(() => {
+      if (second.remoteDescription === null) {
+        throw new Error("waiting for video answer");
+      }
+    });
+    second.openAll();
+    await video;
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("enableScreenVideo timeout keeps the old link and resumes using it", async () => {
+  const { connect } = await loadClient();
+  const { server } = await setupHost(["link"]);
+  try {
+    const connection = await connect({
+      url,
+      token: "tok",
+      screenVideoDrainMs: 25,
+    });
+    const { pc } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const pending = connection.call("system.ping", {
+      note: "stuck",
+      op_id: "op_stuck",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const stuck = frameOf(rpc.sent[0]);
+    const video = connection.enableScreenVideo?.();
+    await expect(video).rejects.toThrow(/busy.*try again/i);
+    expect(pc.closed).toBe(false);
+    expect(rpc.closed).toBe(false);
+    expect(FakePeerConnection.instances).toHaveLength(1);
+    const after = connection.call("system.ping", {
+      note: "after",
+      op_id: "op_after",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length !== 2) {
+        throw new Error("waiting for the resumed link call");
+      }
+    });
+    const resumed = frameOf(rpc.sent[1]);
+    expect(resumed.m).toBe("system.ping");
+    rpc.onmessage?.({
+      data: JSON.stringify({ t: "res", id: resumed.id, r: { seq: 12 } }),
+    });
+    await expect(after).resolves.toEqual({ seq: 12 });
+    rpc.onmessage?.({
+      data: JSON.stringify({ t: "res", id: stuck.id, r: { seq: 11 } }),
+    });
+    await expect(pending).resolves.toEqual({ seq: 11 });
+    const retry = connection.enableScreenVideo?.();
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 2) {
+        throw new Error("waiting for the retried video peer");
+      }
+    });
+    const second = FakePeerConnection.instances[1];
+    if (second === undefined) {
+      throw new Error("missing video peer");
+    }
+    await vi.waitFor(() => {
+      if (second.remoteDescription === null) {
+        throw new Error("waiting for video answer");
+      }
+    });
+    second.openAll();
+    await retry;
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("concurrent enableScreenVideo calls share one switch", async () => {
+  const { connect } = await loadClient();
+  const { server, wsRequests } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    const { pc } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const pending = connection.call("system.ping", {
+      note: "concurrent",
+      op_id: "op_concurrent",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const request = frameOf(rpc.sent[0]);
+    const first = connection.enableScreenVideo?.();
+    const second = connection.enableScreenVideo?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(FakePeerConnection.instances).toHaveLength(1);
+    rpc.onmessage?.({
+      data: JSON.stringify({ t: "res", id: request.id, r: { seq: 43 } }),
+    });
+    await expect(pending).resolves.toEqual({ seq: 43 });
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 2) {
+        throw new Error("waiting for the video peer");
+      }
+    });
+    const peer = FakePeerConnection.instances[1];
+    if (peer === undefined) {
+      throw new Error("missing video peer");
+    }
+    await vi.waitFor(() => {
+      if (peer.remoteDescription === null) {
+        throw new Error("waiting for video answer");
+      }
+    });
+    peer.openAll();
+    await Promise.all([first, second]);
+    expect(FakePeerConnection.instances).toHaveLength(2);
+    expect(
+      wsRequests.filter(
+        (frame) => frame.t === "req" && frame.m === "link.offer",
+      ),
+    ).toHaveLength(2);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("closing during a screen-video drain rejects the switch", async () => {
+  const { connect } = await loadClient();
+  const { server } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    const { pc } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const pending = connection.call("system.ping", {
+      note: "closing",
+      op_id: "op_closing",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const video = connection.enableScreenVideo?.();
+    const pendingRejected = expect(pending).rejects.toThrow(/closed/);
+    connection.close();
+    await expect(video).rejects.toThrow(/closed/);
+    await pendingRejected;
+    expect(FakePeerConnection.instances).toHaveLength(1);
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a disconnect during a screen-video drain rejects the switch", async () => {
+  const { connect } = await loadClient();
+  const { server, socket } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    const { pc } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const pending = connection.call("system.ping", {
+      note: "disconnect",
+      op_id: "op_disconnect",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const video = connection.enableScreenVideo?.();
+    const pendingRejected = expect(pending).rejects.toThrow();
+    socket()?.close();
+    await expect(video).rejects.toThrow(
+      /connection closed|not connected|closed/i,
+    );
+    await pendingRejected;
+    expect(FakePeerConnection.instances).toHaveLength(1);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("events are neither lost nor repeated across a screen-video switch", async () => {
+  const { connect } = await loadClient();
+  const { server, socket } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    const { pc, events } = await openFirstLink(connection);
+    const rpc = pc.channel("rpc");
+    const oldEvents = pc.channel("events");
+    const ws = socket();
+    const sendWs = (seq: number) => {
+      ws?.send(
+        JSON.stringify({ t: "evt", s: seq, k: "system.ping", d: { seq } }),
+      );
+    };
+    const sendLink = (channel: FakeChannel, seq: number) => {
+      channel.onmessage?.({
+        data: JSON.stringify({
+          t: "evt",
+          s: seq,
+          k: "system.ping",
+          d: { seq },
+        }),
+      });
+    };
+    sendWs(1);
+    sendLink(oldEvents, 1);
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "system.ping")) {
+        throw new Error("waiting for event 1");
+      }
+    });
+    const pending = connection.call("system.ping", {
+      note: "events",
+      op_id: "op_events",
+    });
+    await vi.waitFor(() => {
+      if (rpc.sent.length === 0) {
+        throw new Error("waiting for link request");
+      }
+    });
+    const request = frameOf(rpc.sent[0]);
+    const video = connection.enableScreenVideo?.();
+    sendLink(oldEvents, 2);
+    sendWs(2);
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "system.ping" && event.s === 2)) {
+        throw new Error("waiting for event 2 during drain");
+      }
+    });
+    rpc.onmessage?.({
+      data: JSON.stringify({ t: "res", id: request.id, r: { seq: 44 } }),
+    });
+    await expect(pending).resolves.toEqual({ seq: 44 });
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 2) {
+        throw new Error("waiting for the video peer");
+      }
+    });
+    const second = FakePeerConnection.instances[1];
+    if (second === undefined) {
+      throw new Error("missing video peer");
+    }
+    await vi.waitFor(() => {
+      if (second.remoteDescription === null) {
+        throw new Error("waiting for video answer");
+      }
+    });
+    second.openAll();
+    await video;
+    const newEvents = second.channel("events");
+    sendWs(3);
+    sendLink(newEvents, 3);
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "system.ping" && event.s === 3)) {
+        throw new Error("waiting for event 3 after switch");
+      }
+    });
+    const seqs = events
+      .filter((event) => event.k === "system.ping")
+      .map((event) => event.s);
+    expect(seqs).toEqual([1, 2, 3]);
     connection.close();
   } finally {
     server.stop();

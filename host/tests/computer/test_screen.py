@@ -946,6 +946,170 @@ async def test_injection_and_release_are_serialized_per_session(
         assert session_id not in control._held
 
 
+async def test_failed_down_injection_rolls_back_new_held_button(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.computer.errors import ComputerError
+    from sevn.contracts.errors import ProtocolError
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    events: list[dict[str, object]] = []
+
+    async def failing_inject(
+        _bot_id: str,
+        _source: str,
+        event: dict[str, object],
+        _width: int,
+        _height: int,
+    ) -> None:
+        events.append(dict(event))
+        if event["t"] == "down":
+            raise ComputerError("unsupported_platform", "no pointer backend")
+
+    monkeypatch.setattr(control, "inject_input", failing_inject)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        other, server_session = host.open()
+        await handshake(other, host.token)
+        opened, _ = await request(
+            other,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        with pytest.raises(ProtocolError) as caught:
+            await screen_service.send_input(
+                server_session,
+                session_id=session_id,
+                event={"t": "down", "x": 0.5, "y": 0.5, "button": 0},
+            )
+        assert caught.value.code == "unsupported_platform"
+        assert session_id not in control._held
+        assert session_id not in control._held_points
+        closed, _ = await request(other, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert [event["t"] for event in events] == ["down"]
+        assert is_paused(bot["id"]) is False
+
+
+async def test_failed_down_injection_keeps_an_already_held_button(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.contracts.errors import ProtocolError
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    events: list[dict[str, object]] = []
+    downs = 0
+
+    async def failing_second_inject(
+        _bot_id: str,
+        _source: str,
+        event: dict[str, object],
+        _width: int,
+        _height: int,
+    ) -> None:
+        nonlocal downs
+        events.append(dict(event))
+        if event["t"] == "down":
+            downs += 1
+            if downs == 2:
+                raise RuntimeError("pointer backend failed")
+
+    monkeypatch.setattr(control, "inject_input", failing_second_inject)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        other, server_session = host.open()
+        await handshake(other, host.token)
+        opened, _ = await request(
+            other,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await screen_service.send_input(
+            server_session,
+            session_id=session_id,
+            event={"t": "down", "x": 0.25, "y": 0.25, "button": 0},
+        )
+        assert "0" in control._held[session_id]
+        with pytest.raises(ProtocolError) as caught:
+            await screen_service.send_input(
+                server_session,
+                session_id=session_id,
+                event={"t": "down", "x": 0.75, "y": 0.75, "button": 0},
+            )
+        assert caught.value.code == "input_failed"
+        assert "0" in control._held[session_id]
+        closed, _ = await request(other, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert [event["t"] for event in events] == ["down", "down", "up"]
+        assert events[-1]["button"] == "0"
+        assert session_id not in control._held
+        assert is_paused(bot["id"]) is False
+
+
+async def test_cancelled_down_injection_keeps_button_for_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    events: list[dict[str, object]] = []
+    started = asyncio.Event()
+
+    async def blocking_inject(
+        _bot_id: str,
+        _source: str,
+        event: dict[str, object],
+        _width: int,
+        _height: int,
+    ) -> None:
+        events.append(dict(event))
+        if event["t"] == "down":
+            started.set()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(control, "inject_input", blocking_inject)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        other, server_session = host.open()
+        await handshake(other, host.token)
+        opened, _ = await request(
+            other,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        task = asyncio.create_task(
+            screen_service.send_input(
+                server_session,
+                session_id=session_id,
+                event={"t": "down", "x": 0.5, "y": 0.5, "button": 0},
+            )
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert "0" in control._held[session_id]
+        closed, _ = await request(other, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert [event["t"] for event in events] == ["down", "up"]
+        assert session_id not in control._held
+        assert is_paused(bot["id"]) is False
+
+
 async def test_finish_continues_video_detach_and_audit_when_indicator_hide_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
