@@ -632,6 +632,380 @@ async def test_stop_bot_cancel_failure_releases_control_and_returns_typed_error(
         )
 
 
+@pytest.mark.parametrize("active_status", ["running", "waiting"])
+async def test_stop_bot_prefers_active_turn_over_later_queued_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active_status: str
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sevn.domain.agents import AgentService
+    from sevn.domain.session import open_session
+    from sevn.store.models import AgentLock, Job, PendingRequest, Turn
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        agent = await AgentService().spawn(str(bot["id"]))
+        now = datetime.now(UTC)
+        active_id = mint_id("turn_")
+        queued_id = mint_id("turn_")
+        async with open_session() as session:
+            session.add_all(
+                [
+                    Job(
+                        id=mint_id("job_"),
+                        to_bot_id=bot["id"],
+                        agent_id=agent.id,
+                        route_decision_id=None,
+                        origin="user",
+                        text="active",
+                        attachments=[],
+                        reply_to=None,
+                        expects_reply=False,
+                        hop=0,
+                        status="started" if active_status == "running" else "queued",
+                        created_at=now,
+                        started_at=now if active_status == "running" else None,
+                        finished_at=None,
+                    ),
+                ]
+            )
+            session.add(
+                Turn(
+                    id=active_id,
+                    agent_id=agent.id,
+                    thread_id=agent.thread_id,
+                    job_ids=[],
+                    status=active_status,
+                    model="test",
+                    usage={},
+                    model_messages=None,
+                    started_at=now - timedelta(minutes=1),
+                    finished_at=None,
+                )
+            )
+            session.add(
+                Turn(
+                    id=queued_id,
+                    agent_id=agent.id,
+                    thread_id=agent.thread_id,
+                    job_ids=[],
+                    status="queued",
+                    model="test",
+                    usage={},
+                    model_messages=None,
+                    started_at=now + timedelta(minutes=1),
+                    finished_at=None,
+                )
+            )
+            if active_status == "running":
+                session.add(
+                    AgentLock(
+                        path=f"shared/{active_id}.txt",
+                        agent_id=agent.id,
+                        acquired_at=now,
+                        expires_at=now + timedelta(minutes=10),
+                    )
+                )
+            else:
+                await session.flush()
+                session.add(
+                    PendingRequest(
+                        id=mint_id("pnd_"),
+                        turn_id=active_id,
+                        agent_id=agent.id,
+                        kind="approval",
+                        tool_call_id="call_1",
+                        payload={"name": "shell", "args": {"command": "echo hi"}},
+                        status="waiting",
+                        created_at=now,
+                    )
+                )
+            await session.commit()
+        stopped, _ = await request(client, "screen.stop_bot", {"bot_id": bot["id"]})
+        result = ok(stopped)
+        assert result["turn_id"] == active_id
+        assert result["cancelled"] is True
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            statuses = dict(
+                db.execute(
+                    "SELECT id, status FROM turns WHERE id IN (?, ?)", (active_id, queued_id)
+                )
+            )
+        assert statuses == {active_id: "cancelled", queued_id: "queued"}
+
+
+async def test_stop_bot_without_session_stops_another_connections_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer.control import is_paused
+    from support.memory import handshake, recv_frame, send_req
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        other, _ = host.open()
+        await handshake(other, host.token)
+        await send_req(other, "other-stop", "screen.stop_bot", {"bot_id": bot["id"]})
+        reply: dict[str, Any] | None = None
+        for _ in range(50):
+            candidate = await recv_frame(other)
+            if candidate.get("t") == "res" and candidate.get("id") == "other-stop":
+                reply = candidate
+                break
+        assert reply is not None and "e" not in reply
+        assert is_paused(bot["id"]) is False
+        assert not any(item.get("session_id") == session_id for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        assert row is not None and row[0] is not None
+
+
+async def test_open_screen_cleans_up_when_indicator_show_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+
+    async def failing_show(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("indicator unavailable")
+
+    monkeypatch.setattr(indicator, "show", failing_show)
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        response, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        assert error_body(response)["code"] == "internal"
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert not any(item.get("bot_id") == bot["id"] for item in indicator.active())
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
+        assert rows and all(row[0] is not None for row in rows)
+
+
+async def test_open_screen_cleans_up_when_connection_closes_before_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.contracts.errors import ProtocolError
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        other, session = host.open()
+        await handshake(other, host.token)
+        original_dimensions = screen_service._source_dimensions
+
+        async def close_before_sizing(
+            bot_id: str, source: str, settings: object
+        ) -> tuple[int, int] | None:
+            await session.close(1000, "client closed")
+            return await original_dimensions(bot_id, source, settings)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(screen_service, "_source_dimensions", close_before_sizing)
+        with pytest.raises(ProtocolError) as caught:
+            await screen_service.open_screen(
+                session, bot_id=bot["id"], source="browser", mode="control"
+            )
+        assert caught.value.code == "forbidden"
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
+        assert rows and all(row[0] is not None for row in rows)
+
+
+async def test_send_input_aborts_when_session_closes_during_dimension_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+    injected: list[object] = []
+
+    async def fake_inject(*args: object) -> None:
+        injected.append(args)
+
+    monkeypatch.setattr(control, "inject_input", fake_inject)
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        original = screen_service._refresh_live_dimensions
+        first = True
+
+        async def close_mid_refresh(live: Any) -> tuple[int, int]:
+            nonlocal first
+            if first:
+                first = False
+                await original(live)
+                await screen_service._finish(session_id, reason="closed")
+                return live.width, live.height
+            return await original(live)
+
+        monkeypatch.setattr(screen_service, "_refresh_live_dimensions", close_mid_refresh)
+        response, _ = await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "down", "x": 0.5, "y": 0.5, "button": 0},
+            },
+        )
+        assert error_body(response)["code"] == "not_found"
+        assert injected == []
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert session_id not in control._held
+
+
+async def test_finish_continues_video_detach_and_audit_when_indicator_hide_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+
+    load_modules("sevn.http")
+    calls: list[bool] = []
+
+    class StubLink:
+        enabled = True
+
+        async def screen_attach(self, _session: object, attach: bool) -> None:
+            calls.append(attach)
+
+    monkeypatch.setattr("sevn.transports.link.active", lambda: StubLink())
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (1280, 720))
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "host", "mode": "view"},
+        )
+        session_id = ok(opened)["session_id"]
+        assert calls == [True]
+
+        async def failing_publish(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("indicator unavailable")
+
+        monkeypatch.setattr(indicator, "emit_event", failing_publish)
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert calls == [True, False]
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            audit = [
+                json.loads(payload)
+                for (payload,) in db.execute("SELECT payload FROM events WHERE type = 'audit'")
+            ]
+        assert row is not None and row[0] is not None
+        assert any(
+            item.get("action") == "screen.close" and item.get("session_id") == session_id
+            for item in audit
+        )
+
+
+async def test_indicator_event_failure_does_not_fail_screen_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        original_emit = host.hub.emit
+
+        async def fail_indicator(type_: str, entity: str, payload: dict[str, object]) -> object:
+            if type_ == "screen.session":
+                raise RuntimeError("indicator outbox unavailable")
+            return await original_emit(type_, entity, payload)
+
+        monkeypatch.setattr(host.hub, "emit", fail_indicator)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        session_id = ok(opened)["session_id"]
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+        assert screen_service._sessions == {}
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            audit = [
+                json.loads(payload)
+                for (payload,) in db.execute("SELECT payload FROM events WHERE type = 'audit'")
+            ]
+        assert any(
+            item.get("action") == "screen.close" and item.get("session_id") == session_id
+            for item in audit
+        )
+
+
+async def test_close_orphaned_sessions_at_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        session_id = mint_id("scr_")
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            db.execute(
+                "INSERT INTO screen_sessions (id, bot_id, device_id, source, mode, "
+                "started_at, ended_at) VALUES (?, ?, NULL, 'browser', 'view', "
+                "'2026-01-01 09:00:00', NULL)",
+                (session_id, bot["id"]),
+            )
+            db.commit()
+        closed = await screen_service.close_orphaned_sessions(host.hub)
+        assert closed == 1
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            events = [
+                json.loads(payload)
+                for (payload,) in db.execute(
+                    "SELECT payload FROM events WHERE type = 'screen.session'"
+                )
+            ]
+        assert row is not None and row[0] is not None
+        assert any(
+            item.get("session_id") == session_id and item.get("open") is False for item in events
+        )
+
+
 async def test_screen_errors_use_declared_protocol_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

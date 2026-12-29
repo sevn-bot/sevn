@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Protocol, cast
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from sevn.computer import audit as screen_audit
 from sevn.computer import control, indicator
@@ -318,6 +318,10 @@ def _require_owner(ctx: _Ctx, live: _Live) -> None:
         raise _protocol_error("forbidden", "screen session belongs to another connection")
 
 
+def _ctx_closed(ctx: object) -> bool:
+    return bool(getattr(ctx, "closed", False))
+
+
 async def _mark_screen_ended(session_id: str) -> None:
     async with db_session() as session:
         row = await session.get(ScreenSession, session_id)
@@ -335,7 +339,10 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
         await _mark_screen_ended(session_id)
     if live.control_on:
         await _release_control(live)
-    await indicator.hide(live.hub, session_id)
+    try:
+        await indicator.hide(live.hub, session_id)
+    except Exception:  # noqa: BLE001 — teardown must continue past an indicator failure
+        logger.warning("screen indicator hide failed: {session_id}", session_id=session_id)
     if _needs_video(live):
         await _sync_owner_attach(live.owner)
     if audit:
@@ -599,32 +606,43 @@ async def open_screen(
         dimensions_at=time.monotonic(),
     )
     _sessions[session_id] = live
-    _hook_owner(ctx)
+    if not _ctx_closed(ctx):
+        _hook_owner(ctx)
     if live.control_on:
         control.set_paused(bot_id, True)
-    await indicator.show(
-        hub,
-        session_id=session_id,
-        bot_id=bot_id,
-        source=source,
-        mode=mode,
-        control=live.control_on,
-    )
-    await screen_audit.record(
-        hub,
-        "screen.open",
-        session_id=session_id,
-        bot_id=bot_id,
-        device_id=device_id,
-        source=source,
-        mode=mode,
-    )
-    if _needs_video(live):
-        try:
-            await _sync_owner_attach(ctx, strict=True)
-        except ProtocolError:
-            await _finish(session_id, reason="capture_failed")
-            raise
+    try:
+        if _ctx_closed(ctx):
+            raise _protocol_error("forbidden", "connection closed")
+        await indicator.show(
+            hub,
+            session_id=session_id,
+            bot_id=bot_id,
+            source=source,
+            mode=mode,
+            control=live.control_on,
+        )
+        if _ctx_closed(ctx):
+            raise _protocol_error("forbidden", "connection closed")
+        await screen_audit.record(
+            hub,
+            "screen.open",
+            session_id=session_id,
+            bot_id=bot_id,
+            device_id=device_id,
+            source=source,
+            mode=mode,
+        )
+        if _needs_video(live):
+            try:
+                await _sync_owner_attach(ctx, strict=True)
+            except ProtocolError:
+                await _finish(session_id, reason="capture_failed")
+                raise
+        if _ctx_closed(ctx):
+            raise _protocol_error("forbidden", "connection closed")
+    except BaseException:
+        await _finish(session_id, reason="failed")
+        raise
     signal: dict[str, object] = {
         "kind": "screen",
         "session_id": session_id,
@@ -688,8 +706,13 @@ async def send_input(
         clean = control.validate_event(event)
     except ComputerError as exc:
         raise _protocol_error(error_code(exc.code), exc.message) from None
-    control.remember_held(session_id, clean)
     width, height = await _refresh_live_dimensions(live)
+    current = _sessions.get(session_id)
+    if current is not live:
+        raise _protocol_error("not_found", "screen session not found")
+    if not live.control_on:
+        raise _protocol_error("not_interactive", "take control before sending input")
+    control.remember_held(session_id, clean)
     try:
         with control.input_session(session_id):
             await control.inject_input(live.bot_id, live.source, clean, width, height)
@@ -831,6 +854,35 @@ async def snapshot(bot_id: str, source: SourceName) -> dict[str, object]:
     return captured
 
 
+async def close_orphaned_sessions(hub: Hub | None = None) -> int:
+    """Close screen sessions left open by a previous host process."""
+    now = utcnow()
+    async with db_session() as session:
+        rows = list(
+            await session.scalars(select(ScreenSession).where(ScreenSession.ended_at.is_(None)))
+        )
+        for row in rows:
+            row.ended_at = now
+        await session.commit()
+    for row in rows:
+        await indicator.emit_event(
+            hub,
+            row.id,
+            {
+                "session_id": row.id,
+                "bot_id": row.bot_id,
+                "source": row.source,
+                "mode": row.mode,
+                "device_id": row.device_id,
+                "control": False,
+                "open": False,
+            },
+        )
+    if rows:
+        logger.info("closed {count} orphaned screen session(s) at startup", count=len(rows))
+    return len(rows)
+
+
 async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> dict[str, object]:
     if ctx.scope != "owner":
         raise _protocol_error("forbidden", "stopping a bot requires the owner scope")
@@ -841,6 +893,11 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
             _require_owner(ctx, target)
     turn_id: str | None = None
     async with db_session() as session:
+        status_rank = case(
+            (TurnRow.status == "running", 0),
+            (TurnRow.status == "waiting", 1),
+            else_=2,
+        )
         found = await session.scalar(
             select(TurnRow)
             .join(AgentRow, TurnRow.agent_id == AgentRow.id)
@@ -848,7 +905,7 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
                 AgentRow.bot_id == bot_id,
                 TurnRow.status.in_(("running", "waiting", "queued")),
             )
-            .order_by(TurnRow.started_at.desc())
+            .order_by(status_rank, TurnRow.started_at.desc())
             .limit(1)
         )
         if found is not None:
@@ -881,12 +938,7 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
             continue
         if session_id is not None and live.session_id != session_id:
             continue
-        if live.control_on:
-            live.control_on = False
-            await _release_control(live)
-            await indicator.update(live.hub, live.session_id, control=False)
-        if session_id is not None and live.session_id == session_id:
-            await _finish(live.session_id, reason="stopped")
+        await _finish(live.session_id, reason="stopped")
     still_controlled = any(item.control_on and item.bot_id == bot_id for item in _sessions.values())
     control.set_paused(bot_id, still_controlled)
     if cancel_failure is not None:
@@ -901,6 +953,7 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
 __all__ = [
     "Source",
     "accessibility_allowed",
+    "close_orphaned_sessions",
     "close_session",
     "control_session",
     "error_code",

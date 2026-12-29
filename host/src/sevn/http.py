@@ -59,6 +59,7 @@ from sevn import __version__, control
 from sevn.api.hooks import hooks_router
 from sevn.browser.lifecycle import close_all as close_browsers
 from sevn.computer.gateway import close_computer
+from sevn.computer.screen import close_orphaned_sessions
 from sevn.config import HttpSettings, Settings
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
@@ -422,6 +423,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     retention = asyncio.create_task(_retain_loop(outbox, oplog))
     try:
         state.hub = Hub(outbox, oplog)
+        await close_orphaned_sessions(state.hub)
         await recover_interrupted(state.hub)
         recovered = await recover()
         worker = bind(state.hub)

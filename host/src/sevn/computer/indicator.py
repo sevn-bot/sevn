@@ -7,9 +7,19 @@ client banner because an Xvfb overlay is not possible.
 
 from __future__ import annotations
 
+from sevn.log import logger
 from sevn.protocol.hub import Hub
 
 _active: dict[str, dict[str, object]] = {}
+
+
+async def emit_event(hub: Hub | None, session_id: str, payload: dict[str, object]) -> None:
+    if hub is None:
+        return
+    try:
+        await hub.emit("screen.session", session_id, payload)
+    except Exception:  # noqa: BLE001 — indicator broadcasts are best-effort
+        logger.warning("screen indicator event failed: {session_id}", session_id=session_id)
 
 
 def active() -> list[dict[str, object]]:
@@ -40,8 +50,7 @@ async def show(
         "mode": mode,
         "control": control,
     }
-    if hub is not None:
-        await hub.emit("screen.session", session_id, payload)
+    await emit_event(hub, session_id, payload)
 
 
 async def update(hub: Hub | None, session_id: str, *, control: bool) -> None:
@@ -49,38 +58,36 @@ async def update(hub: Hub | None, session_id: str, *, control: bool) -> None:
     if item is None:
         return
     item["control"] = control
-    if hub is not None:
-        await hub.emit(
-            "screen.session",
-            session_id,
-            {
-                "session_id": session_id,
-                "bot_id": item["bot_id"],
-                "source": item["source"],
-                "mode": item["mode"],
-                "control": control,
-                "open": True,
-            },
-        )
+    await emit_event(
+        hub,
+        session_id,
+        {
+            "session_id": session_id,
+            "bot_id": item["bot_id"],
+            "source": item["source"],
+            "mode": item["mode"],
+            "control": control,
+            "open": True,
+        },
+    )
 
 
 async def hide(hub: Hub | None, session_id: str) -> None:
     item = _active.pop(session_id, None)
     if item is None:
         return
-    if hub is not None:
-        await hub.emit(
-            "screen.session",
-            session_id,
-            {
-                "session_id": session_id,
-                "bot_id": item["bot_id"],
-                "source": item["source"],
-                "mode": item["mode"],
-                "control": False,
-                "open": False,
-            },
-        )
+    await emit_event(
+        hub,
+        session_id,
+        {
+            "session_id": session_id,
+            "bot_id": item["bot_id"],
+            "source": item["source"],
+            "mode": item["mode"],
+            "control": False,
+            "open": False,
+        },
+    )
 
 
-__all__ = ["active", "hide", "show", "update"]
+__all__ = ["active", "emit_event", "hide", "show", "update"]
