@@ -18,11 +18,13 @@ mod xlib {
     pub type Display = c_void;
     pub type Drawable = c_ulong;
 
+    pub type GetPixel = unsafe extern "C" fn(*mut XImage, c_int, c_int) -> c_ulong;
+
     #[repr(C)]
     pub struct XImageFuncs {
         pub create_image: *mut c_void,
         pub destroy_image: Option<unsafe extern "C" fn(*mut XImage) -> c_int>,
-        pub get_pixel: *mut c_void,
+        pub get_pixel: Option<GetPixel>,
         pub put_pixel: *mut c_void,
         pub sub_image: *mut c_void,
         pub add_pixel: *mut c_void,
@@ -73,8 +75,6 @@ mod xlib {
         c_ulong,
         c_int,
     ) -> *mut XImage;
-    pub type GetPixel = unsafe extern "C" fn(*mut XImage, c_int, c_int) -> c_ulong;
-
     pub struct Xlib {
         _library: Library,
         pub open_display: OpenDisplay,
@@ -82,7 +82,6 @@ mod xlib {
         pub default_root_window: DefaultRootWindow,
         pub get_geometry: GetGeometry,
         pub get_image: GetImage,
-        pub get_pixel: GetPixel,
     }
 
     fn resolve<T: Copy>(library: &Library, name: &str) -> Result<T, String> {
@@ -109,7 +108,6 @@ mod xlib {
                 default_root_window: resolve(&library, "XDefaultRootWindow")?,
                 get_geometry: resolve(&library, "XGetGeometry")?,
                 get_image: resolve(&library, "XGetImage")?,
-                get_pixel: resolve(&library, "XGetPixel")?,
                 _library: library,
             })
         }
@@ -189,12 +187,21 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
                 "could not capture the X11 root window".to_owned(),
             ));
         }
+        let Some(get_pixel) = (*image).funcs.get_pixel else {
+            if let Some(destroy) = (*image).funcs.destroy_image {
+                destroy(image);
+            }
+            (xlib.close_display)(display);
+            return Err(ScreenError::Capture(
+                "the X11 image has no pixel reader".to_owned(),
+            ));
+        };
         let width_usize = frame_width as usize;
         let height_usize = frame_height as usize;
         let mut rgb = vec![0_u8; width_usize * height_usize * 3];
         for row in 0..height_usize {
             for column in 0..width_usize {
-                let pixel = (xlib.get_pixel)(image, column as i32, row as i32);
+                let pixel = get_pixel(image, column as i32, row as i32);
                 let index = (row * width_usize + column) * 3;
                 rgb[index] = ((pixel >> 16) & 0xff) as u8;
                 rgb[index + 1] = ((pixel >> 8) & 0xff) as u8;
