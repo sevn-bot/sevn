@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1006,6 +1008,281 @@ async def test_close_orphaned_sessions_at_startup(
         )
 
 
+def test_browser_input_mapping_forwards_click_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sevn.computer import control
+
+    captured: list[dict[str, object]] = []
+
+    async def fake_dispatch(session: object, event: dict[str, object]) -> None:
+        captured.append(event)
+
+    async def noop_async(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def fake_view(*_args: object, **_kwargs: object) -> object:
+        return object()
+
+    monkeypatch.setattr("sevn.browser.assist.is_interactive", lambda _bot: True)
+    monkeypatch.setattr("sevn.browser.tools.require_browser_enabled", noop_async)
+    monkeypatch.setattr("sevn.browser.tools.view_session", fake_view)
+    monkeypatch.setattr("sevn.browser.assist.dispatch_input", fake_dispatch)
+    asyncio.run(
+        control._inject_browser(
+            "bot_test",
+            {"t": "down", "x": 0.5, "y": 0.5, "button": 0, "click_count": 2},
+            100,
+            100,
+        )
+    )
+    assert captured == [{"type": "down", "x": 50.0, "y": 50.0, "button": 0, "clickCount": 2}]
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not os.environ.get("DISPLAY"),
+    reason="requires Linux X11 display",
+)
+def test_x11_real_libx11_resolves_ascii_and_pastes_url() -> None:
+    import ctypes
+    import time
+
+    from sevn.computer import control
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        pytest.skip("cannot open the X11 display")
+    try:
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        root = x11.XDefaultRootWindow(display)
+        x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+        x11.XCreateSimpleWindow.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+        ]
+        window = x11.XCreateSimpleWindow(display, root, 0, 0, 200, 200, 0, 0, 0)
+        x11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+        x11.XSelectInput(display, window, 1 | 2)
+        x11.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XMapWindow(display, window)
+        x11.XSetInputFocus.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_ulong,
+        ]
+        x11.XSetInputFocus(display, window, 2, 0)
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XSync(display, 0)
+        x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        for codepoint in range(0x20, 0x7F):
+            char = chr(codepoint)
+            sym, _shift = control._x11_char_keysym(x11, char)
+            assert sym, f"{char!r} has no keysym"
+            assert x11.XKeysymToKeycode(display, sym) != 0, (
+                f"{char!r} keysym {sym:#x} is not in the X11 keymap"
+            )
+        x11.XPending.restype = ctypes.c_int
+        x11.XPending.argtypes = [ctypes.c_void_p]
+        x11.XNextEvent.restype = ctypes.c_int
+        x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        x11.XLookupString.restype = ctypes.c_int
+        x11.XLookupString.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.c_void_p,
+        ]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        event = (ctypes.c_long * 24)()
+
+        def drain() -> list[str]:
+            chars: list[str] = []
+            while x11.XPending(display) > 0:
+                x11.XNextEvent(display, ctypes.byref(event))
+                kind = ctypes.cast(ctypes.addressof(event), ctypes.POINTER(ctypes.c_int))[0]
+                if kind != 2:
+                    continue
+                buffer = ctypes.create_string_buffer(32)
+                keysym = ctypes.c_ulong()
+                count = x11.XLookupString(
+                    ctypes.byref(event),
+                    ctypes.cast(buffer, ctypes.c_void_p),
+                    len(buffer),
+                    ctypes.byref(keysym),
+                    None,
+                )
+                if count > 0:
+                    chars.append(buffer.raw[:count].decode("utf-8"))
+            return chars
+
+        while x11.XPending(display) > 0:
+            x11.XNextEvent(display, ctypes.byref(event))
+        url = "https://a.b/c?d=1&a_b~"
+        control._inject_x11({"t": "paste", "text": url}, 0.5, 0.5, 100, 100)
+        received = ""
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and received != url:
+            x11.XSync(display, 0)
+            received += "".join(drain())
+            if received != url:
+                time.sleep(0.01)
+        assert received == url
+    finally:
+        x11.XCloseDisplay(display)
+
+
+async def test_restricted_profile_reports_and_refuses_screen_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.control import native
+
+    load_modules("sevn.http")
+    state = {"restricted": True}
+
+    async def is_restricted() -> bool:
+        return state["restricted"]
+
+    monkeypatch.setattr(native, "restricted_host", is_restricted)
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    fake_jpeg = {
+        "mime": "image/jpeg",
+        "data": base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii"),
+        "width": 2,
+        "height": 2,
+    }
+
+    async def fake_capture(*_args: object) -> dict[str, object]:
+        return fake_jpeg
+
+    monkeypatch.setattr(screen_service, "_capture_source_jpeg", fake_capture)
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        listed, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
+        sources = {item["source"]: item for item in ok(listed)["sources"]}
+        assert sources["host"]["available"] is True
+        assert sources["host"]["control"] is False
+        assert "restricted" in (sources["host"]["reason"] or "")
+        assert sources["browser"]["available"] is True
+        assert sources["browser"]["control"] is False
+        assert "restricted" in (sources["browser"]["reason"] or "")
+
+        for source in ("host", "browser"):
+            denied, _ = await request(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": source, "mode": "control"},
+            )
+            body = error_body(denied)
+            assert body["code"] == "control_unavailable"
+            assert "restricted" in body["message"]
+
+        snapshot, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "browser"}
+        )
+        assert ok(snapshot)["mime"] == "image/jpeg"
+
+        viewed, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        session_id = ok(viewed)["session_id"]
+        turned_on, _ = await request(
+            client, "screen.control", {"session_id": session_id, "on": True}
+        )
+        assert error_body(turned_on)["code"] == "control_unavailable"
+        sent, _ = await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "move", "x": 0.5, "y": 0.5},
+            },
+        )
+        assert error_body(sent)["code"] == "control_unavailable"
+        await request(client, "screen.close", {"session_id": session_id})
+
+
+async def test_restricted_profile_mid_session_refuses_input_but_releases_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control
+    from sevn.computer.control import is_paused
+    from sevn.control import native
+
+    load_modules("sevn.http")
+    state = {"restricted": False}
+    injected: list[dict[str, object]] = []
+
+    async def is_restricted() -> bool:
+        return state["restricted"]
+
+    async def fake_inject(
+        _bot_id: str,
+        _source: str,
+        event: dict[str, object],
+        _width: int,
+        _height: int,
+    ) -> None:
+        injected.append(dict(event))
+
+    monkeypatch.setattr(native, "restricted_host", is_restricted)
+    monkeypatch.setattr(control, "inject_input", fake_inject)
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+        await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "down", "x": 0.5, "y": 0.5, "button": 0},
+            },
+        )
+        assert injected[-1]["t"] == "down"
+        state["restricted"] = True
+        blocked, _ = await request(
+            client,
+            "screen.input",
+            {
+                "session_id": session_id,
+                "event": {"t": "move", "x": 0.6, "y": 0.6},
+            },
+        )
+        assert error_body(blocked)["code"] == "control_unavailable"
+        assert [event["t"] for event in injected] == ["down"]
+
+        released, _ = await request(
+            client, "screen.control", {"session_id": session_id, "on": False}
+        )
+        assert ok(released) == {"ok": True, "control": False, "paused": False}
+        assert [event["t"] for event in injected] == ["down", "up"]
+        assert is_paused(bot["id"]) is False
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+
+
 async def test_screen_errors_use_declared_protocol_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1425,9 +1702,19 @@ def test_input_contract_accepts_drag_button_and_dom_ids() -> None:
     for raw, expected in ((0, 0), (3, 3), (4, 4), ("back", "back"), ("forward", "forward")):
         event = validate_event({"t": "down", "x": 0.25, "y": 0.75, "button": raw})
         assert event["button"] == expected
+        assert event["click_count"] == 1
+    assert (
+        validate_event({"t": "up", "x": 0.25, "y": 0.75, "button": 0, "click_count": 3})[
+            "click_count"
+        ]
+        == 3
+    )
     for invalid in (True, -1, 5, "side", "9"):
         with pytest.raises(ComputerError):
             validate_event({"t": "move", "x": 0.25, "y": 0.75, "button": invalid})
+    for invalid in (0, 4, -1, True, "2", 2.0):
+        with pytest.raises(ComputerError):
+            validate_event({"t": "down", "x": 0.25, "y": 0.75, "button": 0, "click_count": invalid})
 
 
 def test_mac_injection_maps_drags_buttons_and_forward_delete(
@@ -1436,6 +1723,7 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
     from sevn.computer import control
 
     mouse_events: list[tuple[int, int]] = []
+    click_states: list[tuple[int, int]] = []
     key_events: list[tuple[int, bool]] = []
 
     class Fn:
@@ -1455,11 +1743,16 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
         key_events.append((int(args[1]), bool(args[2])))
         return 2
 
+    def set_click_state(*args: object) -> object:
+        click_states.append((int(args[1]), int(args[2])))
+        return None
+
     class FakeCG:
         CGEventCreateMouseEvent = Fn(mouse_event)
         CGEventPost = Fn()
         CGEventCreateKeyboardEvent = Fn(key_event)
         CGEventSetFlags = Fn()
+        CGEventSetIntegerValueField = Fn(set_click_state)
         CGEventKeyboardSetUnicodeString = Fn()
         CFRelease = Fn()
 
@@ -1483,6 +1776,23 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
             {"t": "up", "x": 0.2, "y": 0.3, "button": raw_button}, 0.2, 0.3, 100, 100
         )
         assert mouse_events[-1] == (phase, button), raw_button
+    click_states.clear()
+    control._inject_macos(
+        {"t": "down", "x": 0.2, "y": 0.3, "button": 0, "click_count": 2},
+        0.2,
+        0.3,
+        100,
+        100,
+    )
+    assert click_states == [(1, 2)]
+    control._inject_macos(
+        {"t": "up", "x": 0.2, "y": 0.3, "button": 0, "click_count": 2},
+        0.2,
+        0.3,
+        100,
+        100,
+    )
+    assert click_states == [(1, 2), (1, 2)]
     for key, keycode in (("Delete", 117), ("Backspace", 51)):
         control._inject_macos({"t": "key", "key": key}, 0.0, 0.0, 100, 100)
         assert key_events[-2:] == [(keycode, True), (keycode, False)], key
@@ -1516,7 +1826,7 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
         def __init__(self) -> None:
             self.XOpenDisplay = Fn(lambda *_args: 1)
             self.XCloseDisplay = Fn()
-            self.XStringToKeysym = Fn(lambda name: keysyms.get(name, 0x1000 + len(name)))
+            self.XStringToKeysym = Fn(lambda name: keysyms.get(name, 0))
             self.XKeysymToKeycode = Fn(lambda _display, sym: int(sym) & 0xFF)
             self.XFlush = Fn()
 
@@ -1592,7 +1902,7 @@ def test_x11_text_and_paste_reject_unmapped_unicode_without_partial_input(
         def __call__(self, *args: object) -> object:
             return self._fn(*args) if self._fn is not None else None
 
-    keysyms = {b"h": 0x68, b"i": 0x69, b"space": 0x20}
+    keysyms = {b"h": 0x68, b"i": 0x69, b"space": 0x20, b"Shift_L": 0xE1}
 
     class FakeX11:
         def __init__(self) -> None:
@@ -1600,7 +1910,9 @@ def test_x11_text_and_paste_reject_unmapped_unicode_without_partial_input(
             self.XCloseDisplay = Fn()
             self.XStringToKeysym = Fn(lambda name: keysyms.get(name, 0))
             self.XKeysymToKeycode = Fn(
-                lambda _display, sym: int(sym) if 0x20 <= int(sym) <= 0x7E else 0
+                lambda _display, sym: (
+                    int(sym) if 0x20 <= int(sym) <= 0x7E or int(sym) == 0xE1 else 0
+                )
             )
             self.XFlush = Fn()
 
@@ -1621,6 +1933,14 @@ def test_x11_text_and_paste_reject_unmapped_unicode_without_partial_input(
     )
     control._inject_x11({"t": "text", "text": "hi"}, 0.0, 0.0, 100, 100)
     assert key_events == [(0x68, 1), (0x68, 0), (0x69, 1), (0x69, 0)]
+    key_events.clear()
+    url = "https://a.b/c?d=1&a_b~"
+    control._inject_x11({"t": "paste", "text": url}, 0.0, 0.0, 100, 100)
+    expected_keys = sum(
+        4 if (char in control._X11_SHIFTED or (char.isascii() and char.isupper())) else 2
+        for char in url
+    )
+    assert len(key_events) == expected_keys
     for kind, text in (("text", "hi é"), ("paste", "hi 😀")):
         key_events.clear()
         with pytest.raises(ComputerError) as caught:
@@ -1651,7 +1971,7 @@ def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(
         def __init__(self) -> None:
             self.XOpenDisplay = Fn(lambda *_args: 1)
             self.XCloseDisplay = Fn()
-            self.XStringToKeysym = Fn(lambda name: 0x1000 + len(name))
+            self.XStringToKeysym = Fn(lambda _name: 0)
             self.XKeysymToKeycode = Fn(lambda _display, sym: int(sym) & 0xFF)
             self.XFlush = Fn()
 

@@ -15,7 +15,7 @@ import ctypes
 import math
 import sys
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from typing import Final, cast
 
 from sevn.computer.errors import ComputerError
@@ -329,6 +329,15 @@ def _string(event: dict[str, JsonValue], name: str, limit: int) -> str:
     return value
 
 
+def _click_count(event: Mapping[str, object]) -> int:
+    value = event.get("click_count")
+    if value is None:
+        return 1
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 3:
+        raise ComputerError("invalid_params", "input click_count must be an integer from 1 to 3")
+    return value
+
+
 def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
     """Validate one D4 input event. Returns a clean copy without unknown fields."""
     kind = event.get("t")
@@ -349,6 +358,8 @@ def validate_event(event: dict[str, JsonValue]) -> dict[str, object]:
                     _check_button(button)
                 if kind in {"down", "up"} or button is not None:
                     clean["button"] = button
+                if kind in {"down", "up"}:
+                    clean["click_count"] = _click_count(event)
             if kind == "wheel":
                 for name in ("dx", "dy"):
                     value = _finite_number(event, name, required=False)
@@ -539,7 +550,13 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
         if event.get("button") is not None:
             mapped["button"] = event.get("button")
     elif kind in {"down", "up"}:
-        mapped = {"type": kind, "x": x, "y": y, "button": event.get("button")}
+        mapped = {
+            "type": kind,
+            "x": x,
+            "y": y,
+            "button": event.get("button"),
+            "clickCount": _click_count(event),
+        }
     elif kind == "wheel":
         mapped = {
             "type": "scroll",
@@ -603,6 +620,8 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
     cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
     cg.CGEventSetFlags.restype = None
     cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    cg.CGEventSetIntegerValueField.restype = None
+    cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
     cg.CGEventKeyboardSetUnicodeString.argtypes = [
         ctypes.c_void_p,
         ctypes.c_ulong,
@@ -614,9 +633,12 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
     mods = _mod_names(event)
     flags = _mac_flags(mods)
 
-    def post_mouse(phase: int, button: int) -> None:
+    def post_mouse(phase: int, button: int, click_state: int | None = None) -> None:
         cg_event = cg.CGEventCreateMouseEvent(None, phase, point, button)
         if cg_event:
+            if click_state is not None:
+                # kCGMouseEventClickState = 1
+                cg.CGEventSetIntegerValueField(cg_event, 1, click_state)
             cg.CGEventPost(0, cg_event)
             cg.CFRelease(cg_event)
 
@@ -648,7 +670,11 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             post_mouse(drag_phase, button)
     elif kind in {"down", "up"}:
         button, down_phase, up_phase = _mac_button(event.get("button"))
-        post_mouse(down_phase if kind == "down" else up_phase, button)
+        post_mouse(
+            down_phase if kind == "down" else up_phase,
+            button,
+            _click_count(event),
+        )
     elif kind == "wheel":
         dx = round(cast("float", event.get("dx", 0.0)))
         dy = round(cast("float", event.get("dy", 0.0)))
@@ -726,24 +752,26 @@ def _x11_send_key(
     return True
 
 
+def _x11_keysym(x11: ctypes.CDLL, char: str) -> int:
+    encoded = char.encode("utf-8")
+    sym = int(x11.XStringToKeysym(encoded)) if len(encoded) == 1 else 0
+    if sym != 0:
+        return sym
+    codepoint = ord(char)
+    return codepoint if 0x20 <= codepoint <= 0xFF else 0x01000000 | codepoint
+
+
 def _x11_char_keysym(x11: ctypes.CDLL, char: str) -> tuple[int, bool]:
     if char == "\n":
         char = "\r"
     named = {"\r": "Return", "\t": "Tab", " ": "space"}
     if char in named:
         return int(x11.XStringToKeysym(named[char].encode("utf-8"))), False
-    if char.isalpha() and char.isupper():
-        sym = int(x11.XStringToKeysym(char.lower().encode("utf-8")))
-        return sym, True
+    if char.isascii() and char.isalpha() and char.isupper():
+        return _x11_keysym(x11, char.lower()), True
     if char in _X11_SHIFTED:
-        sym = int(x11.XStringToKeysym(_X11_SHIFTED[char].encode("utf-8")))
-        return sym, True
-    encoded = char.encode("utf-8")
-    sym = int(x11.XStringToKeysym(encoded)) if len(encoded) == 1 else 0
-    if sym == 0:
-        codepoint = ord(char)
-        sym = codepoint if 0x20 <= codepoint <= 0xFF else 0x01000000 | codepoint
-    return sym, False
+        return _x11_keysym(x11, _X11_SHIFTED[char]), True
+    return _x11_keysym(x11, char), False
 
 
 _X11_BUTTONS: Final[dict[int, int]] = {0: 1, 1: 2, 2: 3, 3: 8, 4: 9}

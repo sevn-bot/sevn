@@ -205,6 +205,20 @@ async def test_assist_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             ],
         ),
         (
+            {"type": "down", "x": 10, "y": 20, "button": 0, "clickCount": 2},
+            "Input.dispatchMouseEvent",
+            [
+                {"type": "mousePressed", "x": 10, "y": 20, "button": "left", "clickCount": 2},
+            ],
+        ),
+        (
+            {"type": "up", "x": 10, "y": 20, "button": 0, "clickCount": 3},
+            "Input.dispatchMouseEvent",
+            [
+                {"type": "mouseReleased", "x": 10, "y": 20, "button": "left", "clickCount": 3},
+            ],
+        ),
+        (
             {"type": "scroll", "x": 5, "y": 6, "dy": 120},
             "Input.dispatchMouseEvent",
             [{"type": "mouseWheel", "x": 5, "y": 6, "deltaY": 120}],
@@ -245,6 +259,8 @@ async def test_input_events_dispatch_to_cdp(
         {"type": "teleport", "x": 1, "y": 1},
         {"type": "click"},
         {"type": "click", "x": "1", "y": 2},
+        {"type": "down", "x": 1, "y": 2, "clickCount": 4},
+        {"type": "up", "x": 1, "y": 2, "clickCount": "2"},
         {"type": "key"},
         {"type": "text", "text": 5},
     ],

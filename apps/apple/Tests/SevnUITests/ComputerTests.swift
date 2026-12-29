@@ -267,7 +267,12 @@ final class ComputerTests: XCTestCase {
         view.enabled = true
         var events: [JSONObject] = []
         view.onInput = { events.append($0) }
-        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+        func mouse(
+            _ type: NSEvent.EventType,
+            x: CGFloat,
+            y: CGFloat,
+            clickCount: Int = 1
+        ) throws -> NSEvent {
             try XCTUnwrap(
                 NSEvent.mouseEvent(
                     with: type,
@@ -277,7 +282,7 @@ final class ComputerTests: XCTestCase {
                     windowNumber: 0,
                     context: nil,
                     eventNumber: 1,
-                    clickCount: 1,
+                    clickCount: clickCount,
                     pressure: 1
                 )
             )
@@ -299,6 +304,10 @@ final class ComputerTests: XCTestCase {
                 "down:1", "move:1", "up:1",
             ]
         )
+        events.removeAll()
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 50, y: 25, clickCount: 2))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 50, y: 25, clickCount: 2))
+        XCTAssertEqual(events.map { $0["click_count"]?.intValue }, [2, 2])
     }
 
     func testControlPointerUsesFittedVideoRectAndIgnoresLetterbox() throws {

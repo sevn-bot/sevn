@@ -12,6 +12,11 @@ function clamp(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+function clickCount(detail: number): number {
+  if (!Number.isFinite(detail)) return 1;
+  return Math.max(1, Math.min(3, Math.trunc(detail) || 1));
+}
+
 function pointAt(
   element: HTMLElement,
   clientX: number,
@@ -59,7 +64,13 @@ export function ControlLayer({
       if (element === null) return;
       const next = pointAt(element, event.clientX, event.clientY);
       lastPoint.current = next;
-      onInput({ t: "up", x: next.x, y: next.y, button: event.button });
+      onInput({
+        t: "up",
+        x: next.x,
+        y: next.y,
+        button: event.button,
+        click_count: clickCount(event.detail),
+      });
     };
     const dragMove = (event: globalThis.MouseEvent) => {
       if (pressed.current.size === 0) return;
@@ -120,7 +131,13 @@ export function ControlLayer({
         } else {
           pressed.current.delete(event.button);
         }
-        onInput({ t: kind, x, y, button: event.button });
+        onInput({
+          t: kind,
+          x,
+          y,
+          button: event.button,
+          click_count: clickCount(event.detail),
+        });
       }
     };
   }

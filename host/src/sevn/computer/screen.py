@@ -99,6 +99,9 @@ _WAYLAND_REASON: Final = "Wayland portal control is unavailable (view-only)"
 _WAYLAND_UNAVAILABLE_REASON: Final = (
     "Wayland desktop capture requires the XDG desktop portal, which is not implemented"
 )
+_RESTRICTED_CONTROL_REASON: Final = (
+    "remote control is unavailable under the restricted host profile"
+)
 
 
 class _Ctx(Protocol):
@@ -180,16 +183,22 @@ async def _known_bot(bot_id: str) -> BotRecord:
     return await BotService().get(bot_id)
 
 
-def _linux_sources(settings: Settings, bot: BotRecord) -> list[Source]:
+def _linux_sources(settings: Settings, bot: BotRecord, *, restricted: bool) -> list[Source]:
     if settings.screen.enabled is False:
         return [
             Source("desktop", False, "unavailable", False, "screen capture is turned off"),
-            _browser_source(bot),
+            _browser_source(bot, restricted=restricted),
         ]
     if settings.screen.test_pattern:
         return [
-            Source("desktop", True, "available", True, None),
-            _browser_source(bot),
+            Source(
+                "desktop",
+                True,
+                "available",
+                not restricted,
+                _RESTRICTED_CONTROL_REASON if restricted else None,
+            ),
+            _browser_source(bot, restricted=restricted),
         ]
     display = os.environ.get("DISPLAY", "").strip()
     wayland = (
@@ -203,25 +212,46 @@ def _linux_sources(settings: Settings, bot: BotRecord) -> list[Source]:
     elif wayland:
         desktop = Source("desktop", True, "available", False, _WAYLAND_REASON)
     else:
-        desktop = Source("desktop", True, "available", True, None)
-    return [desktop, _browser_source(bot)]
+        desktop = Source(
+            "desktop",
+            True,
+            "available",
+            not restricted,
+            _RESTRICTED_CONTROL_REASON if restricted else None,
+        )
+    return [desktop, _browser_source(bot, restricted=restricted)]
 
 
-def _browser_source(bot: BotRecord) -> Source:
+def _browser_source(bot: BotRecord, *, restricted: bool = False) -> Source:
     if not bot.browser_enabled:
         return Source("browser", False, "unavailable", False, "browser tools are off for this bot")
-    return Source("browser", True, "available", True, None)
+    return Source(
+        "browser",
+        True,
+        "available",
+        not restricted,
+        _RESTRICTED_CONTROL_REASON if restricted else None,
+    )
 
 
 async def sources(bot_id: str) -> list[Source]:
     """List the sources this host can offer a bot right now (D1/D3/D8)."""
+    from sevn.control.native import restricted_host
+
     bot = await _known_bot(bot_id)
     settings = await asyncio.to_thread(Settings.load)
+    restricted = await restricted_host()
     platform = host_platform()
     if settings.screen.enabled is False:
         host = Source("host", False, "unavailable", False, "screen capture is turned off")
     elif settings.screen.test_pattern:
-        host = Source("host", True, "available", True, "test pattern")
+        host = Source(
+            "host",
+            True,
+            "available",
+            not restricted,
+            _RESTRICTED_CONTROL_REASON if restricted else "test pattern",
+        )
     elif platform == "darwin":
         if not screen_recording_allowed():
             host = Source(
@@ -232,16 +262,22 @@ async def sources(bot_id: str) -> list[Source]:
                 "Screen Recording permission is needed",
             )
         else:
-            can_control = accessibility_allowed()
+            can_control = accessibility_allowed() and not restricted
             host = Source(
                 "host",
                 True,
                 "available",
                 can_control,
-                None if can_control else "Accessibility permission is needed for control",
+                None
+                if can_control
+                else (
+                    _RESTRICTED_CONTROL_REASON
+                    if restricted
+                    else "Accessibility permission is needed for control"
+                ),
             )
     elif platform.startswith("linux"):
-        desktop_list = _linux_sources(settings, bot)
+        desktop_list = _linux_sources(settings, bot, restricted=restricted)
         return [*desktop_list]
     else:
         host = Source(
@@ -251,9 +287,7 @@ async def sources(bot_id: str) -> list[Source]:
             False,
             "screen capture is not supported on this host",
         )
-    if platform != "darwin":
-        return [host, _browser_source(bot)]
-    return [host, _browser_source(bot)]
+    return [host, _browser_source(bot, restricted=restricted)]
 
 
 def _find(sources_list: list[Source], source: SourceName) -> Source | None:
@@ -665,6 +699,10 @@ async def control_session(
         raise _protocol_error("not_found", "screen session not found")
     _require_owner(ctx, live)
     if on:
+        from sevn.control.native import restricted_host
+
+        if await restricted_host():
+            raise _protocol_error("control_unavailable", _RESTRICTED_CONTROL_REASON)
         if not live.control_available:
             raise _protocol_error("control_unavailable", "this source cannot be controlled")
         live.control_on = True
@@ -700,6 +738,10 @@ async def send_input(
     if live is None:
         raise _protocol_error("not_found", "screen session not found")
     _require_owner(ctx, live)
+    from sevn.control.native import restricted_host
+
+    if await restricted_host():
+        raise _protocol_error("control_unavailable", _RESTRICTED_CONTROL_REASON)
     if not live.control_on:
         raise _protocol_error("not_interactive", "take control before sending input")
     try:

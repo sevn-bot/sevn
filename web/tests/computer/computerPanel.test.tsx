@@ -1072,3 +1072,38 @@ test("a host disconnect collapses an expanded screen view", async () => {
   );
   expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
 });
+
+test("control forwards double-click count on down and up", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
+  );
+  const take = await screen.findByRole("button", { name: "Take control" });
+  fireEvent.click(take);
+  await screen.findByRole("button", { name: "Release control" });
+  const layer = screen.getByLabelText("Screen control");
+  fireEvent.mouseDown(layer, {
+    clientX: 320,
+    clientY: 100,
+    button: 0,
+    detail: 2,
+  });
+  fireEvent.mouseUp(layer, {
+    clientX: 320,
+    clientY: 100,
+    button: 0,
+    detail: 2,
+  });
+  await vi.waitFor(() => {
+    const clicks = fake.calls
+      .filter((call) => call.method === "screen.input")
+      .map((call) => call.params.event as Record<string, unknown>)
+      .filter((event) => event.t === "down" || event.t === "up");
+    expect(clicks.map((event) => [event.t, event.click_count])).toEqual([
+      ["down", 2],
+      ["up", 2],
+    ]);
+  });
+});

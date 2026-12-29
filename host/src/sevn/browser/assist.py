@@ -212,6 +212,15 @@ def _mouse_button(value: object) -> str:
     return {0: "left", 1: "middle", 2: "right", 3: "back", 4: "forward"}.get(number, "left")
 
 
+def _click_count(event: Mapping[str, object]) -> int:
+    value = event.get("clickCount", 1)
+    if value is None:
+        return 1
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 3:
+        raise BrowserError("invalid_params", "input clickCount must be an integer from 1 to 3")
+    return value
+
+
 def _key_modifiers(event: Mapping[str, object]) -> int:
     mods = event.get("mods")
     if not isinstance(mods, list):
@@ -265,7 +274,7 @@ async def dispatch_input(session: CDPSession, event: Mapping[str, object]) -> No
                 "x": x,
                 "y": y,
                 "button": _mouse_button(event.get("button")),
-                "clickCount": 1,
+                "clickCount": _click_count(event),
             },
         )
     elif kind == "scroll":

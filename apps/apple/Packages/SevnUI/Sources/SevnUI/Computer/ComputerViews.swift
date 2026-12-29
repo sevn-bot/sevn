@@ -239,7 +239,13 @@ public final class ScreenControlView: NSView {
         }
     }
 
-    private func send(_ kind: String, x: Double, y: Double, button: Int? = nil) {
+    private func send(
+        _ kind: String,
+        x: Double,
+        y: Double,
+        button: Int? = nil,
+        clickCount: Int? = nil
+    ) {
         var payload: JSONObject = [
             "t": .string(kind),
             "x": .double(x),
@@ -247,6 +253,9 @@ public final class ScreenControlView: NSView {
         ]
         if let button {
             payload["button"] = .int(button)
+        }
+        if let clickCount {
+            payload["click_count"] = .int(min(3, max(1, clickCount)))
         }
         onInput?(payload)
     }
@@ -261,7 +270,7 @@ public final class ScreenControlView: NSView {
         let button = domButton(for: event)
         guard let (x, y) = normalized(event) else { return }
         pressedButtons.insert(button)
-        send("down", x: x, y: y, button: button)
+        send("down", x: x, y: y, button: button, clickCount: event.clickCount)
     }
 
     private func pointerUp(_ event: NSEvent) {
@@ -269,7 +278,7 @@ public final class ScreenControlView: NSView {
         let button = domButton(for: event)
         guard pressedButtons.remove(button) != nil else { return }
         guard let (x, y) = normalized(event, clamp: true) else { return }
-        send("up", x: x, y: y, button: button)
+        send("up", x: x, y: y, button: button, clickCount: event.clickCount)
     }
 
     private func pointerDragged(_ event: NSEvent) {
