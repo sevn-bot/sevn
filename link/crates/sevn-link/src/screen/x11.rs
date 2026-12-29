@@ -2,9 +2,143 @@
 
 use super::{Frame, ScreenError};
 
+/// Largest frame sent to the software H.264 encoder from an X11 desktop.
+pub const MAX_CAPTURE_WIDTH: u32 = 1920;
+pub const MAX_CAPTURE_HEIGHT: u32 = 1200;
+
 /// Crop dimensions to the largest positive even rectangle the encoders accept.
 pub fn even_dimensions(width: u32, height: u32) -> (u32, u32) {
     (width & !1, height & !1)
+}
+
+/// Largest even rectangle within the capture bounds that preserves the source aspect ratio.
+pub fn target_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let (width, height) = even_dimensions(width, height);
+    if width == 0 || height == 0 {
+        return (0, 0);
+    }
+    if width <= MAX_CAPTURE_WIDTH && height <= MAX_CAPTURE_HEIGHT {
+        return (width, height);
+    }
+    let (target_width, target_height) = if u64::from(width) * u64::from(MAX_CAPTURE_HEIGHT)
+        >= u64::from(height) * u64::from(MAX_CAPTURE_WIDTH)
+    {
+        (
+            MAX_CAPTURE_WIDTH,
+            (u64::from(height) * u64::from(MAX_CAPTURE_WIDTH) / u64::from(width)) as u32,
+        )
+    } else {
+        (
+            (u64::from(width) * u64::from(MAX_CAPTURE_HEIGHT) / u64::from(height)) as u32,
+            MAX_CAPTURE_HEIGHT,
+        )
+    };
+    ((target_width & !1).max(2), (target_height & !1).max(2))
+}
+
+/// The pixel layout of a ZPixmap `XImage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelLayout {
+    pub bits_per_pixel: u32,
+    pub byte_order: i32,
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+}
+
+/// Convert contiguous ZPixmap rows into an RGB8 frame bounded by the target dimensions.
+pub fn decode_rows(
+    data: &[u8],
+    row_stride: usize,
+    source_width: u32,
+    source_height: u32,
+    target_width: u32,
+    target_height: u32,
+    layout: PixelLayout,
+) -> Result<Vec<u8>, ScreenError> {
+    if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
+        return Err(ScreenError::Capture(
+            "the X11 image has no pixels".to_owned(),
+        ));
+    }
+    if !(8..=32).contains(&layout.bits_per_pixel) || !layout.bits_per_pixel.is_multiple_of(8) {
+        return Err(ScreenError::Capture(format!(
+            "unsupported X11 pixel layout ({} bits per pixel)",
+            layout.bits_per_pixel
+        )));
+    }
+    if layout.byte_order != 0 && layout.byte_order != 1 {
+        return Err(ScreenError::Capture(
+            "unsupported X11 byte order".to_owned(),
+        ));
+    }
+    let bytes_per_pixel = (layout.bits_per_pixel / 8) as usize;
+    let row_bytes = (source_width as usize)
+        .checked_mul(bytes_per_pixel)
+        .ok_or_else(|| ScreenError::Capture("X11 image row is too large".to_owned()))?;
+    if row_stride < row_bytes {
+        return Err(ScreenError::Capture(
+            "X11 image rows are shorter than the image width".to_owned(),
+        ));
+    }
+    let needed = row_stride
+        .checked_mul(source_height as usize)
+        .ok_or_else(|| ScreenError::Capture("X11 image is too large".to_owned()))?;
+    if data.len() < needed {
+        return Err(ScreenError::Capture(
+            "X11 image data is truncated".to_owned(),
+        ));
+    }
+    let target_width_usize = target_width as usize;
+    let target_height_usize = target_height as usize;
+    let source_width_usize = source_width as usize;
+    let source_height_usize = source_height as usize;
+    let mut rgb = vec![0_u8; target_width_usize * target_height_usize * 3];
+    for target_y in 0..target_height_usize {
+        let source_y = ((target_y * 2 + 1) * source_height_usize) / (target_height_usize * 2);
+        let row_start = source_y * row_stride;
+        let row = &data[row_start..row_start + row_bytes];
+        let out_row = target_y * target_width_usize * 3;
+        for target_x in 0..target_width_usize {
+            let source_x = ((target_x * 2 + 1) * source_width_usize) / (target_width_usize * 2);
+            let pixel = read_pixel(row, source_x, bytes_per_pixel, layout);
+            let index = out_row + target_x * 3;
+            rgb[index] = channel(pixel, layout.red_mask);
+            rgb[index + 1] = channel(pixel, layout.green_mask);
+            rgb[index + 2] = channel(pixel, layout.blue_mask);
+        }
+    }
+    Ok(rgb)
+}
+
+fn read_pixel(row: &[u8], x: usize, bytes_per_pixel: usize, layout: PixelLayout) -> u32 {
+    let start = x * bytes_per_pixel;
+    let bytes = &row[start..start + bytes_per_pixel];
+    let mut value = 0_u32;
+    if layout.byte_order == 0 {
+        for (index, byte) in bytes.iter().enumerate() {
+            value |= u32::from(*byte) << (index * 8);
+        }
+    } else {
+        for byte in bytes {
+            value = (value << 8) | u32::from(*byte);
+        }
+    }
+    if layout.bits_per_pixel < 32 {
+        value & ((1_u32 << layout.bits_per_pixel) - 1)
+    } else {
+        value
+    }
+}
+
+fn channel(pixel: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max = u64::from(mask >> shift);
+    let value = u64::from((pixel & mask) >> shift);
+    ((value * 255 + max / 2) / max) as u8
 }
 
 #[cfg(target_os = "linux")]
@@ -18,36 +152,34 @@ mod xlib {
     pub type Display = c_void;
     pub type Drawable = c_ulong;
 
-    pub type GetPixel = unsafe extern "C" fn(*mut XImage, c_int, c_int) -> c_ulong;
-
     #[repr(C)]
     pub struct XImageFuncs {
-        pub create_image: *mut c_void,
+        _create_image: *mut c_void,
         pub destroy_image: Option<unsafe extern "C" fn(*mut XImage) -> c_int>,
-        pub get_pixel: Option<GetPixel>,
-        pub put_pixel: *mut c_void,
-        pub sub_image: *mut c_void,
-        pub add_pixel: *mut c_void,
+        _get_pixel: *mut c_void,
+        _put_pixel: *mut c_void,
+        _sub_image: *mut c_void,
+        _add_pixel: *mut c_void,
     }
 
     #[repr(C)]
     pub struct XImage {
         pub width: c_int,
         pub height: c_int,
-        pub xoffset: c_int,
-        pub format: c_int,
+        _xoffset: c_int,
+        _format: c_int,
         pub data: *mut c_char,
         pub byte_order: c_int,
-        pub bitmap_unit: c_int,
-        pub bitmap_bit_order: c_int,
-        pub bitmap_pad: c_int,
-        pub depth: c_int,
+        _bitmap_unit: c_int,
+        _bitmap_bit_order: c_int,
+        _bitmap_pad: c_int,
+        _depth: c_int,
         pub bytes_per_line: c_int,
         pub bits_per_pixel: c_int,
         pub red_mask: c_ulong,
         pub green_mask: c_ulong,
         pub blue_mask: c_ulong,
-        pub obdata: *mut c_void,
+        _obdata: *mut c_void,
         pub funcs: XImageFuncs,
     }
 
@@ -121,9 +253,9 @@ mod xlib {
         }
     }
 }
+
 #[cfg(target_os = "linux")]
 pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
-    use super::ScreenError;
     use std::ptr;
 
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
@@ -187,33 +319,55 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
                 "could not capture the X11 root window".to_owned(),
             ));
         }
-        let Some(get_pixel) = (*image).funcs.get_pixel else {
-            if let Some(destroy) = (*image).funcs.destroy_image {
-                destroy(image);
+        let result = (|| -> Result<Frame, ScreenError> {
+            let header = &*image;
+            if header.width < frame_width as i32 || header.height < frame_height as i32 {
+                return Err(ScreenError::Capture(
+                    "the X11 image is smaller than the captured desktop".to_owned(),
+                ));
             }
-            (xlib.close_display)(display);
-            return Err(ScreenError::Capture(
-                "the X11 image has no pixel reader".to_owned(),
-            ));
-        };
-        let width_usize = frame_width as usize;
-        let height_usize = frame_height as usize;
-        let mut rgb = vec![0_u8; width_usize * height_usize * 3];
-        for row in 0..height_usize {
-            for column in 0..width_usize {
-                let pixel = get_pixel(image, column as i32, row as i32);
-                let index = (row * width_usize + column) * 3;
-                rgb[index] = ((pixel >> 16) & 0xff) as u8;
-                rgb[index + 1] = ((pixel >> 8) & 0xff) as u8;
-                rgb[index + 2] = (pixel & 0xff) as u8;
+            if header.data.is_null() {
+                return Err(ScreenError::Capture(
+                    "the X11 image has no pixel data".to_owned(),
+                ));
             }
-        }
+            let bits_per_pixel = u32::try_from(header.bits_per_pixel)
+                .map_err(|_| ScreenError::Capture("unsupported X11 pixel layout".to_owned()))?;
+            let byte_order = i32::from(header.byte_order);
+            let row_stride = usize::try_from(header.bytes_per_line)
+                .map_err(|_| ScreenError::Capture("unsupported X11 image stride".to_owned()))?;
+            let layout = PixelLayout {
+                bits_per_pixel,
+                byte_order,
+                red_mask: u32::try_from(header.red_mask)
+                    .map_err(|_| ScreenError::Capture("unsupported X11 red mask".to_owned()))?,
+                green_mask: u32::try_from(header.green_mask)
+                    .map_err(|_| ScreenError::Capture("unsupported X11 green mask".to_owned()))?,
+                blue_mask: u32::try_from(header.blue_mask)
+                    .map_err(|_| ScreenError::Capture("unsupported X11 blue mask".to_owned()))?,
+            };
+            let bytes = row_stride
+                .checked_mul(frame_height as usize)
+                .ok_or_else(|| ScreenError::Capture("X11 image is too large".to_owned()))?;
+            let data = std::slice::from_raw_parts(header.data as *const u8, bytes);
+            let (target_width, target_height) = target_dimensions(frame_width, frame_height);
+            let rgb = decode_rows(
+                data,
+                row_stride,
+                frame_width,
+                frame_height,
+                target_width,
+                target_height,
+                layout,
+            )?;
+            Ok(Frame::new(target_width, target_height, timestamp_us, rgb))
+        })();
         // XDestroyImage is an Xlib C macro that invokes the image's destroy_image callback.
         if let Some(destroy) = (*image).funcs.destroy_image {
             destroy(image);
         }
         (xlib.close_display)(display);
-        Ok(Frame::new(frame_width, frame_height, timestamp_us, rgb))
+        result
     }
 }
 

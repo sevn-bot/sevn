@@ -467,6 +467,119 @@ fn x11_dimensions_crop_to_positive_even_frame() {
 }
 
 #[test]
+fn x11_target_dimensions_bound_capture_while_preserving_aspect() {
+    use sevn_link::screen::x11::{MAX_CAPTURE_HEIGHT, MAX_CAPTURE_WIDTH, target_dimensions};
+
+    assert_eq!(target_dimensions(800, 600), (800, 600));
+    assert_eq!(target_dimensions(1365, 768), (1364, 768));
+    assert_eq!(target_dimensions(3840, 2160), (1920, 1080));
+    assert_eq!(
+        target_dimensions(2560, 1600),
+        (MAX_CAPTURE_WIDTH, MAX_CAPTURE_HEIGHT)
+    );
+    assert_eq!(target_dimensions(1080, 1920), (674, 1200));
+    assert_eq!(target_dimensions(1, 1), (0, 0));
+}
+
+#[test]
+fn x11_decode_rows_reads_masked_pixels_by_byte_order_and_stride() {
+    use sevn_link::screen::x11::{PixelLayout, decode_rows};
+
+    let layout = PixelLayout {
+        bits_per_pixel: 32,
+        byte_order: 0,
+        red_mask: 0x00ff_0000,
+        green_mask: 0x0000_ff00,
+        blue_mask: 0x0000_00ff,
+    };
+    let little_endian = [
+        0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0x00, 0x00, 0xaa, 0xaa, 0xaa, 0xaa, //
+        0xff, 0x00, 0x00, 0x00, 0x1e, 0x14, 0x0a, 0x00, 0xbb, 0xbb, 0xbb, 0xbb,
+    ];
+    assert_eq!(
+        decode_rows(&little_endian, 12, 2, 2, 2, 2, layout).expect("little endian rows"),
+        vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30]
+    );
+    let big_endian = [
+        0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0xaa, 0xaa, 0xaa, 0xaa, //
+        0x00, 0x00, 0x00, 0xff, 0x00, 0x0a, 0x14, 0x1e, 0xbb, 0xbb, 0xbb, 0xbb,
+    ];
+    assert_eq!(
+        decode_rows(
+            &big_endian,
+            12,
+            2,
+            2,
+            2,
+            2,
+            PixelLayout {
+                byte_order: 1,
+                ..layout
+            }
+        )
+        .expect("big endian rows"),
+        vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30]
+    );
+
+    let packed_24 = PixelLayout {
+        bits_per_pixel: 24,
+        byte_order: 0,
+        red_mask: 0x00ff_0000,
+        green_mask: 0x0000_ff00,
+        blue_mask: 0x0000_00ff,
+    };
+    let rows_24 = [0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0xcc, 0xcc];
+    assert_eq!(
+        decode_rows(&rows_24, 8, 2, 1, 2, 1, packed_24).expect("24-bit rows"),
+        vec![255, 0, 0, 0, 0, 255]
+    );
+
+    let rgb565 = PixelLayout {
+        bits_per_pixel: 16,
+        byte_order: 0,
+        red_mask: 0xf800,
+        green_mask: 0x07e0,
+        blue_mask: 0x001f,
+    };
+    let rows_16 = [0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0xdd, 0xdd];
+    assert_eq!(
+        decode_rows(&rows_16, 8, 3, 1, 3, 1, rgb565).expect("16-bit rows"),
+        vec![255, 0, 0, 0, 255, 0, 0, 0, 255]
+    );
+}
+
+#[test]
+fn x11_decode_rows_downscales_from_contiguous_rows() {
+    use sevn_link::screen::x11::{PixelLayout, decode_rows};
+
+    let layout = PixelLayout {
+        bits_per_pixel: 32,
+        byte_order: 0,
+        red_mask: 0x00ff_0000,
+        green_mask: 0x0000_ff00,
+        blue_mask: 0x0000_00ff,
+    };
+    let mut data = Vec::new();
+    for y in 0..2 {
+        for x in 0..4 {
+            let pixel: u32 = if y == 0 {
+                0
+            } else {
+                match x {
+                    0 => 0x00ff_0000,
+                    1 => 0x0000_ff00,
+                    2 => 0x0000_00ff,
+                    _ => 0x00ff_ffff,
+                }
+            };
+            data.extend_from_slice(&pixel.to_le_bytes());
+        }
+    }
+    let rgb = decode_rows(&data, 16, 4, 2, 2, 1, layout).expect("downscaled frame");
+    assert_eq!(rgb, vec![0, 255, 0, 255, 255, 255]);
+}
+
+#[test]
 fn live_capture_rolls_back_partial_attach_and_rejects_asleep_display() {
     use sevn_link::screen::ScreenError;
     use sevn_link::screen::live::LiveCapture;
