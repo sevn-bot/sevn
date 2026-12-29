@@ -999,3 +999,49 @@ fn close_propagates() {
         session.listener.events()
     );
 }
+
+#[test]
+fn messages_are_sent_without_waiting_for_the_idle_timer() {
+    let session = ClientSession::connect();
+    session.wait_connected();
+    let mut to_host = Vec::new();
+    let mut to_client = Vec::new();
+    for index in 0..20 {
+        // Let both peers go idle, so nothing else wakes their loops.
+        std::thread::sleep(Duration::from_millis(30));
+        let text = json!({"t": "req", "id": format!("up-{index}"), "m": "x", "p": {}}).to_string();
+        let sent = Instant::now();
+        session.client.send_text(Channel::Rpc, text.clone());
+        session
+            .frames
+            .wait_for(
+                Duration::from_secs(5),
+                |frame| matches!(frame, Frame::ConnText { text: got, .. } if got == &text),
+            )
+            .expect("host did not receive the request");
+        to_host.push(sent.elapsed());
+
+        std::thread::sleep(Duration::from_millis(30));
+        let text = json!({"t": "res", "id": format!("down-{index}"), "r": {}}).to_string();
+        let sent = Instant::now();
+        session.send_host(Frame::ConnText {
+            conn_id: session.conn_id.clone(),
+            text: text.clone(),
+        });
+        assert!(
+            session.listener.wait_for(Duration::from_secs(5), |events| {
+                events.contains(&Recorded::Text(Channel::Rpc, text.clone()))
+            }),
+            "client did not receive the response"
+        );
+        to_client.push(sent.elapsed());
+    }
+    to_host.sort();
+    to_client.sort();
+    assert!(
+        to_host[10] < Duration::from_millis(50) && to_client[10] < Duration::from_millis(50),
+        "messages waited for the idle timer: to host {:?}, to client {:?}",
+        to_host[10],
+        to_client[10]
+    );
+}

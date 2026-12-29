@@ -936,18 +936,20 @@ def test_migrations_single_head() -> None:
     versions = repo_root() / "host" / "src" / "sevn" / "store" / "migrations" / "versions"
     assert len(list(versions.glob("*_screen_sessions.py"))) == 1
     ours = revision_ending("_screen_sessions")
+    assert ours == "0022_screen_sessions"
     assert script_head()
-    assert down_revision_of(ours) == "0019_browser_computer"
+    assert down_revision_of(ours) == "0021_push_registrations"
 
 
-def test_upgrade_from_previous_head(tmp_path: Path) -> None:
+def test_upgrade_from_push_registrations_head_applies_screen_sessions(tmp_path: Path) -> None:
     from alembic import command
     from sevn.store.db import _alembic_config
 
     path = tmp_path / "previous.db"
     config = _alembic_config()
     config.set_main_option("sqlalchemy.url", f"sqlite:///{path}")
-    command.upgrade(config, "0019_browser_computer")
+    command.upgrade(config, "0021_push_registrations")
+    stamp = "2026-01-01 09:00:00"
     with sqlite3.connect(path) as db:
         db.execute(
             """
@@ -959,20 +961,42 @@ def test_upgrade_from_previous_head(tmp_path: Path) -> None:
                 '2026-01-01 09:00:00', '2026-01-01 09:00:00')
             """
         )
+        db.execute(
+            """
+            INSERT INTO devices (id, name, platform, pubkey_ed25519, pubkey_x25519, scope,
+                created_at, last_seen, revoked_at, caps)
+            VALUES ('dev_fixture', 'Fixture phone', 'web', 'pk', NULL, 'member', ?,
+                NULL, NULL, NULL)
+            """,
+            (stamp,),
+        )
+        db.execute(
+            """
+            INSERT INTO push_registrations (id, device_id, pubkey_x25519, token, platform,
+                created_at, updated_at)
+            VALUES ('push_fixture', 'dev_fixture', NULL, NULL, 'web', ?, ?)
+            """,
+            (stamp, stamp),
+        )
         db.commit()
     command.upgrade(config, "head")
     with sqlite3.connect(path) as db:
         kept = db.execute("SELECT id FROM bots").fetchall()
+        push = db.execute("SELECT id, device_id FROM push_registrations").fetchall()
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
         columns = {item[1] for item in db.execute("PRAGMA table_info(screen_sessions)")}
     assert kept == [("bot_fixture",)]
+    assert push == [("push_fixture", "dev_fixture")]
+    assert "push_registrations" in tables
     assert "screen_sessions" in tables
     assert {"id", "bot_id", "device_id", "source", "mode", "started_at", "ended_at"} <= columns
-    command.downgrade(config, "0019_browser_computer")
+    command.downgrade(config, "0021_push_registrations")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT id FROM bots").fetchall() == [("bot_fixture",)]
+        assert db.execute("SELECT id FROM push_registrations").fetchall() == [("push_fixture",)]
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
     assert "screen_sessions" not in tables
+    assert "push_registrations" in tables
 
 
 def test_input_contract_accepts_drag_button_and_dom_ids() -> None:

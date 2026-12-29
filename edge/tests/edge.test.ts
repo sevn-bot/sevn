@@ -301,6 +301,7 @@ test("presence requires signed query", async () => {
   const query = new URLSearchParams({
     device: "dev_phone",
     ts: String(ts),
+    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
     sig: "c2ln",
   });
   const pending = env.mf.dispatchFetch(
@@ -311,6 +312,7 @@ test("presence requires signed query", async () => {
   );
   expect(queryFrame.device_id).toBe("dev_phone");
   expect(queryFrame.ts).toBe(ts);
+  expect(queryFrame.nonce).toBe("AAAAAAAAAAAAAAAAAAAAAA");
   expect(queryFrame.sig).toBe("c2ln");
   host.send({ t: "presence.result", id: queryFrame.id, online: true });
   const response = await pending;
@@ -659,4 +661,326 @@ test("captured host hello cannot replay to evict the active host", async () => {
   await sleep(20);
   expect(active.closed()).toBeNull();
   active.close();
+});
+
+test("pending peers are capped per host without counting accepted peers", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  const peers = [];
+  for (let index = 0; index < 8; index += 1) {
+    const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+    peer.send({
+      t: "hello",
+      device_id: `dev_pending_${index}`,
+      ts,
+      sig: "unverified",
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id ===
+          `dev_pending_${index}`,
+    );
+    peers.push(peer);
+  }
+  // Accepting one peer frees a pending slot; accepted peers are never counted or dropped.
+  const firstHello = await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_pending_0",
+  );
+  host.send({ t: "peer.accept", peer: firstHello.peer });
+  await peers[0]?.waitFor((message) => message.t === "peer.accepted");
+  const admitted = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  admitted.send({
+    t: "hello",
+    device_id: "dev_pending_8",
+    ts,
+    sig: "unverified",
+  });
+  await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_pending_8",
+  );
+  peers.push(admitted);
+  const extra = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  extra.send({
+    t: "hello",
+    device_id: "dev_over_cap",
+    ts,
+    sig: "unverified",
+  });
+  const closed = await extra.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  await sleep(20);
+  expect(
+    host.messages.filter((message) => message.t === "peer.hello"),
+  ).toHaveLength(9);
+  for (const peer of peers) {
+    peer.close();
+  }
+  host.close();
+});
+
+test("hellos forwarded to the host are rate limited per host", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  for (let index = 0; index < 16; index += 1) {
+    const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+    peer.send({
+      t: "hello",
+      device_id: `dev_rate_${index}`,
+      ts,
+      sig: "unverified",
+    });
+    const hello = await host.waitFor(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id ===
+          `dev_rate_${index}`,
+    );
+    host.send({ t: "peer.accept", peer: hello.peer });
+    await peer.waitFor((message) => message.t === "peer.accepted");
+    peer.close();
+  }
+  const limited = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  limited.send({
+    t: "hello",
+    device_id: "dev_rate_over",
+    ts,
+    sig: "unverified",
+  });
+  const closed = await limited.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  await sleep(20);
+  expect(
+    host.messages.filter((message) => message.t === "peer.hello"),
+  ).toHaveLength(16);
+  host.close();
+});
+
+test("host peer.retry reaches the browser as a retryable failure", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const peer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  peer.send({
+    t: "hello",
+    device_id: "dev_retry",
+    ts: Math.floor(Date.now() / 1000),
+    sig: "unverified",
+  });
+  const hello = await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_retry",
+  );
+  host.send({ t: "peer.retry", peer: hello.peer });
+  expect(await peer.waitFor((message) => message.t === "peer.retry")).toEqual({
+    t: "peer.retry",
+  });
+  const closed = await peer.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("retry");
+  host.close();
+});
+
+test("per-address pending cap leaves another device's address free", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const ts = Math.floor(Date.now() / 1000);
+  const badHeaders = { "CF-Connecting-IP": "198.51.100.10" };
+  const pending = [];
+  for (let index = 0; index < 8; index += 1) {
+    const peer = await openSocket(env, `/v1/peer/${HOST_ID}`, badHeaders);
+    peer.send({
+      t: "hello",
+      device_id: `dev_bad_${index}`,
+      ts,
+      sig: "unverified",
+    });
+    await host.waitFor(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id ===
+          `dev_bad_${index}`,
+    );
+    pending.push(peer);
+  }
+  const blocked = await openSocket(env, `/v1/peer/${HOST_ID}`, badHeaders);
+  blocked.send({
+    t: "hello",
+    device_id: "dev_bad_over",
+    ts,
+    sig: "unverified",
+  });
+  const closed = await blocked.waitClosed(2000);
+  expect(closed.code).toBe(1011);
+  expect(closed.reason).toBe("busy");
+  const good = await openSocket(env, `/v1/peer/${HOST_ID}`, {
+    "CF-Connecting-IP": "203.0.113.20",
+  });
+  good.send({
+    t: "hello",
+    device_id: "dev_good",
+    ts,
+    sig: "unverified",
+  });
+  const hello = await host.waitFor(
+    (message) =>
+      message.t === "peer.hello" &&
+      (message.hello as Record<string, unknown>)?.device_id === "dev_good",
+  );
+  host.send({ t: "peer.accept", peer: hello.peer });
+  await good.waitFor((message) => message.t === "peer.accepted");
+  expect(good.closed()).toBeNull();
+  for (const peer of pending) {
+    peer.close();
+  }
+  good.close();
+  host.close();
+});
+
+test("websocket messages are size limited before parsing", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const oversized = "x".repeat(64 * 1024 + 1);
+  const unauthHost = await openSocket(env, `/v1/host/${HOST_ID}`);
+  unauthHost.send(oversized);
+  expect((await unauthHost.waitClosed(2000)).code).toBe(1009);
+  const pendingPeer = await openSocket(env, `/v1/peer/${HOST_ID}`);
+  pendingPeer.send(oversized);
+  expect((await pendingPeer.waitClosed(2000)).code).toBe(1009);
+  const { socket: accepted, peerId } = await connectPeer(
+    env,
+    HOST_ID,
+    "dev_phone",
+    host,
+  );
+  expect(peerId).toBeTruthy();
+  accepted.send(oversized);
+  expect((await accepted.waitClosed(2000)).code).toBe(1009);
+  await sleep(20);
+  expect(
+    host.messages.some(
+      (message) =>
+        message.t === "peer.hello" &&
+        (message.hello as Record<string, unknown>)?.device_id === "dev_phone",
+    ),
+  ).toBe(true);
+  host.close();
+});
+
+test("host peer.close removes the peer and closes the browser with its code", async () => {
+  env = await createEdgeEnv();
+  const key = await newEd25519();
+  await env.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(env, HOST_ID, key);
+  const { socket: peer, peerId } = await connectPeer(
+    env,
+    HOST_ID,
+    "dev_phone",
+    host,
+  );
+  host.send({ t: "peer.close", peer: peerId, code: 4003, reason: "revoked" });
+  const closed = await peer.waitClosed(2000);
+  expect(closed.code).toBe(4003);
+  expect(closed.reason).toBe("revoked");
+  const refused = await env.mf.dispatchFetch("http://edge.example/v1/turn", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ host_id: HOST_ID, device_id: "dev_phone" }),
+  });
+  expect(refused.status).toBe(403);
+  host.close();
+});
+
+test("pending hook and presence waiters are bounded per host", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const key = await newEd25519();
+  await edgeEnv.kv.put(HOST_ID, key.pubkey);
+  const host = await connectHost(edgeEnv, HOST_ID, key);
+  const hooks = Array.from({ length: 32 }, () =>
+    edgeEnv.mf.dispatchFetch(
+      `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
+  );
+  const deadline = Date.now() + 5000;
+  while (
+    host.messages.filter((message) => message.t === "hook").length < 32 &&
+    Date.now() < deadline
+  ) {
+    await sleep(10);
+  }
+  const hookFrames = host.messages.filter((message) => message.t === "hook");
+  expect(hookFrames).toHaveLength(32);
+  const overHook = await edgeEnv.mf.dispatchFetch(
+    `http://edge.example/v1/hooks/${HOST_ID}/route_1`,
+    { method: "POST", body: "{}" },
+  );
+  expect(overHook.status).toBe(503);
+  expect(await overHook.json()).toEqual({ error: "host_busy" });
+  const query = new URLSearchParams({
+    device: "dev_phone",
+    ts: String(Math.floor(Date.now() / 1000)),
+    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
+    sig: "c2ln",
+  });
+  const overPresence = await edgeEnv.mf.dispatchFetch(
+    `http://edge.example/v1/presence/${HOST_ID}?${query.toString()}`,
+  );
+  expect(overPresence.status).toBe(503);
+  expect(await overPresence.json()).toEqual({ error: "host_busy" });
+  for (const hook of hookFrames) {
+    host.send({
+      t: "hook.response",
+      id: hook.id,
+      status: 200,
+      body: "",
+    });
+  }
+  const responses = await Promise.all(hooks);
+  for (const response of responses) {
+    expect(response.status).toBe(200);
+  }
+  host.close();
+});
+
+test("malformed percent escapes return not_found instead of throwing", async () => {
+  const edgeEnv = await createEdgeEnv();
+  env = edgeEnv;
+  const cases: Array<[string, string, Record<string, string>?]> = [
+    ["GET", "/v1/presence/%"],
+    ["POST", "/v1/hooks/%/route_1"],
+    ["POST", "/v1/hooks/host/%"],
+    ["GET", "/v1/host/%", { Upgrade: "websocket" }],
+    ["GET", "/v1/peer/%", { Upgrade: "websocket" }],
+  ];
+  for (const [method, path, headers] of cases) {
+    const response = await edgeEnv.mf.dispatchFetch(
+      `http://edge.example${path}`,
+      { method, headers },
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "not_found" });
+  }
 });

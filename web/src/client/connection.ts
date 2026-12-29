@@ -28,6 +28,12 @@ export type { ScreencastFrame, ScreencastHandler } from "./screencast.ts";
 const INITIAL_BACKOFF_MS = 500;
 const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
+const DIRECT_FALLBACK_TIMEOUT_MS = 3_000;
+const EDGE_UNREACHABLE_REASONS = new Set([
+  "ice_failed",
+  "ice_timeout",
+  "turn_failed",
+]);
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
 export type MethodName = keyof typeof methods;
@@ -958,6 +964,8 @@ export type Status =
   | "connecting"
   | "connected"
   | "reconnecting"
+  /** WebRTC/TURN could not connect; retried in the background with the normal backoff. */
+  | "edge_unreachable"
   | "unauthorized"
   | "incompatible"
   | "identity_changed"
@@ -1072,6 +1080,8 @@ export type ConnectOptions = {
   device?: DeviceAuth;
   /** Plan 0080 D4/D6: connect through the edge WebRTC transport instead of a direct socket. */
   edge?: EdgeConnectOptions;
+  /** An edge profile that also has a usable direct URL tries that direct path first. */
+  preferDirect?: boolean;
   /** `auto` upgrades to local WebRTC when the host advertises `link` (0065 D7). */
   transport?: "auto" | "ws";
   /** Test override for the 5 s ICE fallback (0065 D7). */
@@ -1290,6 +1300,8 @@ function edgeSocket(
       readyState = 3;
       if (reason === "identity_changed") {
         emit("close", { code: 4001, reason });
+      } else if (reason === "revoked") {
+        emit("close", { code: 4003, reason });
       } else if (reason === "unauthorized") {
         emit("close", { code: 4001, reason });
       } else {
@@ -1355,6 +1367,9 @@ function start(
   const token = options.token;
   const device = options.device;
   const edge = options.edge;
+  const preferDirect =
+    edge !== undefined && device !== undefined && options.preferDirect === true;
+  let directFirst = preferDirect;
   let lastSeq = options.lastSeq ?? 0;
   let nextSeq = lastSeq + 1;
   // Only the first welcome may skip ahead to the host's seq. After a
@@ -1640,15 +1655,27 @@ function start(
     fail(error);
   }
 
-  function dial(): WebSocket | null {
+  function dial(
+    preferDirect: boolean,
+  ): { socket: WebSocket; direct: boolean } | null {
+    if (preferDirect && edge !== undefined && device !== undefined) {
+      try {
+        return { socket: new WebSocket(url), direct: true };
+      } catch {
+        directFirst = false;
+      }
+    }
     try {
       if (edge !== undefined && device !== undefined) {
-        return edgeSocket(edge, device, lastSeq, (stream) => {
-          latestScreenVideo = stream;
-          for (const handler of [...screenVideoHandlers]) handler(stream);
-        });
+        return {
+          socket: edgeSocket(edge, device, lastSeq, (stream) => {
+            latestScreenVideo = stream;
+            for (const handler of [...screenVideoHandlers]) handler(stream);
+          }),
+          direct: false,
+        };
       }
-      return new WebSocket(url);
+      return { socket: new WebSocket(url), direct: false };
     } catch (error) {
       // A connect-src violation surfaces as a SecurityError from the constructor.
       if (error instanceof DOMException && error.name === "SecurityError") {
@@ -1722,29 +1749,38 @@ function start(
     if (stopped) {
       return;
     }
-    const next = dial();
-    if (next === null) {
+    const opened = dial(
+      edge !== undefined && device !== undefined && directFirst,
+    );
+    if (opened === null) {
       return;
     }
+    const { socket: next, direct } = opened;
     socket = next;
     next.binaryType = "arraybuffer";
     if (connectTimer !== undefined) {
       clearTimeout(connectTimer);
     }
-    connectTimer = setTimeout(() => {
-      connectTimer = undefined;
-      if (stopped || socket !== next) {
-        return;
-      }
-      socket = null;
-      next.close();
-      onClose(1006);
-    }, CONNECT_TIMEOUT_MS);
+    connectTimer = setTimeout(
+      () => {
+        connectTimer = undefined;
+        if (stopped || socket !== next) {
+          return;
+        }
+        socket = null;
+        if (direct) {
+          directFirst = false;
+        }
+        next.close();
+        onClose(1006);
+      },
+      direct ? DIRECT_FALLBACK_TIMEOUT_MS : CONNECT_TIMEOUT_MS,
+    );
     next.addEventListener("open", () => {
       if (socket !== next) {
         return;
       }
-      if (edge !== undefined) {
+      if (edge !== undefined && !direct) {
         // The edge transport already completed the DTLS-bound hello/challenge/auth.
         return;
       }
@@ -1774,11 +1810,33 @@ function start(
       }
       socket = null;
       const reason = (event as { reason?: unknown }).reason;
-      if (edge !== undefined && reason === "identity_changed") {
-        halt(new HostIdentityChanged(), "identity_changed");
-        return;
+      const code = closeCode(event);
+      if (direct) {
+        if (code !== 4001 && code !== 4002 && code !== 4003) {
+          directFirst = false;
+        }
+      } else if (edge !== undefined) {
+        if (reason === "identity_changed") {
+          halt(new HostIdentityChanged(), "identity_changed");
+          return;
+        }
+        if (reason === "keyring_locked" || reason === "keyring_unavailable") {
+          // Signing happens in the edge peer hello too; keep the keyring diagnosis and
+          // redial with backoff until the Secret Service is usable (plan 0072 F3).
+          onClose(1000, reason);
+          return;
+        }
+        if (
+          typeof reason === "string" &&
+          EDGE_UNREACHABLE_REASONS.has(reason)
+        ) {
+          // Show the documented WebRTC diagnosis while the normal backoff keeps retrying;
+          // `connected` clears it without a reload.
+          onClose(1011, "edge_unreachable");
+          return;
+        }
       }
-      onClose(closeCode(event));
+      onClose(code);
     });
   }
 

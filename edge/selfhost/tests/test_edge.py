@@ -74,7 +74,7 @@ class EdgeServer:
 @contextmanager
 def running_edge(tmp_path: Path, apns: dict[str, str] | None = None) -> Iterator[EdgeServer]:
     import uvicorn
-    from main import create_app
+    from main import MAX_WS_MESSAGE_BYTES, create_app
 
     db = tmp_path / "edge.sqlite"
     port = free_port()
@@ -88,7 +88,15 @@ def running_edge(tmp_path: Path, apns: dict[str, str] | None = None) -> Iterator
         ),
         apns=apns,
     )
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", ws="websockets")
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="error",
+        ws="websockets",
+        proxy_headers=False,
+        ws_max_size=MAX_WS_MESSAGE_BYTES,
+    )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -409,7 +417,8 @@ def test_presence_requires_signed_query(tmp_path: Path) -> None:
 
         def get() -> None:
             response = httpx.get(
-                f"{edge.http}/v1/presence/{HOST_ID}?device=dev_phone&ts={ts}&sig=c2ln",
+                f"{edge.http}/v1/presence/{HOST_ID}?device=dev_phone&ts={ts}"
+                "&nonce=AAAAAAAAAAAAAAAAAAAAAA&sig=c2ln",
                 timeout=5.0,
             )
             result["status"] = response.status_code
@@ -420,6 +429,7 @@ def test_presence_requires_signed_query(tmp_path: Path) -> None:
         query = recv_until(host, lambda frame: frame.get("t") == "presence.query")
         assert query["device_id"] == "dev_phone"
         assert query["ts"] == ts and query["sig"] == "c2ln"
+        assert query["nonce"] == "AAAAAAAAAAAAAAAAAAAAAA"
         host.send(json.dumps({"t": "presence.result", "id": query["id"], "online": True}))
         thread.join(timeout=5)
         assert result["status"] == 200
@@ -505,8 +515,11 @@ def test_compose_passes_apns_environment() -> None:
         assert f"{name}=" in env_example
     assert "uvicorn[standard]==0.54.0" in compose
     assert "httpx[http2]==0.28.1" in compose
+    assert "--no-proxy-headers" in compose
+    assert "--ws-max-size 65536" in compose
     caddy = (ROOT / "edge" / "selfhost" / "Caddyfile").read_text(encoding="utf-8")
     assert "request_body" in caddy and "max_size" in caddy
+    assert "header_up X-Forwarded-For {remote_host}" in caddy
 
 
 def test_replaced_host_with_peer_closes_the_old_peer(tmp_path: Path) -> None:
@@ -536,6 +549,21 @@ def test_pending_peer_frames_are_capped_before_host_acceptance(tmp_path: Path) -
         for index in range(20):
             peer.send(json.dumps({"type": "candidate", "candidate": f"candidate-{index}"}))
         assert close_code(peer) == 4001
+        host.close()
+
+
+def test_public_websocket_frames_are_size_limited(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send("x" * (selfhost_main.MAX_WS_MESSAGE_BYTES + 1))
+        assert close_code(peer) == 1009
+        with pytest.raises(TimeoutError):
+            recv_json(host, timeout=0.2)
         host.close()
 
 
@@ -822,3 +850,506 @@ def test_captured_host_hello_cannot_replay_to_evict_active_host(tmp_path: Path) 
         peer = open_peer(edge, HOST_ID, "dev_phone", active, key)
         active.close()
         peer.close()
+
+
+def test_pending_peers_are_capped_without_counting_accepted_peers(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peers: list[ClientConnection] = []
+        peer_ids: list[str] = []
+        for index in range(8):
+            peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+            peer.send(
+                json.dumps(
+                    {
+                        "t": "hello",
+                        "device_id": f"dev_pending_{index}",
+                        "ts": int(time.time()),
+                        "sig": "x",
+                    }
+                )
+            )
+            hello = recv_until(
+                host,
+                lambda frame, index=index: (
+                    frame.get("t") == "peer.hello"
+                    and (frame.get("hello") or {}).get("device_id") == f"dev_pending_{index}"
+                ),
+            )
+            peer_ids.append(str(hello["peer"]))
+            peers.append(peer)
+        # Accepting one peer frees a pending slot; accepted peers are never counted or dropped.
+        host.send(json.dumps({"t": "peer.accept", "peer": peer_ids[0]}))
+        recv_until(peers[0], lambda frame: frame.get("t") == "peer.accepted")
+        admitted = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        admitted.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_pending_8",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "peer.hello"
+                and (frame.get("hello") or {}).get("device_id") == "dev_pending_8"
+            ),
+        )
+        peers.append(admitted)
+        extra = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        extra.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_over_cap",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(extra) == 1011
+        for peer in peers:
+            peer.close()
+        host.close()
+
+
+def test_hellos_forwarded_to_host_are_rate_limited(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        for index in range(16):
+            peer = open_peer(edge, HOST_ID, f"dev_rate_{index}", host, key)
+            peer.close()
+        limited = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        limited.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_rate_over",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(limited) == 1011
+        host.close()
+
+
+def test_host_peer_retry_reaches_browser_as_retryable(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_retry",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        hello = recv_until(host, lambda frame: frame.get("t") == "peer.hello")
+        host.send(json.dumps({"t": "peer.retry", "peer": hello["peer"]}))
+        assert recv_until(peer, lambda frame: frame.get("t") == "peer.retry") == {"t": "peer.retry"}
+        assert close_code(peer) == 1011
+        host.close()
+
+
+def test_client_address_trusts_only_bundled_caddy_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import main as selfhost_main
+
+    monkeypatch.delenv("SEVN_EDGE_TRUSTED_PROXY_IPS", raising=False)
+    real_getaddrinfo = selfhost_main.socket.getaddrinfo
+
+    def resolve_caddy(host: object, *args: object, **kwargs: object) -> list[tuple[object, ...]]:
+        if host == "caddy":
+            return [(2, 1, 6, "", ("127.0.0.1", 0))]
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(selfhost_main.socket, "getaddrinfo", resolve_caddy)
+    caddy_peer = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.1"),
+        headers={"x-forwarded-for": "198.51.100.7"},
+    )
+    assert selfhost_main._client_address(caddy_peer) == "198.51.100.7"
+    direct_peer = SimpleNamespace(
+        client=SimpleNamespace(host="127.0.0.2"),
+        headers={"x-forwarded-for": "198.51.100.7"},
+    )
+    assert selfhost_main._client_address(direct_peer) == "127.0.0.2"
+
+
+def test_pending_peer_limit_is_per_client_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SEVN_EDGE_TRUSTED_PROXY_IPS", "127.0.0.1")
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        bad_headers = {"X-Forwarded-For": "198.51.100.10"}
+        peers: list[ClientConnection] = []
+        for index in range(8):
+            peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}", additional_headers=bad_headers)
+            peer.send(
+                json.dumps(
+                    {
+                        "t": "hello",
+                        "device_id": f"dev_bad_{index}",
+                        "ts": int(time.time()),
+                        "sig": "x",
+                    }
+                )
+            )
+            recv_until(
+                host,
+                lambda frame, index=index: (
+                    frame.get("t") == "peer.hello"
+                    and (frame.get("hello") or {}).get("device_id") == f"dev_bad_{index}"
+                ),
+            )
+            peers.append(peer)
+        blocked = connect(f"{edge.ws}/v1/peer/{HOST_ID}", additional_headers=bad_headers)
+        blocked.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_bad_over",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(blocked) == 1011
+        good = connect(
+            f"{edge.ws}/v1/peer/{HOST_ID}",
+            additional_headers={"X-Forwarded-For": "203.0.113.20"},
+        )
+        good.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_good",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        hello = recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "peer.hello"
+                and (frame.get("hello") or {}).get("device_id") == "dev_good"
+            ),
+        )
+        host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+        recv_until(good, lambda frame: frame.get("t") == "peer.accepted")
+        for peer in peers:
+            peer.close()
+        good.close()
+        host.close()
+
+
+def test_untrusted_forwarded_header_uses_socket_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SEVN_EDGE_TRUSTED_PROXY_IPS", "192.0.2.99")
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peers: list[ClientConnection] = []
+        for index in range(8):
+            peer = connect(
+                f"{edge.ws}/v1/peer/{HOST_ID}",
+                additional_headers={"X-Forwarded-For": f"198.51.100.{index + 1}"},
+            )
+            peer.send(
+                json.dumps(
+                    {
+                        "t": "hello",
+                        "device_id": f"dev_untrusted_{index}",
+                        "ts": int(time.time()),
+                        "sig": "x",
+                    }
+                )
+            )
+            recv_until(
+                host,
+                lambda frame, index=index: (
+                    frame.get("t") == "peer.hello"
+                    and (frame.get("hello") or {}).get("device_id") == f"dev_untrusted_{index}"
+                ),
+            )
+            peers.append(peer)
+        blocked = connect(
+            f"{edge.ws}/v1/peer/{HOST_ID}",
+            additional_headers={"X-Forwarded-For": "198.51.100.200"},
+        )
+        blocked.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_untrusted_over",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        assert close_code(blocked) == 1011
+        for peer in peers:
+            peer.close()
+        host.close()
+
+
+async def test_hook_and_presence_register_waiter_before_sending(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    class ImmediateHost(selfhost_main.Host):
+        async def send(self, frame: dict[str, object]) -> None:
+            request_id = str(frame.get("id", ""))
+            future = self.pending.get(request_id)
+            assert future is not None, "waiter must be registered before the frame is sent"
+            if frame.get("t") == "hook":
+                future.set_result({"t": "hook.response", "status": 202, "body": "ok"})
+            else:
+                future.set_result({"t": "presence.result", "online": True})
+
+    app = selfhost_main.create_app(
+        db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+    )
+    hub = app.state.hub
+    hub.hosts[HOST_ID] = ImmediateHost(host_id=HOST_ID, ws=Any)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://edge"
+    ) as client:
+        hook = await client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}")
+        assert hook.status_code == 202
+        assert hook.text == "ok"
+        presence = await client.get(
+            f"/v1/presence/{HOST_ID}",
+            params={
+                "device": "dev_phone",
+                "ts": str(int(time.time())),
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                "sig": "c2ln",
+            },
+        )
+        assert presence.status_code == 200
+        assert presence.json() == {"online": True, "host_id": HOST_ID}
+
+
+def test_host_peer_close_removes_peer_and_closes_browser(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {
+                    "t": "hello",
+                    "device_id": "dev_phone",
+                    "ts": int(time.time()),
+                    "sig": "x",
+                }
+            )
+        )
+        hello = recv_until(host, lambda frame: frame.get("t") == "peer.hello")
+        host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+        recv_until(peer, lambda frame: frame.get("t") == "peer.accepted")
+        host.send(
+            json.dumps(
+                {
+                    "t": "peer.close",
+                    "peer": hello["peer"],
+                    "code": 4003,
+                    "reason": "revoked",
+                }
+            )
+        )
+        with pytest.raises(ConnectionClosed) as exc:
+            recv_json(peer, timeout=3.0)
+        assert exc.value.rcvd is not None
+        assert exc.value.rcvd.code == 4003
+        assert exc.value.rcvd.reason == "revoked"
+        refused = httpx.post(
+            f"{edge.http}/v1/turn",
+            json={"host_id": HOST_ID, "device_id": "dev_phone"},
+            timeout=3.0,
+        )
+        assert refused.status_code == 403
+        assert refused.json() == {"error": "unknown_peer"}
+        host.close()
+
+
+async def test_hook_and_presence_send_is_bounded_and_cleans_waiter(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    class StalledWs:
+        async def send_text(self, _text: str) -> None:
+            await asyncio.Event().wait()
+
+    previous_hook = selfhost_main.HOOK_TIMEOUT_S
+    previous_presence = selfhost_main.PRESENCE_TIMEOUT_S
+    selfhost_main.HOOK_TIMEOUT_S = 0.15
+    selfhost_main.PRESENCE_TIMEOUT_S = 0.15
+    try:
+        app = selfhost_main.create_app(
+            db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+        )
+        host = selfhost_main.Host(host_id=HOST_ID, ws=StalledWs())
+        app.state.hub.hosts[HOST_ID] = host
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://edge"
+        ) as client:
+            started = time.monotonic()
+            responses = await asyncio.gather(
+                client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}"),
+                client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}"),
+            )
+            assert time.monotonic() - started < 2.0
+            for response in responses:
+                assert response.status_code == 504
+                assert response.json() == {"error": "host_timeout"}
+            assert host.pending == {}
+            presence = await client.get(
+                f"/v1/presence/{HOST_ID}",
+                params={
+                    "device": "dev_phone",
+                    "ts": str(int(time.time())),
+                    "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                    "sig": "c2ln",
+                },
+            )
+            assert presence.status_code == 504
+            assert presence.json() == {"error": "host_timeout"}
+            assert host.pending == {}
+    finally:
+        selfhost_main.HOOK_TIMEOUT_S = previous_hook
+        selfhost_main.PRESENCE_TIMEOUT_S = previous_presence
+
+
+async def test_hook_and_presence_pending_waiters_are_bounded(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    app = selfhost_main.create_app(
+        db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+    )
+    host = selfhost_main.Host(host_id=HOST_ID, ws=Any)
+    loop = asyncio.get_running_loop()
+    for index in range(selfhost_main.MAX_PENDING_REQUESTS_PER_HOST):
+        host.pending[f"req_{index}"] = loop.create_future()
+    app.state.hub.hosts[HOST_ID] = host
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://edge"
+    ) as client:
+        hook = await client.post(f"/v1/hooks/{HOST_ID}/route_1", content=b"{}")
+        assert hook.status_code == 503
+        assert hook.json() == {"error": "host_busy"}
+        presence = await client.get(
+            f"/v1/presence/{HOST_ID}",
+            params={
+                "device": "dev_phone",
+                "ts": str(int(time.time())),
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                "sig": "c2ln",
+            },
+        )
+        assert presence.status_code == 503
+        assert presence.json() == {"error": "host_busy"}
+    assert len(host.pending) == selfhost_main.MAX_PENDING_REQUESTS_PER_HOST
+
+
+async def test_oversized_timestamp_digits_are_rejected_without_500(tmp_path: Path) -> None:
+    import main as selfhost_main
+
+    app = selfhost_main.create_app(
+        db_path=tmp_path / "edge.sqlite", turn_secret=secrets.token_urlsafe(16)
+    )
+    huge = "9" * 5000
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://edge"
+    ) as client:
+        turn = await client.post(
+            "/v1/turn",
+            content=b"{}",
+            headers={
+                "X-Sevn-Host": HOST_ID,
+                "X-Sevn-Ts": huge,
+                "X-Sevn-Sig": "AAAA",
+            },
+        )
+        assert turn.status_code == 400
+        push = await client.post(
+            "/v1/push",
+            content=b"{}",
+            headers={
+                "X-Sevn-Host": HOST_ID,
+                "X-Sevn-Ts": huge,
+                "X-Sevn-Sig": "AAAA",
+            },
+        )
+        assert push.status_code == 401
+        presence = await client.get(
+            f"/v1/presence/{HOST_ID}",
+            params={
+                "device": "dev_phone",
+                "ts": huge,
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+                "sig": "c2ln",
+            },
+        )
+        assert presence.status_code == 401
+        huge_json = b'{"x":' + b"9" * 5000 + b"}"
+        turn_json = await client.post(
+            "/v1/turn", content=huge_json, headers={"content-type": "application/json"}
+        )
+        assert turn_json.status_code == 400
+        assert turn_json.json() == {"error": "invalid_params"}
+
+
+def test_huge_json_integer_websocket_frames_do_not_crash_edges(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    huge_frame = '{"t":"hello","x":' + "9" * 5000 + "}"
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        unauthenticated = connect(f"{edge.ws}/v1/host/{HOST_ID}")
+        unauthenticated.send(huge_frame)
+        assert close_code(unauthenticated) == 4001
+        host = hello_host(edge, HOST_ID, key)
+        host.send(huge_frame)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send('{"t":"hello","device_id":"dev_phone","ts":1,"sig":"x","x":' + "9" * 5000 + "}")
+        assert close_code(peer) == 4001
+        # The authenticated host loop stays alive after the malformed frame.
+        healthy = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        healthy.send(
+            json.dumps(
+                {"t": "hello", "device_id": "dev_healthy", "ts": int(time.time()), "sig": "x"}
+            )
+        )
+        hello = recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "peer.hello"
+                and (frame.get("hello") or {}).get("device_id") == "dev_healthy"
+            ),
+        )
+        host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
+        healthy.close()
+        host.close()

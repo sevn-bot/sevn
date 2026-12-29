@@ -223,10 +223,18 @@ async fn run_client(
             }
         };
 
-        if !local_close && let Err(err) = pump_outbound(&mut rtc, &mut state, &mut outbound) {
-            warn!(error = %err, "client write failed");
-            emit_closed_once(shared, &mut closed_notified, 1011, "write failed");
-            return;
+        if !local_close {
+            match pump_outbound(&mut rtc, &mut state, &mut outbound) {
+                // A write only queues the message in str0m; poll again to put it on the
+                // wire now instead of after the idle timer.
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(err) => {
+                    warn!(error = %err, "client write failed");
+                    emit_closed_once(shared, &mut closed_notified, 1011, "write failed");
+                    return;
+                }
+            }
         }
 
         if let Some(deadline) = close_deadline
@@ -522,7 +530,8 @@ fn pump_outbound(
     rtc: &mut Rtc,
     state: &mut ClientState,
     outbound: &mut VecDeque<Outbound>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut progressed = false;
     while let Some(job) = outbound.front() {
         let channel = match job {
             Outbound::Text { channel, .. } | Outbound::Binary { channel, .. } => channel.clone(),
@@ -531,6 +540,7 @@ fn pump_outbound(
         if label.starts_with("stream:") && state.closed_streams.contains(&label) {
             // The peer closed this stream; do not reopen it for queued chunks.
             outbound.pop_front();
+            progressed = true;
             continue;
         }
         if let Some(id) = label.strip_prefix("stream:")
@@ -544,7 +554,7 @@ fn pump_outbound(
             .find(|item| item.label == label && item.open)
             .map(|item| item.id)
         else {
-            return Ok(());
+            return Ok(progressed);
         };
         let (binary, payload) = match job {
             Outbound::Text { text, .. } => (false, text.as_bytes().to_vec()),
@@ -557,9 +567,10 @@ fn pump_outbound(
                     state.superseded.insert(target);
                     state.closed_streams.insert(label);
                     outbound.pop_front();
+                    progressed = true;
                     continue;
                 }
-                return Ok(());
+                return Ok(progressed);
             };
             handle
                 .write(binary, &payload)
@@ -576,6 +587,7 @@ fn pump_outbound(
                 }
                 rtc.direct_api().close_data_channel(target);
                 outbound.pop_front();
+                progressed = true;
                 continue;
             }
             Err(err) => return Err(err),
@@ -583,6 +595,7 @@ fn pump_outbound(
         if !written {
             break;
         }
+        progressed = true;
         if let Some(Outbound::Text { text, .. }) = outbound.pop_front()
             && let Some(ended) = closed_stream_label(&text)
             && let Some(index) = state.channels.iter().position(|item| item.label == ended)
@@ -594,5 +607,5 @@ fn pump_outbound(
             state.closed_streams.insert(finished.label);
         }
     }
-    Ok(())
+    Ok(progressed)
 }

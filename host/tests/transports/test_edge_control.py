@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import secrets
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -33,10 +34,12 @@ async def _paired(
 
 
 def _peer_hello(host_id: str, device: Any, ts: int) -> dict[str, object]:
+    nonce = b64u(secrets.token_bytes(16))
     return {
         "device_id": device.id,
         "ts": ts,
-        "sig": b64u(device.key.sign(handshake.peer_hello_message(host_id, device.id, ts))),
+        "nonce": nonce,
+        "sig": b64u(device.key.sign(handshake.peer_hello_message(host_id, device.id, ts, nonce))),
     }
 
 
@@ -49,7 +52,9 @@ async def test_peer_hello_accepts_only_live_signed_device(
         ts = int(time.time())
         hello = _peer_hello(host_id, device, ts)
         assert await edge.verify_peer_hello(host_id, hello) is True
+        assert await edge.verify_peer_hello(host_id, hello) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "sig": ""}) is False
+        assert await edge.verify_peer_hello(host_id, {**hello, "nonce": ""}) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "sig": b64u(b"x" * 64)}) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "ts": ts - 61}) is False
         assert await edge.verify_peer_hello(host_id, {**hello, "device_id": "dev_unknown"}) is False
@@ -66,13 +71,20 @@ async def test_presence_accepts_only_live_signed_device(
     try:
         host_id = host.hub.identity.host_id
         ts = int(time.time())
-        sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts)))
-        assert await edge.verify_presence(host_id, device.id, ts, sig) is True
-        assert await edge.verify_presence(host_id, device.id, ts, "AAAA") is False
-        assert await edge.verify_presence(host_id, device.id, ts - 61, sig) is False
-        assert await edge.verify_presence(host_id, "dev_other", ts, sig) is False
+        nonce = b64u(secrets.token_bytes(16))
+        sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts, nonce)))
+        assert await edge.verify_presence(host_id, device.id, ts, nonce, sig) is True
+        assert await edge.verify_presence(host_id, device.id, ts, nonce, sig) is False
+        assert await edge.verify_presence(host_id, device.id, ts, nonce, "AAAA") is False
+        assert await edge.verify_presence(host_id, device.id, ts, "bad", sig) is False
+        assert await edge.verify_presence(host_id, device.id, ts - 61, nonce, sig) is False
+        assert await edge.verify_presence(host_id, "dev_other", ts, nonce, sig) is False
         await device_service.revoke(device.id, allow_last_owner=True)
-        assert await edge.verify_presence(host_id, device.id, ts, sig) is False
+        fresh_nonce = b64u(secrets.token_bytes(16))
+        fresh_sig = b64u(
+            device.key.sign(handshake.presence_message(host_id, device.id, ts, fresh_nonce))
+        )
+        assert await edge.verify_presence(host_id, device.id, ts, fresh_nonce, fresh_sig) is False
     finally:
         await stack.aclose()
 
@@ -235,8 +247,9 @@ async def test_link_supervisor_edge_request_roundtrip(
                 "hello": _peer_hello(host_id, device, ts),
             }
         else:
-            sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts)))
-            payload = {"device_id": device.id, "ts": ts, "sig": sig}
+            nonce = b64u(secrets.token_bytes(16))
+            sig = b64u(device.key.sign(handshake.presence_message(host_id, device.id, ts, nonce)))
+            payload = {"device_id": device.id, "ts": ts, "nonce": nonce, "sig": sig}
         supervisor = link_transport.LinkSupervisor(
             paths=Paths.from_env(), hub=host.hub, settings=Settings()
         )
@@ -278,6 +291,92 @@ async def test_link_supervisor_edge_request_roundtrip(
                         else {"online": True}
                     ),
                 },
+            )
+        ]
+    finally:
+        await stack.aclose()
+
+
+async def test_link_supervisor_marks_turn_fetch_failure_as_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        host_id = host.hub.identity.host_id
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        supervisor._edge_url = "https://edge.example"
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        async def no_turn(*_args: object, **_kwargs: object) -> dict[str, object] | None:
+            return None
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        monkeypatch.setattr(link_transport, "fetch_turn_credentials", no_turn)
+        await supervisor._on_edge_request(
+            {
+                "id": "c1",
+                "kind": "peer.hello",
+                "payload": {
+                    "peer": "peer_1",
+                    "hello": _peer_hello(host_id, device, int(time.time())),
+                },
+            }
+        )
+        assert sent == [
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {
+                    "id": "c1",
+                    "kind": "peer.hello",
+                    "payload": {"accept": False, "retry": True},
+                },
+            )
+        ]
+    finally:
+        await stack.aclose()
+
+
+async def test_link_supervisor_rejects_unsigned_peer_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    stack, host, device = await _paired(tmp_path, monkeypatch)
+    try:
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        await supervisor._on_edge_request(
+            {
+                "id": "c1",
+                "kind": "peer.hello",
+                "payload": {
+                    "peer": "peer_1",
+                    "hello": {"device_id": device.id, "ts": int(time.time()), "sig": ""},
+                },
+            }
+        )
+        assert sent == [
+            (
+                link_transport.KIND_EDGE_RESPONSE,
+                {"id": "c1", "kind": "peer.hello", "payload": {"accept": False}},
             )
         ]
     finally:
@@ -529,41 +628,3 @@ async def test_edge_owner_screen_attach_reports_capture_failure_and_round_trips(
         finally:
             link_transport.set_active(previous)
             await host.hub.close_device(device.id)
-
-
-async def test_link_supervisor_rejects_unsigned_peer_hello(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from sevn.config import Settings
-    from sevn.paths import Paths
-    from sevn.transports import link as link_transport
-
-    stack, host, device = await _paired(tmp_path, monkeypatch)
-    try:
-        supervisor = link_transport.LinkSupervisor(
-            paths=Paths.from_env(), hub=host.hub, settings=Settings()
-        )
-        sent: list[tuple[int, dict[str, object]]] = []
-
-        async def capture(kind_code: int, data: dict[str, object]) -> None:
-            sent.append((kind_code, data))
-
-        monkeypatch.setattr(supervisor, "_send_frame", capture)
-        await supervisor._on_edge_request(
-            {
-                "id": "c1",
-                "kind": "peer.hello",
-                "payload": {
-                    "peer": "peer_1",
-                    "hello": {"device_id": device.id, "ts": int(time.time()), "sig": ""},
-                },
-            }
-        )
-        assert sent == [
-            (
-                link_transport.KIND_EDGE_RESPONSE,
-                {"id": "c1", "kind": "peer.hello", "payload": {"accept": False}},
-            )
-        ]
-    finally:
-        await stack.aclose()

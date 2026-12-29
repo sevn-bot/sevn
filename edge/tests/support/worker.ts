@@ -173,9 +173,13 @@ export type Socket = {
   close: () => void;
 };
 
-export async function openSocket(env: EdgeEnv, path: string): Promise<Socket> {
+export async function openSocket(
+  env: EdgeEnv,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<Socket> {
   const response = await env.mf.dispatchFetch(`http://edge.example${path}`, {
-    headers: { Upgrade: "websocket" },
+    headers: { Upgrade: "websocket", ...headers },
   });
   if (response.status !== 101) {
     throw new Error(

@@ -1,10 +1,11 @@
 /** Local WebRTC transport upgrade through sevn-link (plan 0065 D7). */
+import { KeyringLocked, KeyringUnavailable } from "../errors.ts";
 import {
   answerDtlsChallenge,
   HandshakeRejected,
   readDtlsFingerprints,
 } from "../handshake.ts";
-import { type DeviceKey, fingerprint } from "../keys.ts";
+import { type DeviceKey, fingerprint, toBase64Url } from "../keys.ts";
 import { platform } from "../platform.ts";
 
 export type LinkMethod = "link.offer" | "link.candidate" | "link.close";
@@ -366,15 +367,16 @@ function edgeBase(edgeUrl: string): { ws: string; http: string } {
   return { ws, http };
 }
 
-/** Sign the peer hello: Ed25519 over `"sevn-v1|peer|" || host_id || device_id || ts`. */
+/** Sign the peer hello: Ed25519 over `"sevn-v1|peer|" || host_id || device_id || ts || "|" || nonce`. */
 export async function signPeerHello(
   deviceKey: DeviceKey,
   hostId: string,
   deviceId: string,
   ts: number,
+  nonce: string,
 ): Promise<string> {
   const message = new TextEncoder().encode(
-    `${PEER_HELLO_PREFIX}${hostId}${deviceId}${ts}`,
+    `${PEER_HELLO_PREFIX}${hostId}${deviceId}${ts}|${nonce}`,
   );
   return platform().keys.sign(deviceKey, message);
 }
@@ -418,6 +420,10 @@ export class EdgeWebRtcTransport {
   private readonly openChannels = new Set<string>();
   private readonly pendingLocalCandidates: PendingCandidate[] = [];
   private readonly pendingRemoteCandidates: RTCIceCandidateInit[] = [];
+  private readonly preOpenFrames: Array<{
+    channel: "rpc" | "events";
+    text: string;
+  }> = [];
   private ws: WebSocket | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private opened = false;
@@ -456,7 +462,11 @@ export class EdgeWebRtcTransport {
         this.onChannelOpen(label);
       };
       channel.onmessage = (event: MessageEvent) => {
-        if (label === "files") {
+        if (
+          label === "files" ||
+          event.data instanceof ArrayBuffer ||
+          ArrayBuffer.isView(event.data)
+        ) {
           this.deliverBinary(event.data);
           return;
         }
@@ -465,12 +475,16 @@ export class EdgeWebRtcTransport {
           this.onRpc(text);
         } else if (this.opened) {
           options.onFrame("events", text);
+        } else {
+          this.bufferFrame("events", text);
         }
       };
       channel.onclose = () => {
-        if (this.opened && !this.closed) {
-          this.fail("connection_lost");
+        this.openChannels.delete(label);
+        if (this.closed) {
+          return;
         }
+        this.fail(this.opened ? "connection_lost" : "channel_closed");
       };
       this.channels.set(label, channel);
     }
@@ -543,8 +557,19 @@ export class EdgeWebRtcTransport {
           .then(() => this.onSignal(frame))
           .catch(() => undefined);
       });
-      socket.addEventListener("close", () => {
-        if (!this.closed && !this.opened) {
+      socket.addEventListener("close", (event: CloseEvent) => {
+        if (this.closed) {
+          return;
+        }
+        if (event.code === 4003 || event.reason === "revoked") {
+          this.fail("revoked");
+          return;
+        }
+        if (event.code === 4001) {
+          this.fail("unauthorized");
+          return;
+        }
+        if (!this.opened) {
           this.fail("edge_closed");
         }
       });
@@ -562,19 +587,30 @@ export class EdgeWebRtcTransport {
   private async onSocketOpen(): Promise<void> {
     try {
       const ts = Math.floor(Date.now() / 1000);
+      const nonceBytes = new Uint8Array(16);
+      crypto.getRandomValues(nonceBytes);
+      const nonce = toBase64Url(nonceBytes);
       this.sendSignal({
         t: "hello",
         device_id: this.options.deviceId,
         ts,
+        nonce,
         sig: await signPeerHello(
           this.options.deviceKey,
           this.options.hostId,
           this.options.deviceId,
           ts,
+          nonce,
         ),
       });
-    } catch {
-      this.fail("signalling_failed");
+    } catch (error) {
+      if (error instanceof KeyringLocked) {
+        this.fail("keyring_locked");
+      } else if (error instanceof KeyringUnavailable) {
+        this.fail("keyring_unavailable");
+      } else {
+        this.fail("signalling_failed");
+      }
     }
   }
 
@@ -592,6 +628,13 @@ export class EdgeWebRtcTransport {
     }
     if (frame.t === "peer.rejected") {
       this.fail("unauthorized");
+      return;
+    }
+    if (frame.t === "peer.retry") {
+      // The host's TURN credential fetch failed transiently; reconnect with the ordinary
+      // backoff instead of treating the paired device as permanently unauthorized or as a
+      // browser WebRTC block.
+      this.fail("peer_retry");
       return;
     }
     if (frame.type === "answer" && typeof frame.sdp === "string") {
@@ -702,7 +745,11 @@ export class EdgeWebRtcTransport {
           ];
         }
       } else {
-        this.fail(response.status === 403 ? "unauthorized" : "turn_failed");
+        // The edge answers 403 only with `unknown_peer`: the host/peer is not currently
+        // accepted (host offline or replaced). That is transient and must retry instead of
+        // halting the paired device as unauthorized; a revoked device is closed separately
+        // with 4003 by the peer socket.
+        this.fail(response.status === 403 ? "peer_retry" : "turn_failed");
         return;
       }
       this.pc.setConfiguration({
@@ -736,8 +783,15 @@ export class EdgeWebRtcTransport {
   }
 
   private onChannelOpen(label: string): void {
+    if (this.closed) {
+      return;
+    }
     this.openChannels.add(label);
-    if (this.openChannels.size < 3 || this.closed) {
+    if (
+      !(["rpc", "events", "files"] as const).every((name) =>
+        this.openChannels.has(name),
+      )
+    ) {
       return;
     }
     void this.sendProtocolHello();
@@ -783,6 +837,21 @@ export class EdgeWebRtcTransport {
     this.dynamicChannels.add(channel);
   }
 
+  private bufferFrame(channel: "rpc" | "events", text: string): void {
+    if (!this.closed) {
+      this.preOpenFrames.push({ channel, text });
+    }
+  }
+
+  private flushPreOpenFrames(): void {
+    for (const frame of this.preOpenFrames.splice(0)) {
+      if (this.closed) {
+        return;
+      }
+      this.options.onFrame(frame.channel, frame.text);
+    }
+  }
+
   private onRpc(text: string): void {
     if (this.opened) {
       this.options.onFrame("rpc", text);
@@ -822,7 +891,10 @@ export class EdgeWebRtcTransport {
       }
       this.options.onOpen();
       this.options.onFrame("rpc", text);
+      this.flushPreOpenFrames();
+      return;
     }
+    this.bufferFrame("rpc", text);
   }
 
   private async answerChallenge(
@@ -865,6 +937,10 @@ export class EdgeWebRtcTransport {
     } catch (error) {
       if (error instanceof HandshakeRejected) {
         this.fail("identity_changed");
+      } else if (error instanceof KeyringLocked) {
+        this.fail("keyring_locked");
+      } else if (error instanceof KeyringUnavailable) {
+        this.fail("keyring_unavailable");
       } else {
         this.fail("handshake_failed");
       }
@@ -927,19 +1003,20 @@ export class EdgeWebRtcTransport {
     if (!this.opened || this.closed) {
       return false;
     }
-    const files = this.channels.get("files");
-    if (files === undefined || files.readyState !== "open") {
+    const rpc = this.channels.get("rpc");
+    if (rpc === undefined || rpc.readyState !== "open") {
       return false;
     }
-    files.send(data);
+    rpc.send(data);
     return true;
   }
 
   get bufferedAmount(): number {
-    return this.channels.get("files")?.bufferedAmount ?? 0;
+    return this.channels.get("rpc")?.bufferedAmount ?? 0;
   }
 
   private teardown(): void {
+    this.preOpenFrames.length = 0;
     for (const channel of [
       ...this.channels.values(),
       ...this.dynamicChannels,

@@ -175,11 +175,13 @@ async function main(): Promise<void> {
   const peer = new WsClient(`${wsBase}/v1/peer/${hostId}`);
   await peer.open();
   const peerTs = now();
+  const peerNonce = b64u(randomBytes(16));
   peer.send({
     t: "hello",
     device_id: "dev_smoke",
     ts: peerTs,
-    sig: signDevice(`sevn-v1|peer|${hostId}dev_smoke${peerTs}`),
+    nonce: peerNonce,
+    sig: signDevice(`sevn-v1|peer|${hostId}dev_smoke${peerTs}|${peerNonce}`),
   });
   const hello = await host.waitFor((frame) => frame.t === "peer.hello");
   const peerId = String(hello.peer);
@@ -263,7 +265,7 @@ async function main(): Promise<void> {
   process.stdout.write("hooks ok\n");
 
   const presencePromise = fetch(
-    `${baseUrl}/v1/presence/${hostId}?device=dev_smoke&ts=${now()}&sig=rnln`,
+    `${baseUrl}/v1/presence/${hostId}?device=dev_smoke&ts=${now()}&nonce=${b64u(randomBytes(16))}&sig=rnln`,
   );
   const presenceQuery = await host.waitFor(
     (frame) => frame.t === "presence.query",

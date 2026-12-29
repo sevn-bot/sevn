@@ -1,7 +1,8 @@
 """Push registrations (plan 0080 D7, W2.1).
 
-Revision id is ``0021_push_registrations`` per the plan header, re-chained after plan
-0075's ``0020_screen_sessions`` (K-MIG).
+Revision id is ``0021_push_registrations`` per the plan header: the head at the base
+commit is ``0019_browser_computer`` and plan 0075 owns ``0020``. Re-chain after the real
+head if another plan lands first (K-MIG).
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0021_push_registrations"
-down_revision = "0020_screen_sessions"
+down_revision = "0019_browser_computer"
 branch_labels = None
 depends_on = None
 

@@ -341,8 +341,13 @@ async fn run_peer(
             }
         };
 
-        let _ = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
+        // A write only queues the message in str0m; poll again to put it on the wire now
+        // instead of after the idle timer.
+        let progressed = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
         pump_video(&mut rtc, &mut video);
+        if progressed {
+            continue;
+        }
 
         if let Some(deadline) = close_deadline
             && Instant::now() >= deadline
@@ -375,12 +380,30 @@ async fn run_peer(
             }
             input = next_input(&mut net) => {
                 if handle_net_input(&mut net, &mut rtc, input).await? {
+                    if !local_close {
+                        let _ = event_tx
+                            .send(PeerEvent::Close {
+                                code: 1000,
+                                reason: "closed".into(),
+                            })
+                            .await;
+                    }
                     return Ok(());
                 }
             }
             command = cmd_rx.recv() => {
                 match command {
-                    None => return Ok(()),
+                    None => {
+                        if !local_close {
+                            let _ = event_tx
+                                .send(PeerEvent::Close {
+                                    code: 1000,
+                                    reason: "closed".into(),
+                                })
+                                .await;
+                        }
+                        return Ok(());
+                    }
                     Some(PeerCommand::Signal(value)) => {
                         handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, event_tx).await?;
                     }

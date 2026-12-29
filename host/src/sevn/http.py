@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -320,7 +321,11 @@ def create_app(settings: Settings) -> ASGIApp:
 
     dist = web_dist_path()
     if dist.is_dir():
-        app.mount("/", _Spa(directory=str(dist), http=settings.http), name="spa")
+        app.mount(
+            "/",
+            _Spa(directory=str(dist), http=settings.http, edge_url=settings.edge.url),
+            name="spa",
+        )
     return app
 
 
@@ -550,9 +555,10 @@ class PublicModeGuard:
 
 
 class _Spa(StaticFiles):
-    def __init__(self, directory: str, http: HttpSettings) -> None:
+    def __init__(self, directory: str, http: HttpSettings, edge_url: str | None = None) -> None:
         super().__init__(directory=directory, html=True)
         self._http = http
+        self._edge_url = edge_url
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         try:
@@ -564,7 +570,9 @@ class _Spa(StaticFiles):
             response = await super().get_response("index.html", scope)
         if response.status_code == 404 and _client_route(path):
             response = await super().get_response("index.html", scope)
-        response.headers["Content-Security-Policy"] = content_security_policy(self._http)
+        response.headers["Content-Security-Policy"] = content_security_policy(
+            self._http, self._edge_url
+        )
         # A share link carries its secret in the path; keep it out of Referer.
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -623,14 +631,31 @@ def _allowed_hosts(port: int, http: HttpSettings) -> set[str]:
 _CSP_UNSAFE = frozenset(" \t\r\n;,'\"")
 
 
-def content_security_policy(http: HttpSettings) -> str:
+def _edge_csp_sources(edge_url: str | None) -> list[str]:
+    if not edge_url:
+        return []
+    parsed = urlsplit(edge_url.strip())
+    host = parsed.netloc
+    if not host:
+        return []
+    scheme = parsed.scheme.lower()
+    if scheme in {"https", "wss"}:
+        return [f"https://{host}", f"wss://{host}"]
+    if scheme in {"http", "ws"}:
+        return [f"http://{host}", f"ws://{host}"]
+    return []
+
+
+def content_security_policy(http: HttpSettings, edge_url: str | None = None) -> str:
     """The SPA's CSP (plan 0055 D8).
 
-    ``connect-src`` is ``'self'``, then ``wss://`` for every allowed host, then
-    ``http.connect_src``. With neither set it is exactly ``CSP``.
+    ``connect-src`` is ``'self'``, then ``wss://`` for every allowed host, the configured
+    edge URL (both fetch and WebSocket schemes), then ``http.connect_src``. With none set
+    it is exactly ``CSP``.
     """
     sources = ["'self'"]
     candidates = [f"wss://{name}" for name in http.merged_allowed_hosts()]
+    candidates.extend(_edge_csp_sources(edge_url))
     candidates.extend(entry.strip() for entry in http.connect_src)
     for source in candidates:
         if source and source not in sources and not _CSP_UNSAFE.intersection(source):

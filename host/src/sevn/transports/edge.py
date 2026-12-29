@@ -26,7 +26,9 @@ from sevn.routines.webhooks import MAX_BODY, WebhookError, accept, parse_headers
 from sevn.secrets.errors import SecretsBackendError
 
 EDGE_MAX_SKEW_S = 60
+EDGE_NONCE_BYTES = 16
 _HTTP_TIMEOUT_S = 10.0
+_used_nonces: dict[tuple[str, str, str, str], float] = {}
 
 
 def _checked_ts(ts: object, now: int | None = None) -> int | None:
@@ -40,14 +42,43 @@ def _as_text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _edge_nonce(value: object) -> str | None:
+    text = _as_text(value)
+    if not text:
+        return None
+    try:
+        raw = handshake.unb64u(text)
+    except ValueError:
+        return None
+    if len(raw) != EDGE_NONCE_BYTES or handshake.b64u(raw) != text:
+        return None
+    return text
+
+
+def _consume_nonce(kind: str, host_id: str, device_id: str, nonce: str) -> bool:
+    now = time.monotonic()
+    if len(_used_nonces) > 4096:
+        cutoff = now
+        for key, expires in list(_used_nonces.items()):
+            if expires <= cutoff:
+                del _used_nonces[key]
+    key = (kind, host_id, device_id, nonce)
+    expires = _used_nonces.get(key)
+    if expires is not None and expires > now:
+        return False
+    _used_nonces[key] = now + EDGE_MAX_SKEW_S * 2
+    return True
+
+
 async def verify_peer_hello(
     host_id: str, hello: dict[str, object], *, now: int | None = None
 ) -> bool:
     """A relayed peer hello is valid only for a live paired device and a fresh signature."""
     device_id = _as_text(hello.get("device_id"))
     ts = _checked_ts(hello.get("ts"), now)
+    nonce = _edge_nonce(hello.get("nonce"))
     sig = _as_text(hello.get("sig"))
-    if not device_id or not sig or ts is None:
+    if not device_id or not sig or ts is None or nonce is None:
         return False
     try:
         device = await devices.live_device(device_id)
@@ -57,18 +88,25 @@ async def verify_peer_hello(
     if device is None:
         return False
     try:
-        handshake.verify_peer_hello(device.pubkey_ed25519, host_id, device_id, ts, sig)
+        handshake.verify_peer_hello(device.pubkey_ed25519, host_id, device_id, ts, nonce, sig)
     except handshake.BadSignature:
         return False
-    return True
+    return _consume_nonce("peer", host_id, device_id, nonce)
 
 
 async def verify_presence(
-    host_id: str, device_id: str, ts: object, sig: str, *, now: int | None = None
+    host_id: str,
+    device_id: str,
+    ts: object,
+    nonce_value: object,
+    sig: str,
+    *,
+    now: int | None = None,
 ) -> bool:
     """Verify a signed presence query against a live paired device."""
     checked = _checked_ts(ts, now)
-    if not device_id or not sig or checked is None:
+    nonce = _edge_nonce(nonce_value)
+    if not device_id or not sig or checked is None or nonce is None:
         return False
     try:
         device = await devices.live_device(device_id)
@@ -78,10 +116,10 @@ async def verify_presence(
     if device is None:
         return False
     try:
-        handshake.verify_presence(device.pubkey_ed25519, host_id, device_id, checked, sig)
+        handshake.verify_presence(device.pubkey_ed25519, host_id, device_id, checked, nonce, sig)
     except handshake.BadSignature:
         return False
-    return True
+    return _consume_nonce("presence", host_id, device_id, nonce)
 
 
 def parse_turn_credentials(value: object) -> dict[str, object] | None:

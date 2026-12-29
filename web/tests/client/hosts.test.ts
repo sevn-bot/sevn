@@ -39,10 +39,6 @@ type Hosts = {
   ) => Promise<unknown>;
   client: (hostId: string) => {
     onScreencast: (handler: (frame: Frame) => void) => () => void;
-    onScreenVideo?: (
-      handler: (stream: MediaStream | null) => void,
-    ) => () => void;
-    enableScreenVideo?: () => Promise<void>;
     onStatus: (handler: (status: string) => void) => () => void;
   };
 };
@@ -251,6 +247,48 @@ test("paired host screencast subscriptions survive start and reconnect", async (
   } finally {
     offStatus();
     offFrames();
+    hosts.stop();
+  }
+});
+
+test("an edge profile with a direct URL dials the direct path first", async () => {
+  const mock = await stubSockets();
+  const key = await newHostKey();
+  const directUrl = "wss://mac.tailnet.ts.net/ws";
+  const made = await makeProfile(
+    { host_id: "host_dual", name: "Dual", direct_url: directUrl },
+    key,
+  );
+  const host = await directHost(mock, {
+    url: directUrl,
+    hostId: "host_dual",
+    key,
+    devicePubkey: made.devicePubkey,
+    hostSeq: 0,
+  });
+  running.push(host);
+  const dialled: string[] = [];
+  const Base = mock.WebSocket as new (url: string) => object;
+  class Recording extends Base {
+    constructor(url: string) {
+      super(url);
+      dialled.push(url);
+    }
+  }
+  vi.stubGlobal("WebSocket", Recording);
+  const { createHosts } = await loadHosts();
+  const profile: HostProfile = {
+    ...made.profile,
+    transport: "edge",
+    edge_url: "https://edge.example",
+  };
+  const hosts = createHosts({ profiles: [profile] });
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_dual") === "connected", 4000);
+    expect(dialled[0]).toBe(directUrl);
+    expect(dialled.some((url) => url.includes("edge.example"))).toBe(false);
+  } finally {
     hosts.stop();
   }
 });

@@ -182,6 +182,7 @@ test("pairing accepts short code and stores profile with two key types", async (
     expect(unb64u(String(complete?.device_pubkey_x25519)).length).toBe(32);
     expect(profile.transport).toBe("edge");
     expect(profile.edge_url).toBe("https://edge.example");
+    expect(profile.direct_url).toBe("wss://mac.tailnet.ts.net/ws");
     expect(profile.device_key).toBeInstanceOf(CryptoKey);
     expect(profile.device_key.extractable).toBe(false);
     expect(profile.device_key_x25519).toBeInstanceOf(CryptoKey);

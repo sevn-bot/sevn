@@ -11,11 +11,13 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import logging.config
 import os
 import re
+import socket
 import time
 import uuid
 from contextlib import suppress
@@ -50,6 +52,13 @@ HOST_AUTH_TIMEOUT_S = 5.0
 PEER_ACCEPT_TIMEOUT_S = 10.0
 MAX_PENDING_PEER_FRAMES = 16
 MAX_PENDING_PEER_BYTES = 64 * 1024
+MAX_WS_MESSAGE_BYTES = 64 * 1024
+MAX_PENDING_PEERS_PER_CLIENT = 8
+MAX_PENDING_PEERS_PER_HOST = 64
+MAX_PENDING_REQUESTS_PER_HOST = 32
+MAX_PEER_HELLOS_PER_CLIENT_WINDOW = 16
+MAX_PEER_HELLOS_PER_HOST_WINDOW = 256
+PEER_HELLO_WINDOW_S = 10.0
 TURN_TTL_S = 3600
 DEFAULT_TURN_URLS = (
     "turn:turn.example:3478?transport=udp",
@@ -59,6 +68,10 @@ _HEX = re.compile(r"^[0-9a-f]{64}$")
 APNS_JWT_REFRESH_S = 40 * 60
 _APNS_JWT_CACHE: dict[str, tuple[int, str]] = {}
 _ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
+
+
+def _ws_frame_too_large(raw: str) -> bool:
+    return len(raw.encode("utf-8")) > MAX_WS_MESSAGE_BYTES
 
 
 def log_event(event: str, **fields: object) -> None:
@@ -107,7 +120,7 @@ def verify_host_http(store: HostStore, headers: Any, raw_body: bytes) -> str | N
     host_id = str(headers.get("x-sevn-host") or "")
     ts_text = str(headers.get("x-sevn-ts") or "")
     sig = str(headers.get("x-sevn-sig") or "")
-    if host_id == "" or sig == "" or re.fullmatch(r"\d+", ts_text) is None:
+    if host_id == "" or sig == "" or re.fullmatch(r"[0-9]{1,12}", ts_text) is None:
         return None
     ts = int(ts_text)
     if not skew_ok(ts):
@@ -170,16 +183,22 @@ def validate_push(payload: object) -> bool:
     return token is None or isinstance(token, str)
 
 
-def validate_presence(params: Any) -> tuple[str, int, str] | None:
+def validate_presence(params: Any) -> tuple[str, int, str, str] | None:
     device = str(params.get("device") or "")
     ts_text = str(params.get("ts") or "")
+    nonce = str(params.get("nonce") or "")
     sig = str(params.get("sig") or "")
-    if device == "" or sig == "" or re.fullmatch(r"\d+", ts_text) is None:
+    if (
+        device == ""
+        or sig == ""
+        or re.fullmatch(r"[A-Za-z0-9_-]{22}", nonce) is None
+        or re.fullmatch(r"[0-9]{1,12}", ts_text) is None
+    ):
         return None
     ts = int(ts_text)
     if not skew_ok(ts):
         return None
-    return device, ts, sig
+    return device, ts, nonce, sig
 
 
 async def _read_limited_body(request: Request, limit: int) -> bytes:
@@ -200,9 +219,39 @@ async def _read_limited_body(request: Request, limit: int) -> bytes:
     return bytes(body)
 
 
+def _trusted_proxy_addresses() -> set[str]:
+    raw = os.environ.get("SEVN_EDGE_TRUSTED_PROXY_IPS", "").strip()
+    if raw:
+        return {item.strip() for item in raw.split(",") if item.strip()}
+    try:
+        infos = socket.getaddrinfo("caddy", None, type=socket.SOCK_STREAM)
+    except OSError:
+        return set()
+    return {str(info[4][0]) for info in infos}
+
+
+def _client_address(websocket: WebSocket) -> str:
+    peer = websocket.client.host if websocket.client is not None else ""
+    if peer in _trusted_proxy_addresses():
+        forwarded = websocket.headers.get("x-forwarded-for", "")
+        candidate = forwarded.split(",")[-1].strip()
+        if candidate:
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+    return peer
+
+
+def _client_key(address: str) -> str:
+    # In-memory rate-limit key only; raw client addresses are never stored or logged.
+    return hashlib.sha256(address.encode("utf-8")).hexdigest()
+
+
 @dataclass
 class Peer:
     id: str
+    client_key: str
     device_id: str
     ws: WebSocket
     accepted: bool = False
@@ -218,10 +267,36 @@ class Host:
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     peers: dict[str, Peer] = field(default_factory=dict)
     pending: dict[str, asyncio.Future[dict[str, object]]] = field(default_factory=dict)
+    host_hello_window_start: float = 0.0
+    host_hello_count: int = 0
+    peer_hello_windows: dict[str, tuple[float, int]] = field(default_factory=dict)
 
     async def send(self, frame: dict[str, object]) -> None:
         async with self.send_lock:
             await self.ws.send_text(json.dumps(frame))
+
+    def allow_peer_hello(self, client_key: str) -> bool:
+        now = time.monotonic()
+        if now - self.host_hello_window_start >= PEER_HELLO_WINDOW_S:
+            self.host_hello_window_start = now
+            self.host_hello_count = 0
+        if self.host_hello_count >= MAX_PEER_HELLOS_PER_HOST_WINDOW:
+            return False
+        window = self.peer_hello_windows.get(client_key)
+        if window is None or now - window[0] >= PEER_HELLO_WINDOW_S:
+            if len(self.peer_hello_windows) > 1024:
+                self.peer_hello_windows = {
+                    key: value
+                    for key, value in self.peer_hello_windows.items()
+                    if now - value[0] < PEER_HELLO_WINDOW_S
+                }
+            self.peer_hello_windows[client_key] = (now, 1)
+        else:
+            if window[1] >= MAX_PEER_HELLOS_PER_CLIENT_WINDOW:
+                return False
+            self.peer_hello_windows[client_key] = (window[0], window[1] + 1)
+        self.host_hello_count += 1
+        return True
 
 
 class Hub:
@@ -254,16 +329,29 @@ class Hub:
     def host(self, host_id: str) -> Host | None:
         return self.hosts.get(host_id)
 
-    async def wait_for(self, host: Host, request_id: str, limit: float) -> dict[str, object]:
+    def register_wait(self, host: Host, request_id: str) -> asyncio.Future[dict[str, object]]:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, object]] = loop.create_future()
         host.pending[request_id] = future
+        return future
+
+    async def wait_for_future(
+        self,
+        host: Host,
+        request_id: str,
+        future: asyncio.Future[dict[str, object]],
+        limit: float,
+    ) -> dict[str, object]:
         try:
             return await asyncio.wait_for(future, timeout=limit)
         except TimeoutError:
             return {"t": "timeout"}
         finally:
             host.pending.pop(request_id, None)
+
+    async def wait_for(self, host: Host, request_id: str, limit: float) -> dict[str, object]:
+        future = self.register_wait(host, request_id)
+        return await self.wait_for_future(host, request_id, future, limit)
 
     def known_peer(self, host_id: str, device_id: str) -> bool:
         host = self.hosts.get(host_id)
@@ -380,6 +468,9 @@ def create_app(
             except TimeoutError:
                 await _safe_close(websocket, 4001, "unauthorized")
                 return
+            if _ws_frame_too_large(first_raw):
+                await _safe_close(websocket, 1009, "message_too_big")
+                return
             first = _parse_object(first_raw)
             if (
                 first is None
@@ -409,6 +500,9 @@ def create_app(
             await host.send({"t": "hello.ok"})
             while True:
                 raw = await websocket.receive_text()
+                if _ws_frame_too_large(raw):
+                    await _safe_close(websocket, 1009, "message_too_big")
+                    return
                 frame = _parse_object(raw)
                 if frame is None:
                     continue
@@ -441,6 +535,9 @@ def create_app(
             except TimeoutError:
                 await _safe_close(websocket, 4001, "unauthorized")
                 return
+            if _ws_frame_too_large(first_raw):
+                await _safe_close(websocket, 1009, "message_too_big")
+                return
             first = _parse_object(first_raw)
             if (
                 first is None
@@ -452,8 +549,19 @@ def create_app(
             if host is None:
                 await _safe_close(websocket, 1011, "host_offline")
                 return
+            client_key = _client_key(_client_address(websocket))
+            pending = [item for item in host.peers.values() if not item.accepted]
+            pending_for_client = sum(1 for item in pending if item.client_key == client_key)
+            if (
+                pending_for_client >= MAX_PENDING_PEERS_PER_CLIENT
+                or len(pending) >= MAX_PENDING_PEERS_PER_HOST
+                or not host.allow_peer_hello(client_key)
+            ):
+                await _safe_close(websocket, 1011, "busy")
+                return
             peer = Peer(
                 id=f"peer_{uuid.uuid4()}",
+                client_key=client_key,
                 device_id=str(first["device_id"]),
                 ws=websocket,
             )
@@ -468,6 +576,9 @@ def create_app(
             await host.send({"t": "peer.hello", "peer": peer.id, "hello": first})
             while True:
                 raw = await websocket.receive_text()
+                if _ws_frame_too_large(raw):
+                    await _safe_close(websocket, 1009, "message_too_big")
+                    return
                 frame = _parse_object(raw)
                 if frame is None:
                     continue
@@ -517,7 +628,7 @@ def create_app(
             return cors_json(mint_turn(secret, urls, host_id, "host"))
         try:
             body = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except ValueError:
             return cors_json({"error": "invalid_params"}, 400)
         if not isinstance(body, dict):
             return cors_json({"error": "invalid_params"}, 400)
@@ -548,7 +659,7 @@ def create_app(
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except ValueError:
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
         if not validate_push(payload):
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
@@ -579,27 +690,44 @@ def create_app(
         host = hub.host(host_id)
         if host is None:
             return JSONResponse({"error": "host_offline"}, status_code=503)
+        if len(host.pending) >= MAX_PENDING_REQUESTS_PER_HOST:
+            return JSONResponse({"error": "host_busy"}, status_code=503)
         headers = {}
         for name in ("X-Sevn-Delivery", "X-Sevn-Signature"):
             value = request.headers.get(name)
             if value is not None:
                 headers[name] = value
         request_id = f"req_{uuid.uuid4()}"
-        waiting = asyncio.create_task(hub.wait_for(host, request_id, HOOK_TIMEOUT_S))
+        deadline = time.monotonic() + HOOK_TIMEOUT_S
+        future = hub.register_wait(host, request_id)
         try:
-            await host.send(
-                {
-                    "t": "hook",
-                    "id": request_id,
-                    "route_id": route_id,
-                    "headers": headers,
-                    "body": to_std_base64(raw),
-                }
+            try:
+                await asyncio.wait_for(
+                    host.send(
+                        {
+                            "t": "hook",
+                            "id": request_id,
+                            "route_id": route_id,
+                            "headers": headers,
+                            "body": to_std_base64(raw),
+                        }
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except TimeoutError:
+                return JSONResponse({"error": "host_timeout"}, status_code=504)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                return JSONResponse({"error": "host_offline"}, status_code=503)
+            frame = await hub.wait_for_future(
+                host,
+                request_id,
+                future,
+                max(0.0, deadline - time.monotonic()),
             )
-        except (WebSocketDisconnect, RuntimeError, OSError):
-            waiting.cancel()
-            return JSONResponse({"error": "host_offline"}, status_code=503)
-        frame = await waiting
+        finally:
+            host.pending.pop(request_id, None)
+            if not future.done():
+                future.cancel()
         if frame.get("t") == "timeout":
             return JSONResponse({"error": "host_timeout"}, status_code=504)
         status = frame.get("status")
@@ -616,23 +744,41 @@ def create_app(
         host = hub.host(host_id)
         if host is None:
             return JSONResponse({"error": "host_offline"}, status_code=503)
-        device_id, ts, sig = query
+        if len(host.pending) >= MAX_PENDING_REQUESTS_PER_HOST:
+            return JSONResponse({"error": "host_busy"}, status_code=503)
+        device_id, ts, nonce, sig = query
         request_id = f"pres_{uuid.uuid4()}"
-        waiting = asyncio.create_task(hub.wait_for(host, request_id, PRESENCE_TIMEOUT_S))
+        deadline = time.monotonic() + PRESENCE_TIMEOUT_S
+        future = hub.register_wait(host, request_id)
         try:
-            await host.send(
-                {
-                    "t": "presence.query",
-                    "id": request_id,
-                    "device_id": device_id,
-                    "ts": ts,
-                    "sig": sig,
-                }
+            try:
+                await asyncio.wait_for(
+                    host.send(
+                        {
+                            "t": "presence.query",
+                            "id": request_id,
+                            "device_id": device_id,
+                            "ts": ts,
+                            "nonce": nonce,
+                            "sig": sig,
+                        }
+                    ),
+                    timeout=max(0.0, deadline - time.monotonic()),
+                )
+            except TimeoutError:
+                return JSONResponse({"error": "host_timeout"}, status_code=504)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                return JSONResponse({"error": "host_offline"}, status_code=503)
+            frame = await hub.wait_for_future(
+                host,
+                request_id,
+                future,
+                max(0.0, deadline - time.monotonic()),
             )
-        except (WebSocketDisconnect, RuntimeError, OSError):
-            waiting.cancel()
-            return JSONResponse({"error": "host_offline"}, status_code=503)
-        frame = await waiting
+        finally:
+            host.pending.pop(request_id, None)
+            if not future.done():
+                future.cancel()
         if frame.get("t") == "timeout":
             return JSONResponse({"error": "host_timeout"}, status_code=504)
         return JSONResponse({"online": frame.get("online") is True, "host_id": host_id})
@@ -643,14 +789,35 @@ def create_app(
 def _parse_object(raw: str) -> dict[str, object] | None:
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError:
+    except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
 
 
 async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
     kind = frame.get("t")
-    if kind in ("peer.accept", "peer.reject"):
+    if kind == "peer.close":
+        peer_id = frame.get("peer")
+        peer = host.peers.get(str(peer_id))
+        if peer is None:
+            return
+        if peer.accept_task is not None:
+            peer.accept_task.cancel()
+            peer.accept_task = None
+        host.peers.pop(peer.id, None)
+        raw_code = frame.get("code")
+        code = (
+            raw_code
+            if isinstance(raw_code, int)
+            and not isinstance(raw_code, bool)
+            and 1000 <= raw_code <= 4999
+            else 1000
+        )
+        raw_reason = frame.get("reason")
+        reason = raw_reason[:120] if isinstance(raw_reason, str) and raw_reason else "closed"
+        await _safe_close(peer.ws, code, reason)
+        return
+    if kind in ("peer.accept", "peer.reject", "peer.retry"):
         peer_id = frame.get("peer")
         peer = host.peers.get(str(peer_id))
         if peer is None:
@@ -668,9 +835,14 @@ async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
                 await host.send({"t": "signal", "peer": peer.id, "signal": signal})
         else:
             host.peers.pop(peer.id, None)
-            with suppress(Exception):
-                await peer.ws.send_text(json.dumps({"t": "peer.rejected"}))
-            await _safe_close(peer.ws, 4001, "unauthorized")
+            if kind == "peer.retry":
+                with suppress(Exception):
+                    await peer.ws.send_text(json.dumps({"t": "peer.retry"}))
+                await _safe_close(peer.ws, 1011, "retry")
+            else:
+                with suppress(Exception):
+                    await peer.ws.send_text(json.dumps({"t": "peer.rejected"}))
+                await _safe_close(peer.ws, 4001, "unauthorized")
         return
     if kind == "signal":
         peer = host.peers.get(str(frame.get("peer")))

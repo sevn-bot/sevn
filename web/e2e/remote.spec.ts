@@ -58,6 +58,28 @@ test.describe("remote access over the edge", () => {
     await expect(page.getByText(/^Paired with /)).toBeVisible({
       timeout: 20_000,
     });
+    // Pairing needed the direct path; from here make it unreachable so this test exercises
+    // the direct-first fallback into the edge.
+    await page.evaluate(async (hostId) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("sevn", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction("profiles", "readwrite");
+        const store = transaction.objectStore("profiles");
+        const request = store.get(hostId);
+        request.onsuccess = () => {
+          const profile = request.result as Record<string, unknown>;
+          profile.direct_url = "ws://127.0.0.1:65533/ws";
+          store.put(profile);
+        };
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error);
+      });
+      db.close();
+    }, stack.hostId);
   }
 
   test("another-origin SPA pairs and chats through the edge with relay-only ICE", async ({

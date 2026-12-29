@@ -117,26 +117,35 @@ export function createHosts(options: {
       setStatus(entry, "refused");
       return;
     }
+    let preferDirect = false;
+    const directCheck = checkDirectUrl(profile.direct_url, {
+      private_networks: profile.private_networks,
+      allow_plain_ws: profile.allow_plain_ws,
+    });
     if (edgeUrl === undefined) {
       // D7 runs before any direct socket exists.
-      const check = checkDirectUrl(profile.direct_url, {
-        private_networks: profile.private_networks,
-        allow_plain_ws: profile.allow_plain_ws,
-      });
-      if (!check.ok) {
-        entry.error = new DirectUrlRefused(profile.direct_url, check.reason);
+      if (!directCheck.ok) {
+        entry.error = new DirectUrlRefused(
+          profile.direct_url,
+          directCheck.reason,
+        );
         setStatus(entry, "refused");
         return;
       }
-    } else if (
-      !edgeUrl.startsWith("https://") &&
-      !edgeUrl.startsWith("http://") &&
-      !edgeUrl.startsWith("wss://") &&
-      !edgeUrl.startsWith("ws://")
-    ) {
-      entry.error = new Error("edge URL must be an http(s):// URL");
-      setStatus(entry, "refused");
-      return;
+    } else {
+      if (
+        !edgeUrl.startsWith("https://") &&
+        !edgeUrl.startsWith("http://") &&
+        !edgeUrl.startsWith("wss://") &&
+        !edgeUrl.startsWith("ws://")
+      ) {
+        entry.error = new Error("edge URL must be an http(s):// URL");
+        setStatus(entry, "refused");
+        return;
+      }
+      // Edge profiles keep direct_url too: try it first when D7 allows it, and
+      // fall back to the edge when the direct path is unreachable.
+      preferDirect = directCheck.ok;
     }
     entry.error = null;
     const { connection, ready } = openConnection({
@@ -150,7 +159,7 @@ export function createHosts(options: {
       },
       ...(edgeUrl === undefined
         ? {}
-        : { edge: { edgeUrl, hostId: profile.host_id } }),
+        : { edge: { edgeUrl, hostId: profile.host_id }, preferDirect }),
     });
     entry.connection = connection;
     for (const tick of entry.ticks) {

@@ -1,12 +1,15 @@
-"""Screen viewing/control sessions and their audit trail (plan 0075 D6)."""
+"""Screen viewing/control sessions and their audit trail (plan 0075 D6, W1).
+
+Chained after the merged 0021_push_registrations so databases at 0021 still run it.
+"""
 
 from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0020_screen_sessions"
-down_revision = "0019_browser_computer"
+revision = "0022_screen_sessions"
+down_revision = "0021_push_registrations"
 branch_labels = None
 depends_on = None
 

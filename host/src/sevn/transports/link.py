@@ -873,9 +873,14 @@ class LinkSupervisor:
             turn: dict[str, object] | None = None
             if valid and self._edge_url is not None:
                 turn = await fetch_turn_credentials(self.hub.identity, self._edge_url)
-            response = (
-                {"accept": True, "turn": turn} if valid and turn is not None else {"accept": False}
-            )
+            if not valid:
+                response = {"accept": False}
+            elif turn is None:
+                # A TURN credential fetch failure is transient retryable transport, not a
+                # permanent device rejection.
+                response = {"accept": False, "retry": True}
+            else:
+                response = {"accept": True, "turn": turn}
         elif kind == "hook":
             route_id = request.get("route_id")
             headers_value = request.get("headers")
@@ -893,12 +898,14 @@ class LinkSupervisor:
         elif kind == "presence.query":
             device_id = request.get("device_id")
             ts = request.get("ts")
+            nonce = request.get("nonce")
             sig = request.get("sig")
             online = (
                 await verify_presence(
                     host_id,
                     device_id,
                     ts,
+                    nonce,
                     sig,
                 )
                 if isinstance(device_id, str) and isinstance(sig, str)
