@@ -63,7 +63,7 @@ def b64u(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
 
-def unb64u(text: str) -> bytes:
+def unb64u(text: object) -> bytes:
     if not isinstance(text, str) or not text or any(ch not in _B64URL for ch in text):
         raise ValueError("invalid base64url")
     if len(text) % 4 == 1:
@@ -126,7 +126,7 @@ def normalize_request_fields(fields: object) -> dict[str, str]:
         raise ValueError("invalid pairing fields")
     out: dict[str, str] = {}
     for key, value in mapping.items():
-        if not isinstance(key, str) or not isinstance(value, str) or value == "":
+        if not isinstance(value, str) or value == "":
             raise ValueError("invalid pairing field")
         out[key] = value
     return out
@@ -136,7 +136,7 @@ def seal_request_with_digest(
     ticket_hash: bytes,
     host_id: str,
     fields: Mapping[str, object],
-    nonce: bytes,
+    nonce: object,
 ) -> dict[str, str]:
     normalized = normalize_request_fields(fields)
     if not isinstance(nonce, bytes) or len(nonce) != NONCE_BYTES:
@@ -234,7 +234,7 @@ def seal_response(
 
 
 def open_response(
-    response: Mapping[str, object],
+    response: object,
     ticket_hash: bytes,
     host_id: str,
     nonce: bytes,
@@ -242,8 +242,9 @@ def open_response(
 ) -> dict[str, object]:
     if not isinstance(response, Mapping):
         raise ValueError("invalid paired response")
-    ct_b64 = response.get("ct")
-    sig_b64 = response.get("sig")
+    mapping = cast("Mapping[str, object]", response)
+    ct_b64 = mapping.get("ct")
+    sig_b64 = mapping.get("sig")
     if not isinstance(ct_b64, str) or not isinstance(sig_b64, str):
         raise ValueError("invalid paired response")
     ct = unb64u(ct_b64)

@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import re
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -215,9 +216,10 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
 
 async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing | None:
     """Complete pairing from a sealed ``pair.hello`` frame; every refusal returns ``None``."""
-    if not isinstance(hello, dict):
+    if not isinstance(hello, Mapping):
         return None
-    pair_id = hello.get("pair_id")
+    frame = cast("Mapping[str, object]", hello)
+    pair_id = frame.get("pair_id")
     if not isinstance(pair_id, str) or not pair_id:
         return None
     now = utcnow()
@@ -245,7 +247,7 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
                 break
         if selected is None or digest is None:
             return None
-        opened = pair_edge.open_request(hello, digest, identity.host_id)
+        opened = pair_edge.open_request(frame, digest, identity.host_id)
         if opened is None:
             return None
         try:
