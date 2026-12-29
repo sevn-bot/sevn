@@ -1462,15 +1462,12 @@ function start(
         return;
       }
       screenVideoWanted = true;
+      clearLinkRetry();
       if (linkTransport !== null || linkAttempted) {
         const old = linkTransport;
         linkTransport = null;
         linkActive = false;
         linkAttempted = false;
-        if (linkRetryTimer !== undefined) {
-          clearTimeout(linkRetryTimer);
-          linkRetryTimer = undefined;
-        }
         rejectLinkPending(
           new ProtocolError(
             "transport_fallback",
@@ -1989,10 +1986,7 @@ function start(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
-    if (linkRetryTimer !== undefined) {
-      clearTimeout(linkRetryTimer);
-      linkRetryTimer = undefined;
-    }
+    clearLinkRetry();
     if (linkTransport !== null) {
       linkTransport.close();
       linkTransport = null;
@@ -2155,6 +2149,13 @@ function start(
     }
   }
 
+  function clearLinkRetry(): void {
+    if (linkRetryTimer !== undefined) {
+      clearTimeout(linkRetryTimer);
+      linkRetryTimer = undefined;
+    }
+  }
+
   function scheduleLinkRetry(): void {
     if (
       stopped ||
@@ -2168,7 +2169,13 @@ function start(
     }
     linkRetryTimer = setTimeout(() => {
       linkRetryTimer = undefined;
-      if (stopped || !linkAllowed || status !== "connected") {
+      if (
+        stopped ||
+        !linkAllowed ||
+        status !== "connected" ||
+        linkActive ||
+        linkTransport !== null
+      ) {
         return;
       }
       linkAttempted = false;
@@ -2180,12 +2187,15 @@ function start(
     if (
       edge !== undefined ||
       linkAttempted ||
+      linkActive ||
+      linkTransport !== null ||
       stopped ||
       !linkAllowed ||
       (options.transport ?? "auto") !== "auto"
     ) {
       return;
     }
+    clearLinkRetry();
     linkAttempted = true;
     const transport = new WebRtcTransport({
       withVideo: screenVideoWanted,

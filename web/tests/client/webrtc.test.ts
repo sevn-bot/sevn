@@ -538,6 +538,62 @@ test("enableScreenVideo rejects when the WebRTC link falls back", async () => {
   }
 });
 
+test("enableScreenVideo during a pending link retry does not start a second peer", async () => {
+  const { connect } = await loadClient();
+  const { server } = await setupHost(["link"]);
+  try {
+    const events: Array<{ s: number; k: string; d: Record<string, unknown> }> =
+      [];
+    const connection = await connect({ url, token: "tok" });
+    connection.onEvent((event) => events.push(event));
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 1) {
+        throw new Error("waiting for RTCPeerConnection");
+      }
+    });
+    const first = FakePeerConnection.instances[0];
+    await vi.waitFor(() => {
+      if (first.remoteDescription === null) {
+        throw new Error("waiting for remote answer");
+      }
+    });
+    first.openAll();
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "transport.webrtc")) {
+        throw new Error("waiting for transport.webrtc");
+      }
+    });
+    first.channel("rpc").onclose?.({});
+    await vi.waitFor(() => {
+      if (!events.some((event) => event.k === "transport.fallback")) {
+        throw new Error("waiting for transport.fallback");
+      }
+    });
+
+    const video = connection.enableScreenVideo?.();
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 2) {
+        throw new Error("waiting for the reconfigured peer");
+      }
+    });
+    const second = FakePeerConnection.instances[1];
+    await vi.waitFor(() => {
+      if (second.remoteDescription === null) {
+        throw new Error("waiting for remote answer");
+      }
+    });
+    second.openAll();
+    await video;
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    expect(FakePeerConnection.instances).toHaveLength(2);
+    expect(first.closed).toBe(true);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
 test("edge transport refuses welcome before a verified challenge", async () => {
   const { EdgeWebRtcTransport } = await import(
     "../../src/client/transports/webrtc.ts"
