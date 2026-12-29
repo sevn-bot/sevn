@@ -59,6 +59,7 @@ jobs:
               - 'Makefile'
             link:
               - 'link/**'
+              - 'apps/apple/Packages/SevnLink/**'
               - 'contracts/**'
               - 'Makefile'
             edge:
