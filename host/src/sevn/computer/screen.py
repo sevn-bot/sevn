@@ -149,6 +149,11 @@ def _input_lock(session_id: str) -> asyncio.Lock:
     return lock
 
 
+def _clear_pause_unless_controlled(bot_id: str) -> None:
+    if not any(item.control_on and item.bot_id == bot_id for item in _sessions.values()):
+        control.set_paused(bot_id, False)
+
+
 def host_platform() -> str:
     """``sys.platform`` in one place so tests can simulate another host."""
     return sys.platform
@@ -714,19 +719,33 @@ async def control_session(
     if on:
         from sevn.control.native import restricted_host
 
-        if await restricted_host():
+        restricted = await restricted_host()
+        if _sessions.get(session_id) is not live:
+            raise _protocol_error("not_found", "screen session not found")
+        if restricted:
             raise _protocol_error("control_unavailable", _RESTRICTED_CONTROL_REASON)
         if not live.control_available:
             raise _protocol_error("control_unavailable", "this source cannot be controlled")
         live.control_on = True
         control.set_paused(live.bot_id, True)
-        await _refresh_live_dimensions(live)
+        try:
+            await _refresh_live_dimensions(live)
+        except BaseException:
+            live.control_on = False
+            _clear_pause_unless_controlled(live.bot_id)
+            raise
+        if _sessions.get(session_id) is not live:
+            _clear_pause_unless_controlled(live.bot_id)
+            raise _protocol_error("not_found", "screen session not found")
     else:
         live.control_on = False
         still = await _release_control(live)
         if not still:
             control.set_paused(live.bot_id, False)
     await indicator.update(live.hub, session_id, control=live.control_on)
+    if on and _sessions.get(session_id) is not live:
+        _clear_pause_unless_controlled(live.bot_id)
+        raise _protocol_error("not_found", "screen session not found")
     return live.control_on, control.is_paused(live.bot_id)
 
 

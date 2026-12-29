@@ -1353,6 +1353,80 @@ async def test_restricted_profile_mid_session_refuses_input_but_releases_control
         assert ok(closed)["closed"] is True
 
 
+async def test_control_on_aborts_when_session_closes_during_restricted_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.contracts.errors import ProtocolError
+    from sevn.control import native
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        other, server_session = host.open()
+        await handshake(other, host.token)
+        opened, _ = await request(
+            other,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        session_id = ok(opened)["session_id"]
+
+        async def close_during_restricted() -> bool:
+            await server_session.close(1000, "client closed")
+            return False
+
+        monkeypatch.setattr(native, "restricted_host", close_during_restricted)
+        with pytest.raises(ProtocolError) as caught:
+            await screen_service.control_session(server_session, session_id=session_id, on=True)
+        assert caught.value.code == "not_found"
+        assert is_paused(bot["id"]) is False
+        assert screen_service._sessions.get(session_id) is None
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            row = db.execute(
+                "SELECT ended_at FROM screen_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        assert row is not None and row[0] is not None
+
+
+async def test_control_on_aborts_when_session_closes_during_dimension_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+        )
+        session_id = ok(opened)["session_id"]
+        original = screen_service._refresh_live_dimensions
+        first = True
+
+        async def close_mid_refresh(live: Any) -> tuple[int, int]:
+            nonlocal first
+            if first:
+                first = False
+                await original(live)
+                await screen_service._finish(live.session_id, reason="closed")
+                return live.width, live.height
+            return await original(live)
+
+        monkeypatch.setattr(screen_service, "_refresh_live_dimensions", close_mid_refresh)
+        response, _ = await request(
+            client, "screen.control", {"session_id": session_id, "on": True}
+        )
+        assert error_body(response)["code"] == "not_found"
+        assert is_paused(bot["id"]) is False
+        assert screen_service._sessions.get(session_id) is None
+
+
 async def test_screen_errors_use_declared_protocol_codes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
