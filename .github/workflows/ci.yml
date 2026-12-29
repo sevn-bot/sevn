@@ -311,7 +311,7 @@ jobs:
     needs: changes
     if: >-
       github.event_name == 'push'
-      || (github.base_ref == 'main' && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true'))
+      || (github.base_ref == 'main' && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true' || needs.changes.outputs.edge == 'true'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

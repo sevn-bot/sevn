@@ -176,7 +176,9 @@ def test_ci_runs_every_shared_job_on_pushes_and_filters_pull_requests() -> None:
         "test-web": f"{push} || {changed('web')}",
         "test-link": f"{push} || {changed('link')}",
         "test-edge": f"{push} || {changed('edge')}",
-        "e2e": f"{push} || (github.base_ref == 'main' && ({changed('host', 'web', 'link')}))",
+        "e2e": (
+            f"{push} || (github.base_ref == 'main' && ({changed('host', 'web', 'link', 'edge')}))"
+        ),
         "build-web": f"{push} || (github.base_ref == 'main' && ({changed('host', 'web')}))",
         "host-arch": f"{push} || (github.base_ref == 'main' && {changed('host')})",
         "images": f"{push} || (github.base_ref == 'main' && {changed('deploy')})",
