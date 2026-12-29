@@ -442,6 +442,9 @@ async fn edge_bridge_gates_peer_hello_and_relays_hooks_and_presence() {
             }
             other => panic!("expected presence request, got {other:?}"),
         }
+        // Hand the socket back open: sevn-link exits when the host hangs up, and could do so
+        // before it has passed the last frame on to the edge.
+        stream
     });
 
     let edge_task = tokio::spawn(async move {
@@ -1520,6 +1523,9 @@ async fn edge_bridge_forwards_host_conn_close_to_the_edge_peer() {
                 Ok(None) | Err(_) => break,
             }
         }
+        // Hand the socket back open: sevn-link exits when the host hangs up, and could do so
+        // before it has passed the last frame on to the edge.
+        stream
     });
     let offer = edge_offer_sdp();
     let edge_task = tokio::spawn(async move {
