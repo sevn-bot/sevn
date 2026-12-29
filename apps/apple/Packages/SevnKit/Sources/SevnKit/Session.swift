@@ -144,6 +144,8 @@ public final class Session: ObservableObject {
         lastSeq = (try? eventLog.lastSeq()) ?? 0
         streaming = [:]
         waitingQuestions = []
+        computerActivity = [:]
+        screenSessions = [:]
     }
 
     // MARK: - Lifecycle
@@ -246,6 +248,8 @@ public final class Session: ObservableObject {
             replayBarrier = nil
             barrier.continuation.resume(throwing: SyncAbortedError(reason: "stopped"))
         }
+        computerActivity = [:]
+        screenSessions = [:]
         await connection.close()
         status = .closed
     }
@@ -256,8 +260,12 @@ public final class Session: ObservableObject {
             status = next
             if next == .connected {
                 lastError = nil
-            } else if syncing {
-                abortActiveSync(reason: "connection \(next.rawValue)")
+            } else {
+                screenSessions = [:]
+                computerActivity = [:]
+                if syncing {
+                    abortActiveSync(reason: "connection \(next.rawValue)")
+                }
             }
             if started && firstWelcomeProcessed,
                let fallback = Self.terminalStatusMessage(next) {
@@ -288,6 +296,8 @@ public final class Session: ObservableObject {
         switch frame {
         case .welcome(let welcome):
             let isFirst = !firstWelcomeProcessed
+            screenSessions = [:]
+            computerActivity = [:]
             if syncing {
                 abortActiveSync(reason: "new welcome")
                 pendingRefresh = true
@@ -578,6 +588,8 @@ public final class Session: ObservableObject {
                     surfaceVersions = [:]
                     streaming = [:]
                     waitingQuestions = []
+                    computerActivity = [:]
+                    screenSessions = [:]
                     bufferedEvents.removeAll()
                     bufferedSeqs.removeAll()
                     lastSeq = 0
@@ -614,6 +626,8 @@ public final class Session: ObservableObject {
                 surfaceVersions = [:]
                 streaming = [:]
                 waitingQuestions = []
+                computerActivity = [:]
+                screenSessions = [:]
                 lastSeq = reset
                 bufferedEvents.removeAll { $0.seq <= reset }
                 bufferedSeqs = bufferedSeqs.filter { $0 > reset }

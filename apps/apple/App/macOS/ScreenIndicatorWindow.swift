@@ -36,6 +36,7 @@ final class ScreenIndicatorController {
 private struct ScreenIndicatorView: View {
     let sessions: [String: JSONObject]
     let session: Session
+    @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -49,15 +50,22 @@ private struct ScreenIndicatorView: View {
                         Spacer()
                         Button("Stop") {
                             let botID = payload["bot_id"]?.stringValue ?? ""
-                            Task {
-                                _ = try? await session.calls.screenStopBot(
-                                    botID: botID,
-                                    sessionID: sessionID
-                                )
+                            Task { @MainActor in
+                                do {
+                                    _ = try await session.calls.screenStopBot(botID: botID)
+                                    errorMessage = nil
+                                } catch {
+                                    errorMessage = error.localizedDescription
+                                }
                             }
                         }
                     }
                 }
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             }
         }
         .padding(12)

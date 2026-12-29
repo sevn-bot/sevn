@@ -25,6 +25,7 @@ public final class ComputerModel: ObservableObject {
     public let botID: String
     public let media: (any ScreenVideoMedia)?
     let videoContext = CIContext()
+    private let mediaOwner = UUID()
 
     @Published public var sources: [ScreenSourceInfo] = []
     @Published public var selectedSource: ScreenSourceName = .host
@@ -170,7 +171,7 @@ public final class ComputerModel: ObservableObject {
             sessionID = opened.session_id
             expanded = true
             errorMessage = nil
-            media?.start { [weak self] frame in
+            media?.start(owner: mediaOwner) { [weak self] frame in
                 Task { @MainActor in
                     self?.latestFrame = frame
                 }
@@ -190,7 +191,7 @@ public final class ComputerModel: ObservableObject {
             expanded = false
             controlOn = false
             latestFrame = nil
-            media?.stop()
+            media?.stop(owner: mediaOwner)
             return true
         }
         do {
@@ -210,7 +211,7 @@ public final class ComputerModel: ObservableObject {
         expanded = false
         controlOn = false
         latestFrame = nil
-        media?.stop()
+        media?.stop(owner: mediaOwner)
         return true
     }
 
@@ -251,7 +252,7 @@ public final class ComputerModel: ObservableObject {
                 sessionID = nil
                 expanded = false
                 latestFrame = nil
-                media?.stop()
+                media?.stop(owner: mediaOwner)
             }
             errorMessage = nil
         } catch {

@@ -3285,6 +3285,31 @@ final class ConnectionTests: XCTestCase {
         pump.cancel()
     }
 
+    func testFallbackConnectionReconnectsAfterClose() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        try await connection.connect()
+        let firstConnected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(firstConnected)
+        await connection.close()
+        let closed = await connection.status()
+        XCTAssertEqual(closed, .closed)
+        try await connection.connect()
+        let reconnected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(reconnected, "a closed fallback connection must reconnect")
+        let primaryConnects = await primary.connectCount
+        XCTAssertEqual(primaryConnects, 2)
+        let fallbackConnects = await fallback.connectCount
+        XCTAssertEqual(fallbackConnects, 0)
+        await connection.close()
+    }
+
     func testFallbackConnectionCloseDuringSuspendedInitialConnectSkipsConnect() async throws {
         let primary = FakeConnection()
         let fallback = FakeConnection()

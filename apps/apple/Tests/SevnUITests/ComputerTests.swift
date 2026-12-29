@@ -9,6 +9,7 @@ final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
     private let lock = NSLock()
     private var startCount = 0
     private var stopCount = 0
+    private var owners: Set<UUID> = []
 
     var started: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -20,15 +21,17 @@ final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
         return stopCount > 0
     }
 
-    func start(onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
+    func start(owner: UUID, onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
         _ = onFrame
         lock.lock()
+        owners.insert(owner)
         startCount += 1
         lock.unlock()
     }
 
-    func stop() {
+    func stop(owner: UUID) {
         lock.lock()
+        owners.remove(owner)
         stopCount += 1
         lock.unlock()
     }
@@ -737,6 +740,49 @@ final class ComputerTests: XCTestCase {
         XCTAssertNil(model.sessionID)
         XCTAssertFalse(media.started)
         await session.stop()
+    }
+
+    func testSessionStopAndDisconnectClearScreenIndicatorState() async throws {
+        let bot = sampleBot()
+        let (session, connection, directory) = try await makeSession(bots: [bot])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let screenPayload: JSONObject = [
+            "session_id": .string("scr_1"),
+            "bot_id": .string(bot.id),
+            "source": .string("host"),
+            "mode": .string("view"),
+            "control": .bool(true),
+            "open": .bool(true),
+        ]
+        let actionPayload: JSONObject = [
+            "bot_id": .string(bot.id),
+            "tool": .string("click"),
+            "target_app": .string("Notes"),
+            "target_window": .string("Window"),
+            "result_status": .string("ok"),
+        ]
+        await connection.emitEvent(seq: 1, kind: "screen.session", data: screenPayload)
+        await connection.emitEvent(seq: 2, kind: "computer.action", data: actionPayload)
+        let seen = await waitUntil {
+            session.screenSessions["scr_1"] != nil && session.computerActivity[bot.id] != nil
+        }
+        XCTAssertTrue(seen)
+        await connection.emitStatus(.reconnecting)
+        let cleared = await waitUntil {
+            session.screenSessions.isEmpty && session.computerActivity.isEmpty
+        }
+        XCTAssertTrue(cleared, "a disconnect must clear stale indicator and activity state")
+        await connection.emitStatus(.connected)
+        await connection.emitEvent(
+            seq: 3,
+            kind: "screen.session",
+            data: { var next = screenPayload; next["session_id"] = .string("scr_2"); return next }()
+        )
+        let seenAgain = await waitUntil { session.screenSessions["scr_2"] != nil }
+        XCTAssertTrue(seenAgain)
+        await session.stop()
+        XCTAssertTrue(session.screenSessions.isEmpty)
+        XCTAssertTrue(session.computerActivity.isEmpty)
     }
 
     func testPermissionsFallback() async throws {

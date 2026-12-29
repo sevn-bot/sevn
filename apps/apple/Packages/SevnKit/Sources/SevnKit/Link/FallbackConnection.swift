@@ -135,6 +135,9 @@ public actor FallbackConnection: Connection {
         if currentStatus == .connected {
             return
         }
+        if closing {
+            resetAfterClose()
+        }
         if let connectTask {
             try await connectTask.value
             return
@@ -159,6 +162,39 @@ public actor FallbackConnection: Connection {
             }
             throw error
         }
+    }
+
+    /// A closed connection may start again, as `Session.stop()` then `Session.start()` expects.
+    private func resetAfterClose() {
+        closing = false
+        mode = .primary
+        retryGeneration += 1
+        retryTask?.cancel()
+        retryTask = nil
+        invalidatePrimaryPump()
+        invalidateFallbackPump()
+        connectTask?.cancel()
+        connectTask = nil
+        connectTaskID = nil
+        fallbackTask?.cancel()
+        fallbackTask = nil
+        fallbackTaskID = nil
+        switching = false
+        let waiters = switchWaiters
+        switchWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+        streamingKeys.removeAll()
+        inFlightOperations = 0
+        standbyEvents.removeAll()
+        pendingPrimaryWelcome = nil
+        primaryStandbyReady = false
+        primaryStandbyReturned = false
+        primaryStandbyFailed = false
+        signalStandbyWait()
+        terminalError = nil
+        unavailableReason = nil
     }
 
     private func performConnect() async throws {
@@ -554,8 +590,14 @@ public actor FallbackConnection: Connection {
             let updates = await connection.updates()
             guard generation == primaryPumpGeneration, !closing else { return }
             primaryPumpTask = Task { [weak self] in
+                var first = true
                 for await update in updates {
                     if Task.isCancelled { return }
+                    // A fresh stream replays the previous connection's close before connect.
+                    if first {
+                        first = false
+                        if case .status(.closed) = update { continue }
+                    }
                     await self?.handle(update, side: .primary, generation: generation)
                 }
             }
@@ -568,8 +610,13 @@ public actor FallbackConnection: Connection {
             let updates = await connection.updates()
             guard generation == fallbackPumpGeneration, !closing else { return }
             fallbackPumpTask = Task { [weak self] in
+                var first = true
                 for await update in updates {
                     if Task.isCancelled { return }
+                    if first {
+                        first = false
+                        if case .status(.closed) = update { continue }
+                    }
                     await self?.handle(update, side: .fallback, generation: generation)
                 }
             }

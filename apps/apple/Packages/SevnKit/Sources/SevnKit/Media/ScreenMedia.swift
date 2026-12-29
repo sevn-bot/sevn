@@ -25,23 +25,27 @@ public struct ScreenVideoFrame: @unchecked Sendable {
 
 /// The media receiver abstraction used by the Computer panel; tests inject a mock.
 public protocol ScreenVideoMedia: AnyObject, Sendable {
-    func start(onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void)
-    func stop()
+    func start(owner: UUID, onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void)
+    func stop(owner: UUID)
 }
 
 /// The existing 0068 `LinkVideo` VideoToolbox decoder presented to the panel (D2).
 public final class LinkScreenMedia: ScreenVideoMedia, @unchecked Sendable {
+    private struct ActiveSession {
+        let task: Task<Void, Never>
+        let streamID: UUID
+    }
+
     public let video: LinkVideo
     private let lock = NSLock()
-    private var task: Task<Void, Never>?
-    private var streamID: UUID?
+    private var sessions: [UUID: ActiveSession] = [:]
 
     public init(video: LinkVideo = LinkVideo()) {
         self.video = video
     }
 
-    public func start(onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
-        stop()
+    public func start(owner: UUID, onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
+        stop(owner: owner)
         let (stream, id) = video.newFrameStream()
         let task = Task {
             for await frame in stream {
@@ -50,30 +54,36 @@ public final class LinkScreenMedia: ScreenVideoMedia, @unchecked Sendable {
             }
         }
         lock.lock()
-        self.task = task
-        self.streamID = id
+        sessions[owner] = ActiveSession(task: task, streamID: id)
         lock.unlock()
     }
 
-    public func stop() {
+    public func stop(owner: UUID) {
         lock.lock()
-        let running = task
-        let id = streamID
-        task = nil
-        streamID = nil
+        let session = sessions.removeValue(forKey: owner)
         lock.unlock()
-        running?.cancel()
-        if let id {
-            video.finishFrameStream(id)
+        guard let session else { return }
+        session.task.cancel()
+        video.finishFrameStream(session.streamID)
+    }
+
+    public func stopAll() {
+        lock.lock()
+        let active = Array(sessions.values)
+        sessions.removeAll()
+        lock.unlock()
+        for session in active {
+            session.task.cancel()
+            video.finishFrameStream(session.streamID)
         }
     }
 
     deinit {
-        let running = task
-        let id = streamID
-        running?.cancel()
-        if let id {
-            video.finishFrameStream(id)
+        let active = Array(sessions.values)
+        sessions.removeAll()
+        for session in active {
+            session.task.cancel()
+            video.finishFrameStream(session.streamID)
         }
     }
 }

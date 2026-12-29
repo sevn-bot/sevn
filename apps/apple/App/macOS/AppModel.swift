@@ -120,7 +120,7 @@ final class MacAppModel: ObservableObject, HostMessageSending {
             }
             let local = selectedSessionProfile ?? managedLocal
             let eventLog = try EventLog(directory: EventLog.defaultDirectory(), hostID: local.hostID)
-            screenMedia?.stop()
+            screenMedia?.stopAll()
             screenMedia?.video.close()
             let video = LinkVideo()
             let media = LinkScreenMedia(video: video)
