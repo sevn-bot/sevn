@@ -244,13 +244,16 @@ export async function openPairPaired(
   let plain: Uint8Array<ArrayBuffer>;
   try {
     ct = new Uint8Array(fromBase64Url(frame.ct));
+    if (ct.length < 12 + 16) {
+      throw invalid();
+    }
     sig = new Uint8Array(fromBase64Url(frame.sig));
     const key = await aesKey(session.hostToDevice, "decrypt");
     plain = new Uint8Array(
       await crypto.subtle.decrypt(
         {
           name: "AES-GCM",
-          iv: session.nonce.slice(12, 24),
+          iv: ct.slice(0, 12),
           additionalData: aad(
             PAIR_HOST_TO_DEVICE_LABEL,
             session.hostId,
@@ -258,10 +261,13 @@ export async function openPairPaired(
           ),
         },
         key,
-        ct,
+        ct.slice(12),
       ),
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message === invalid().message) {
+      throw error;
+    }
     throw invalid();
   }
   let parsed: unknown;

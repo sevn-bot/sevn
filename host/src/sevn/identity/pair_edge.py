@@ -29,6 +29,8 @@ DEVICE_TO_HOST_LABEL = "sevn-v1|pair|device-to-host|"
 HOST_TO_DEVICE_LABEL = "sevn-v1|pair|host-to-device|"
 RESPONSE_SIG_PREFIX = b"sevn-v1|pair|paired|"
 NONCE_BYTES = 32
+REPLY_NONCE_BYTES = 12
+MIN_RESPONSE_CT_BYTES = REPLY_NONCE_BYTES + 16
 PAIR_ID_BYTES = 16
 KEY_BYTES = 32
 _REQUEST_KEYS = frozenset(
@@ -226,11 +228,15 @@ def seal_response(
     if len(nonce) != NONCE_BYTES:
         raise ValueError("pairing nonce must be 32 bytes")
     keys = derive_keys(ticket_hash, identity.host_id)
-    ct = AESGCM(keys.host_to_device).encrypt(
-        nonce[12:24],
+    # A fresh reply nonce per response prevents GCM nonce reuse when an untrusted edge
+    # replays the same request or a ticket is parsed again after rollback.
+    reply_nonce = secrets.token_bytes(REPLY_NONCE_BYTES)
+    body = AESGCM(keys.host_to_device).encrypt(
+        reply_nonce,
         _canonical(dict(paired)),
         _aad(HOST_TO_DEVICE_LABEL, identity.host_id, keys.pair_id),
     )
+    ct = reply_nonce + body
     sig = identity.sign(response_signature_message(identity.host_id, nonce, ct))
     return SealedResponse(ct=b64u(ct), sig=b64u(sig))
 
@@ -251,12 +257,17 @@ def open_response(
         raise ValueError("invalid paired response")
     ct = unb64u(ct_b64)
     sig = unb64u(sig_b64)
-    if len(nonce) != NONCE_BYTES or len(sig) != 64 or len(host_pubkey) != 32:
+    if (
+        len(nonce) != NONCE_BYTES
+        or len(sig) != 64
+        or len(host_pubkey) != 32
+        or len(ct) < MIN_RESPONSE_CT_BYTES
+    ):
         raise ValueError("invalid paired response")
     keys = derive_keys(ticket_hash, host_id)
     plain = AESGCM(keys.host_to_device).decrypt(
-        nonce[12:24],
-        ct,
+        ct[:REPLY_NONCE_BYTES],
+        ct[REPLY_NONCE_BYTES:],
         _aad(HOST_TO_DEVICE_LABEL, host_id, keys.pair_id),
     )
     Ed25519PublicKey.from_public_bytes(host_pubkey).verify(

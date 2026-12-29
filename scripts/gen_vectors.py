@@ -198,6 +198,9 @@ def build_pair_vectors() -> dict[str, object]:
     x_seed = b"sevn-test-vector-pair-x25519-sd1"
     push_seed = b"sevn-test-vector-pair-push-sd001"
     nonce_raw = b"sevn-test-vector-pair-nonce-0001"
+    reply_nonce_raw = b"sevn-vec-iv1"
+    if len(reply_nonce_raw) != 12:
+        raise ValueError("pair vector reply nonce must be 12 bytes")
     host = Ed25519PrivateKey.from_private_bytes(host_seed)
     device = Ed25519PrivateKey.from_private_bytes(device_seed)
     x25519 = X25519PrivateKey.from_private_bytes(x_seed)
@@ -255,7 +258,9 @@ def build_pair_vectors() -> dict[str, object]:
         "host_push_pubkey": _pair_b64u(raw(push)),
     }
     response_plain = _pair_canon(paired)
-    response_ct = AESGCM(h2d_key).encrypt(nonce_raw[12:24], response_plain, aad_response)
+    response_ct = reply_nonce_raw + AESGCM(h2d_key).encrypt(
+        reply_nonce_raw, response_plain, aad_response
+    )
     sig_message = (
         pair_edge.RESPONSE_SIG_PREFIX
         + host_id.encode()
@@ -287,13 +292,17 @@ def build_pair_vectors() -> dict[str, object]:
                 " omit absent optional fields"
             ),
             "nonce": (
-                "32 random bytes base64url-nopad; request AES-GCM IV=nonce[0:12],"
-                " response IV=nonce[12:24]"
+                "32 random bytes base64url-nopad for each request; request AES-GCM"
+                " IV=nonce[0:12]; each response draws a fresh 12-byte reply nonce"
             ),
-            "aead": "AES-256-GCM; ct is base64url-nopad(ciphertext || 16-byte tag)",
+            "aead": (
+                "AES-256-GCM; request ct is base64url-nopad(ciphertext || 16-byte tag);"
+                " response ct is base64url-nopad(reply_nonce(12) || ciphertext || 16-byte tag)"
+                " and the response IV is reply_nonce"
+            ),
             "response_signature": (
                 "Ed25519 by host key over utf8('sevn-v1|pair|paired|') || host_id || '|' ||"
-                " nonce(32 raw) || '|' || sha256(ct raw 32)"
+                " request nonce(32 raw) || '|' || sha256(whole response ct field raw 32)"
             ),
         },
         "ticket": ticket,
@@ -329,7 +338,8 @@ def build_pair_vectors() -> dict[str, object]:
             "plaintext": response_plain.decode("utf-8"),
             "plaintext_hex": response_plain.hex(),
             "aad": aad_response.decode("utf-8"),
-            "iv_hex": nonce_raw[12:24].hex(),
+            "reply_nonce_hex": reply_nonce_raw.hex(),
+            "iv_hex": reply_nonce_raw.hex(),
             "ct": _pair_b64u(response_ct),
             "message_hex": sig_message.hex(),
             "sig": _pair_b64u(host.sign(sig_message)),

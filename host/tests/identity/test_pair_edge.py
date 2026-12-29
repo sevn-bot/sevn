@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sevn.identity.keys import HostIdentity
 from support.memory import MemoryHost, memory_host
@@ -47,6 +47,7 @@ async def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
 def _rows(db: Path, table: str) -> list[tuple[object, ...]]:
     queries = {
         "devices": "SELECT * FROM devices",
+        "pairing_attempts": "SELECT * FROM pairing_attempts",
         "pairing_tickets": "SELECT * FROM pairing_tickets",
     }
     query = queries.get(table)
@@ -96,6 +97,10 @@ def test_pair_edge_vectors_match_reference() -> None:
     assert opened is not None
     assert opened.fields == doc["request"]["fields"]
     assert opened.nonce_b64 == doc["nonce"]
+    request_one = pair_edge.seal_request(ticket, host_id, doc["request"]["fields"])
+    request_two = pair_edge.seal_request(ticket, host_id, doc["request"]["fields"])
+    assert request_one["nonce"] != request_two["nonce"]
+    assert request_one["ct"] != request_two["ct"]
 
     host_seed = bytes.fromhex(doc["host"]["seed_hex"])
     host_key = Ed25519PrivateKey.from_private_bytes(host_seed)
@@ -106,17 +111,34 @@ def test_pair_edge_vectors_match_reference() -> None:
         host_pubkey_fp=fingerprint(host_pub),
         _key=host_key,
     )
+    # Production sealing draws a fresh reply nonce on every response.
     sealed = pair_edge.seal_response(
         bytes.fromhex(doc["ticket_hash_hex"]),
         identity,
         doc["nonce"],
         doc["response"]["paired"],
     )
-    ct, sig = sealed.ct, sealed.sig
-    assert ct == doc["response"]["ct"]
-    assert sig == doc["response"]["sig"]
+    assert sealed.ct != doc["response"]["ct"]
+    assert len(unb64u(sealed.ct)) >= 12 + 16
+    sealed_again = pair_edge.seal_response(
+        bytes.fromhex(doc["ticket_hash_hex"]),
+        identity,
+        doc["nonce"],
+        doc["response"]["paired"],
+    )
+    assert unb64u(sealed_again.ct)[:12] != unb64u(sealed.ct)[:12]
+    assert (
+        pair_edge.open_response(
+            {"t": "pair.paired", "ct": sealed.ct, "sig": sealed.sig},
+            bytes.fromhex(doc["ticket_hash_hex"]),
+            host_id,
+            nonce,
+            host_pub,
+        )
+        == doc["response"]["paired"]
+    )
 
-    # Independent reference reproduces both frames and verifies the signature.
+    # Independent reference reproduces both frames with the vector's fixed reply nonce.
     ref_hello = build_hello(
         ticket,
         host_id,
@@ -130,26 +152,43 @@ def test_pair_edge_vectors_match_reference() -> None:
         nonce,
         doc["response"]["paired"],
         host_key,
+        reply_nonce=bytes.fromhex(doc["response"]["reply_nonce_hex"]),
     )
-    assert (ref_ct, ref_sig) == (ct, sig)
-    response = pair_edge.open_response(
-        {"t": "pair.paired", "ct": ct, "sig": sig},
-        bytes.fromhex(doc["ticket_hash_hex"]),
-        host_id,
-        nonce,
-        host_pub,
-    )
-    assert response == doc["response"]["paired"]
-    assert (
+    assert (ref_ct, ref_sig) == (doc["response"]["ct"], doc["response"]["sig"])
+    for opener in (
+        pair_edge.open_response(
+            {
+                "t": "pair.paired",
+                "ct": doc["response"]["ct"],
+                "sig": doc["response"]["sig"],
+            },
+            bytes.fromhex(doc["ticket_hash_hex"]),
+            host_id,
+            nonce,
+            host_pub,
+        ),
         open_response(
-            {"t": "pair.paired", "ct": ct, "sig": sig},
+            {
+                "t": "pair.paired",
+                "ct": doc["response"]["ct"],
+                "sig": doc["response"]["sig"],
+            },
             ticket,
             host_id,
             nonce,
             host_pub,
+        ),
+    ):
+        assert opener == doc["response"]["paired"]
+    # A short response ct is rejected before decryption.
+    with pytest.raises(ValueError):
+        pair_edge.open_response(
+            {"t": "pair.paired", "ct": b64u(b"\x00" * 27), "sig": b64u(b"\x00" * 64)},
+            bytes.fromhex(doc["ticket_hash_hex"]),
+            host_id,
+            nonce,
+            host_pub,
         )
-        == doc["response"]["paired"]
-    )
 
 
 def test_pair_edge_rejects_tampering_direction_and_wrong_key() -> None:
@@ -210,6 +249,164 @@ def test_pair_edge_rejects_tampering_direction_and_wrong_key() -> None:
         )
         is None
     )
+
+
+async def test_edge_pair_reply_nonces_are_fresh_and_replay_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import pairing
+
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        host_id = host.hub.identity.host_id
+        fields = _device_fields(new_device())
+        request_nonce = secrets.token_bytes(32)
+        hello = build_hello(started["ticket"], host_id, fields, nonce=request_nonce)
+        first = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert first is not None
+        first_ct = unb64u(first.ct)
+        first_reply_nonce = first_ct[:12]
+        assert (
+            open_response(
+                {"t": "pair.paired", "ct": first.ct, "sig": first.sig},
+                started["ticket"],
+                host_id,
+                request_nonce,
+                host.hub.identity.public_key,
+            )["device_id"]
+            == first.paired.device_id
+        )
+        # The first reply is bound to the exact bytes it was signed over.
+        tampered_ct = bytearray(first_ct)
+        tampered_ct[0] ^= 1
+        with pytest.raises(InvalidTag):
+            open_response(
+                {"t": "pair.paired", "ct": b64u(bytes(tampered_ct)), "sig": first.sig},
+                started["ticket"],
+                host_id,
+                request_nonce,
+                host.hub.identity.public_key,
+            )
+        tampered_sig = bytearray(unb64u(first.sig))
+        tampered_sig[0] ^= 1
+        with pytest.raises(InvalidSignature):
+            open_response(
+                {"t": "pair.paired", "ct": first.ct, "sig": b64u(bytes(tampered_sig))},
+                started["ticket"],
+                host_id,
+                request_nonce,
+                host.hub.identity.public_key,
+            )
+        # Cancel/rollback frees the ticket, but the accepted request nonce is remembered.
+        assert await pairing.rollback_edge(
+            first.paired.device_id, first.ticket_id, identity=host.hub.identity
+        )
+        assert _rows(tmp_path / "sevn.db", "devices") == []
+        assert await pairing.complete_edge(hello, identity=host.hub.identity) is None
+        assert _rows(tmp_path / "sevn.db", "devices") == []
+        # The first reply still verifies as the original signed bytes.
+        assert (
+            open_response(
+                {"t": "pair.paired", "ct": first.ct, "sig": first.sig},
+                started["ticket"],
+                host_id,
+                request_nonce,
+                host.hub.identity.public_key,
+            )["device_id"]
+            == first.paired.device_id
+        )
+        # A genuine retry uses a new request nonce and gets a fresh reply nonce.
+        retry_hello = build_hello(started["ticket"], host_id, fields, nonce=secrets.token_bytes(32))
+        second = await pairing.complete_edge(retry_hello, identity=host.hub.identity)
+        assert second is not None
+        second_reply_nonce = unb64u(second.ct)[:12]
+        assert second_reply_nonce != first_reply_nonce
+        assert (
+            open_response(
+                {"t": "pair.paired", "ct": second.ct, "sig": second.sig},
+                started["ticket"],
+                host_id,
+                unb64u(retry_hello["nonce"]),
+                host.hub.identity.public_key,
+            )["device_id"]
+            == second.paired.device_id
+        )
+        assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
+
+
+async def test_accepted_nonce_survives_restart_and_is_cleaned_at_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.identity import pairing
+
+    db = tmp_path / "sevn.db"
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        host_id = host.hub.identity.host_id
+        fields = _device_fields(new_device())
+        hello = build_hello(started["ticket"], host_id, fields, nonce=secrets.token_bytes(32))
+        result = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert result is not None
+        assert await pairing.rollback_edge(
+            result.paired.device_id, result.ticket_id, identity=host.hub.identity
+        )
+        markers = _rows(db, "pairing_attempts")
+        assert any(str(row[0]).startswith("edge-nonce:") for row in markers)
+        assert not any(str(row[0]).startswith("edge-pending:") for row in markers)
+    async with _host(tmp_path, monkeypatch) as host:
+        # Restart: replay of the already-accepted hello is still refused.
+        assert await pairing.complete_edge(hello, identity=host.hub.identity) is None
+        retry_hello = build_hello(
+            started["ticket"], host.hub.identity.host_id, fields, nonce=secrets.token_bytes(32)
+        )
+        retry = await pairing.complete_edge(retry_hello, identity=host.hub.identity)
+        assert retry is not None
+        assert await pairing.confirm_edge(
+            retry.paired.device_id, retry.ticket_id, identity=host.hub.identity
+        )
+        assert not any(
+            str(row[0]).startswith("edge-pending:") for row in _rows(db, "pairing_attempts")
+        )
+        base = datetime.now(UTC)
+        monkeypatch.setattr(pairing, "utcnow", lambda: base + timedelta(minutes=11))
+        await pairing.start(identity=host.hub.identity, http=Settings().http, scope="member")
+        assert not any(
+            str(row[0]).startswith(("edge-nonce:", "edge-pending:"))
+            for row in _rows(db, "pairing_attempts")
+        )
+
+
+async def test_recovery_keeps_device_that_already_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import pairing
+
+    db = tmp_path / "sevn.db"
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(new_device()),
+            nonce=secrets.token_bytes(32),
+        )
+        result = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert result is not None
+        with sqlite3.connect(db) as connection:
+            connection.execute(
+                "UPDATE devices SET last_seen = ? WHERE id = ?",
+                ("2026-01-01T00:00:00+00:00", result.paired.device_id),
+            )
+        assert await pairing.recover_pending_edges(identity=host.hub.identity) == 0
+        assert len(_rows(db, "devices")) == 1
+        assert not any(
+            str(row[0]).startswith("edge-pending:") for row in _rows(db, "pairing_attempts")
+        )
+        assert await pairing.recover_pending_edges(identity=host.hub.identity) == 0
 
 
 async def test_complete_edge_pairs_once_and_returns_sealed_response(
@@ -348,8 +545,16 @@ async def test_rollback_edge_removes_device_and_frees_ticket(
         )
         assert _rows(tmp_path / "sevn.db", "devices") == []
         assert all(row[-2] is None for row in _rows(tmp_path / "sevn.db", "pairing_tickets"))
-        # The ticket can be paired again after a rolled-back delivery.
-        replay = await pairing.complete_edge(hello, identity=host.hub.identity)
+        # A replay of the accepted hello is refused; a genuine retry with a new request
+        # nonce can pair again after a rolled-back delivery.
+        assert await pairing.complete_edge(hello, identity=host.hub.identity) is None
+        retry = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(device),
+            nonce=secrets.token_bytes(32),
+        )
+        replay = await pairing.complete_edge(retry, identity=host.hub.identity)
         assert replay is not None
         assert replay.paired.device_id != result.paired.device_id
         # Rolling back the same rows again is a no-op.
@@ -394,7 +599,14 @@ async def test_pending_edge_marker_survives_for_confirm_or_recovery(
         assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
         tickets = _rows(tmp_path / "sevn.db", "pairing_tickets")
         assert sum(row[-2] is None for row in tickets) == 1
-        replay = await pairing.complete_edge(hello2, identity=host.hub.identity)
+        assert await pairing.complete_edge(hello2, identity=host.hub.identity) is None
+        retry_hello = build_hello(
+            second["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(new_device()),
+            nonce=secrets.token_bytes(32),
+        )
+        replay = await pairing.complete_edge(retry_hello, identity=host.hub.identity)
         assert replay is not None
         assert len(_rows(tmp_path / "sevn.db", "devices")) == 2
 

@@ -125,11 +125,19 @@ def seal_response(
     nonce: bytes,
     paired: dict[str, Any],
     host_key: Ed25519PrivateKey,
+    *,
+    reply_nonce: bytes | None = None,
 ) -> tuple[str, str]:
+    import secrets
+
     derived = derive(ticket, host_id)
-    ct = AESGCM(derived["h2d"]).encrypt(
-        nonce[12:24], canonical(paired), aad(H2D_LABEL, host_id, derived["pair_id"])
+    reply = secrets.token_bytes(12) if reply_nonce is None else reply_nonce
+    if len(reply) != 12:
+        raise ValueError("reply nonce must be 12 bytes")
+    body = AESGCM(derived["h2d"]).encrypt(
+        reply, canonical(paired), aad(H2D_LABEL, host_id, derived["pair_id"])
     )
+    ct = reply + body
     sig = host_key.sign(sign_message(host_id, nonce, ct))
     return b64u(ct), b64u(sig)
 
@@ -143,8 +151,10 @@ def open_response(
 ) -> dict[str, Any]:
     derived = derive(ticket, host_id)
     ct = unb64u(str(response["ct"]))
+    if len(ct) < 12 + 16:
+        raise ValueError("response ciphertext is too short")
     plain = AESGCM(derived["h2d"]).decrypt(
-        nonce[12:24], ct, aad(H2D_LABEL, host_id, derived["pair_id"])
+        ct[:12], ct[12:], aad(H2D_LABEL, host_id, derived["pair_id"])
     )
     Ed25519PublicKey.from_public_bytes(host_pubkey).verify(
         unb64u(str(response["sig"])), sign_message(host_id, nonce, ct)

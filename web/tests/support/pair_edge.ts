@@ -107,14 +107,23 @@ export function sealResponse(
   nonce: Uint8Array,
   paired: Record<string, unknown>,
   sign: (message: Uint8Array) => Promise<Uint8Array>,
+  replyNonce?: Uint8Array,
 ): Promise<{ ct: string; sig: string }> {
   const d = derive(ticket, hostId);
-  const ct = encrypt(
+  const reply =
+    replyNonce === undefined
+      ? crypto.getRandomValues(new Uint8Array(12))
+      : new Uint8Array(replyNonce);
+  if (reply.length !== 12) {
+    return Promise.reject(new Error("reply nonce must be 12 bytes"));
+  }
+  const body = encrypt(
     d.h2d,
-    nonce.subarray(12, 24),
+    reply,
     canonical(paired),
     new TextEncoder().encode(`${H2D_LABEL}${hostId}|${d.pairId}`),
   );
+  const ct = new Uint8Array([...reply, ...body]);
   const message = new Uint8Array([
     ...new TextEncoder().encode(`${SIG_PREFIX}${hostId}|`),
     ...nonce,

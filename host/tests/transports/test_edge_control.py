@@ -526,14 +526,15 @@ async def test_link_supervisor_rolls_back_undelivered_edge_pairs(
     try:
         owner = await owner_client(host)
         started = await start_pairing(owner, scope="member")
+        fields = {
+            "device_pubkey_ed25519": new_device().pubkey,
+            "device_name": "Phone",
+            "platform": "web",
+        }
         hello = build_hello(
             started["ticket"],
             host.hub.identity.host_id,
-            {
-                "device_pubkey_ed25519": new_device().pubkey,
-                "device_name": "Phone",
-                "platform": "web",
-            },
+            fields,
             nonce=secrets.token_bytes(32),
         )
         supervisor = link_transport.LinkSupervisor(
@@ -557,17 +558,37 @@ async def test_link_supervisor_rolls_back_undelivered_edge_pairs(
             {"id": "p2", "kind": "pair.cancel", "payload": {"peer": "pair_c"}}
         )
         assert len(await device_service.list_devices()) == 1
+        # Replaying the identical hello is refused; a new request nonce is required.
         sent.clear()
         await supervisor._on_edge_request(
-            {"id": "p3", "kind": "pair.hello", "payload": {"peer": "pair_t", "hello": hello}}
+            {"id": "p2r", "kind": "pair.hello", "payload": {"peer": "pair_r", "hello": hello}}
+        )
+        assert cast("dict[str, object]", sent[-1][1]["payload"]).get("ok") is False
+        assert len(await device_service.list_devices()) == 1
+        # A genuine retry with a new nonce arms and then times out.
+        hello_t = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            fields,
+            nonce=secrets.token_bytes(32),
+        )
+        sent.clear()
+        await supervisor._on_edge_request(
+            {"id": "p3", "kind": "pair.hello", "payload": {"peer": "pair_t", "hello": hello_t}}
         )
         assert len(await device_service.list_devices()) == 2
         await asyncio.sleep(0.2)
         assert len(await device_service.list_devices()) == 1
         # A delivered response keeps the device past the delivery deadline.
+        hello_d = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            fields,
+            nonce=secrets.token_bytes(32),
+        )
         sent.clear()
         await supervisor._on_edge_request(
-            {"id": "p4", "kind": "pair.hello", "payload": {"peer": "pair_d", "hello": hello}}
+            {"id": "p4", "kind": "pair.hello", "payload": {"peer": "pair_d", "hello": hello_d}}
         )
         await supervisor._on_edge_request(
             {"id": "p5", "kind": "pair.delivered", "payload": {"peer": "pair_d"}}
@@ -579,11 +600,7 @@ async def test_link_supervisor_rolls_back_undelivered_edge_pairs(
         hello_fail = build_hello(
             started["ticket"],
             host.hub.identity.host_id,
-            {
-                "device_pubkey_ed25519": new_device().pubkey,
-                "device_name": "Phone",
-                "platform": "web",
-            },
+            fields,
             nonce=secrets.token_bytes(32),
         )
 
@@ -594,6 +611,63 @@ async def test_link_supervisor_rolls_back_undelivered_edge_pairs(
         await supervisor._on_edge_request(
             {"id": "p6", "kind": "pair.hello", "payload": {"peer": "pair_f", "hello": hello_fail}}
         )
+        assert len(await device_service.list_devices()) == 2
+    finally:
+        await stack.aclose()
+
+
+async def test_link_supervisor_retries_edge_pair_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.identity import pairing
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+    from support.pair_edge import build_hello
+    from support.pairing import start_pairing
+
+    stack, host, _device = await _paired(tmp_path, monkeypatch)
+    try:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            {
+                "device_pubkey_ed25519": new_device().pubkey,
+                "device_name": "Phone",
+                "platform": "web",
+            },
+            nonce=secrets.token_bytes(32),
+        )
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        monkeypatch.setattr(link_transport, "EDGE_PAIR_CONFIRM_RETRY_S", 0)
+        real_confirm = pairing.confirm_edge
+        calls: list[str] = []
+
+        async def flaky(device_id: str, ticket_id: str, *, identity: Any) -> bool:
+            calls.append(device_id)
+            if len(calls) == 1:
+                raise OSError("database busy")
+            return await real_confirm(device_id, ticket_id, identity=identity)
+
+        monkeypatch.setattr(pairing, "confirm_edge", flaky)
+        await supervisor._on_edge_request(
+            {"id": "r1", "kind": "pair.hello", "payload": {"peer": "pair_r", "hello": hello}}
+        )
+        await supervisor._on_edge_request(
+            {"id": "r2", "kind": "pair.delivered", "payload": {"peer": "pair_r"}}
+        )
+        assert len(calls) == 2
+        assert await pairing.recover_pending_edges(identity=host.hub.identity) == 0
         assert len(await device_service.list_devices()) == 2
     finally:
         await stack.aclose()

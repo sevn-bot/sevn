@@ -188,7 +188,19 @@ test("turn misconfiguration is a retryable 503 without turn.example credentials"
   );
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: "turn_unavailable" });
-  expect(edgeEnv.logs()).not.toContain("turn.example");
+  const logs = edgeEnv.logs();
+  const misconfigured = logs
+    .split("\n")
+    .find((line) => line.includes('"turn.misconfigured"'));
+  expect(misconfigured).toBeTruthy();
+  expect(JSON.parse(misconfigured ?? "{}")).toEqual({
+    log: "turn.misconfigured",
+    host_id: HOST_ID,
+    status: 503,
+    reason: "partial_config",
+  });
+  expect(logs).not.toContain("kid_partial");
+  expect(logs).not.toContain("turn.example");
 });
 
 test("hooks forwarded raw and status returned", async () => {

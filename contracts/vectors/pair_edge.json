@@ -17,17 +17,17 @@
   "host_to_device_key_hex": "612453fd1b2395382aa41fbc19c51112827cb1f22f35afaf8160f6dd2b8be7cf",
   "layout": {
     "aad": "utf8(label || host_id || '|' || pair_id)",
-    "aead": "AES-256-GCM; ct is base64url-nopad(ciphertext || 16-byte tag)",
+    "aead": "AES-256-GCM; request ct is base64url-nopad(ciphertext || 16-byte tag); response ct is base64url-nopad(reply_nonce(12) || ciphertext || 16-byte tag) and the response IV is reply_nonce",
     "device_to_host_label": "sevn-v1|pair|device-to-host|",
     "digest": "sha256(utf8(ticket)) raw 32 bytes; the host stores only its lowercase hex",
     "hkdf": "HKDF-SHA256(salt empty, ikm=digest, info=utf8(label || host_id))",
     "host_to_device_label": "sevn-v1|pair|host-to-device|",
     "keys": "32-byte HKDF-SHA256 outputs with device_to_host_label/host_to_device_label concatenated with host_id",
     "lookup_label": "sevn-v1|pair|lookup|",
-    "nonce": "32 random bytes base64url-nopad; request AES-GCM IV=nonce[0:12], response IV=nonce[12:24]",
+    "nonce": "32 random bytes base64url-nopad for each request; request AES-GCM IV=nonce[0:12]; each response draws a fresh 12-byte reply nonce",
     "pair_id": "base64url-nopad(HKDF-SHA256(digest, lookup_label||host_id, 16))",
     "plaintext": "canonical JSON: sorted keys, compact separators, UTF-8, omit absent optional fields",
-    "response_signature": "Ed25519 by host key over utf8('sevn-v1|pair|paired|') || host_id || '|' || nonce(32 raw) || '|' || sha256(ct raw 32)"
+    "response_signature": "Ed25519 by host key over utf8('sevn-v1|pair|paired|') || host_id || '|' || request nonce(32 raw) || '|' || sha256(whole response ct field raw 32)"
   },
   "nonce": "c2V2bi10ZXN0LXZlY3Rvci1wYWlyLW5vbmNlLTAwMDE",
   "pair_id": "ux4mEqFBmLIJOYc5B31aKw",
@@ -52,9 +52,9 @@
   },
   "response": {
     "aad": "sevn-v1|pair|host-to-device|host_6fugmq2jpaieghfwn5u26k4dcl|ux4mEqFBmLIJOYc5B31aKw",
-    "ct": "qxIGVGNJ5_X4t7Oeg2rXTbS-XlI-756_bmrYJpBFrHKI1GYgk_DuR5vEPnQCfp7Zpp1fMefIqR_ixPjz9QSkuG0G1Vp74OsWA0yaSixu7d9s4FY-zhF1XfzpIsMm0YNLQoNRrw2ZP3MEdxrlUrzlJih2sP7z6B1cZ43noa2TIOoWJv-AJQRIJjZncyCxAkhGloT3HwO4KjKdJvIlvCTn4J4-Fvg7sCxcyNjQJnwM-2n49IXcbkdIGqRYYEMbZgGQRG9Rd8fgmBRRmEcwwVGOiJdgEBh0kOlNroeKlsyAgI7j29EZ3_ogdSjADBroWdectmzTMX3cqA",
-    "iv_hex": "63746f722d706169722d6e6f",
-    "message_hex": "7365766e2d76317c706169727c7061697265647c686f73745f366675676d71326a70616965676866776e357532366b3464636c7c7365766e2d746573742d766563746f722d706169722d6e6f6e63652d303030317cd2fe7038ac424e5a987aa7fa63be2a3478fb38f1fac40421fb45f8f10c3c30ef",
+    "ct": "c2V2bi12ZWMtaXYxQAf0gu9ZWOM5fW0dtRcD-g0ULlPNlk_K1ftEAG89Y4vu1UC-1PNP60jy0Cgh9qr7IIINzkCaN-XuZxZWdGO_9NMVIfnjOrJ_rcFXwCupsisahD8qQqtql5-mLwWKHJsS_cE6bjVa6imN8C_xNj6zb0fxaGTynZE_4TLHGjTIAHxQyaxlyWxEa0hfIlokzDLfnmJG6rBl6OS4AnvzBauz7kHkpJzqKhDdtwG104c92IOBS15yB3EbA7_uH5ejxEiQPcHd5SCTnR0u7dAWzPThbsqxoDztZeuMrMsiY-pgfLpjRNdfaNSyi73h8CL4atQYWjgz7qw1Ew",
+    "iv_hex": "7365766e2d7665632d697631",
+    "message_hex": "7365766e2d76317c706169727c7061697265647c686f73745f366675676d71326a70616965676866776e357532366b3464636c7c7365766e2d746573742d766563746f722d706169722d6e6f6e63652d303030317cafdbdb00c4d42d4f3152e1f1909a3db976cd60d04f6cbc0697f604b45ecd4177",
     "paired": {
       "device_id": "dev_vector_phone",
       "host_id": "host_6fugmq2jpaieghfwn5u26k4dcl",
@@ -65,7 +65,8 @@
     },
     "plaintext": "{\"device_id\":\"dev_vector_phone\",\"host_id\":\"host_6fugmq2jpaieghfwn5u26k4dcl\",\"host_pubkey\":\"OfISJBAuLUSzHZ-0G1ddCHlKYI7UtZXKSvcNTm5uKls\",\"host_push_pubkey\":\"RPj5ga9qcZR15czVmNGh6-zdEo3H0iS3Btd3IsZgaG8\",\"scope\":\"member\",\"t\":\"paired\"}",
     "plaintext_hex": "7b226465766963655f6964223a226465765f766563746f725f70686f6e65222c22686f73745f6964223a22686f73745f366675676d71326a70616965676866776e357532366b3464636c222c22686f73745f7075626b6579223a224f6649534a4241754c55537a485a2d304731646443486c4b59493755745a584b5376634e546d35754b6c73222c22686f73745f707573685f7075626b6579223a2252506a3567613971635a523135637a566d4e4768362d7a64456f3348306953334274643349735a67614738222c2273636f7065223a226d656d626572222c2274223a22706169726564227d",
-    "sig": "NRyrF1JkHsZ4f0dbXMJp4-Rm0fyxCnvtV1tmNebonccm_cxh9lulHOGFUTzJe0AQBDu2Ghcm5J9ISV__Ibq1DQ"
+    "reply_nonce_hex": "7365766e2d7665632d697631",
+    "sig": "qzEvXqtKtIyw5pUltIssnpUXDOiTFiEIClOCJvkUGBxthyLQab-JnHm1J7uLqC_h4oAX7H_AQLclTJ6TomyoBQ"
   },
   "ticket": "c2V2bi10ZXN0LXZlY3Rvci1wYWlyLXRpY2tldC0wMDE",
   "ticket_hash_hex": "7b5da264ae05e64788aebdecbc94f5d6dfc35ccb7f6ee30d4bf6ee37c9f1c33d",

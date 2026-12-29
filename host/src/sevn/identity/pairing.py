@@ -79,6 +79,9 @@ _RATE_LIMITED = "too many pairing attempts"
 # pairing_attempts table, ok=True so it never counts as a failure) records the delivery
 # until pair.delivered arrives, so a host crash or restart can roll it back.
 _PENDING_EDGE_PREFIX = "edge-pending:"
+# Accepted edge request nonces are remembered per ticket until that ticket expires, so a
+# replayed hello cannot pair again after a rollback or after delivery.
+_EDGE_NONCE_PREFIX = "edge-nonce:"
 
 
 def _pending_edge_id(ticket_id: str, device_id: str) -> str:
@@ -93,6 +96,40 @@ def _parse_pending_edge(value: str) -> tuple[str, str] | None:
     if not sep or not ticket_id or not device_id:
         return None
     return ticket_id, device_id
+
+
+def _edge_nonce_id(ticket_id: str, nonce_b64: str) -> str:
+    return f"{_EDGE_NONCE_PREFIX}{ticket_id}:{nonce_b64}"
+
+
+def _parse_edge_nonce(value: str) -> tuple[str, str] | None:
+    if not value.startswith(_EDGE_NONCE_PREFIX):
+        return None
+    rest = value[len(_EDGE_NONCE_PREFIX) :]
+    ticket_id, sep, nonce_b64 = rest.partition(":")
+    if not sep or not ticket_id or not nonce_b64:
+        return None
+    return ticket_id, nonce_b64
+
+
+async def _cleanup_edge_nonces(session: AsyncSession, now: datetime) -> None:
+    markers = list(
+        await session.scalars(
+            select(PairingAttempt.id)
+            .where(PairingAttempt.id.like(f"{_EDGE_NONCE_PREFIX}%"))
+            .where(PairingAttempt.ok.is_(True))
+        )
+    )
+    for marker in markers:
+        parsed = _parse_edge_nonce(marker)
+        if parsed is None:
+            continue
+        ticket_id, _ = parsed
+        expires_at = await session.scalar(
+            select(PairingTicket.expires_at).where(PairingTicket.id == ticket_id)
+        )
+        if expires_at is None or expires_at <= now:
+            await session.execute(delete(PairingAttempt).where(PairingAttempt.id == marker))
 
 
 class PairingError(ProtocolError):
@@ -143,6 +180,7 @@ async def start(
     expires_at = now + TICKET_TTL
     label = None if name is None else clean_name(name) or None
     async with open_session() as session:
+        await _cleanup_edge_nonces(session, now)
         session.add(
             PairingTicket(
                 id=new_id("ptk_"),
@@ -207,6 +245,7 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
     now = utcnow()
     is_code = _CODE.fullmatch(frame.ticket.strip().upper()) is not None
     async with open_session() as session:
+        await _cleanup_edge_nonces(session, now)
         stale = delete(PairingAttempt).where(PairingAttempt.created_at < now - _WINDOW)
         await session.execute(stale)
         if is_code and await _recent_failures(session, now) >= HOST_FAILURES_PER_HOUR:
@@ -246,6 +285,7 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         return None
     now = utcnow()
     async with open_session() as session:
+        await _cleanup_edge_nonces(session, now)
         rows = await session.scalars(
             select(PairingTicket)
             .where(PairingTicket.host_id == identity.host_id)
@@ -272,6 +312,12 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         opened = pair_edge.open_request(frame, digest, identity.host_id)
         if opened is None:
             return None
+        nonce_marker = _edge_nonce_id(selected.id, opened.nonce_b64)
+        if (
+            await session.scalar(select(PairingAttempt.id).where(PairingAttempt.id == nonce_marker))
+            is not None
+        ):
+            return None
         try:
             device_fields = _validate_device_fields(
                 opened.fields["device_pubkey_ed25519"],
@@ -287,6 +333,7 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         session.add(
             PairingAttempt(id=_pending_edge_id(selected.id, stored[0]), ok=True, created_at=now)
         )
+        session.add(PairingAttempt(id=nonce_marker, ok=True, created_at=now))
         await session.commit()
     device_id, scope = stored
     paired = await _paired_for(identity, device_id, scope)
@@ -300,33 +347,36 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
     return EdgePairing(paired=paired, ct=sealed.ct, sig=sealed.sig, ticket_id=selected.id)
 
 
+async def _rollback_edge_rows(
+    session: AsyncSession, device_id: str, ticket_id: str, identity: HostIdentity
+) -> bool:
+    await session.execute(
+        delete(PairingAttempt).where(PairingAttempt.id == _pending_edge_id(ticket_id, device_id))
+    )
+    await session.execute(delete(PushRegistration).where(PushRegistration.device_id == device_id))
+    device_result = cast(
+        "CursorResult[Any]",
+        await session.execute(delete(Device).where(Device.id == device_id)),
+    )
+    ticket_result = cast(
+        "CursorResult[Any]",
+        await session.execute(
+            update(PairingTicket)
+            .where(PairingTicket.id == ticket_id)
+            .where(PairingTicket.host_id == identity.host_id)
+            .where(PairingTicket.used_at.is_not(None))
+            .values(used_at=None)
+        ),
+    )
+    return device_result.rowcount == 1 and ticket_result.rowcount == 1
+
+
 async def rollback_edge(device_id: str, ticket_id: str, *, identity: HostIdentity) -> bool:
     """Undo an edge pairing whose sealed response never reached the device."""
     async with open_session() as session:
-        await session.execute(
-            delete(PairingAttempt).where(
-                PairingAttempt.id == _pending_edge_id(ticket_id, device_id)
-            )
-        )
-        await session.execute(
-            delete(PushRegistration).where(PushRegistration.device_id == device_id)
-        )
-        device_result = cast(
-            "CursorResult[Any]",
-            await session.execute(delete(Device).where(Device.id == device_id)),
-        )
-        ticket_result = cast(
-            "CursorResult[Any]",
-            await session.execute(
-                update(PairingTicket)
-                .where(PairingTicket.id == ticket_id)
-                .where(PairingTicket.host_id == identity.host_id)
-                .where(PairingTicket.used_at.is_not(None))
-                .values(used_at=None)
-            ),
-        )
+        rolled_back = await _rollback_edge_rows(session, device_id, ticket_id, identity)
         await session.commit()
-    return device_result.rowcount == 1 and ticket_result.rowcount == 1
+    return rolled_back
 
 
 async def confirm_edge(device_id: str, ticket_id: str, *, identity: HostIdentity) -> bool:
@@ -352,21 +402,34 @@ async def confirm_edge(device_id: str, ticket_id: str, *, identity: HostIdentity
 
 
 async def recover_pending_edges(*, identity: HostIdentity) -> int:
-    """Roll back edge pairings left pending by a crash or restart."""
-    async with open_session() as session:
-        markers = await session.scalars(
-            select(PairingAttempt.id)
-            .where(PairingAttempt.id.like(f"{_PENDING_EDGE_PREFIX}%"))
-            .where(PairingAttempt.ok.is_(True))
-        )
-        pending = [_parse_pending_edge(value) for value in markers]
+    """Roll back unconfirmed edge pairings left by a crash or restart.
+
+    A device that already authenticated (last_seen set) is kept; only its stale pending
+    marker is cleared. Accepted request nonces stay remembered until their ticket expires.
+    """
+    now = utcnow()
     recovered = 0
-    for item in pending:
-        if item is None:
-            continue
-        ticket_id, device_id = item
-        if await rollback_edge(device_id, ticket_id, identity=identity):
-            recovered += 1
+    async with open_session() as session:
+        markers = list(
+            await session.scalars(
+                select(PairingAttempt.id)
+                .where(PairingAttempt.id.like(f"{_PENDING_EDGE_PREFIX}%"))
+                .where(PairingAttempt.ok.is_(True))
+            )
+        )
+        for marker in markers:
+            parsed = _parse_pending_edge(marker)
+            if parsed is None:
+                continue
+            ticket_id, device_id = parsed
+            last_seen = await session.scalar(select(Device.last_seen).where(Device.id == device_id))
+            if last_seen is not None:
+                await session.execute(delete(PairingAttempt).where(PairingAttempt.id == marker))
+                continue
+            if await _rollback_edge_rows(session, device_id, ticket_id, identity):
+                recovered += 1
+        await _cleanup_edge_nonces(session, now)
+        await session.commit()
     return recovered
 
 

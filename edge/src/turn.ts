@@ -13,10 +13,16 @@ export type TurnCredentials = {
   ttl: number;
 };
 
+export type TurnConfigReason =
+  "partial_config" | "missing_config" | "missing_urls";
+
 export class TurnConfigError extends Error {
-  constructor(message: string) {
+  readonly reason: TurnConfigReason;
+
+  constructor(reason: TurnConfigReason, message: string) {
     super(message);
     this.name = "TurnConfigError";
+    this.reason = reason;
   }
 }
 
@@ -34,6 +40,7 @@ export function turnUrls(env: { TURN_URLS?: string }): string[] {
     .filter((item) => item !== "");
   if (configured.length === 0) {
     throw new TurnConfigError(
+      "missing_urls",
       "TURN_URLS is required when using the static TURN_SECRET mode",
     );
   }
@@ -186,6 +193,7 @@ export async function mintCredentials(
   const apiToken = env.TURN_KEY_API_TOKEN ?? "";
   if ((keyId === "") !== (apiToken === "")) {
     throw new TurnConfigError(
+      "partial_config",
       "TURN_KEY_ID and TURN_KEY_API_TOKEN must both be set (or use TURN_SECRET with TURN_URLS)",
     );
   }
@@ -195,6 +203,7 @@ export async function mintCredentials(
   const secret = env.TURN_SECRET ?? "";
   if (secret === "") {
     throw new TurnConfigError(
+      "missing_config",
       "configure TURN_KEY_ID and TURN_KEY_API_TOKEN, or TURN_SECRET and TURN_URLS",
     );
   }

@@ -98,6 +98,45 @@ test("edge pairing derivation and sealed frames match contracts/vectors/pair_edg
       { hostId: vectors.host_id, hostPubkeyFp: "wrong-fp" },
     ),
   ).rejects.toBeInstanceOf(HostIdentityChanged as never);
+  await expect(
+    mod.openPairPaired(
+      {
+        t: "pair.paired",
+        ct: b64u(new Uint8Array(27)),
+        sig: vectors.response.sig,
+      },
+      built.session,
+      { hostId: vectors.host_id, hostPubkeyFp: vectors.host.pubkey_fp },
+    ),
+  ).rejects.toThrow(/could not be verified/);
+  const tampered = refUnb64u(vectors.response.ct);
+  tampered[0] ^= 1;
+  await expect(
+    mod.openPairPaired(
+      {
+        t: "pair.paired",
+        ct: b64u(tampered),
+        sig: vectors.response.sig,
+      },
+      built.session,
+      { hostId: vectors.host_id, hostPubkeyFp: vectors.host.pubkey_fp },
+    ),
+  ).rejects.toThrow(/could not be verified/);
+});
+
+test("each pairing hello attempt draws a fresh request nonce", async () => {
+  const { sealPairHello } = (await import(
+    "../../src/client/pair_edge.ts"
+  )) as typeof import("../../src/client/pair_edge.ts");
+  const fields = {
+    device_pubkey_ed25519: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    device_name: "Phone",
+    platform: "web",
+  };
+  const first = await sealPairHello("ticket", "host_fresh", fields);
+  const second = await sealPairHello("ticket", "host_fresh", fields);
+  expect(first.hello.nonce).not.toBe(second.hello.nonce);
+  expect(first.hello.ct).not.toBe(second.hello.ct);
 });
 
 class ScriptedSocket {

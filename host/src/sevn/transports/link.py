@@ -48,6 +48,8 @@ RESTART_MIN_S = 0.5
 RESTART_MAX_S = 30.0
 _RESTART_STABLE_S = 10.0
 EDGE_PAIR_DELIVERY_TIMEOUT_S = 10.0
+EDGE_PAIR_CONFIRM_ATTEMPTS = 3
+EDGE_PAIR_CONFIRM_RETRY_S = 0.05
 
 
 class LinkError(Exception):
@@ -324,12 +326,17 @@ class LinkSupervisor:
 
         from sevn.identity import pairing
 
-        try:
-            await pairing.confirm_edge(
-                pending.device_id, pending.ticket_id, identity=self.hub.identity
-            )
-        except (SQLAlchemyError, OSError, ValueError):
-            logger.error("edge pairing confirmation failed")
+        for attempt in range(EDGE_PAIR_CONFIRM_ATTEMPTS):
+            try:
+                if await pairing.confirm_edge(
+                    pending.device_id, pending.ticket_id, identity=self.hub.identity
+                ):
+                    return
+            except (SQLAlchemyError, OSError, ValueError):
+                pass
+            if attempt + 1 < EDGE_PAIR_CONFIRM_ATTEMPTS:
+                await asyncio.sleep(EDGE_PAIR_CONFIRM_RETRY_S)
+        logger.error("edge pairing confirmation failed")
 
     async def _recover_pending_edge_pairs(self) -> None:
         from sqlalchemy.exc import SQLAlchemyError
