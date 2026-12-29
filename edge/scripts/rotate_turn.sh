@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--cloudflare" ]; then
   echo "Rotate the Cloudflare Realtime TURN key for the Worker:" >&2
-  echo "  1. Create a new TURN key: npx cf realtime turn keys create --name sevn-edge" >&2
+  echo "  1. Create a new TURN key in the Cloudflare dashboard (Realtime → TURN) or API." >&2
   echo "  2. Set both Worker secrets: pnpm exec wrangler secret put TURN_KEY_ID" >&2
   echo "     and pnpm exec wrangler secret put TURN_KEY_API_TOKEN" >&2
   echo "  3. Wait up to 1 h for old credentials to expire, then delete the old key." >&2
