@@ -39,6 +39,9 @@ type Hosts = {
   ) => Promise<unknown>;
   client: (hostId: string) => {
     onScreencast: (handler: (frame: Frame) => void) => () => void;
+    onScreenVideo?: (
+      handler: (stream: MediaStream | null) => void,
+    ) => () => void;
     onStatus: (handler: (status: string) => void) => () => void;
   };
 };
@@ -312,4 +315,24 @@ test("paired host client exposes screen video subscription across start/stop", a
     hosts.stop();
   }
   expect(Array.isArray(received)).toBe(true);
+});
+
+test("paired host screen video subscribers receive null when hosts stop", async () => {
+  const mock = await stubSockets();
+  const { a } = await twoHosts(mock);
+  const { createHosts } = await loadHosts();
+  const hosts = createHosts({ profiles: [a] });
+  const client = hosts.client("host_a");
+  const received: Array<MediaStream | null> = [];
+  const off = client.onScreenVideo?.((stream) => received.push(stream));
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_a") === "connected");
+    hosts.stop();
+    await until(() => received.includes(null));
+    expect(received.at(-1)).toBeNull();
+  } finally {
+    off?.();
+    hosts.stop();
+  }
 });

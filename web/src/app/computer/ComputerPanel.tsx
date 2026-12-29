@@ -133,6 +133,19 @@ export function ComputerPanel({
     });
   }, [host, expanded]);
 
+  useEffect(() => {
+    if (host.onStatus === undefined) return;
+    return host.onStatus((next) => {
+      if (next === "connected") return;
+      openEpochRef.current += 1;
+      sessionRef.current = null;
+      setExpanded(false);
+      setSessionId(null);
+      setControl(false);
+      setStream(null);
+    });
+  }, [host]);
+
   const info = useMemo(
     () => sources.find((item) => item.source === source),
     [sources, source],

@@ -193,6 +193,14 @@ export function createHosts(options: {
     });
   }
 
+  function clearScreenVideos(entry: Entry): void {
+    for (const viewer of entry.screenVideos) {
+      viewer.off?.();
+      viewer.off = null;
+      viewer.handler(null);
+    }
+  }
+
   function suspend(entry: Entry): void {
     const connection = entry.connection;
     if (connection === null || FINAL.has(entry.status)) {
@@ -203,10 +211,7 @@ export function createHosts(options: {
       viewer.off?.();
       viewer.off = null;
     }
-    for (const viewer of entry.screenVideos) {
-      viewer.off?.();
-      viewer.off = null;
-    }
+    clearScreenVideos(entry);
     setStatus(entry, "idle");
     connection.close();
   }
@@ -353,10 +358,7 @@ export function createHosts(options: {
           viewer.off?.();
           viewer.off = null;
         }
-        for (const viewer of entry.screenVideos) {
-          viewer.off?.();
-          viewer.off = null;
-        }
+        clearScreenVideos(entry);
         setStatus(entry, "idle");
         connection?.close();
       }

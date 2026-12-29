@@ -594,6 +594,50 @@ test("enableScreenVideo during a pending link retry does not start a second peer
   }
 });
 
+test("enableScreenVideo negotiates the local link on a direct edge connection", async () => {
+  const { openConnection } = await import("../../src/client/connection.ts");
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  const { server, wsRequests } = await setupHost(["link"]);
+  try {
+    const { connection, ready } = openConnection({
+      url,
+      device: {
+        id: "dev_edge",
+        key: device.pair.privateKey,
+        hostPubkey: host.pubkey,
+        hostFp: host.fp,
+      },
+      edge: { edgeUrl: "https://edge.example", hostId: "host_edge" },
+      preferDirect: true,
+    });
+    await ready;
+    const video = connection.enableScreenVideo?.();
+    await vi.waitFor(() => {
+      if (FakePeerConnection.instances.length !== 1) {
+        throw new Error("waiting for local link peer");
+      }
+    });
+    const pc = FakePeerConnection.instances[0];
+    await vi.waitFor(() => {
+      if (pc.remoteDescription === null) {
+        throw new Error("waiting for remote answer");
+      }
+    });
+    pc.openAll();
+    await video;
+    expect(
+      wsRequests.some((frame) => frame.t === "req" && frame.m === "link.offer"),
+    ).toBe(true);
+    expect(FakePeerConnection.instances).toHaveLength(1);
+    connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
 test("edge transport refuses welcome before a verified challenge", async () => {
   const { EdgeWebRtcTransport } = await import(
     "../../src/client/transports/webrtc.ts"

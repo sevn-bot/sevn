@@ -1390,6 +1390,7 @@ function start(
   let capsVersion = 0;
   let linkTransport: WebRtcTransport | null = null;
   let linkActive = false;
+  let usingEdgeTransport = false;
   let linkAttempted = false;
   let linkAllowed = false;
   let linkRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1451,7 +1452,7 @@ function start(
           "Screen video requires the sevn-link transport on the host",
         );
       }
-      if (edge !== undefined) {
+      if (usingEdgeTransport) {
         screenVideoWanted = true;
         return;
       }
@@ -1753,6 +1754,7 @@ function start(
       return;
     }
     const { socket: next, direct } = opened;
+    usingEdgeTransport = edge !== undefined && device !== undefined && !direct;
     socket = next;
     next.binaryType = "arraybuffer";
     if (connectTimer !== undefined) {
@@ -2185,7 +2187,8 @@ function start(
 
   function maybeStartLink(): void {
     if (
-      edge !== undefined ||
+      usingEdgeTransport ||
+      (edge !== undefined && !screenVideoWanted) ||
       linkAttempted ||
       linkActive ||
       linkTransport !== null ||

@@ -94,9 +94,11 @@ function fakeHost(
   calls: Array<{ method: string; params: Record<string, unknown> }>;
   emit: (event: { s: number; k: string; d: Record<string, unknown> }) => void;
   emitVideo: (stream: MediaStream | null) => void;
+  emitStatus: (status: string) => void;
 } {
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
   let eventHandler: EventHandler | undefined;
+  let statusHandler: ((status: string) => void) | undefined;
   const videoHandlers: Array<(stream: MediaStream | null) => void> = [];
   const replies: Record<string, unknown> = {
     "screen.sources": SOURCES,
@@ -147,8 +149,11 @@ function fakeHost(
     }),
     enableScreenVideo: vi.fn(async () => undefined),
     onStatus: vi.fn((handler: (status: string) => void) => {
+      statusHandler = handler;
       handler("connected");
-      return () => undefined;
+      return () => {
+        statusHandler = undefined;
+      };
     }),
     onTick: vi.fn(() => () => undefined),
     transcribe: vi.fn(async () => ({})),
@@ -162,6 +167,9 @@ function fakeHost(
     },
     emitVideo: (stream: MediaStream | null) => {
       for (const handler of [...videoHandlers]) handler(stream);
+    },
+    emitStatus: (status: string) => {
+      statusHandler?.(status);
     },
   };
 }
@@ -1045,3 +1053,22 @@ test.each([
     expect(screen.getByAltText("Screen thumbnail")).toBeTruthy();
   },
 );
+
+test("a host disconnect collapses an expanded screen view", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  await vi.waitFor(() =>
+    expect(
+      fake.calls.filter((call) => call.method === "screen.snapshot").length,
+    ).toBeGreaterThan(0),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Collapse" })).toBeTruthy(),
+  );
+  act(() => fake.emitStatus("idle"));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy(),
+  );
+  expect(screen.queryByRole("button", { name: "Collapse" })).toBeNull();
+});
