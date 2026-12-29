@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -34,6 +35,27 @@ def _no_session_bus(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     """
     if request.node.get_closest_marker("session_bus") is None:
         monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _restore_stdlib_logging() -> Iterator[None]:
+    """Undo ``sevn.log.setup`` after each test.
+
+    It forwards library records to loguru. Left on at DEBUG, the MCP test client's own
+    messages reach the canary's log sink and look like a leak in a later test.
+    """
+    from sevn.log import _STD_LOGGERS
+
+    loggers = [logging.root, *(logging.getLogger(name) for name in _STD_LOGGERS)]
+    before = [
+        (item, item.handlers[:], item.level, item.propagate, item.disabled) for item in loggers
+    ]
+    yield
+    for item, handlers, level, propagate, disabled in before:
+        item.handlers = handlers
+        item.setLevel(level)
+        item.propagate = propagate
+        item.disabled = disabled
 
 
 @pytest.fixture
