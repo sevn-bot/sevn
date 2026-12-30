@@ -23,6 +23,10 @@ pub trait CaptureStream: Send {
     fn is_asleep(&self) -> bool {
         false
     }
+    /// Why the platform ended the running stream, if it did.
+    fn stop_reason(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Lifecycle wrapper enforcing viewer-only capture, newest-frame delivery, display-change
@@ -33,6 +37,9 @@ pub struct LiveCapture<S: CaptureStream> {
     running: bool,
     sleeping: bool,
     last: Option<Frame>,
+    /// Set when the platform ended the stream. Someone may have pressed "Stop Sharing",
+    /// so only a new viewer starts capture again.
+    ended: Option<String>,
 }
 
 impl<S: CaptureStream> LiveCapture<S> {
@@ -43,6 +50,7 @@ impl<S: CaptureStream> LiveCapture<S> {
             running: false,
             sleeping: false,
             last: None,
+            ended: None,
         }
     }
 
@@ -68,8 +76,12 @@ impl<S: CaptureStream> LiveCapture<S> {
 
     pub fn viewer_attached(&mut self) -> Result<(), ScreenError> {
         if self.sleeping || self.stream.is_asleep() {
-            return Err(ScreenError::Capture("the display is asleep".to_owned()));
+            return Err(ScreenError::Asleep);
         }
+        if self.stream.stop_reason().is_some() {
+            self.stop_running();
+        }
+        self.ended = None;
         self.viewers += 1;
         if let Err(err) = self.ensure_running() {
             self.viewers = self.viewers.saturating_sub(1);
@@ -127,16 +139,25 @@ impl<S: CaptureStream> LiveCapture<S> {
             ));
         }
         if self.sleeping {
-            return Err(ScreenError::Capture("the display is asleep".to_owned()));
+            return Err(ScreenError::Asleep);
         }
         if self.stream.is_asleep() {
             self.stop_running();
-            return Err(ScreenError::Capture("the display is asleep".to_owned()));
+            return Err(ScreenError::Asleep);
+        }
+        if let Some(reason) = &self.ended {
+            return Err(ScreenError::Stopped(reason.clone()));
         }
         self.ensure_running()?;
         if self.stream.display_changed() {
             self.stop_running();
             self.ensure_running()?;
+        }
+        if let Some(reason) = self.stream.stop_reason() {
+            // The last frame is stale now; repeating it would look like a live screen.
+            self.stop_running();
+            self.ended = Some(reason.clone());
+            return Err(ScreenError::Stopped(reason));
         }
         if let Some(frame) = self.stream.take_latest() {
             self.last = Some(frame);

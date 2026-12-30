@@ -129,8 +129,20 @@ export function ComputerPanel({
         if (event.k === "computer.action" && event.d.bot_id === botId) {
           setActivity(activityOf(event.d));
         }
+        // Another client stopped the bot, or the host lost the capture.
+        if (
+          event.k === "screen.session" &&
+          event.d.open === false &&
+          sessionRef.current !== null &&
+          event.d.session_id === sessionRef.current
+        ) {
+          openEpochRef.current += 1;
+          resetView();
+          setBusy(false);
+          setError("The screen view ended. Expand to view it again.");
+        }
       }),
-    [host, botId],
+    [host, botId, resetView],
   );
 
   useEffect(() => {
@@ -348,6 +360,8 @@ export function ComputerPanel({
     openEpochRef.current += 1;
     setBusy(true);
     setError(null);
+    // The host ends the view as part of the stop; that is not a lost view.
+    sessionRef.current = null;
     try {
       await host.call("screen.stop_bot", {
         bot_id: botId,

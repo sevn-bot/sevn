@@ -94,8 +94,8 @@ mod stream {
     };
     use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
     use objc2_screen_capture_kit::{
-        SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamOutput,
-        SCStreamOutputType,
+        SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
+        SCStreamOutput, SCStreamOutputType,
     };
 
     use super::ffi;
@@ -108,6 +108,7 @@ mod stream {
 
     struct OutputIvars {
         latest: Arc<Mutex<Option<Frame>>>,
+        stopped: Arc<Mutex<Option<String>>>,
     }
 
     define_class!(
@@ -116,6 +117,18 @@ mod stream {
         struct CaptureOutput;
 
         unsafe impl NSObjectProtocol for CaptureOutput {}
+
+        unsafe impl SCStreamDelegate for CaptureOutput {
+            #[unsafe(method(stream:didStopWithError:))]
+            fn stream_did_stop_with_error(&self, _stream: &SCStream, error: &NSError) {
+                if let Ok(mut slot) = self.ivars().stopped.lock() {
+                    *slot = Some(format!(
+                        "screen capture stopped: {}",
+                        error.localizedDescription()
+                    ));
+                }
+            }
+        }
 
         unsafe impl SCStreamOutput for CaptureOutput {
             #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
@@ -180,8 +193,11 @@ mod stream {
     );
 
     impl CaptureOutput {
-        fn new(latest: Arc<Mutex<Option<Frame>>>) -> Retained<Self> {
-            let this = Self::alloc().set_ivars(OutputIvars { latest });
+        fn new(
+            latest: Arc<Mutex<Option<Frame>>>,
+            stopped: Arc<Mutex<Option<String>>>,
+        ) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(OutputIvars { latest, stopped });
             unsafe { msg_send![super(this), init] }
         }
     }
@@ -192,13 +208,15 @@ mod stream {
         _queue: DispatchRetained<DispatchQueue>,
     }
 
-    // Objective-C object access is serialized through the global LIVE mutex; the output
-    // callback only touches the Arc<Mutex<Option<Frame>>> latest slot.
+    // Objective-C object access is serialized through the global LIVE mutex; the object's
+    // callbacks only touch the mutex-guarded latest and stopped slots.
     unsafe impl Send for StreamState {}
 
     struct SCStreamCapture {
         state: Option<StreamState>,
         latest: Arc<Mutex<Option<Frame>>>,
+        /// One slot per started stream, so a late callback never marks its successor.
+        stopped: Arc<Mutex<Option<String>>>,
         configured: Option<(u32, u32)>,
     }
 
@@ -276,6 +294,7 @@ mod stream {
             Self {
                 state: None,
                 latest: Arc::new(Mutex::new(None)),
+                stopped: Arc::new(Mutex::new(None)),
                 configured: None,
             }
         }
@@ -292,7 +311,7 @@ mod stream {
                 ));
             }
             if ffi::main_display_asleep() {
-                return Err(ScreenError::Capture("the display is asleep".to_owned()));
+                return Err(ScreenError::Asleep);
             }
             let content = shareable_content()?;
             let main_id = ffi::main_display_id();
@@ -327,13 +346,16 @@ mod stream {
                 config.setMinimumFrameInterval(CMTime::new(1, 30));
                 config.setQueueDepth(1);
             }
-            let output = CaptureOutput::new(Arc::clone(&self.latest));
+            self.stopped = Arc::new(Mutex::new(None));
+            let output = CaptureOutput::new(Arc::clone(&self.latest), Arc::clone(&self.stopped));
+            let delegate: &ProtocolObject<dyn SCStreamDelegate> =
+                ProtocolObject::from_ref(&*output);
             let stream = unsafe {
                 SCStream::initWithFilter_configuration_delegate(
                     SCStream::alloc(),
                     &filter,
                     &config,
-                    None,
+                    Some(delegate),
                 )
             };
             let queue = DispatchQueue::new("sevn.screen.capture", DispatchQueueAttr::SERIAL);
@@ -374,6 +396,7 @@ mod stream {
                 });
             }
             self.configured = None;
+            self.stopped = Arc::new(Mutex::new(None));
             if let Ok(mut slot) = self.latest.lock() {
                 *slot = None;
             }
@@ -392,6 +415,10 @@ mod stream {
 
         fn is_asleep(&self) -> bool {
             ffi::main_display_asleep()
+        }
+
+        fn stop_reason(&self) -> Option<String> {
+            self.stopped.lock().ok().and_then(|slot| slot.clone())
         }
     }
 

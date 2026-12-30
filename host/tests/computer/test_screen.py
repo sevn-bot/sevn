@@ -3028,3 +3028,117 @@ async def test_taking_control_stops_a_call_that_is_being_prepared(
             assert driver.tool_calls() == []
     finally:
         driver.cleanup()
+
+
+async def test_system_info_lists_open_views_so_a_reconnected_client_can_show_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        before, _ = await request(client, "system.info", {})
+        assert ok(before)["screen_sessions"] == []
+        opened, _ = await request(
+            client, "screen.open", {"bot_id": bot["id"], "source": "browser", "mode": "control"}
+        )
+        session_id = ok(opened)["session_id"]
+        during, _ = await request(client, "system.info", {})
+        assert ok(during)["screen_sessions"] == [
+            {
+                "session_id": session_id,
+                "bot_id": bot["id"],
+                "source": "browser",
+                "mode": "control",
+                "control": True,
+            }
+        ]
+        await request(client, "screen.close", {"session_id": session_id})
+        after, _ = await request(client, "system.info", {})
+        assert ok(after)["screen_sessions"] == []
+
+
+@pytest.mark.parametrize("scope", ["member", "read_only"])
+async def test_system_info_hides_open_views_from_other_scopes(
+    monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    from types import SimpleNamespace
+
+    from sevn.computer import indicator
+    from sevn.contracts.methods import SystemInfoParams
+    from sevn.system import system_info
+
+    active = {
+        "session_id": "scr_1",
+        "bot_id": "bot_1",
+        "source": "host",
+        "mode": "view",
+        "control": False,
+    }
+    monkeypatch.setattr(indicator, "_active", {"scr_1": active})
+    hub = SimpleNamespace(identity=SimpleNamespace(host_id="host_1", host_pubkey_fp="fp"))
+    ctx: Any = SimpleNamespace(scope=scope, hub=hub)
+    assert (await system_info(ctx, SystemInfoParams())).screen_sessions == []
+    ctx.scope = "owner"
+    assert len((await system_info(ctx, SystemInfoParams())).screen_sessions) == 1
+
+
+async def test_losing_the_capture_ends_only_that_connections_video_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from sevn.computer import control, indicator
+    from sevn.computer import screen as screen_service
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports.link import KIND_SIGNAL, LinkSupervisor
+
+    load_modules("sevn.http")
+    _stub_screen_link(monkeypatch)
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        views = {}
+        for session_id, owner, source in (
+            ("scr_lost", "lost", "host"),
+            ("scr_browser", "lost", "browser"),
+            ("scr_other", "other", "host"),
+        ):
+            live: Any = screen_service._Live(
+                session_id=session_id,
+                bot_id=str(bot["id"]),
+                device_id=None,
+                source=source,  # type: ignore[arg-type] - literals from the tuple above
+                mode="view",
+                owner=owner,
+                hub=None,  # type: ignore[arg-type] - no broadcast in this test
+                control_on=False,
+            )
+            views[session_id] = live
+            await indicator.show(
+                None, session_id=session_id, bot_id=live.bot_id, source=source, mode="view"
+            )
+        views["scr_lost"].control_on = True
+        control.set_paused(str(bot["id"]), True)
+        monkeypatch.setattr(screen_service, "_sessions", views)
+        hub: Any = None
+        supervisor: Any = LinkSupervisor(paths=Paths.from_env(), hub=hub, settings=Settings())
+        supervisor._connections["conn-1"] = SimpleNamespace(session="lost")
+        await supervisor._dispatch(
+            KIND_SIGNAL,
+            {
+                "conn_id": "conn-1",
+                "json": {
+                    "kind": "screen",
+                    "lost": True,
+                    "error": {"code": "not_available", "message": "capture stopped"},
+                },
+            },
+        )
+        try:
+            await _until(lambda: "scr_lost" not in views and not supervisor._screen_tasks)
+            assert set(views) == {"scr_browser", "scr_other"}
+            assert {item["session_id"] for item in indicator.active()} == set(views)
+            assert control.is_paused(str(bot["id"])) is False
+        finally:
+            for session_id in views:
+                await indicator.hide(None, session_id)

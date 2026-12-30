@@ -781,6 +781,16 @@ impl Bridge {
                 }
                 self.write(&Frame::Signal { conn_id, json }).await?;
             }
+            PeerEvent::ScreenLost {
+                error: (code, message),
+            } => {
+                let json = json!({
+                    "kind": "screen",
+                    "lost": true,
+                    "error": {"code": code, "message": message},
+                });
+                self.write(&Frame::Signal { conn_id, json }).await?;
+            }
         }
         Ok(())
     }

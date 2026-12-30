@@ -400,6 +400,15 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
     return True
 
 
+async def end_video_sessions(owner: object) -> None:
+    """End the views whose video stopped, so nobody controls a frozen picture."""
+    ids = [
+        item.session_id for item in _sessions.values() if _needs_video(item) and item.owner is owner
+    ]
+    for session_id in ids:
+        await _finish(session_id, reason="capture_lost")
+
+
 async def _tear_down(live: _Live, *, reason: str, audit: bool) -> None:
     session_id = live.session_id
     # A database failure must not leave control paused, inputs held or the indicator open.

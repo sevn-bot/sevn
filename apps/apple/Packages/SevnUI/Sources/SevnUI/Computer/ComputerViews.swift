@@ -150,11 +150,7 @@ public struct ScreenControlSurface: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> ScreenControlView {
         let view = ScreenControlView()
-        view.onInput = { event in
-            Task { @MainActor in
-                await model.sendInput(event)
-            }
-        }
+        view.onInput = { event in model.enqueueInput(event) }
         return view
     }
 

@@ -239,6 +239,48 @@ public enum AccessName: String, Codable, CaseIterable, Sendable {
     case isolatedCase = "isolated"
 }
 
+public struct ActiveScreenSession: Codable, Equatable, Sendable {
+    public var bot_id: String
+    public var control: Bool
+    public var mode: ScreenMode
+    public var session_id: String
+    public var source: ScreenSourceName
+
+    public init(bot_id: String, control: Bool, mode: ScreenMode, session_id: String, source: ScreenSourceName) {
+        self.bot_id = bot_id
+        self.control = control
+        self.mode = mode
+        self.session_id = session_id
+        self.source = source
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+        case control = "control"
+        case mode = "mode"
+        case session_id = "session_id"
+        case source = "source"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+        self.control = try container.decode(Bool.self, forKey: .control)
+        self.mode = try container.decode(ScreenMode.self, forKey: .mode)
+        self.session_id = try container.decode(String.self, forKey: .session_id)
+        self.source = try container.decode(ScreenSourceName.self, forKey: .source)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+        try container.encode(control, forKey: .control)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(session_id, forKey: .session_id)
+        try container.encode(source, forKey: .source)
+    }
+}
+
 public struct AgentRecord: Codable, Equatable, Sendable {
     public var bot_id: String
     public var created_at: String
@@ -7700,14 +7742,16 @@ public struct SystemInfoResult: Codable, Equatable, Sendable {
     public var host_id: String
     public var host_pubkey_fp: String
     public var proto: Int
+    public var screen_sessions: [ActiveScreenSession] = []
     public var session_scope: String = "read_only"
     public var version: String
 
-    public init(caps: SystemCaps, host_id: String, host_pubkey_fp: String, proto: Int, session_scope: String = "read_only", version: String) {
+    public init(caps: SystemCaps, host_id: String, host_pubkey_fp: String, proto: Int, screen_sessions: [ActiveScreenSession] = [], session_scope: String = "read_only", version: String) {
         self.caps = caps
         self.host_id = host_id
         self.host_pubkey_fp = host_pubkey_fp
         self.proto = proto
+        self.screen_sessions = screen_sessions
         self.session_scope = session_scope
         self.version = version
     }
@@ -7717,6 +7761,7 @@ public struct SystemInfoResult: Codable, Equatable, Sendable {
         case host_id = "host_id"
         case host_pubkey_fp = "host_pubkey_fp"
         case proto = "proto"
+        case screen_sessions = "screen_sessions"
         case session_scope = "session_scope"
         case version = "version"
     }
@@ -7727,6 +7772,7 @@ public struct SystemInfoResult: Codable, Equatable, Sendable {
         self.host_id = try container.decode(String.self, forKey: .host_id)
         self.host_pubkey_fp = try container.decode(String.self, forKey: .host_pubkey_fp)
         self.proto = try container.decode(Int.self, forKey: .proto)
+        self.screen_sessions = try container.decodeIfPresent([ActiveScreenSession].self, forKey: .screen_sessions) ?? []
         self.session_scope = try container.decodeIfPresent(String.self, forKey: .session_scope) ?? "read_only"
         self.version = try container.decode(String.self, forKey: .version)
     }
@@ -7737,6 +7783,7 @@ public struct SystemInfoResult: Codable, Equatable, Sendable {
         try container.encode(host_id, forKey: .host_id)
         try container.encode(host_pubkey_fp, forKey: .host_pubkey_fp)
         try container.encode(proto, forKey: .proto)
+        try container.encode(screen_sessions, forKey: .screen_sessions)
         try container.encode(session_scope, forKey: .session_scope)
         try container.encode(version, forKey: .version)
     }

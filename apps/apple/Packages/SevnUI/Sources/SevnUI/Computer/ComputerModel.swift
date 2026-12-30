@@ -1,3 +1,4 @@
+import Combine
 import CoreImage
 import CoreVideo
 import Foundation
@@ -44,6 +45,13 @@ public final class ComputerModel: ObservableObject {
     @Published public var latestFrame: ScreenVideoFrame?
 
     private var openGeneration = 0
+    private var cancellables: Set<AnyCancellable> = []
+    /// The open view was in the session's list, so its absence means the host ended it.
+    private var seenOnHost = false
+    /// This client is ending the view itself, so its end is not a lost view.
+    private var endingView = false
+    private var pendingInput: [JSONObject] = []
+    private var inputTask: Task<Void, Never>?
 
     public init(
         session: Session,
@@ -53,6 +61,38 @@ public final class ComputerModel: ObservableObject {
         self.session = session
         self.botID = botID
         self.media = media
+        session.$status
+            .sink { [weak self] status in
+                if status != .connected { self?.viewEnded(Self.disconnectedMessage) }
+            }
+            .store(in: &cancellables)
+        session.$welcomeCount
+            .dropFirst()
+            .sink { [weak self] _ in self?.viewEnded(Self.disconnectedMessage) }
+            .store(in: &cancellables)
+        session.$screenSessions
+            .sink { [weak self] active in self?.noteHostSessions(active) }
+            .store(in: &cancellables)
+    }
+
+    private static let disconnectedMessage =
+        "The screen view was disconnected. Expand to view it again."
+
+    private func noteHostSessions(_ active: [String: JSONObject]) {
+        guard let openID = sessionID else { return }
+        if active[openID] != nil {
+            seenOnHost = true
+        } else if seenOnHost {
+            viewEnded("The screen view ended. Expand to view it again.")
+        }
+    }
+
+    /// The host no longer has this view: show that instead of a frozen picture in control.
+    private func viewEnded(_ message: String) {
+        guard sessionID != nil else { return }
+        openGeneration &+= 1
+        resetView()
+        if !endingView { setError(message) }
     }
 
     public var currentSource: ScreenSourceInfo? {
@@ -156,6 +196,8 @@ public final class ComputerModel: ObservableObject {
         expanded = false
         controlOn = false
         latestFrame = nil
+        seenOnHost = false
+        pendingInput.removeAll()
         media?.stop(owner: mediaOwner)
     }
 
@@ -178,6 +220,7 @@ public final class ComputerModel: ObservableObject {
             setError(reason)
             return
         }
+        let welcome = session.welcomeCount
         do {
             let opened = try await session.calls.screenOpen(
                 botID: botID,
@@ -190,12 +233,19 @@ public final class ComputerModel: ObservableObject {
                 try? await closeHostSession(opened.session_id)
                 return
             }
+            guard session.status == .connected, session.welcomeCount == welcome else {
+                setError(Self.disconnectedMessage)
+                return
+            }
             sessionID = opened.session_id
+            seenOnHost = session.screenSessions[opened.session_id] != nil
             expanded = true
             setError(nil)
             media?.start(owner: mediaOwner) { [weak self] frame in
                 Task { @MainActor in
-                    self?.latestFrame = frame
+                    // A frame decoded before the view closed must not reappear after it.
+                    guard let self, self.sessionID == opened.session_id else { return }
+                    self.latestFrame = frame
                 }
             }
         } catch {
@@ -210,15 +260,16 @@ public final class ComputerModel: ObservableObject {
     public func collapse() async -> Bool {
         openGeneration &+= 1
         guard let openID = sessionID else {
-            expanded = false
-            controlOn = false
-            latestFrame = nil
-            media?.stop(owner: mediaOwner)
+            resetView()
             return true
         }
+        endingView = true
+        defer { endingView = false }
         do {
             try await closeHostSession(openID)
         } catch {
+            // The view can end on its own while the close is failing.
+            if sessionID == nil { return true }
             setError(error.localizedDescription)
             return false
         }
@@ -233,10 +284,52 @@ public final class ComputerModel: ObservableObject {
                 sessionID: openID,
                 on: !controlOn
             )
+            guard sessionID == openID else { return }
             controlOn = result.control
+            if !controlOn { pendingInput.removeAll() }
             setError(nil)
         } catch {
             setError(error.localizedDescription)
+        }
+    }
+
+    /// Send input in the order it happened. Pointer moves and scrolls that are still waiting
+    /// merge, so a slow link never falls behind the pointer.
+    public func enqueueInput(_ event: JSONObject) {
+        guard sessionID != nil, controlOn else { return }
+        if let last = pendingInput.last, let merged = Self.merge(last, event) {
+            pendingInput[pendingInput.count - 1] = merged
+        } else {
+            pendingInput.append(event)
+        }
+        guard inputTask == nil else { return }
+        inputTask = Task { @MainActor [weak self] in
+            while let self, !self.pendingInput.isEmpty {
+                await self.sendInput(self.pendingInput.removeFirst())
+            }
+            self?.inputTask = nil
+        }
+    }
+
+    /// The host refuses a larger scroll delta in one event.
+    private static let maxWheelDelta = 10_000.0
+
+    private static func merge(_ last: JSONObject, _ next: JSONObject) -> JSONObject? {
+        guard let kind = next["t"]?.stringValue, last["t"]?.stringValue == kind else {
+            return nil
+        }
+        switch kind {
+        case "move":
+            return last["button"] == next["button"] ? next : nil
+        case "wheel":
+            var merged = next
+            for axis in ["dx", "dy"] {
+                let total = (last[axis]?.doubleValue ?? 0) + (next[axis]?.doubleValue ?? 0)
+                merged[axis] = .double(min(maxWheelDelta, max(-maxWheelDelta, total)))
+            }
+            return merged
+        default:
+            return nil
         }
     }
 
@@ -252,10 +345,13 @@ public final class ComputerModel: ObservableObject {
 
     public func stopBot() async {
         openGeneration &+= 1
+        let viewID = sessionID
+        endingView = true
+        defer { endingView = false }
         do {
             _ = try await session.calls.screenStopBot(
                 botID: botID,
-                sessionID: sessionID
+                sessionID: viewID
             )
             activity = nil
             controlOn = false
@@ -266,7 +362,7 @@ public final class ComputerModel: ObservableObject {
         } catch {
             // The host ends the view before it reports that a turn could not be stopped.
             let message = error.localizedDescription
-            if let openID = sessionID {
+            if let openID = viewID {
                 resetView()
                 try? await closeHostSession(openID)
             }

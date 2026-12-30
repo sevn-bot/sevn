@@ -207,6 +207,15 @@ mod xlib {
         c_ulong,
         c_int,
     ) -> *mut XImage;
+    pub type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int;
+    pub type SetErrorHandler = unsafe extern "C" fn(Option<ErrorHandler>) -> Option<ErrorHandler>;
+
+    /// Xlib's own handler exits the process, for example when the desktop is resized
+    /// between reading its size and its pixels. The failed call already returns null.
+    unsafe extern "C" fn ignore_error(_display: *mut Display, _event: *mut c_void) -> c_int {
+        0
+    }
+
     pub struct Xlib {
         _library: Library,
         pub open_display: OpenDisplay,
@@ -234,6 +243,9 @@ mod xlib {
             let library = unsafe { Library::new("libX11.so.6") }.map_err(|_| {
                 "X11 capture requires libX11.so.6, which is not installed".to_owned()
             })?;
+            let set_error_handler: SetErrorHandler = resolve(&library, "XSetErrorHandler")?;
+            // SAFETY: the handler is a static function that never touches its arguments.
+            unsafe { set_error_handler(Some(ignore_error)) };
             Ok(Self {
                 open_display: resolve(&library, "XOpenDisplay")?,
                 close_display: resolve(&library, "XCloseDisplay")?,

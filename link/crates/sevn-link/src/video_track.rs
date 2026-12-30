@@ -10,12 +10,16 @@ use crate::screen::{CaptureSource, ScreenError};
 
 pub const FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 
+/// How long capture may keep failing before the view counts as lost.
+pub const CAPTURE_LOST_AFTER: Duration = Duration::from_secs(5);
+
 pub struct VideoTrack {
     source: CaptureSource,
     encoder: Box<dyn VideoEncoder>,
     attached: bool,
     started: Option<Instant>,
     next_due: Option<Instant>,
+    failing_since: Option<Instant>,
     frame_index: u64,
     last_frame: Option<EncodedFrame>,
 }
@@ -28,6 +32,7 @@ impl VideoTrack {
             attached: false,
             started: None,
             next_due: None,
+            failing_since: None,
             frame_index: 0,
             last_frame: None,
         })
@@ -40,6 +45,7 @@ impl VideoTrack {
             attached: false,
             started: None,
             next_due: None,
+            failing_since: None,
             frame_index: 0,
             last_frame: None,
         }
@@ -60,7 +66,9 @@ impl VideoTrack {
         }
         self.source.viewer_attached()?;
         self.attached = true;
-        self.started = Some(now);
+        // Keep the first start: receivers drop frames whose timestamps go backwards.
+        self.started.get_or_insert(now);
+        self.failing_since = None;
         self.next_due = Some(now);
         Ok(())
     }
@@ -93,8 +101,16 @@ impl VideoTrack {
             .source
             .capture(timestamp_us.max(elapsed_us / 1_000 * 1_000))
         {
-            Ok(frame) => frame,
+            Ok(frame) => {
+                self.failing_since = None;
+                frame
+            }
             Err(err) => {
+                if matches!(err, ScreenError::Asleep) {
+                    self.failing_since = None;
+                } else {
+                    self.failing_since.get_or_insert(now);
+                }
                 self.next_due = Some(now + FRAME_INTERVAL);
                 return Some(Err(EncodeError::Capture(err)));
             }
@@ -109,6 +125,18 @@ impl VideoTrack {
             }
             Err(err) => Some(Err(err)),
         }
+    }
+
+    /// Whether `err` means this view will not recover: capture was ended, or it has
+    /// failed for [`CAPTURE_LOST_AFTER`]. A sleeping display is never lost.
+    pub fn is_lost(&self, now: Instant, err: &EncodeError) -> bool {
+        let EncodeError::Capture(err) = err else {
+            return false;
+        };
+        matches!(err, ScreenError::Stopped(_))
+            || self
+                .failing_since
+                .is_some_and(|since| now.duration_since(since) >= CAPTURE_LOST_AFTER)
     }
 
     pub fn last_frame(&self) -> Option<&EncodedFrame> {

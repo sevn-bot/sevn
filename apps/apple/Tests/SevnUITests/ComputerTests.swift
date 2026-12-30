@@ -10,6 +10,7 @@ final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
     private var startCount = 0
     private var stopCount = 0
     private var owners: Set<UUID> = []
+    private var onFrame: (@Sendable (ScreenVideoFrame) -> Void)?
 
     var started: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -22,8 +23,8 @@ final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
     }
 
     func start(owner: UUID, onFrame: @escaping @Sendable (ScreenVideoFrame) -> Void) {
-        _ = onFrame
         lock.lock()
+        self.onFrame = onFrame
         owners.insert(owner)
         startCount += 1
         lock.unlock()
@@ -34,6 +35,21 @@ final class MockScreenMedia: ScreenVideoMedia, @unchecked Sendable {
         owners.remove(owner)
         stopCount += 1
         lock.unlock()
+    }
+
+    /// Deliver a frame, also one that was decoded before the view stopped.
+    func deliverFrame() throws {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 64, 36, kCVPixelFormatType_32BGRA, nil, &buffer)
+        let frame = ScreenVideoFrame(
+            pixelBuffer: try XCTUnwrap(buffer),
+            timestampUs: 1,
+            keyframe: true
+        )
+        lock.lock()
+        let deliver = onFrame
+        lock.unlock()
+        deliver?(frame)
     }
 }
 
@@ -829,6 +845,226 @@ final class ComputerTests: XCTestCase {
         await session.stop()
         XCTAssertTrue(session.screenSessions.isEmpty)
         XCTAssertTrue(session.computerActivity.isEmpty)
+    }
+
+    private func makeControlledView(
+        bot: BotRecord,
+        override: FakeConnection.Handler? = nil
+    ) async throws -> (ComputerModel, Session, FakeConnection, MockScreenMedia, URL) {
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: override ?? sourcesHandler()
+        )
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        await model.expand()
+        await model.toggleControl()
+        try media.deliverFrame()
+        let shown = await waitUntil { model.latestFrame != nil }
+        XCTAssertTrue(shown)
+        XCTAssertTrue(model.controlOn)
+        return (model, session, connection, media, directory)
+    }
+
+    private func screenEvent(_ sessionID: String, bot: BotRecord, open: Bool) -> JSONObject {
+        [
+            "session_id": .string(sessionID),
+            "bot_id": .string(bot.id),
+            "source": .string("host"),
+            "mode": .string("view"),
+            "control": .bool(open),
+            "open": .bool(open),
+        ]
+    }
+
+    private func assertViewEnded(_ model: ComputerModel, _ message: String) {
+        XCTAssertFalse(model.expanded)
+        XCTAssertFalse(model.controlOn)
+        XCTAssertNil(model.sessionID)
+        XCTAssertNil(model.latestFrame)
+        XCTAssertEqual(model.errorMessage?.contains(message), true, model.errorMessage ?? "nil")
+    }
+
+    func testViewEndedByTheHostLeavesControl() async throws {
+        let bot = sampleBot()
+        let (model, session, connection, media, directory) = try await makeControlledView(bot: bot)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (seq, id) in ["scr_1", "scr_other"].enumerated() {
+            await connection.emitEvent(
+                seq: seq + 1,
+                kind: "screen.session",
+                data: screenEvent(id, bot: bot, open: true)
+            )
+        }
+        let listed = await waitUntil { session.screenSessions.count == 2 }
+        XCTAssertTrue(listed)
+        await connection.emitEvent(
+            seq: 3,
+            kind: "screen.session",
+            data: screenEvent("scr_other", bot: bot, open: false)
+        )
+        let otherEnded = await waitUntil { session.screenSessions.count == 1 }
+        XCTAssertTrue(otherEnded)
+        XCTAssertTrue(model.controlOn, "another client's view ending must not end this one")
+        await connection.emitEvent(
+            seq: 4,
+            kind: "screen.session",
+            data: screenEvent("scr_1", bot: bot, open: false)
+        )
+        let ended = await waitUntil { !model.expanded }
+        XCTAssertTrue(ended)
+        assertViewEnded(model, "The screen view ended")
+        try media.deliverFrame()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(model.latestFrame, "a late frame must not reappear")
+        await session.stop()
+    }
+
+    func testReconnectEndsTheViewAndRestoresTheIndicator() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (model, session, connection, _, directory) = try await makeControlledView(
+            bot: bot,
+            override: { method, params in
+                guard method == "system.info" else { return try await base(method, params) }
+                return encodedObject(
+                    SystemInfoResult(
+                        caps: SystemCaps(allow_all: false),
+                        host_id: "host_1",
+                        host_pubkey_fp: "fp",
+                        proto: 1,
+                        screen_sessions: [
+                            ActiveScreenSession(
+                                bot_id: bot.id,
+                                control: true,
+                                mode: .control,
+                                session_id: "scr_web",
+                                source: .host
+                            )
+                        ],
+                        session_scope: "owner",
+                        version: "0"
+                    )
+                )
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertNotNil(
+            session.screenSessions["scr_web"],
+            "a view that was open before the app started must show"
+        )
+        await connection.emitStatus(.reconnecting)
+        let ended = await waitUntil { !model.expanded }
+        XCTAssertTrue(ended)
+        assertViewEnded(model, "disconnected")
+        XCTAssertTrue(session.screenSessions.isEmpty)
+        await connection.emit(.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        let restored = await waitUntil { session.screenSessions["scr_web"] != nil }
+        XCTAssertTrue(restored, "someone still controls this Mac, so the indicator must return")
+        XCTAssertEqual(session.screenSessions["scr_web"]?["control"]?.boolValue, true)
+        await session.stop()
+    }
+
+    func testNewWelcomeWithoutADisconnectEndsTheView() async throws {
+        let bot = sampleBot()
+        let (model, session, connection, _, directory) = try await makeControlledView(bot: bot)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        await connection.emit(.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        let ended = await waitUntil { !model.expanded }
+        XCTAssertTrue(ended, "a switch to another transport drops the view on the host")
+        assertViewEnded(model, "disconnected")
+        await session.stop()
+    }
+
+    func testClosingOrStoppingHereIsNotReportedAsALostView() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        for method in ["screen.close", "screen.stop_bot"] {
+            let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+            let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+            let (model, session, connection, _, directory) = try await makeControlledView(
+                bot: bot,
+                override: { called, params in
+                    if called == method {
+                        startedContinuation.yield()
+                        var iterator = release.makeAsyncIterator()
+                        _ = await iterator.next()
+                    }
+                    return try await base(called, params)
+                }
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            await connection.emitEvent(
+                seq: 1,
+                kind: "screen.session",
+                data: screenEvent("scr_1", bot: bot, open: true)
+            )
+            let listed = await waitUntil { !session.screenSessions.isEmpty }
+            XCTAssertTrue(listed)
+            let ending = Task {
+                if method == "screen.close" { await model.collapse() } else { await model.stopBot() }
+            }
+            var iterator = started.makeAsyncIterator()
+            _ = await iterator.next()
+            await connection.emitEvent(
+                seq: 2,
+                kind: "screen.session",
+                data: screenEvent("scr_1", bot: bot, open: false)
+            )
+            let ended = await waitUntil { !model.expanded }
+            XCTAssertTrue(ended)
+            releaseContinuation.yield()
+            await ending.value
+            XCTAssertNil(model.errorMessage, method)
+            await session.stop()
+        }
+    }
+
+    func testQueuedInputKeepsItsOrderAndMergesMovement() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (model, session, connection, _, directory) = try await makeControlledView(
+            bot: bot,
+            override: { method, params in
+                // A slow link: the first request takes the longest.
+                if method == "screen.input" {
+                    let kind = params["event"]?.objectValue?["t"]?.stringValue
+                    try await Task.sleep(for: .milliseconds(kind == "down" ? 60 : 1))
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func pointer(_ kind: String, _ x: Double) -> JSONObject {
+            ["t": .string(kind), "x": .double(x), "y": .double(0.5), "button": .int(0)]
+        }
+        func wheel(_ dy: Double) -> JSONObject {
+            ["t": .string("wheel"), "x": .double(0.5), "y": .double(0.5), "dx": .double(0),
+             "dy": .double(dy)]
+        }
+        for event in [
+            pointer("down", 0.1), pointer("move", 0.2), pointer("move", 0.3), pointer("up", 0.3),
+            wheel(30), wheel(12), wheel(9_990),
+            ["t": .string("key"), "key": .string("a"), "mods": .array([])],
+            ["t": .string("key"), "key": .string("a"), "mods": .array([])],
+        ] as [JSONObject] {
+            model.enqueueInput(event)
+        }
+        for _ in 0..<300 {
+            let sent = await connection.requests.filter { $0.method == "screen.input" }.count
+            if sent >= 6 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let events = await connection.requests.filter { $0.method == "screen.input" }
+            .compactMap { $0.params["event"]?.objectValue }
+        XCTAssertEqual(
+            events.map { $0["t"]?.stringValue ?? "" },
+            ["down", "move", "up", "wheel", "key", "key"]
+        )
+        XCTAssertEqual(events[1]["x"]?.doubleValue, 0.3)
+        XCTAssertEqual(events[3]["dy"]?.doubleValue, 10_000)
+        await session.stop()
     }
 
     func testPermissionsFallback() async throws {

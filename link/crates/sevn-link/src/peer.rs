@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::channels::{channel_for_text, closed_stream_label};
+use crate::encode::EncodeError;
 use crate::screen::{CaptureSource, ScreenError};
 use crate::signal::{self, Outcome};
 use crate::turn::{self, TurnCredentials, TurnSide};
@@ -90,6 +91,10 @@ pub enum PeerEvent {
         request_id: String,
         /// `(code, message)` when capture could not start.
         error: Option<(String, String)>,
+    },
+    /// Capture ended while the viewer was attached: `(code, message)`.
+    ScreenLost {
+        error: (String, String),
     },
 }
 
@@ -350,7 +355,11 @@ async fn run_peer(
         // A write only queues the message in str0m; poll again to put it on the wire now
         // instead of after the idle timer.
         let progressed = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
-        pump_video(&mut rtc, &mut video);
+        if let Some(err) = pump_video(&mut rtc, &mut video) {
+            warn!(error = %err, "screen capture lost");
+            let error = (err.code().to_owned(), err.to_string());
+            let _ = event_tx.send(PeerEvent::ScreenLost { error }).await;
+        }
         if progressed {
             continue;
         }
@@ -788,39 +797,39 @@ fn h264_payload_type(rtc: &mut Rtc, mid: Mid) -> Option<Pt> {
         .map(|params| params.pt())
 }
 
-fn pump_video(rtc: &mut Rtc, video: &mut PeerVideo) {
+/// Send the next due frame. Returns why the view was lost when capture cannot go on.
+fn pump_video(rtc: &mut Rtc, video: &mut PeerVideo) -> Option<ScreenError> {
     if !rtc.is_connected() {
-        return;
+        return None;
     }
-    let Some(mid) = video.mid else {
-        return;
-    };
-    let Some(track) = video.track.as_mut() else {
-        return;
-    };
+    let mid = video.mid?;
+    let track = video.track.as_mut()?;
     let now = Instant::now();
-    let Some(result) = track.advance(now) else {
-        return;
-    };
+    let result = track.advance(now)?;
     let frame = match result {
         Ok(frame) => frame,
         Err(err) => {
             debug!(error = %err, "screen frame skipped");
-            return;
+            let lost = track.is_lost(now, &err);
+            let EncodeError::Capture(err) = err else {
+                return None;
+            };
+            if !lost {
+                return None;
+            }
+            video.detach();
+            return Some(err);
         }
     };
-    let Some(pt) = h264_payload_type(rtc, mid) else {
-        return;
-    };
+    let pt = h264_payload_type(rtc, mid)?;
     let timestamp = MediaTime::from_90khz(frame.timestamp_us * 90 / 1_000);
-    let Some(writer) = rtc.writer(mid) else {
-        return;
-    };
+    let writer = rtc.writer(mid)?;
     let written = writer.write(pt, now, timestamp, frame.data);
     track.defer(Instant::now() + crate::video_track::FRAME_INTERVAL);
     if let Err(err) = written {
         debug!(error = %err, "video write failed");
     }
+    None
 }
 
 async fn pump_outbound(

@@ -118,6 +118,7 @@ struct FakeStream {
     changed: bool,
     asleep: bool,
     start_error: Option<sevn_link::screen::ScreenError>,
+    stop_reason: Option<String>,
 }
 
 impl sevn_link::screen::live::CaptureStream for FakeStream {
@@ -133,6 +134,7 @@ impl sevn_link::screen::live::CaptureStream for FakeStream {
     fn stop(&mut self) {
         self.stopped += 1;
         self.latest = None;
+        self.stop_reason = None;
     }
 
     fn take_latest(&mut self) -> Option<sevn_link::screen::Frame> {
@@ -145,6 +147,10 @@ impl sevn_link::screen::live::CaptureStream for FakeStream {
 
     fn is_asleep(&self) -> bool {
         self.asleep
+    }
+
+    fn stop_reason(&self) -> Option<String> {
+        self.stop_reason.clone()
     }
 }
 
@@ -609,4 +615,39 @@ fn live_capture_rolls_back_partial_attach_and_rejects_asleep_display() {
     assert_eq!(asleep.to_string(), "the display is asleep");
     assert_eq!(live.viewer_count(), 0);
     assert!(!live.is_running());
+}
+
+#[test]
+fn live_capture_never_restarts_or_repeats_a_frame_after_the_system_stops_it() {
+    use sevn_link::screen::ScreenError;
+    use sevn_link::screen::live::LiveCapture;
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    live.viewer_attached().expect("viewer starts stream");
+    live.stream_mut().latest = Some(test_frame(1));
+    assert!(live.capture(10).is_ok());
+
+    // Someone pressed "Stop Sharing": sharing again must be a new decision.
+    live.stream_mut().stop_reason = Some("the user stopped sharing".to_owned());
+    for at in [20, 30] {
+        assert_eq!(
+            live.capture(at),
+            Err(ScreenError::Stopped("the user stopped sharing".to_owned()))
+        );
+    }
+    assert!(!live.is_running());
+    assert_eq!(live.stream().started, 1, "capture must not restart itself");
+
+    live.viewer_detached();
+    live.viewer_attached().expect("a new viewer starts again");
+    assert_eq!(live.stream().started, 2);
+    live.stream_mut().latest = Some(test_frame(2));
+    assert_eq!(live.capture(40).expect("new frame").rgb, vec![2; 12]);
+
+    // A second viewer that attaches before the stop was noticed also gets a live stream.
+    live.stream_mut().stop_reason = Some("the stream failed".to_owned());
+    live.viewer_attached().expect("second viewer");
+    assert_eq!(live.stream().started, 3);
+    live.stream_mut().latest = Some(test_frame(3));
+    assert_eq!(live.capture(50).expect("restarted frame").rgb, vec![3; 12]);
 }

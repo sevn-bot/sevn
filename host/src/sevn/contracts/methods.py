@@ -133,6 +133,22 @@ class LinkOkResult(BaseModel):
     ok: bool
 
 
+type ScreenSourceName = Literal["host", "browser", "desktop"]
+type ScreenMode = Literal["view", "control"]
+
+
+class ActiveScreenSession(BaseModel):
+    """A screen view that is open now, with the fields of a ``screen.session`` event."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    bot_id: str
+    source: ScreenSourceName
+    mode: ScreenMode
+    control: bool
+
+
 class SystemInfoResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -142,6 +158,8 @@ class SystemInfoResult(BaseModel):
     caps: SystemCaps
     host_pubkey_fp: str
     session_scope: Literal["owner", "member", "read_only"] = "read_only"
+    # Plan 0075 D6: owner-only, so a client that reconnects can show who is viewing.
+    screen_sessions: list[ActiveScreenSession] = Field(default_factory=list[ActiveScreenSession])
 
 
 class SystemPingParams(BaseModel):
@@ -537,8 +555,6 @@ class BrowserAssistDoneResult(BaseModel):
     done: bool
 
 
-type ScreenSourceName = Literal["host", "browser", "desktop"]
-type ScreenMode = Literal["view", "control"]
 type ScreenSourceStatus = Literal["available", "needs_permission", "unavailable"]
 
 

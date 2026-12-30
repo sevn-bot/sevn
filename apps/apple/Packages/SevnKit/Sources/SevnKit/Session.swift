@@ -79,7 +79,8 @@ public final class Session: ObservableObject {
     private var syncEpoch = 0
     private var syncAbortReason: String?
     private var pendingRefresh = false
-    private var welcomeCount = 0
+    /// Bumped by every welcome: a new one means the host dropped this client's screen views.
+    @Published public private(set) var welcomeCount = 0
     private var firstWelcomeProcessed = false
     private var welcomeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var welcomeAborted = false
@@ -547,12 +548,30 @@ public final class Session: ObservableObject {
             if let info = try? await calls.systemInfo() {
                 try ensureSyncActive(epoch)
                 hostInfo = info
+                // Events only report changes; this restores the indicator for views that
+                // were already open. Buffered events apply on top of it.
+                screenSessions = Self.activeScreenSessions(info)
             }
         } catch {
             await endEventBufferingAndFlush(epoch: epoch)
             throw error
         }
         await endEventBufferingAndFlush(epoch: epoch)
+    }
+
+    private static func activeScreenSessions(_ info: SystemInfoResult) -> [String: JSONObject] {
+        var active: [String: JSONObject] = [:]
+        for item in info.screen_sessions {
+            active[item.session_id] = [
+                "session_id": .string(item.session_id),
+                "bot_id": .string(item.bot_id),
+                "source": .string(item.source.rawValue),
+                "mode": .string(item.mode.rawValue),
+                "control": .bool(item.control),
+                "open": .bool(true),
+            ]
+        }
+        return active
     }
 
     /// Re-read `user.ask` questions from `fleet.overview` (pending.list returns only approvals).

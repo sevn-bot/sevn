@@ -20,6 +20,10 @@ pub enum ScreenError {
     Capture(String),
     /// The capture stream is running but has not delivered its first frame yet.
     NoFrameYet,
+    /// The display sleeps; capture resumes by itself when it wakes.
+    Asleep,
+    /// The system or the user ended the capture. It never restarts by itself.
+    Stopped(String),
 }
 
 impl ScreenError {
@@ -27,7 +31,11 @@ impl ScreenError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NeedsPermission(_) => "needs_permission",
-            Self::Unsupported(_) | Self::Capture(_) | Self::NoFrameYet => "not_available",
+            Self::Unsupported(_)
+            | Self::Capture(_)
+            | Self::NoFrameYet
+            | Self::Asleep
+            | Self::Stopped(_) => "not_available",
         }
     }
 }
@@ -37,7 +45,9 @@ impl std::fmt::Display for ScreenError {
         match self {
             Self::Unsupported(message)
             | Self::NeedsPermission(message)
-            | Self::Capture(message) => f.write_str(message),
+            | Self::Capture(message)
+            | Self::Stopped(message) => f.write_str(message),
+            Self::Asleep => f.write_str("the display is asleep"),
             Self::NoFrameYet => f.write_str("no frame captured yet"),
         }
     }
@@ -170,7 +180,8 @@ impl CaptureSource {
             Self::Disabled => Err(ScreenError::Unsupported(
                 "screen capture is disabled".to_owned(),
             )),
-            Self::Desktop => Ok(()),
+            // X11 has no stream to start, so one capture proves the display can be read.
+            Self::Desktop => x11::capture_display(0).map(|_| ()),
         }
     }
 

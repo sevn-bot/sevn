@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Show the macOS "being viewed" indicator, with its Stop button, again after the app reconnects or starts while someone is viewing or controlling the screen.
+- Computer panel on web and macOS: when the host ends a view (Stop bot from another client, a dropped connection or a lost screen capture), leave control and say so instead of showing a frozen picture. The macOS app also sends input in the order it happened.
+- Report a Linux desktop that cannot be captured instead of waiting for video forever, end the view when capture stops later, and never restart capture by itself after someone stops sharing on macOS.
 - Computer panel: release the mouse and unpause the bot even when the connection drops while the view is closing, stop every running agent with Stop bot, and refuse a bot action that was still being prepared when you took control.
 - Computer window in the macOS app: closing a view never cancels the bot's work, and a failed Stop bot closes the view instead of still showing you in control.
 - Computer panel on the web: closing a view never cancels the bot's work, a lost video link ends control and says so, a hidden panel closes its view, bot activity no longer takes focus from the chat, AltGr and Option characters arrive as typed, and the wheel no longer scrolls the page as well.

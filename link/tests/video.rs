@@ -68,13 +68,14 @@ async fn read_raw(stream: &mut UnixStream) -> Frame {
     decode_frame(&full).expect("decode frame")
 }
 
-async fn start_link(extra_args: &[&str]) -> (ChildGuard, UnixStream) {
+async fn start_link(extra_args: &[&str], envs: &[(&str, &str)]) -> (ChildGuard, UnixStream) {
     let path = temp_sock();
     let listener = UnixListener::bind(&path).expect("bind unix listener");
     let mut command = Command::new(env!("CARGO_BIN_EXE_sevn-link"));
     command
         .args(["--sock", path.to_str().expect("path"), "--log-json"])
         .args(extra_args)
+        .envs(envs.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     let child = command.spawn().expect("spawn sevn-link");
@@ -106,9 +107,62 @@ fn channel_config(id: u16, label: &str) -> ChannelConfig {
     }
 }
 
-#[tokio::test]
-async fn test_pattern_track_negotiates_h264() {
-    let (_guard, mut stream) = start_link(&["--screen-source", "test-pattern"]).await;
+/// A viewer peer that negotiated video and attached to the sidecar's screen source.
+struct Viewer {
+    _guard: ChildGuard,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    stream: UnixStream,
+    sock: UdpSocket,
+    local_addr: std::net::SocketAddr,
+    rtc: Rtc,
+    frames: Vec<Vec<u8>>,
+}
+
+impl Viewer {
+    /// Exchange packets once and keep any video frame that arrived.
+    async fn pump(&mut self) {
+        let mut buf = [0_u8; 16 * 1024];
+        match self.rtc.poll_output().expect("poll output") {
+            Output::Timeout(_) => {}
+            Output::Transmit(transmit) => {
+                let _ = self
+                    .sock
+                    .send_to(&transmit.contents, transmit.destination)
+                    .await;
+            }
+            Output::Event(event) => {
+                if let Event::MediaData(data) = event {
+                    self.frames.push(data.data.to_vec());
+                }
+            }
+        }
+        while let Ok((size, source)) = self.sock.try_recv_from(&mut buf) {
+            if let Ok(received) = Receive::new(Protocol::Udp, source, self.local_addr, &buf[..size])
+            {
+                let _ = self
+                    .rtc
+                    .handle_input(Input::Receive(Instant::now(), received));
+            }
+        }
+        let _ = self.rtc.handle_input(Input::Timeout(Instant::now()));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    async fn pump_until_frames(&mut self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && self.frames.len() < count {
+            self.pump().await;
+        }
+        assert!(
+            self.frames.len() >= count,
+            "received {} frames in time",
+            self.frames.len()
+        );
+    }
+}
+
+async fn connect_viewer(source: &str, envs: &[(&str, &str)]) -> Viewer {
+    let (guard, mut stream) = start_link(&["--screen-source", source], envs).await;
     let sock = UdpSocket::bind("127.0.0.1:0")
         .await
         .expect("bind offerer udp");
@@ -221,43 +275,75 @@ async fn test_pattern_track_negotiates_h264() {
         }
     }
 
-    let mut frames: Vec<Vec<u8>> = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut buf = [0_u8; 16 * 1024];
-    while Instant::now() < deadline && frames.len() < 2 {
-        match rtc.poll_output().expect("poll output") {
-            Output::Timeout(_) => {}
-            Output::Transmit(transmit) => {
-                let _ = sock.send_to(&transmit.contents, transmit.destination).await;
-            }
-            Output::Event(event) => {
-                if let Event::MediaData(data) = event {
-                    frames.push(data.data.to_vec());
-                }
-            }
-        }
-        loop {
-            match sock.try_recv_from(&mut buf) {
-                Ok((size, source)) => {
-                    if let Ok(received) =
-                        Receive::new(Protocol::Udp, source, local_addr, &buf[..size])
-                    {
-                        let _ = rtc.handle_input(Input::Receive(Instant::now(), received));
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(_) => break,
-            }
-        }
-        let _ = rtc.handle_input(Input::Timeout(Instant::now()));
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    Viewer {
+        _guard: guard,
+        stream,
+        sock,
+        local_addr,
+        rtc,
+        frames: Vec::new(),
     }
-    assert!(
-        frames.len() >= 2,
-        "received {} test pattern frames in time",
-        frames.len()
+}
+
+#[tokio::test]
+async fn test_pattern_track_negotiates_h264() {
+    let mut viewer = connect_viewer("test-pattern", &[]).await;
+    viewer.pump_until_frames(2).await;
+    assert!(viewer.frames.iter().all(|frame| !frame.is_empty()));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_desktop_that_goes_away_reports_the_view_as_lost() {
+    use std::io::{BufRead, BufReader};
+
+    let mut xvfb = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "640x480x24"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Xvfb");
+    let mut number = String::new();
+    BufReader::new(xvfb.stdout.take().expect("Xvfb stdout"))
+        .read_line(&mut number)
+        .expect("display number");
+    let xvfb = ChildGuard(xvfb);
+    let display = format!(":{}", number.trim());
+
+    let mut viewer = connect_viewer("desktop", &[("DISPLAY", &display)]).await;
+    viewer.pump_until_frames(2).await;
+    drop(xvfb);
+
+    let mut bytes = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let lost = 'wait: loop {
+        assert!(Instant::now() < deadline, "the lost view was not reported");
+        viewer.pump().await;
+        let mut chunk = [0_u8; 4096];
+        if let Ok(size) = viewer.stream.try_read(&mut chunk) {
+            assert!(size > 0, "the sidecar went away with the desktop");
+            bytes.extend_from_slice(&chunk[..size]);
+        }
+        while bytes.len() >= 4 {
+            let size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+            if bytes.len() < 4 + size {
+                break;
+            }
+            let frame = decode_frame(&bytes[..4 + size]).expect("decode frame");
+            bytes.drain(..4 + size);
+            if let Frame::Signal { json, .. } = frame
+                && json["kind"] == "screen"
+            {
+                break 'wait json;
+            }
+        }
+    };
+    assert_eq!(lost["lost"], true);
+    assert_eq!(lost["error"]["code"], "not_available");
+    assert_eq!(
+        lost["error"]["message"], "could not open the X11 display",
+        "{lost}"
     );
-    assert!(frames.iter().all(|frame| !frame.is_empty()));
 }
 
 #[test]
@@ -290,6 +376,9 @@ fn encoder_pauses_without_viewer() {
     );
 }
 
+/// The test pattern counts its viewers process-wide, so tests that attach take turns.
+static TEST_PATTERN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct NoopEncoder;
 
 impl sevn_link::encode::VideoEncoder for NoopEncoder {
@@ -310,6 +399,7 @@ fn closing_or_detaching_one_video_track_never_stops_another_viewers_capture() {
     use sevn_link::screen::{CaptureSource, TestPattern};
     use sevn_link::video_track::VideoTrack;
 
+    let _turn = TEST_PATTERN.lock().unwrap_or_else(|held| held.into_inner());
     let source = || CaptureSource::TestPattern(TestPattern::default());
     let probe = source();
     let mut first = VideoTrack::from_encoder(source(), Box::new(NoopEncoder));
@@ -393,4 +483,61 @@ fn video_track_attach_failure_does_not_mark_the_track_attached() {
     assert!(!track.is_attached());
     assert!(track.advance(now).is_none());
     assert_eq!(track.frames_encoded(), 0);
+}
+
+#[test]
+fn attaching_a_desktop_that_cannot_be_captured_reports_the_reason() {
+    use sevn_link::screen::{CaptureSource, x11};
+    use sevn_link::video_track::VideoTrack;
+
+    let mut track = VideoTrack::from_encoder(CaptureSource::Desktop, Box::new(NoopEncoder));
+    let attached = track.attach_viewer(Instant::now());
+    // CI may or may not have a display; attaching must agree with what capture can do.
+    assert_eq!(attached, x11::capture_display(0).map(|_| ()));
+    assert_eq!(track.is_attached(), attached.is_ok());
+}
+
+#[test]
+fn video_timestamps_never_go_back_when_a_viewer_returns() {
+    use sevn_link::screen::{CaptureSource, TestPattern};
+    use sevn_link::video_track::VideoTrack;
+
+    let _turn = TEST_PATTERN.lock().unwrap_or_else(|held| held.into_inner());
+    let source = CaptureSource::TestPattern(TestPattern::new(64, 36));
+    let mut track = VideoTrack::from_encoder(source, Box::new(NoopEncoder));
+    let start = Instant::now();
+    let mut stamp = |at: u64, reattach: bool| {
+        let now = start + Duration::from_secs(at);
+        if reattach {
+            track.detach_viewer();
+            track.attach_viewer(now).expect("attach");
+        }
+        let frame = track.advance(now).expect("frame due").expect("encoded");
+        frame.timestamp_us
+    };
+    let first = stamp(0, true);
+    let slow = stamp(10, false);
+    let returned = stamp(20, true);
+    assert!(first < slow, "{first} {slow}");
+    assert!(slow < returned, "{slow} then {returned} after reattaching");
+}
+
+#[test]
+fn a_view_is_lost_when_capture_stopped_but_not_while_the_display_sleeps() {
+    use sevn_link::encode::EncodeError;
+    use sevn_link::screen::{CaptureSource, ScreenError, TestPattern};
+    use sevn_link::video_track::{CAPTURE_LOST_AFTER, VideoTrack};
+
+    let _turn = TEST_PATTERN.lock().unwrap_or_else(|held| held.into_inner());
+    let source = CaptureSource::TestPattern(TestPattern::new(64, 36));
+    let mut track = VideoTrack::from_encoder(source, Box::new(NoopEncoder));
+    let now = Instant::now();
+    track.attach_viewer(now).expect("attach");
+    let later = now + CAPTURE_LOST_AFTER * 2;
+    let stopped = EncodeError::Capture(ScreenError::Stopped("stopped".to_owned()));
+    assert!(track.is_lost(now, &stopped));
+    let asleep = EncodeError::Capture(ScreenError::Asleep);
+    assert!(!track.is_lost(later, &asleep));
+    let encoder = EncodeError::Encoder("slow".to_owned());
+    assert!(!track.is_lost(later, &encoder));
 }

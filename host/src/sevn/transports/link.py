@@ -279,6 +279,7 @@ class LinkSupervisor:
         self._metrics: dict[str, dict[str, object]] = {}
         self._client_tasks: set[asyncio.Task[None]] = set()
         self._edge_tasks: set[asyncio.Task[None]] = set()
+        self._screen_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def ready(self) -> bool:
@@ -376,6 +377,7 @@ class LinkSupervisor:
             with suppress(asyncio.CancelledError):
                 await task
         self._edge_tasks.clear()
+        await asyncio.gather(*self._screen_tasks, return_exceptions=True)
         self._connections.clear()
         for offer in list(self._offers.values()):
             if not offer.future.done():
@@ -773,6 +775,21 @@ class LinkSupervisor:
             KIND_CONN_CLOSE, {"conn_id": conn_id, "code": code, "reason": reason}
         )
 
+    def _on_screen_lost(self, conn_id: str, body: dict[str, object]) -> None:
+        """End the connection's video views: nothing is captured for them any more."""
+        record = self._connections.get(conn_id)
+        if record is None:
+            return
+        error = body.get("error")
+        detail = cast("dict[str, object]", error) if isinstance(error, dict) else {}
+        logger.warning("screen capture lost: {message}", message=str(detail.get("message", "")))
+        from sevn.computer import screen as screen_service
+
+        # Closing a view writes to the sidecar and the database, so the read loop goes on.
+        task = asyncio.create_task(screen_service.end_video_sessions(record.session))
+        self._screen_tasks.add(task)
+        task.add_done_callback(self._screen_tasks.discard)
+
     async def _dispatch(self, kind: int, payload: dict[str, object]) -> None:
         conn_id = str(payload.get("conn_id", ""))
         if kind == KIND_SIGNAL:
@@ -796,6 +813,8 @@ class LinkSupervisor:
                     waiter = self._screen_requests.pop(request_id, None)
                     if waiter is not None and not waiter.done():
                         waiter.set_result(body)
+                elif body.get("lost") is True:
+                    self._on_screen_lost(conn_id, body)
             return
         if kind == KIND_CONN_OPEN:
             await self._on_conn_open(conn_id, payload)

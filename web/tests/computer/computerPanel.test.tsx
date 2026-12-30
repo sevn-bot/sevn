@@ -1249,3 +1249,49 @@ test("control forwards double-click count on down and up", async () => {
     ]);
   });
 });
+
+test("a view the host ended leaves control and says so", async () => {
+  const fake = fakeHost();
+  await takeControl(fake);
+  const ended = (sessionId: string) =>
+    act(() =>
+      fake.emit({
+        s: 1,
+        k: "screen.session",
+        d: { session_id: sessionId, bot_id: "bot_a", open: false },
+      }),
+    );
+  ended("scr_of_another_client");
+  expect(screen.getByRole("button", { name: "Release control" })).toBeTruthy();
+  ended("scr_1");
+  expect(screen.getByRole("button", { name: "Expand" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Release control" })).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain(
+    "The screen view ended",
+  );
+});
+
+test("stopping the bot here is not reported as a lost view", async () => {
+  const ended = {
+    s: 2,
+    k: "screen.session",
+    d: { session_id: "scr_1", bot_id: "bot_a", open: false },
+  };
+  const fake = fakeHost({
+    "screen.stop_bot": () => {
+      fake.emit(ended);
+      return { cancelled: true, status: "cancelled", turn_id: "turn_1" };
+    },
+  });
+  await takeControl(fake);
+  act(() =>
+    fake.emit({
+      s: 1,
+      k: "computer.action",
+      d: { bot_id: "bot_a", tool: "click", result_status: "ok" },
+    }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Stop bot" }));
+  await screen.findByRole("button", { name: "Expand" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});

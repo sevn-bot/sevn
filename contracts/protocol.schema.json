@@ -8,6 +8,39 @@
       ],
       "type": "string"
     },
+    "ActiveScreenSession": {
+      "additionalProperties": false,
+      "description": "A screen view that is open now, with the fields of a ``screen.session`` event.",
+      "properties": {
+        "bot_id": {
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "control": {
+          "title": "Control",
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ScreenMode"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ScreenSourceName"
+        }
+      },
+      "required": [
+        "session_id",
+        "bot_id",
+        "source",
+        "mode",
+        "control"
+      ],
+      "title": "ActiveScreenSession",
+      "type": "object"
+    },
     "AgentRecord": {
       "additionalProperties": false,
       "description": "One agent and the thread it owns.",
@@ -8070,6 +8103,13 @@
         "proto": {
           "title": "Proto",
           "type": "integer"
+        },
+        "screen_sessions": {
+          "items": {
+            "$ref": "#/$defs/ActiveScreenSession"
+          },
+          "title": "Screen Sessions",
+          "type": "array"
         },
         "session_scope": {
           "default": "read_only",
