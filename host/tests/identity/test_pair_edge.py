@@ -563,6 +563,74 @@ async def test_rollback_edge_removes_device_and_frees_ticket(
         )
 
 
+async def test_rollback_edge_keeps_a_device_that_already_connected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import pairing
+
+    db = tmp_path / "sevn.db"
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(new_device()),
+            nonce=secrets.token_bytes(32),
+        )
+        result = await pairing.complete_edge(hello, identity=host.hub.identity)
+        assert result is not None
+        with sqlite3.connect(db) as connection:
+            connection.execute(
+                "UPDATE devices SET last_seen = ? WHERE id = ?",
+                ("2026-01-01T00:00:00+00:00", result.paired.device_id),
+            )
+        # The delivery confirmation was lost, but the device has the response and connected.
+        assert not await pairing.rollback_edge(
+            result.paired.device_id, result.ticket_id, identity=host.hub.identity
+        )
+        assert len(_rows(db, "devices")) == 1
+        assert _rows(db, "pairing_tickets")[0][-2] is not None
+        assert not any(
+            str(row[0]).startswith("edge-pending:") for row in _rows(db, "pairing_attempts")
+        )
+
+
+async def test_stale_rollback_does_not_free_a_ticket_used_by_a_newer_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.identity import pairing
+
+    db = tmp_path / "sevn.db"
+    async with _host(tmp_path, monkeypatch) as host:
+        identity = host.hub.identity
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+
+        async def attempt() -> Any:
+            hello = build_hello(
+                started["ticket"],
+                identity.host_id,
+                _device_fields(new_device()),
+                nonce=secrets.token_bytes(32),
+            )
+            return await pairing.complete_edge(hello, identity=identity)
+
+        first = await attempt()
+        assert first is not None
+        assert await pairing.rollback_edge(
+            first.paired.device_id, first.ticket_id, identity=identity
+        )
+        second = await attempt()
+        assert second is not None
+        assert not await pairing.rollback_edge(
+            first.paired.device_id, first.ticket_id, identity=identity
+        )
+        assert _rows(db, "pairing_tickets")[0][-2] is not None
+        assert await attempt() is None, "the ticket still belongs to the second device"
+        assert [row[0] for row in _rows(db, "devices")] == [second.paired.device_id]
+
+
 async def test_pending_edge_marker_survives_for_confirm_or_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

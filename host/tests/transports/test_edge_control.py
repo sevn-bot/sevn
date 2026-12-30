@@ -616,6 +616,75 @@ async def test_link_supervisor_rolls_back_undelivered_edge_pairs(
         await stack.aclose()
 
 
+async def test_link_supervisor_refuses_a_peer_id_that_is_already_pairing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+    from support.pair_edge import build_hello
+    from support.pairing import start_pairing
+
+    stack, host, _device = await _paired(tmp_path, monkeypatch)
+    try:
+        owner = await owner_client(host)
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        sent: list[dict[str, object]] = []
+
+        async def capture(_kind_code: int, data: dict[str, object]) -> None:
+            sent.append(cast("dict[str, object]", data["payload"]))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        monkeypatch.setattr(link_transport, "EDGE_PAIR_DELIVERY_TIMEOUT_S", 0.3)
+        before = {device.id for device in await device_service.list_devices()}
+
+        async def hello(request_id: str, name: str) -> None:
+            started = await start_pairing(owner, scope="member")
+            frame = build_hello(
+                started["ticket"],
+                host.hub.identity.host_id,
+                {
+                    "device_pubkey_ed25519": new_device().pubkey,
+                    "device_name": name,
+                    "platform": "web",
+                },
+                nonce=secrets.token_bytes(32),
+            )
+            await supervisor._on_edge_request(
+                {
+                    "id": request_id,
+                    "kind": "pair.hello",
+                    "payload": {"peer": "pair_same", "hello": frame},
+                }
+            )
+
+        async def new_names() -> list[str]:
+            devices = await device_service.list_devices()
+            return [device.name for device in devices if device.id not in before]
+
+        await hello("s1", "First")
+        await hello("s2", "Second")
+        # The reused id is refused and undone at once; the first pairing is untouched.
+        assert [payload["ok"] for payload in sent] == [True, False]
+        assert await new_names() == ["First"]
+        # The first pairing still owns its deadline.
+        await asyncio.sleep(0.8)
+        assert await new_names() == []
+        # A settled id can pair again, and an old timer never ends the newer pairing.
+        await hello("s3", "Third")
+        await supervisor._on_edge_request(
+            {"id": "s4", "kind": "pair.delivered", "payload": {"peer": "pair_same"}}
+        )
+        await asyncio.sleep(0.8)
+        assert await new_names() == ["Third"]
+    finally:
+        await stack.aclose()
+
+
 async def test_link_supervisor_retries_edge_pair_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

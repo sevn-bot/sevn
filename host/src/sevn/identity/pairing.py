@@ -350,29 +350,44 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
 async def _rollback_edge_rows(
     session: AsyncSession, device_id: str, ticket_id: str, identity: HostIdentity
 ) -> bool:
-    await session.execute(
-        delete(PairingAttempt).where(PairingAttempt.id == _pending_edge_id(ticket_id, device_id))
-    )
-    await session.execute(delete(PushRegistration).where(PushRegistration.device_id == device_id))
-    device_result = cast(
-        "CursorResult[Any]",
-        await session.execute(delete(Device).where(Device.id == device_id)),
-    )
-    ticket_result = cast(
+    """Undo one unconfirmed pairing; ``False`` when there was nothing to undo.
+
+    Only the pending marker proves this pairing still owns the ticket, so without it nothing
+    changes. A device that already authenticated (``last_seen`` set) did receive its response:
+    it keeps its row and the ticket stays used. Deleting the marker first takes SQLite's write
+    lock, so ``last_seen`` cannot change before the commit.
+    """
+    marker = cast(
         "CursorResult[Any]",
         await session.execute(
-            update(PairingTicket)
-            .where(PairingTicket.id == ticket_id)
-            .where(PairingTicket.host_id == identity.host_id)
-            .where(PairingTicket.used_at.is_not(None))
-            .values(used_at=None)
+            delete(PairingAttempt).where(
+                PairingAttempt.id == _pending_edge_id(ticket_id, device_id)
+            )
         ),
     )
-    return device_result.rowcount == 1 and ticket_result.rowcount == 1
+    if marker.rowcount != 1:
+        return False
+    undelivered = await session.scalar(
+        select(Device.id).where(Device.id == device_id).where(Device.last_seen.is_(None))
+    )
+    if undelivered is None:
+        return False
+    await session.execute(delete(PushRegistration).where(PushRegistration.device_id == device_id))
+    await session.execute(delete(Device).where(Device.id == device_id))
+    await session.execute(
+        update(PairingTicket)
+        .where(PairingTicket.id == ticket_id)
+        .where(PairingTicket.host_id == identity.host_id)
+        .values(used_at=None)
+    )
+    return True
 
 
 async def rollback_edge(device_id: str, ticket_id: str, *, identity: HostIdentity) -> bool:
-    """Undo an edge pairing whose sealed response never reached the device."""
+    """Undo an edge pairing whose sealed response never reached the device.
+
+    Returns ``False`` when the pairing was already settled or the device has connected.
+    """
     async with open_session() as session:
         rolled_back = await _rollback_edge_rows(session, device_id, ticket_id, identity)
         await session.commit()
@@ -422,10 +437,6 @@ async def recover_pending_edges(*, identity: HostIdentity) -> int:
             if parsed is None:
                 continue
             ticket_id, device_id = parsed
-            last_seen = await session.scalar(select(Device.last_seen).where(Device.id == device_id))
-            if last_seen is not None:
-                await session.execute(delete(PairingAttempt).where(PairingAttempt.id == marker))
-                continue
             if await _rollback_edge_rows(session, device_id, ticket_id, identity):
                 recovered += 1
         await _cleanup_edge_nonces(session, now)

@@ -292,22 +292,26 @@ class LinkSupervisor:
     def stats(self) -> list[dict[str, object]]:
         return [dict(value) for value in self._metrics.values()]
 
-    def _remember_edge_pair(self, peer: str, device_id: str, ticket_id: str) -> None:
-        task = asyncio.create_task(self._expire_edge_pair(peer))
-        self._pending_edge_pairs[peer] = _PendingEdgePair(
-            device_id=device_id, ticket_id=ticket_id, task=task
-        )
+    def _remember_edge_pair(self, peer: str, pending: _PendingEdgePair) -> bool:
+        """Track a pairing until the edge settles it; ``False`` when ``peer`` is in use.
 
-    async def _expire_edge_pair(self, peer: str) -> None:
+        The edge picks ``peer``, so a reused id must not replace a pairing that is waiting.
+        """
+        if peer in self._pending_edge_pairs:
+            return False
+        self._pending_edge_pairs[peer] = pending
+        pending.task = asyncio.create_task(self._expire_edge_pair(peer, pending))
+        return True
+
+    async def _expire_edge_pair(self, peer: str, pending: _PendingEdgePair) -> None:
         try:
             await asyncio.sleep(EDGE_PAIR_DELIVERY_TIMEOUT_S)
         except asyncio.CancelledError:
             return
-        pending = self._pending_edge_pairs.pop(peer, None)
-        if pending is None:
+        if self._pending_edge_pairs.get(peer) is not pending:
             return
+        del self._pending_edge_pairs[peer]
         await self._rollback_edge_pair(pending)
-        logger.info("edge pairing response was not delivered; rolled back")
 
     async def _rollback_edge_pair(self, pending: _PendingEdgePair) -> None:
         from sqlalchemy.exc import SQLAlchemyError
@@ -315,11 +319,14 @@ class LinkSupervisor:
         from sevn.identity import pairing
 
         try:
-            await pairing.rollback_edge(
+            rolled_back = await pairing.rollback_edge(
                 pending.device_id, pending.ticket_id, identity=self.hub.identity
             )
         except (SQLAlchemyError, OSError, ValueError):
             logger.error("edge pairing rollback failed")
+            return
+        if rolled_back:
+            logger.info("edge pairing response was not delivered; rolled back")
 
     async def _confirm_edge_pair(self, pending: _PendingEdgePair) -> None:
         from sqlalchemy.exc import SQLAlchemyError
@@ -902,8 +909,15 @@ class LinkSupervisor:
                 peer_id = (
                     peer_value if isinstance(peer_value, str) and peer_value != "" else request_id
                 )
-                self._remember_edge_pair(peer_id, paired.paired.device_id, paired.ticket_id)
-                edge_pair_key = peer_id
+                pending = _PendingEdgePair(
+                    device_id=paired.paired.device_id, ticket_id=paired.ticket_id
+                )
+                if self._remember_edge_pair(peer_id, pending):
+                    edge_pair_key = peer_id
+                else:
+                    logger.warning("edge pairing refused: peer id is already pairing")
+                    await self._rollback_edge_pair(pending)
+                    paired = None
             response = (
                 {"ok": True, "ct": paired.ct, "sig": paired.sig}
                 if paired is not None
