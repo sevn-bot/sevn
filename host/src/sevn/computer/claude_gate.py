@@ -121,6 +121,12 @@ class ClaudeGate:
         memory = memory_for(self._agent_id)
         action_id = await begin(self._bot_id, self._agent_id, tool, args, memory)
         self._open[call_id] = (action_id, args)
+        try:
+            # The user may have taken control while the call was being prepared.
+            control.require_not_paused(self._bot_id)
+        except ComputerError:
+            await self._close(call_id, "interrupted")
+            raise
 
     async def end_turn(self) -> None:
         """Close the rows of calls the turn never reported a result for."""

@@ -16,9 +16,10 @@ import json
 import os
 import sys
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 from sqlalchemy import case, select
 
@@ -139,6 +140,7 @@ class _Live:
 _sessions: dict[str, _Live] = {}
 _hooked_owners: set[int] = set()
 _input_locks: dict[str, asyncio.Lock] = {}
+_teardowns: set[asyncio.Task[Any]] = set()
 
 
 def _input_lock(session_id: str) -> asyncio.Lock:
@@ -147,6 +149,18 @@ def _input_lock(session_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _input_locks[session_id] = lock
     return lock
+
+
+async def _uninterrupted[T](step: Coroutine[Any, Any, T]) -> T:
+    """Finish ``step`` even when the caller is cancelled because its connection dropped.
+
+    A teardown that stops halfway leaves the bot paused and mouse buttons held, and no
+    session is left to clean them up.
+    """
+    task = asyncio.create_task(step)
+    _teardowns.add(task)
+    task.add_done_callback(_teardowns.discard)
+    return await asyncio.shield(task)
 
 
 def _clear_pause_unless_controlled(bot_id: str) -> None:
@@ -382,6 +396,12 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
     live = _sessions.pop(session_id, None)
     if live is None:
         return False
+    await _uninterrupted(_tear_down(live, reason=reason, audit=audit))
+    return True
+
+
+async def _tear_down(live: _Live, *, reason: str, audit: bool) -> None:
+    session_id = live.session_id
     # A database failure must not leave control paused, inputs held or the indicator open.
     with contextlib.suppress(Exception):
         await _mark_screen_ended(session_id)
@@ -410,7 +430,6 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
         source=live.source,
         reason=reason,
     )
-    return True
 
 
 async def _release_control(live: _Live) -> bool:
@@ -739,7 +758,7 @@ async def control_session(
             raise _protocol_error("not_found", "screen session not found")
     else:
         live.control_on = False
-        still = await _release_control(live)
+        still = await _uninterrupted(_release_control(live))
         if not still:
             control.set_paused(live.bot_id, False)
     await indicator.update(live.hub, session_id, control=live.control_on)
@@ -841,9 +860,12 @@ async def _capture_sidecar_jpeg(source: str, settings: Settings) -> dict[str, ob
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=10.0)
     except TimeoutError:
-        process.kill()
-        await process.wait()
         raise _protocol_error("not_available", "screen capture timed out") from None
+    finally:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
     if process.returncode != 0:
         code, message = _sidecar_failure(stderr)
         raise _protocol_error(code, message)
@@ -972,45 +994,49 @@ async def stop_bot(ctx: _Ctx, *, bot_id: str, session_id: str | None = None) -> 
         target = _sessions.get(session_id)
         if target is not None and target.owner is not ctx:
             _require_owner(ctx, target)
-    turn_id: str | None = None
     async with db_session() as session:
         status_rank = case(
             (TurnRow.status == "running", 0),
             (TurnRow.status == "waiting", 1),
             else_=2,
         )
-        found = await session.scalar(
-            select(TurnRow)
+        rows = await session.execute(
+            select(TurnRow.id, TurnRow.status)
             .join(AgentRow, TurnRow.agent_id == AgentRow.id)
             .where(
                 AgentRow.bot_id == bot_id,
                 TurnRow.status.in_(("running", "waiting", "queued")),
             )
             .order_by(status_rank, TurnRow.started_at.desc())
-            .limit(1)
         )
-        if found is not None:
-            turn_id = found.id
+        found = [(row[0], row[1]) for row in rows]
+    # Several agents of one bot run at once, and any of them may be driving the computer.
+    turn_ids = [turn for turn, state in found if state != "queued"] or [
+        turn for turn, _ in found[:1]
+    ]
+    turn_id = turn_ids[0] if turn_ids else None
     status = "idle"
     cancel_failure: Exception | None = None
-    if turn_id is not None:
+    for item in turn_ids:
         from sevn.domain.errors import DomainError
         from sevn.runtime.worker import cancel_turn
 
         try:
-            status = await cancel_turn(ctx.hub, turn_id)
+            outcome = await cancel_turn(ctx.hub, item)
+            if item == turn_id:
+                status = outcome
         except DomainError as exc:
             logger.warning(
                 "screen stop_bot cancel failed: {code}",
                 code=exc.code,
             )
-            cancel_failure = exc
+            cancel_failure = cancel_failure or exc
         except Exception as exc:  # noqa: BLE001 — release control before reporting the failure
             logger.warning(
                 "screen stop_bot cancel failed: {kind}",
                 kind=type(exc).__name__,
             )
-            cancel_failure = _protocol_error(
+            cancel_failure = cancel_failure or _protocol_error(
                 "internal",
                 "could not stop the bot; its turn may still be running",
             )

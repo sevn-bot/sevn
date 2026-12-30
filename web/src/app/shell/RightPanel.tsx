@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import type { ScreenSourceName } from "../../client/connection.ts";
 import {
   createQueryClient,
@@ -11,6 +11,7 @@ import { ComputerPanel } from "../computer/ComputerPanel.tsx";
 import { ActionsTab } from "./ActionsTab.tsx";
 import { DetailsTab } from "./DetailsTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
+import { PanelOpenContext } from "./panelOpen.ts";
 
 export type LaneView = {
   botId: string;
@@ -62,6 +63,7 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       setComputerRequest((value) => value + 1);
     }, []),
   );
+  const panelOpen = useContext(PanelOpenContext);
   const host = useHostClient();
   const history = useLaneHistory({ botId, agentId });
   const info = useCall("system.info", {});
@@ -131,7 +133,8 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       {tab === "Library" && tabs.includes("Library") ? (
         <FilesTab list={list} read={read} />
       ) : null}
-      {tab === "Computer" && tabs.includes("Computer") ? (
+      {/* A hidden panel must not keep control of the screen or poll it. */}
+      {panelOpen && tab === "Computer" && tabs.includes("Computer") ? (
         <ComputerPanel
           key={`${botId}:${computerRequest}`}
           botId={botId}

@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,14 @@ async def _bot(client: Any) -> dict[str, Any]:
         client, "bots.create", {"name": "Screen fixture", "op_id": mint_id("op_")}
     )
     return ok(created)
+
+
+async def _until(done: Callable[[], bool]) -> None:
+    for _ in range(500):
+        if done():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the expected state was not reached")
 
 
 def _stub_screen_link(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2888,3 +2897,134 @@ async def test_audit_event_failure_does_not_fail_screen_open_or_close(
             ]
         assert actions == ["screen.open", "screen.close"]
         assert event_count == 0
+
+
+@pytest.mark.parametrize("method", ["screen.close", "screen.control"])
+async def test_link_drop_during_teardown_releases_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    from sevn.computer import control, screen
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.protocol.session import Session
+    from sevn.transports import link
+
+    load_modules("sevn.http")
+    injected: list[object] = []
+    reached = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def inject(
+        _bot: str, _source: str, event: dict[str, object], _width: int, _height: int
+    ) -> None:
+        injected.append(event["t"])
+
+    monkeypatch.setattr(control, "inject_input", inject)
+    held = "_mark_screen_ended" if method == "screen.close" else "_refresh_live_dimensions"
+    real = getattr(screen, held)
+
+    async def hold(*args: Any) -> Any:
+        reached.set()
+        await resume.wait()
+        return await real(*args)
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        sent: list[dict[str, Any]] = []
+
+        async def capture(_self: object, _kind: int, data: dict[str, object]) -> None:
+            if "text" in data:
+                sent.append(json.loads(str(data["text"])))
+
+        monkeypatch.setattr(link.LinkSupervisor, "_send_frame", capture)
+        supervisor = link.LinkSupervisor(paths=Paths.from_env(), hub=host.hub, settings=Settings())
+        owner = Session.for_test(scope="owner", hub=host.hub)
+        answer = asyncio.get_running_loop().create_future()
+        supervisor._offers["c1"] = link._PendingOffer(
+            "c1", owner, answer, "owner", True, None, (), False
+        )
+        await supervisor._on_conn_open("c1", {})
+        connection = supervisor._connections["c1"].connection
+
+        def send(req_id: str, name: str, params: dict[str, object]) -> None:
+            connection.feed_text(json.dumps({"t": "req", "id": req_id, "m": name, "p": params}))
+
+        async def reply(req_id: str) -> dict[str, Any]:
+            await _until(lambda: any(item.get("id") == req_id for item in sent))
+            return ok(next(item for item in sent if item.get("id") == req_id))
+
+        opening = {"bot_id": bot["id"], "source": "browser", "mode": "control"}
+        send("1", "screen.open", opening)
+        session_id = (await reply("1"))["session_id"]
+        press = {"t": "down", "x": 0.5, "y": 0.5, "button": 0}
+        send("2", "screen.input", {"session_id": session_id, "event": press})
+        await reply("2")
+        assert control.is_paused(bot["id"]) is True
+
+        monkeypatch.setattr(screen, held, hold)
+        off = {"on": False} if method == "screen.control" else {}
+        send("3", method, {"session_id": session_id, **off})
+        await asyncio.wait_for(reached.wait(), 5)
+        drop = asyncio.create_task(supervisor._dispatch(link.KIND_CONN_CLOSE, {"conn_id": "c1"}))
+        await asyncio.sleep(0.1)
+        resume.set()
+        await asyncio.wait_for(drop, 5)
+        await _until(lambda: injected == ["down", "up"])
+        await _until(lambda: not control.is_paused(bot["id"]))
+        assert session_id not in screen._sessions
+
+
+async def test_stop_bot_cancels_every_running_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.agents import AgentService
+    from support.chat import insert_job, insert_turn
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        turns: list[str] = []
+        for text in ("drives the computer", "started later"):
+            agent = await AgentService().spawn(str(bot["id"]))
+            job_id = await insert_job(
+                tmp_path, bot_id=str(bot["id"]), agent_id=agent.id, text=text, status="started"
+            )
+            turns.append(
+                await insert_turn(
+                    tmp_path,
+                    agent_id=agent.id,
+                    thread_id=agent.thread_id,
+                    job_id=job_id,
+                    status="running",
+                )
+            )
+        stopped, _ = await request(client, "screen.stop_bot", {"bot_id": bot["id"]})
+        assert ok(stopped)["cancelled"] is True
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = dict(db.execute("SELECT id, status FROM turns").fetchall())
+        assert [rows[turn] for turn in turns] == ["cancelled", "cancelled"]
+
+
+async def test_taking_control_stops_a_call_that_is_being_prepared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import control, gateway
+
+    driver = fake_driver(tmp_path / "driver")
+    try:
+        async with computer_host(tmp_path / "home", monkeypatch, driver) as host:
+            real = gateway.begin
+
+            async def begin(*args: Any) -> str:
+                action_id = await real(*args)
+                control.set_paused(host.bot.id, True)
+                return action_id
+
+            monkeypatch.setattr(gateway, "begin", begin)
+            try:
+                await run_turn(host.bot, host.agent, [SEARCH, ("list_windows", {})])
+            finally:
+                control.set_paused(host.bot.id, False)
+            assert driver.tool_calls() == []
+    finally:
+        driver.cleanup()

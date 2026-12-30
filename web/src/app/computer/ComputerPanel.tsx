@@ -63,23 +63,30 @@ export function ComputerPanel({
 
   const closeHostSession = useCallback(
     async (target: string) => {
-      try {
-        await host.call("screen.close", { session_id: target });
-      } catch {
-        await host
-          .call("screen.stop_bot", { bot_id: botId, session_id: target })
-          .catch(() => undefined);
-      }
+      const close = () => host.call("screen.close", { session_id: target });
+      // A failing video link rejects the first call; the retry goes over the WebSocket.
+      // Never stop the bot here: closing a view must not cancel its work.
+      await close().catch(close);
     },
-    [host, botId],
+    [host],
   );
+
+  const resetView = useCallback(() => {
+    sessionRef.current = null;
+    setExpanded(false);
+    setSessionId(null);
+    setControl(false);
+    setStream(null);
+  }, []);
 
   useEffect(
     () => () => {
       openEpochRef.current += 1;
       const active = sessionRef.current;
       sessionRef.current = null;
-      if (active !== null) void closeHostSession(active);
+      if (active !== null) {
+        void closeHostSession(active).catch(() => undefined);
+      }
     },
     [closeHostSession],
   );
@@ -129,23 +136,29 @@ export function ComputerPanel({
   useEffect(() => {
     if (host.onScreenVideo === undefined) return;
     return host.onScreenVideo((next) => {
+      const active = sessionRef.current;
+      if (next === null && active !== null) {
+        // The host ends the session with the video link, so the user has no control now.
+        openEpochRef.current += 1;
+        resetView();
+        setBusy(false);
+        setError("The screen video was disconnected. Expand to view it again.");
+        void closeHostSession(active).catch(() => undefined);
+        return;
+      }
       if (expanded) setStream(next);
     });
-  }, [host, expanded]);
+  }, [host, expanded, closeHostSession, resetView]);
 
   useEffect(() => {
     if (host.onStatus === undefined) return;
     return host.onStatus((next) => {
       if (next === "connected") return;
       openEpochRef.current += 1;
-      sessionRef.current = null;
       setBusy(false);
-      setExpanded(false);
-      setSessionId(null);
-      setControl(false);
-      setStream(null);
+      resetView();
     });
-  }, [host]);
+  }, [host, resetView]);
 
   const info = useMemo(
     () => sources.find((item) => item.source === source),
@@ -209,7 +222,7 @@ export function ComputerPanel({
           mode: "view",
         });
         if (openEpochRef.current !== epoch) {
-          await closeHostSession(opened.session_id);
+          await closeHostSession(opened.session_id).catch(() => undefined);
           return;
         }
         sessionRef.current = opened.session_id;
@@ -235,33 +248,25 @@ export function ComputerPanel({
     setError(null);
     if (active !== null) {
       setBusy(true);
+      const epoch = openEpochRef.current;
+      sessionRef.current = null;
       try {
-        await host.call("screen.close", { session_id: active });
-      } catch (first) {
-        try {
-          await host.call("screen.stop_bot", {
-            bot_id: botId,
-            session_id: active,
-          });
-        } catch (second) {
-          setError(
-            messageOf(second ?? first, "Could not close the screen view."),
-          );
-          return false;
-        }
+        await closeHostSession(active);
+      } catch (reason) {
+        // A disconnect in the meantime has already reset the view.
+        if (openEpochRef.current !== epoch) return true;
+        sessionRef.current = active;
+        setError(messageOf(reason, "Could not close the screen view."));
+        return false;
       } finally {
         setBusy(false);
       }
     } else {
       setBusy(false);
     }
-    sessionRef.current = null;
-    setExpanded(false);
-    setSessionId(null);
-    setControl(false);
-    setStream(null);
+    resetView();
     return true;
-  }, [botId, host, sessionId]);
+  }, [closeHostSession, resetView, sessionId]);
 
   const previousInitial = useRef(initialSource);
   useEffect(() => {
@@ -349,17 +354,18 @@ export function ComputerPanel({
         ...(sessionId === null ? {} : { session_id: sessionId }),
       });
       setActivity(null);
-      sessionRef.current = null;
-      setExpanded(false);
-      setSessionId(null);
-      setControl(false);
-      setStream(null);
+      resetView();
     } catch (reason) {
+      // The host ends the view before it reports that a turn could not be stopped.
+      if (sessionId !== null) {
+        void closeHostSession(sessionId).catch(() => undefined);
+      }
+      resetView();
       setError(messageOf(reason, "Could not stop the bot."));
     } finally {
       setBusy(false);
     }
-  }, [botId, host, sessionId]);
+  }, [botId, closeHostSession, host, resetView, sessionId]);
 
   const permissions =
     info !== undefined && !info.available ? (

@@ -192,6 +192,13 @@ async function mountPanel(
   return { unmount: () => view.unmount() };
 }
 
+async function takeControl(fake: ReturnType<typeof fakeHost>): Promise<void> {
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+}
+
 test("panel tabs Details Library Computer", async () => {
   const { startHarness } = await import("../chat/host.ts");
   const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
@@ -532,6 +539,7 @@ test("stop bot failure shows the typed reason and keeps the activity", async () 
     expect(screen.getByRole("alert").textContent).toContain(message),
   );
   expect(screen.getByText("Bot activity")).toBeTruthy();
+  expect(screen.queryByLabelText("Live screen")).toBeNull();
 });
 
 test("assist card opens panel on browser source", async () => {
@@ -764,6 +772,37 @@ test("panel tabs hide Library and Computer when the host lacks those capabilitie
   }
 });
 
+test("a hidden right panel closes the screen view and stops polling", async () => {
+  const { RightPanel } = await import("../../src/app/shell/RightPanel.tsx");
+  const { PanelOpenContext } = await import("../../src/app/shell/panelOpen.ts");
+  const { HostClientContext } = await import("../../src/client/hooks.ts");
+  const fake = fakeHost({
+    "history.read": { actions: [] },
+    "system.info": { caps: { panel_methods: PANEL_METHODS } },
+  });
+  const panel = (open: boolean) => (
+    <HostClientContext.Provider value={fake.host as never}>
+      <PanelOpenContext.Provider value={open}>
+        <RightPanel botId="bot_a" agentId={null} />
+      </PanelOpenContext.Provider>
+    </HostClientContext.Provider>
+  );
+  const view = render(panel(true));
+  fireEvent.click(await screen.findByRole("tab", { name: "Computer" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Expand" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  view.rerender(panel(false));
+  await vi.waitFor(() =>
+    expect(fake.calls.some((call) => call.method === "screen.close")).toBe(
+      true,
+    ),
+  );
+  expect(screen.queryByLabelText("Computer panel")).toBeNull();
+  view.rerender(panel(true));
+  expect(await screen.findByRole("button", { name: "Expand" })).toBeTruthy();
+});
+
 test("take control focuses the surface and captures typed keys and paste", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);
@@ -822,43 +861,110 @@ test("paste shortcut lets the native paste event carry the clipboard text", asyn
   });
 });
 
-test("closing fallback stop_bot when screen.close fails and retries after failure", async () => {
-  let failClose = true;
-  let failStop = true;
+test("Collapse retries a failed close, reports a second failure and never stops the bot", async () => {
+  let failures = 2;
   const fake = fakeHost({
     "screen.close": () => {
-      if (failClose) throw new Error("close failed");
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("close failed");
+      }
       return { closed: true };
     },
-    "screen.stop_bot": () => {
-      if (failStop) throw new Error("stop failed");
-      return { cancelled: true, status: "cancelled", turn_id: "turn_1" };
-    },
   });
-  await mountPanel(fake.host);
-  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-  await vi.waitFor(() =>
-    expect(fake.calls.some((call) => call.method === "screen.open")).toBe(true),
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
-  await screen.findByRole("button", { name: "Release control" });
+  await takeControl(fake);
   fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
   await vi.waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toContain("failed"),
+    expect(screen.getByRole("alert").textContent).toContain("close failed"),
   );
   expect(screen.getByRole("button", { name: "Release control" })).toBeTruthy();
-  expect(fake.calls.some((call) => call.method === "screen.stop_bot")).toBe(
-    true,
-  );
-  failClose = false;
-  failStop = false;
+  failures = 1;
   fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
   await vi.waitFor(() =>
     expect(screen.queryByLabelText("Live screen")).toBeNull(),
   );
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(
-    fake.calls.filter((call) => call.method === "screen.close").length,
-  ).toBeGreaterThanOrEqual(2);
+    fake.calls.filter((call) => call.method === "screen.close"),
+  ).toHaveLength(4);
+  expect(fake.calls.some((call) => call.method === "screen.stop_bot")).toBe(
+    false,
+  );
+});
+
+test("losing the video link ends control and says so", async () => {
+  const fake = fakeHost();
+  await takeControl(fake);
+  act(() => fake.emitVideo(null));
+  expect(screen.queryByRole("button", { name: "Release control" })).toBeNull();
+  expect(screen.queryByLabelText("Live screen")).toBeNull();
+  expect(screen.getByRole("alert").textContent).toContain("disconnected");
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  await screen.findByRole("button", { name: "Take control" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("bot activity does not take focus from another field while in control", async () => {
+  const fake = fakeHost();
+  await takeControl(fake);
+  const composer = document.createElement("textarea");
+  document.body.append(composer);
+  try {
+    composer.focus();
+    act(() =>
+      fake.emit({
+        s: 1,
+        k: "computer.action",
+        d: { action_id: "act_1", bot_id: "bot_a", tool: "click" },
+      }),
+    );
+    expect(screen.getByText("Bot activity")).toBeTruthy();
+    expect(document.activeElement).toBe(composer);
+  } finally {
+    composer.remove();
+  }
+});
+
+test("AltGr and Mac Option characters are sent as text, shortcuts as keys", async () => {
+  const fake = fakeHost();
+  await takeControl(fake);
+  const surface = screen.getByLabelText("Screen control");
+  const platform = vi.spyOn(navigator, "platform", "get");
+  platform.mockReturnValue("Win32");
+  fireEvent.keyDown(surface, {
+    key: "@",
+    ctrlKey: true,
+    altKey: true,
+    modifierAltGraph: true,
+  });
+  fireEvent.keyDown(surface, { key: "f", altKey: true });
+  platform.mockReturnValue("MacIntel");
+  fireEvent.keyDown(surface, { key: "{", altKey: true, shiftKey: true });
+  fireEvent.keyDown(surface, { key: "ArrowLeft", altKey: true });
+  await vi.waitFor(() =>
+    expect(
+      fake.calls
+        .filter((call) => call.method === "screen.input")
+        .map((call) => call.params.event),
+    ).toEqual([
+      { t: "text", text: "@" },
+      { t: "key", key: "f", mods: ["alt"] },
+      { t: "text", text: "{" },
+      { t: "key", key: "ArrowLeft", mods: ["alt"] },
+    ]),
+  );
+});
+
+test("the wheel scrolls the page unless the user has control", async () => {
+  const fake = fakeHost();
+  await mountPanel(fake.host);
+  fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+  const surface = await screen.findByLabelText("Screen control");
+  // fireEvent returns false when the default action was prevented.
+  expect(fireEvent.wheel(surface, { deltaY: 100 })).toBe(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Take control" }));
+  await screen.findByRole("button", { name: "Release control" });
+  expect(fireEvent.wheel(surface, { deltaY: 100 })).toBe(false);
 });
 
 test("collapsed snapshot polling does not overlap a slow host request", async () => {
@@ -958,10 +1064,13 @@ test("source change while screen.open is in flight closes the late session", asy
   expect(screen.queryByLabelText("Live screen")).toBeNull();
 });
 
-test("initial source change falls back to stop_bot when close fails", async () => {
+test("initial source change retries a failed close and never stops the bot", async () => {
+  let closes = 0;
   const fake = fakeHost({
     "screen.close": () => {
-      throw new Error("close failed");
+      closes += 1;
+      if (closes === 1) throw new Error("close failed");
+      return { closed: true };
     },
     "browser.view.open": { view_id: "bv_1", assist: null },
   });
@@ -987,16 +1096,11 @@ test("initial source change falls back to stop_bot when close fails", async () =
     </HostClientContext.Provider>,
   );
   await vi.waitFor(() =>
-    expect(
-      fake.calls.some(
-        (call) =>
-          call.method === "screen.stop_bot" &&
-          call.params.session_id === "scr_1",
-      ),
-    ).toBe(true),
-  );
-  await vi.waitFor(() =>
     expect(screen.getByRole("region", { name: "Browser view" })).toBeTruthy(),
+  );
+  expect(closes).toBe(2);
+  expect(fake.calls.some((call) => call.method === "screen.stop_bot")).toBe(
+    false,
   );
 });
 

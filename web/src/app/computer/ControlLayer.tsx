@@ -4,7 +4,7 @@ import type {
   MouseEvent,
   ReactNode,
 } from "react";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 export type ScreenInputEvent = Record<string, unknown>;
 
@@ -29,6 +29,21 @@ function pointAt(
 }
 
 /**
+ * A character typed with AltGr, or with Option on a Mac (`@`, `{`, `€` on many layouts).
+ * Its modifiers belong to this keyboard; replayed on the host they would be a shortcut.
+ */
+function composedCharacter(event: KeyboardEvent): boolean {
+  if (Array.from(event.key).length !== 1) return false;
+  if (event.getModifierState("AltGraph")) return true;
+  return (
+    event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    /^Mac/.test(navigator.platform)
+  );
+}
+
+/**
  * Normalized pointer, keyboard and paste capture for the live screen (plan 0075 D4/D7).
  * Coordinates are always 0..1 of the rendered frame, never screen pixels. Pointer buttons
  * use DOM ids (0 left, 1 middle, 2 right) for every host type; drags carry the held button.
@@ -45,6 +60,9 @@ export function ControlLayer({
   const rootRef = useRef<HTMLDivElement>(null);
   const pressed = useRef<Set<number>>(new Set());
   const lastPoint = useRef({ x: 0, y: 0 });
+  // Read through a ref, so a new callback on every render does not re-register listeners.
+  const inputRef = useRef(onInput);
+  inputRef.current = onInput;
 
   function point(event: MouseEvent<HTMLDivElement>): { x: number; y: number } {
     const next = pointAt(event.currentTarget, event.clientX, event.clientY);
@@ -52,19 +70,44 @@ export function ControlLayer({
     return next;
   }
 
-  useEffect(() => {
+  // Layout effects: the listeners must be there as soon as the user sees they have control.
+  useLayoutEffect(() => {
+    // Only when control starts: later the user may be typing somewhere else on the page.
+    if (enabled) rootRef.current?.focus();
+  }, [enabled]);
+
+  useLayoutEffect(() => {
+    const element = rootRef.current;
+    if (!enabled || element === null) return;
+    // React's wheel listener is passive, so it cannot stop the page from scrolling too.
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const next = pointAt(element, event.clientX, event.clientY);
+      lastPoint.current = next;
+      inputRef.current({
+        t: "wheel",
+        x: next.x,
+        y: next.y,
+        dx: event.deltaX,
+        dy: event.deltaY,
+      });
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [enabled]);
+
+  useLayoutEffect(() => {
     if (!enabled) {
       pressed.current.clear();
       return;
     }
-    rootRef.current?.focus();
     const release = (event: globalThis.MouseEvent) => {
       if (!pressed.current.delete(event.button)) return;
       const element = rootRef.current;
       if (element === null) return;
       const next = pointAt(element, event.clientX, event.clientY);
       lastPoint.current = next;
-      onInput({
+      inputRef.current({
         t: "up",
         x: next.x,
         y: next.y,
@@ -82,7 +125,7 @@ export function ControlLayer({
       const next = pointAt(element, event.clientX, event.clientY);
       lastPoint.current = next;
       const buttons = Array.from(pressed.current);
-      onInput({
+      inputRef.current({
         t: "move",
         x: next.x,
         y: next.y,
@@ -94,7 +137,7 @@ export function ControlLayer({
       pressed.current.clear();
       const { x, y } = lastPoint.current;
       for (const button of buttons) {
-        onInput({ t: "up", x, y, button });
+        inputRef.current({ t: "up", x, y, button });
       }
     };
     window.addEventListener("mouseup", release);
@@ -105,7 +148,7 @@ export function ControlLayer({
       window.removeEventListener("mousemove", dragMove);
       window.removeEventListener("blur", cancel);
     };
-  }, [enabled, onInput]);
+  }, [enabled]);
 
   function mouse(kind: "move" | "down" | "up") {
     return (event: MouseEvent<HTMLDivElement>) => {
@@ -149,6 +192,10 @@ export function ControlLayer({
       return;
     }
     event.preventDefault();
+    if (composedCharacter(event)) {
+      onInput({ t: "text", text: event.key });
+      return;
+    }
     const mods: string[] = [];
     if (event.metaKey) mods.push("meta");
     if (event.ctrlKey) mods.push("ctrl");
@@ -182,18 +229,6 @@ export function ControlLayer({
       }}
       onAuxClick={(event) => {
         if (enabled) event.preventDefault();
-      }}
-      onWheel={(event) => {
-        if (!enabled) return;
-        event.preventDefault();
-        const { x, y } = point(event);
-        onInput({
-          t: "wheel",
-          x,
-          y,
-          dx: event.deltaX,
-          dy: event.deltaY,
-        });
       }}
       onKeyDown={key}
       onPaste={paste}
