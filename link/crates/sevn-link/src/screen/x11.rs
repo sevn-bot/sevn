@@ -333,7 +333,7 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
             }
             let bits_per_pixel = u32::try_from(header.bits_per_pixel)
                 .map_err(|_| ScreenError::Capture("unsupported X11 pixel layout".to_owned()))?;
-            let byte_order = i32::from(header.byte_order);
+            let byte_order = header.byte_order;
             let row_stride = usize::try_from(header.bytes_per_line)
                 .map_err(|_| ScreenError::Capture("unsupported X11 image stride".to_owned()))?;
             let layout = PixelLayout {
