@@ -12,7 +12,7 @@ import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import sevn
 from sevn.config import Settings
@@ -30,6 +30,9 @@ from sevn.transports.edge import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
+    from sevn.identity.pairing import EdgePairing
     from sevn.protocol.hub import Hub
 
 MAX_FRAME_BYTES = 2 * 1024 * 1024
@@ -275,6 +278,7 @@ class LinkSupervisor:
         self._client_tasks: set[asyncio.Task[None]] = set()
         self._edge_tasks: set[asyncio.Task[None]] = set()
         self._pending_edge_pairs: dict[str, _PendingEdgePair] = {}
+        self._edge_pair_steps: set[asyncio.Task[Any]] = set()
 
     @property
     def ready(self) -> bool:
@@ -291,6 +295,37 @@ class LinkSupervisor:
 
     def stats(self) -> list[dict[str, object]]:
         return [dict(value) for value in self._metrics.values()]
+
+    async def _run_edge_pair_step[T](self, step: Coroutine[Any, Any, T]) -> T:
+        """Finish ``step`` even when the caller is cancelled because the link dropped.
+
+        Stopping between a pairing's commit and its bookkeeping would leave a device that
+        nothing rolls back. ``stop`` waits for these steps.
+        """
+        task = asyncio.create_task(step)
+        self._edge_pair_steps.add(task)
+        task.add_done_callback(self._edge_pair_steps.discard)
+        return await asyncio.shield(task)
+
+    async def _complete_edge_pair(self, peer: str, hello: object) -> EdgePairing | None:
+        """Store the pairing and start its delivery deadline; ``None`` is a refusal."""
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from sevn.identity import pairing
+
+        try:
+            paired = await pairing.complete_edge(hello, identity=self.hub.identity)
+        except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, RuntimeError):
+            logger.error("edge pairing failed")
+            return None
+        if paired is None:
+            return None
+        pending = _PendingEdgePair(device_id=paired.paired.device_id, ticket_id=paired.ticket_id)
+        if self._remember_edge_pair(peer, pending):
+            return paired
+        logger.warning("edge pairing refused: peer id is already pairing")
+        await self._rollback_edge_pair(pending)
+        return None
 
     def _remember_edge_pair(self, peer: str, pending: _PendingEdgePair) -> bool:
         """Track a pairing until the edge settles it; ``False`` when ``peer`` is in use.
@@ -457,6 +492,7 @@ class LinkSupervisor:
             with suppress(asyncio.CancelledError):
                 await task
         self._edge_tasks.clear()
+        await asyncio.gather(*self._edge_pair_steps, return_exceptions=True)
         await self._drain_pending_edge_pairs()
         self._connections.clear()
         for offer in list(self._offers.values()):
@@ -893,31 +929,13 @@ class LinkSupervisor:
             )
             response = {"online": online}
         elif kind == "pair.hello":
-            from sqlalchemy.exc import SQLAlchemyError
-
-            from sevn.identity import pairing
-
-            try:
-                paired = await pairing.complete_edge(
-                    request.get("hello"), identity=self.hub.identity
-                )
-            except (SQLAlchemyError, OSError, ValueError, TypeError, KeyError, RuntimeError):
-                logger.error("edge pairing failed")
-                paired = None
+            peer_value = request.get("peer")
+            peer_id = peer_value if isinstance(peer_value, str) and peer_value != "" else request_id
+            paired = await self._run_edge_pair_step(
+                self._complete_edge_pair(peer_id, request.get("hello"))
+            )
             if paired is not None:
-                peer_value = request.get("peer")
-                peer_id = (
-                    peer_value if isinstance(peer_value, str) and peer_value != "" else request_id
-                )
-                pending = _PendingEdgePair(
-                    device_id=paired.paired.device_id, ticket_id=paired.ticket_id
-                )
-                if self._remember_edge_pair(peer_id, pending):
-                    edge_pair_key = peer_id
-                else:
-                    logger.warning("edge pairing refused: peer id is already pairing")
-                    await self._rollback_edge_pair(pending)
-                    paired = None
+                edge_pair_key = peer_id
             response = (
                 {"ok": True, "ct": paired.ct, "sig": paired.sig}
                 if paired is not None
@@ -926,7 +944,9 @@ class LinkSupervisor:
         elif kind in {"pair.delivered", "pair.cancel"}:
             peer = request.get("peer")
             if isinstance(peer, str):
-                await self._finish_edge_pair(peer, delivered=kind == "pair.delivered")
+                await self._run_edge_pair_step(
+                    self._finish_edge_pair(peer, delivered=kind == "pair.delivered")
+                )
             response = {"ok": True}
         else:
             return
@@ -937,7 +957,9 @@ class LinkSupervisor:
             )
         except LinkUnavailable:
             if edge_pair_key is not None:
-                await self._finish_edge_pair(edge_pair_key, delivered=False)
+                await self._run_edge_pair_step(
+                    self._finish_edge_pair(edge_pair_key, delivered=False)
+                )
             return
 
     async def _on_conn_open(self, conn_id: str, payload: dict[str, object]) -> None:

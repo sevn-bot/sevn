@@ -685,6 +685,93 @@ async def test_link_supervisor_refuses_a_peer_id_that_is_already_pairing(
         await stack.aclose()
 
 
+@pytest.mark.parametrize("ending", ["deadline", "stop", "delivered"])
+async def test_link_supervisor_settles_an_edge_pair_when_the_link_drops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    import asyncio
+
+    from sevn.config import Settings
+    from sevn.identity import pairing
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+    from support.pair_edge import build_hello
+    from support.pairing import start_pairing
+
+    stack, host, _device = await _paired(tmp_path, monkeypatch)
+    try:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            {
+                "device_pubkey_ed25519": new_device().pubkey,
+                "device_name": "Phone",
+                "platform": "web",
+            },
+            nonce=secrets.token_bytes(32),
+        )
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+
+        async def capture(_kind_code: int, _data: dict[str, object]) -> None:
+            return None
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        monkeypatch.setattr(
+            link_transport, "EDGE_PAIR_DELIVERY_TIMEOUT_S", 0.3 if ending == "deadline" else 30
+        )
+        reached = asyncio.Event()
+        resume = asyncio.Event()
+
+        # Hold the step at the point where the database and the bookkeeping disagree.
+        held = "confirm_edge" if ending == "delivered" else "_paired_for"
+        real = getattr(pairing, held)
+
+        async def hold(*args: Any, **kwargs: Any) -> Any:
+            reached.set()
+            await resume.wait()
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(pairing, held, hold)
+
+        async def drop_link_during(request: dict[str, object]) -> None:
+            task = asyncio.create_task(supervisor._on_edge_request(request))
+            await asyncio.wait_for(reached.wait(), 5)
+            assert len(await device_service.list_devices()) == 2
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        request: dict[str, object] = {
+            "id": "d1",
+            "kind": "pair.hello",
+            "payload": {"peer": "pair_d", "hello": hello},
+        }
+        if ending == "delivered":
+            await supervisor._on_edge_request(request)
+            await drop_link_during(
+                {"id": "d2", "kind": "pair.delivered", "payload": {"peer": "pair_d"}}
+            )
+        else:
+            await drop_link_during(request)
+        resume.set()
+        if ending == "deadline":
+            await asyncio.sleep(0.8)
+        else:
+            await supervisor.stop()
+        if ending == "delivered":
+            # The confirmation was stored, so a restart keeps the device.
+            assert await pairing.recover_pending_edges(identity=host.hub.identity) == 0
+            assert len(await device_service.list_devices()) == 2
+        else:
+            assert len(await device_service.list_devices()) == 1
+    finally:
+        await stack.aclose()
+
+
 async def test_link_supervisor_retries_edge_pair_confirmation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
