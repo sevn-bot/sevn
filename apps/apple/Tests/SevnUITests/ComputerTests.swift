@@ -215,6 +215,35 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
+    func testControlScrollSendsDOMPixels() throws {
+        let view = ScreenControlView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+
+        func scroll(_ units: CGScrollEventUnit, up: Int32, left: Int32) throws -> NSEvent {
+            let event = try XCTUnwrap(
+                CGEvent(
+                    scrollWheelEvent2Source: nil,
+                    units: units,
+                    wheelCount: 2,
+                    wheel1: up,
+                    wheel2: left,
+                    wheel3: 0
+                )
+            )
+            return try XCTUnwrap(NSEvent(cgEvent: event))
+        }
+
+        // AppKit is positive up/left; the contract is DOM pixels, positive down/right.
+        view.emitWheel(try scroll(.pixel, up: -30, left: 10), x: 0.5, y: 0.5)
+        view.emitWheel(try scroll(.line, up: -2, left: 0), x: 0.5, y: 0.5)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0]["dy"]?.doubleValue, 30)
+        XCTAssertEqual(events[0]["dx"]?.doubleValue, -10)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(events[1]["dy"]?.doubleValue), 40)
+    }
+
     func testControlKeyDownMapsNamesAndModifiers() throws {
         let view = ScreenControlView()
         view.enabled = true

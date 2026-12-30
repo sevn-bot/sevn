@@ -676,8 +676,9 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             _click_count(event),
         )
     elif kind == "wheel":
-        dx = round(cast("float", event.get("dx", 0.0)))
-        dy = round(cast("float", event.get("dy", 0.0)))
+        # The contract follows the DOM: positive is down/right. CGEvent wheels are the opposite.
+        dx = -round(cast("float", event.get("dx", 0.0)))
+        dy = -round(cast("float", event.get("dy", 0.0)))
         scroll = None
         try:
             scroll2 = cg.CGEventCreateScrollWheelEvent2

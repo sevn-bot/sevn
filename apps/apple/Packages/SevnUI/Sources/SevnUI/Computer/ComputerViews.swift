@@ -173,6 +173,8 @@ public final class ScreenControlView: NSView {
     var controlOn = false
     var videoAspectRatio: CGFloat?
     var onInput: ((JSONObject) -> Void)?
+    /// Pixels in one line of an ordinary mouse wheel, the value browsers use on macOS.
+    private static let pixelsPerWheelLine = 40.0
     private var pressedButtons = Set<Int>()
 
     override public var acceptsFirstResponder: Bool { true }
@@ -332,10 +334,17 @@ public final class ScreenControlView: NSView {
 
     override public func scrollWheel(with event: NSEvent) {
         guard enabled, let (x, y) = normalized(event) else { return }
+        emitWheel(event, x: x, y: y)
+    }
+
+    func emitWheel(_ event: NSEvent, x: Double, y: Double) {
+        // The contract is DOM pixels, positive down/right. AppKit is positive up/left, and an
+        // ordinary mouse wheel reports lines rather than points.
+        let scale = event.hasPreciseScrollingDeltas ? -1.0 : -Self.pixelsPerWheelLine
         onInput?([
             "t": .string("wheel"), "x": .double(x), "y": .double(y),
-            "dx": .double(Double(event.scrollingDeltaX)),
-            "dy": .double(Double(event.scrollingDeltaY)),
+            "dx": .double(Double(event.scrollingDeltaX) * scale),
+            "dy": .double(Double(event.scrollingDeltaY) * scale),
         ])
     }
 

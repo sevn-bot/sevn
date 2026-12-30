@@ -2025,6 +2025,49 @@ def test_input_contract_accepts_drag_button_and_dom_ids() -> None:
             validate_event({"t": "down", "x": 0.25, "y": 0.75, "button": 0, "click_count": invalid})
 
 
+@pytest.mark.parametrize("modern", [True, False])
+def test_mac_wheel_follows_dom_direction(monkeypatch: pytest.MonkeyPatch, modern: bool) -> None:
+    from sevn.computer import control
+
+    wheels: list[tuple[int, ...]] = []
+
+    class Fn:
+        def __init__(self, fn: Any = None) -> None:
+            self.restype: object = None
+            self.argtypes: object = None
+            self._fn = fn
+
+        def __call__(self, *args: object) -> object:
+            return self._fn(*args) if self._fn is not None else None
+
+    def wheel_event(*args: Any) -> object:
+        wheels.append(tuple(int(value) for value in args[3:]))
+        return 1
+
+    class FakeCG:
+        def __init__(self) -> None:
+            self.CGEventCreateMouseEvent = Fn()
+            self.CGEventCreateKeyboardEvent = Fn()
+            self.CGEventSetFlags = Fn()
+            self.CGEventSetIntegerValueField = Fn()
+            self.CGEventKeyboardSetUnicodeString = Fn()
+            self.CGEventPost = Fn()
+            self.CFRelease = Fn()
+            self.CGEventCreateScrollWheelEvent = Fn(wheel_event)
+            if modern:
+                self.CGEventCreateScrollWheelEvent2 = Fn(wheel_event)
+
+    monkeypatch.setattr(control.ctypes, "CDLL", lambda _path: FakeCG())
+    # DOM: positive is down/right. CGEvent: positive is up/left.
+    control._inject_macos(
+        {"t": "wheel", "x": 0.5, "y": 0.5, "dx": 30.0, "dy": 120.0}, 0.5, 0.5, 100, 100
+    )
+    control._inject_macos(
+        {"t": "wheel", "x": 0.5, "y": 0.5, "dx": -30.0, "dy": -120.0}, 0.5, 0.5, 100, 100
+    )
+    assert wheels == ([(-120, -30, 0), (120, 30, 0)] if modern else [(-120,), (120,)])
+
+
 def test_mac_injection_maps_drags_buttons_and_forward_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
