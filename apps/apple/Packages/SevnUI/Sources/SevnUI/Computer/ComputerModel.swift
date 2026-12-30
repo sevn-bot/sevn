@@ -140,15 +140,23 @@ public final class ComputerModel: ObservableObject {
         }
     }
 
-    private func closeLateSession(_ sessionID: String) async {
+    /// Close a view on the host. A failing video link rejects the first call and the retry
+    /// goes over the fallback connection. Never stop the bot here: closing a view must not
+    /// cancel its work.
+    private func closeHostSession(_ sessionID: String) async throws {
         do {
             _ = try await session.calls.screenClose(sessionID: sessionID)
         } catch {
-            _ = try? await session.calls.screenStopBot(
-                botID: botID,
-                sessionID: sessionID
-            )
+            _ = try await session.calls.screenClose(sessionID: sessionID)
         }
+    }
+
+    private func resetView() {
+        sessionID = nil
+        expanded = false
+        controlOn = false
+        latestFrame = nil
+        media?.stop(owner: mediaOwner)
     }
 
     public func expand() async {
@@ -179,7 +187,7 @@ public final class ComputerModel: ObservableObject {
             guard openGeneration == generation,
                   selectedSource == source,
                   !Task.isCancelled else {
-                await closeLateSession(opened.session_id)
+                try? await closeHostSession(opened.session_id)
                 return
             }
             sessionID = opened.session_id
@@ -209,23 +217,12 @@ public final class ComputerModel: ObservableObject {
             return true
         }
         do {
-            _ = try await session.calls.screenClose(sessionID: openID)
+            try await closeHostSession(openID)
         } catch {
-            do {
-                _ = try await session.calls.screenStopBot(
-                    botID: botID,
-                    sessionID: openID
-                )
-            } catch {
-                setError(error.localizedDescription)
-                return false
-            }
+            setError(error.localizedDescription)
+            return false
         }
-        sessionID = nil
-        expanded = false
-        controlOn = false
-        latestFrame = nil
-        media?.stop(owner: mediaOwner)
+        resetView()
         return true
     }
 
@@ -263,14 +260,17 @@ public final class ComputerModel: ObservableObject {
             activity = nil
             controlOn = false
             if sessionID != nil || expanded {
-                sessionID = nil
-                expanded = false
-                latestFrame = nil
-                media?.stop(owner: mediaOwner)
+                resetView()
             }
             setError(nil)
         } catch {
-            setError(error.localizedDescription)
+            // The host ends the view before it reports that a turn could not be stopped.
+            let message = error.localizedDescription
+            if let openID = sessionID {
+                resetView()
+                try? await closeHostSession(openID)
+            }
+            setError(message)
         }
     }
 

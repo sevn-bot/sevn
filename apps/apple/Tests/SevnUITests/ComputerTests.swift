@@ -480,8 +480,9 @@ final class ComputerTests: XCTestCase {
         await model.stopBot()
         XCTAssertEqual(model.errorMessage, message)
         XCTAssertNotNil(model.activity)
-        XCTAssertTrue(model.expanded)
-        XCTAssertEqual(model.sessionID, "scr_1")
+        XCTAssertFalse(model.expanded, "the host has already ended the view")
+        XCTAssertNil(model.sessionID)
+        XCTAssertTrue(media.stopped)
         let panel = ComputerPanelView(model: model)
         XCTAssertNoThrow(try panel.inspect().find(text: message))
         let expanded = ComputerExpandedView(model: model)
@@ -489,13 +490,14 @@ final class ComputerTests: XCTestCase {
         await session.stop()
     }
 
-    func testCollapseFallsBackToStopBotWhenCloseFails() async throws {
+    func testCollapseRetriesAFailedCloseAndNeverStopsTheBot() async throws {
         let bot = sampleBot()
         let base = sourcesHandler()
+        let failures = FailOnce()
         let (session, connection, directory) = try await makeSession(
             bots: [bot],
             override: { method, params in
-                if method == "screen.close" {
+                if method == "screen.close", await failures.shouldFail() {
                     throw ProtocolRPCError(code: "internal", message: "close failed")
                 }
                 return try await base(method, params)
@@ -513,19 +515,19 @@ final class ComputerTests: XCTestCase {
         XCTAssertNil(model.sessionID)
         XCTAssertFalse(model.controlOn)
         XCTAssertTrue(media.stopped)
-        let stops = await connection.requests.filter { $0.method == "screen.stop_bot" }
-        XCTAssertEqual(stops.count, 1)
-        XCTAssertEqual(stops.first?.params["session_id"]?.stringValue, "scr_1")
+        let requests = await connection.requests
+        XCTAssertEqual(requests.filter { $0.method == "screen.close" }.count, 2)
+        XCTAssertFalse(requests.contains { $0.method == "screen.stop_bot" })
         await session.stop()
     }
 
-    func testCollapseKeepsSessionWhenCloseAndStopBotFail() async throws {
+    func testCollapseKeepsSessionWhenCloseFailsTwice() async throws {
         let bot = sampleBot()
         let base = sourcesHandler()
         let (session, _, directory) = try await makeSession(
             bots: [bot],
             override: { method, params in
-                if method == "screen.close" || method == "screen.stop_bot" {
+                if method == "screen.close" {
                     throw ProtocolRPCError(code: "internal", message: "failed")
                 }
                 return try await base(method, params)
@@ -843,5 +845,14 @@ final class ComputerTests: XCTestCase {
         let panel = ComputerPanelView(model: model)
         XCTAssertNoThrow(try panel.inspect().find(text: message))
         await session.stop()
+    }
+}
+
+private actor FailOnce {
+    private var failed = false
+
+    func shouldFail() -> Bool {
+        defer { failed = true }
+        return !failed
     }
 }

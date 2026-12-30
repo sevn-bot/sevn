@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - Computer panel: release the mouse and unpause the bot even when the connection drops while the view is closing, stop every running agent with Stop bot, and refuse a bot action that was still being prepared when you took control.
+- Computer window in the macOS app: closing a view never cancels the bot's work, and a failed Stop bot closes the view instead of still showing you in control.
 - Computer panel on the web: closing a view never cancels the bot's work, a lost video link ends control and says so, a hidden panel closes its view, bot activity no longer takes focus from the chat, AltGr and Option characters arrive as typed, and the wheel no longer scrolls the page as well.
 - Fix scrolling in the Computer panel: a macOS host scrolled the opposite way to the viewer, and the macOS app sent reversed scrolls and barely moved the page with an ordinary mouse wheel.
 - Load `libX11.so.6` at run time for Linux screen capture so headless hosts without libX11 keep remote access.
