@@ -402,14 +402,26 @@ async def _finish(session_id: str, *, reason: str = "closed", audit: bool = True
 
 async def end_video_sessions(owner: object) -> None:
     """End the views whose video stopped, so nobody controls a frozen picture."""
-    ids = [
-        item.session_id for item in _sessions.values() if _needs_video(item) and item.owner is owner
-    ]
-    for session_id in ids:
-        await _finish(session_id, reason="capture_lost")
+    lost = [item for item in _sessions.values() if _needs_video(item) and item.owner is owner]
+    if not lost:
+        return
+    # All at once: a view still listed while another closes would start the capture again,
+    # for example right after someone chose Stop Sharing.
+    for live in lost:
+        _sessions.pop(live.session_id, None)
+    await _uninterrupted(_tear_down_lost(owner, lost))
 
 
-async def _tear_down(live: _Live, *, reason: str, audit: bool) -> None:
+async def _tear_down_lost(owner: object, lost: list[_Live]) -> None:
+    await _sync_owner_attach(owner)
+    for live in lost:
+        try:
+            await _tear_down(live, reason="capture_lost", audit=True, sync_attach=False)
+        except Exception:  # noqa: BLE001 — one failed teardown must not skip the others
+            logger.warning("screen teardown failed: {session_id}", session_id=live.session_id)
+
+
+async def _tear_down(live: _Live, *, reason: str, audit: bool, sync_attach: bool = True) -> None:
     session_id = live.session_id
     # A database failure must not leave control paused, inputs held or the indicator open.
     with contextlib.suppress(Exception):
@@ -420,7 +432,7 @@ async def _tear_down(live: _Live, *, reason: str, audit: bool) -> None:
         await indicator.hide(live.hub, session_id)
     except Exception:  # noqa: BLE001 — teardown must continue past an indicator failure
         logger.warning("screen indicator hide failed: {session_id}", session_id=session_id)
-    if _needs_video(live):
+    if sync_attach and _needs_video(live):
         await _sync_owner_attach(live.owner)
     if audit:
         await screen_audit.record(

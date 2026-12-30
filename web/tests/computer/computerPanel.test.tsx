@@ -423,6 +423,28 @@ test("control sends wheel deltas in pixels", async () => {
   });
 });
 
+test.each([
+  { mode: "line", deltaMode: 1, delta: 3, pixels: 120 },
+  { mode: "page", deltaMode: 2, delta: 1, pixels: 600 },
+])(
+  "control turns $mode wheel deltas into pixels",
+  async ({ deltaMode, delta, pixels }) => {
+    const fake = fakeHost();
+    await takeControl(fake);
+    const layer = screen.getByLabelText("Screen control");
+    Object.defineProperty(layer, "clientHeight", { value: 600 });
+    fireEvent.wheel(layer, { deltaMode, deltaY: delta });
+    await vi.waitFor(() => {
+      const wheel = fake.calls.find((call) => call.method === "screen.input");
+      expect(wheel?.params.event).toMatchObject({
+        t: "wheel",
+        dx: 0,
+        dy: pixels,
+      });
+    });
+  },
+);
+
 test("paired host client video subscription reaches the panel", async () => {
   const fake = fakeHost();
   await mountPanel(fake.host);

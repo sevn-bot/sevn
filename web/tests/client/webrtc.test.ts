@@ -170,7 +170,10 @@ type MockServer = {
   stop: () => void;
 };
 
-async function loadClient(): Promise<{ connect: Connect }> {
+async function loadClient(): Promise<{
+  connect: Connect;
+  onScreenVideo: (handler: (stream: MediaStream | null) => void) => () => void;
+}> {
   return import("../../src/client/index.ts");
 }
 
@@ -723,6 +726,45 @@ test("enableScreenVideo waits for a pending link call before switching", async (
     ]);
     expect(pc.closed).toBe(true);
     connection.close();
+  } finally {
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+test("the video track serves later views and goes away with the connection", async () => {
+  const { connect } = await loadClient();
+  const { onScreenVideo } = await import("../../src/client/connection.ts");
+  const { server } = await setupHost(["link"]);
+  try {
+    const connection = await connect({ url, token: "tok" });
+    await openFirstLink(connection);
+    const video = connection.enableScreenVideo?.();
+    await vi.waitFor(() => {
+      if (!FakePeerConnection.instances[1]?.remoteDescription) {
+        throw new Error("waiting for the video peer");
+      }
+    });
+    const pc = FakePeerConnection.instances[1];
+    pc?.openAll();
+    await video;
+    const stream = { id: "screen" } as unknown as MediaStream;
+    pc?.ontrack?.({ track: { kind: "video" }, streams: [stream] });
+
+    // The link has one track and announces it once, so a reopened view must get it too.
+    for (let view = 0; view < 2; view += 1) {
+      const seen: Array<MediaStream | null> = [];
+      onScreenVideo((next) => seen.push(next))();
+      expect(seen).toEqual([stream]);
+    }
+
+    const open: Array<MediaStream | null> = [];
+    onScreenVideo((next) => open.push(next));
+    connection.close();
+    expect(open).toEqual([stream, null]);
+    const late: Array<MediaStream | null> = [];
+    onScreenVideo((next) => late.push(next));
+    expect(late).toEqual([]);
   } finally {
     server.stop();
     vi.unstubAllGlobals();

@@ -1171,6 +1171,50 @@ async def test_finish_continues_video_detach_and_audit_when_indicator_hide_fails
         )
 
 
+async def test_losing_the_capture_ends_every_view_without_starting_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+
+    load_modules("sevn.http")
+    calls: list[bool] = []
+
+    class StubLink:
+        enabled = True
+
+        async def screen_attach(self, _session: object, attach: bool) -> None:
+            calls.append(attach)
+
+    monkeypatch.setattr("sevn.transports.link.active", lambda: StubLink())
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(screen_service, "screen_recording_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "accessibility_allowed", lambda: True)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (1280, 720))
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bots = [await _bot(client), await _bot(client)]
+        for bot in bots:
+            opened, _ = await request(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "host", "mode": "control"},
+            )
+            ok(opened)
+        owner = next(iter(screen_service._sessions.values())).owner
+        calls.clear()
+
+        await screen_service.end_video_sessions(owner)
+
+        assert calls == [False], "the capture is released once and never requested again"
+        assert screen_service._sessions == {}
+        assert not indicator.active()
+        assert not any(is_paused(bot["id"]) for bot in bots)
+        with sqlite3.connect(tmp_path / "sevn.db") as db:
+            rows = db.execute("SELECT ended_at FROM screen_sessions").fetchall()
+        assert len(rows) == 2 and all(row[0] is not None for row in rows)
+
+
 async def test_indicator_event_failure_does_not_fail_screen_actions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

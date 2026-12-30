@@ -1591,6 +1591,7 @@ function start(
       if (stopInflight === stop) {
         stopInflight = null;
       }
+      dropScreenVideo();
       fail(new Error("closed"));
     },
   };
@@ -1643,6 +1644,16 @@ function start(
     rejectReady(error);
   }
 
+  /**
+   * The peer connection is gone, so its video is too. A closed view keeps the stream: a
+   * link delivers its one video track once, and the next view on that link needs it.
+   */
+  function dropScreenVideo(): void {
+    if (latestScreenVideo === null) return;
+    latestScreenVideo = null;
+    for (const handler of [...screenVideoHandlers]) handler(null);
+  }
+
   /** Stop for good: a refusal the client must not retry. */
   function halt(error: Error, next: Status): void {
     stopped = true;
@@ -1668,6 +1679,7 @@ function start(
       current.close();
     }
     emitStatus(next);
+    dropScreenVideo();
     fail(error);
   }
 
@@ -2026,10 +2038,7 @@ function start(
       linkActive = false;
       emitLocalEvent("transport.fallback", { reason: "ws_closed" });
     }
-    if (latestScreenVideo !== null) {
-      latestScreenVideo = null;
-      for (const handler of [...screenVideoHandlers]) handler(null);
-    }
+    dropScreenVideo();
     linkAttempted = false;
     linkAllowed = false;
     settleLinkWaiters(new Error("connection closed"));
@@ -2477,10 +2486,7 @@ function start(
         rejectLinkPending(
           new ProtocolError("transport_fallback", "WebRTC link closed"),
         );
-        if (latestScreenVideo !== null) {
-          latestScreenVideo = null;
-          for (const handler of [...screenVideoHandlers]) handler(null);
-        }
+        dropScreenVideo();
         emitLocalEvent("transport.fallback", { reason });
         settleLinkWaiters(
           new Error(`Screen video link unavailable: ${reason}`),

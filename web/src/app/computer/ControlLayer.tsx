@@ -17,6 +17,29 @@ function clickCount(detail: number): number {
   return Math.max(1, Math.min(3, Math.trunc(detail) || 1));
 }
 
+/** Pixels per wheel line: three lines, one notch in most browsers, make 120. */
+const LINE_PX = 40;
+
+/** Wheel deltas in pixels. Some browsers and mice report lines or pages instead. */
+function wheelPixels(
+  event: WheelEvent,
+  element: HTMLElement,
+): { dx: number; dy: number } {
+  // Firefox converts to pixels itself when the deltas are read before the mode.
+  const { deltaX, deltaY } = event;
+  switch (event.deltaMode) {
+    case WheelEvent.DOM_DELTA_LINE:
+      return { dx: deltaX * LINE_PX, dy: deltaY * LINE_PX };
+    case WheelEvent.DOM_DELTA_PAGE:
+      return {
+        dx: deltaX * element.clientWidth,
+        dy: deltaY * element.clientHeight,
+      };
+    default:
+      return { dx: deltaX, dy: deltaY };
+  }
+}
+
 function pointAt(
   element: HTMLElement,
   clientX: number,
@@ -88,8 +111,7 @@ export function ControlLayer({
         t: "wheel",
         x: next.x,
         y: next.y,
-        dx: event.deltaX,
-        dy: event.deltaY,
+        ...wheelPixels(event, element),
       });
     };
     element.addEventListener("wheel", wheel, { passive: false });
