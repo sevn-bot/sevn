@@ -805,7 +805,7 @@ async def test_link_supervisor_retries_edge_pair_confirmation(
             sent.append((kind_code, data))
 
         monkeypatch.setattr(supervisor, "_send_frame", capture)
-        monkeypatch.setattr(link_transport, "EDGE_PAIR_CONFIRM_RETRY_S", 0)
+        monkeypatch.setattr(link_transport, "EDGE_PAIR_SETTLE_RETRY_S", 0)
         real_confirm = pairing.confirm_edge
         calls: list[str] = []
 
@@ -825,5 +825,61 @@ async def test_link_supervisor_retries_edge_pair_confirmation(
         assert len(calls) == 2
         assert await pairing.recover_pending_edges(identity=host.hub.identity) == 0
         assert len(await device_service.list_devices()) == 2
+    finally:
+        await stack.aclose()
+
+
+async def test_link_supervisor_retries_an_edge_pair_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.identity import pairing
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+    from support.pair_edge import build_hello
+    from support.pairing import start_pairing
+
+    stack, host, _device = await _paired(tmp_path, monkeypatch)
+    try:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            {
+                "device_pubkey_ed25519": new_device().pubkey,
+                "device_name": "Phone",
+                "platform": "web",
+            },
+            nonce=secrets.token_bytes(32),
+        )
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        sent: list[tuple[int, dict[str, object]]] = []
+
+        async def capture(kind_code: int, data: dict[str, object]) -> None:
+            sent.append((kind_code, data))
+
+        monkeypatch.setattr(supervisor, "_send_frame", capture)
+        monkeypatch.setattr(link_transport, "EDGE_PAIR_SETTLE_RETRY_S", 0)
+        real_rollback = pairing.rollback_edge
+        calls: list[str] = []
+
+        async def flaky(device_id: str, ticket_id: str, *, identity: Any) -> bool:
+            calls.append(device_id)
+            if len(calls) == 1:
+                raise OSError("database busy")
+            return await real_rollback(device_id, ticket_id, identity=identity)
+
+        monkeypatch.setattr(pairing, "rollback_edge", flaky)
+        await supervisor._on_edge_request(
+            {"id": "r1", "kind": "pair.hello", "payload": {"peer": "pair_r", "hello": hello}}
+        )
+        await supervisor._on_edge_request(
+            {"id": "r2", "kind": "pair.cancel", "payload": {"peer": "pair_r"}}
+        )
+        assert len(calls) == 2
+        assert len(await device_service.list_devices()) == 1
     finally:
         await stack.aclose()

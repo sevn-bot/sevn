@@ -51,8 +51,8 @@ RESTART_MIN_S = 0.5
 RESTART_MAX_S = 30.0
 _RESTART_STABLE_S = 10.0
 EDGE_PAIR_DELIVERY_TIMEOUT_S = 10.0
-EDGE_PAIR_CONFIRM_ATTEMPTS = 3
-EDGE_PAIR_CONFIRM_RETRY_S = 0.05
+EDGE_PAIR_SETTLE_ATTEMPTS = 3
+EDGE_PAIR_SETTLE_RETRY_S = 0.05
 
 
 class LinkError(Exception):
@@ -353,22 +353,26 @@ class LinkSupervisor:
 
         from sevn.identity import pairing
 
-        try:
-            rolled_back = await pairing.rollback_edge(
-                pending.device_id, pending.ticket_id, identity=self.hub.identity
-            )
-        except (SQLAlchemyError, OSError, ValueError):
-            logger.error("edge pairing rollback failed")
+        for attempt in range(EDGE_PAIR_SETTLE_ATTEMPTS):
+            try:
+                rolled_back = await pairing.rollback_edge(
+                    pending.device_id, pending.ticket_id, identity=self.hub.identity
+                )
+            except (SQLAlchemyError, OSError, ValueError):
+                if attempt + 1 < EDGE_PAIR_SETTLE_ATTEMPTS:
+                    await asyncio.sleep(EDGE_PAIR_SETTLE_RETRY_S)
+                continue
+            if rolled_back:
+                logger.info("edge pairing response was not delivered; rolled back")
             return
-        if rolled_back:
-            logger.info("edge pairing response was not delivered; rolled back")
+        logger.error("edge pairing rollback failed; it is retried when the host restarts")
 
     async def _confirm_edge_pair(self, pending: _PendingEdgePair) -> None:
         from sqlalchemy.exc import SQLAlchemyError
 
         from sevn.identity import pairing
 
-        for attempt in range(EDGE_PAIR_CONFIRM_ATTEMPTS):
+        for attempt in range(EDGE_PAIR_SETTLE_ATTEMPTS):
             try:
                 if await pairing.confirm_edge(
                     pending.device_id, pending.ticket_id, identity=self.hub.identity
@@ -376,8 +380,8 @@ class LinkSupervisor:
                     return
             except (SQLAlchemyError, OSError, ValueError):
                 pass
-            if attempt + 1 < EDGE_PAIR_CONFIRM_ATTEMPTS:
-                await asyncio.sleep(EDGE_PAIR_CONFIRM_RETRY_S)
+            if attempt + 1 < EDGE_PAIR_SETTLE_ATTEMPTS:
+                await asyncio.sleep(EDGE_PAIR_SETTLE_RETRY_S)
         logger.error("edge pairing confirmation failed")
 
     async def _recover_pending_edge_pairs(self) -> None:

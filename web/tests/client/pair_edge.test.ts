@@ -534,3 +534,104 @@ test("edge pairing maps a connect-src SecurityError to CspBlocked with the edge 
   expect((error as { origin?: string }).origin).toBe("wss://edge.example");
   expect(await store.list()).toEqual([]);
 });
+
+const KNOWN_HOST = "host_known_00000000000000000";
+
+/** A stored profile for a host, and a full link to it that pairs over the edge. */
+async function knownHost(profile: Record<string, unknown>, sameKey = true) {
+  const { pairDevice } = (await import(
+    "../../src/client/pairing.ts"
+  )) as typeof import("../../src/client/pairing.ts");
+  const { memoryProfileStore } = (await import(
+    "../../src/client/profiles.ts"
+  )) as typeof import("../../src/client/profiles.ts");
+  const host = await newHostKey();
+  const stored = sameKey ? host : await newHostKey();
+  const ticket = b64u(new Uint8Array(32).fill(9));
+  ScriptedSocket.instances = [];
+  ScriptedSocket.prototype.onSend = undefined;
+  const server = await edgeServer(host, KNOWN_HOST, ticket);
+  vi.stubGlobal(
+    "WebSocket",
+    class extends ScriptedSocket {
+      constructor(url: string) {
+        super(url);
+        this.onSend = server;
+        queueMicrotask(() => this.open());
+      }
+    },
+  );
+  const store = memoryProfileStore();
+  await store.put({
+    host_id: KNOWN_HOST,
+    name: "mac",
+    host_pubkey: stored.pubkey,
+    host_pubkey_fp: stored.fp,
+    transport: "edge",
+    allow_plain_ws: false,
+    device_id: "dev_old",
+    device_key: { native: true, key_id: "old" } as never,
+    scope: "owner",
+    ...profile,
+  });
+  const pair = (confirmReplace: () => boolean) =>
+    pairDevice({
+      ticket,
+      deviceName: "Phone",
+      store,
+      expectedFp: host.fp,
+      expectedHostId: KNOWN_HOST,
+      edgeUrl: "https://edge.example",
+      confirmReplace,
+    });
+  return { pair, store };
+}
+
+test.each([
+  {
+    moved: "off its direct address",
+    profile: {
+      direct_url: "wss://mac.example/ws",
+      edge_url: "https://edge.example",
+    },
+  },
+  {
+    moved: "to another edge",
+    profile: { edge_url: "https://old-edge.example" },
+  },
+])(
+  "a known host that moved $moved can be paired again",
+  async ({ profile }) => {
+    const { pair, store } = await knownHost(profile);
+    const confirm = vi.fn(() => true);
+    await pair(confirm);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const rows = await store.list();
+    expect(rows.map((row) => row.device_id)).toEqual(["dev_edge_new"]);
+    expect(rows[0]?.direct_url).toBeUndefined();
+    expect(rows[0]?.edge_url).toBe("https://edge.example");
+  },
+);
+
+test("declining to replace a known host leaves the pairing link unused", async () => {
+  const { pair, store } = await knownHost({ edge_url: "https://edge.example" });
+  await expect(pair(() => false)).rejects.toMatchObject({
+    name: "AlreadyPaired",
+  });
+  expect(ScriptedSocket.instances).toEqual([]);
+  expect((await store.get(KNOWN_HOST))?.device_id).toBe("dev_old");
+});
+
+test("a link with another key for a known host id is refused before it is used", async () => {
+  const { pair, store } = await knownHost(
+    { edge_url: "https://edge.example" },
+    false,
+  );
+  const confirm = vi.fn(() => true);
+  await expect(pair(confirm)).rejects.toMatchObject({
+    name: "HostIdentityChanged",
+  });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(ScriptedSocket.instances).toEqual([]);
+  expect((await store.get(KNOWN_HOST))?.device_id).toBe("dev_old");
+});

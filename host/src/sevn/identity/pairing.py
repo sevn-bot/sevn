@@ -246,7 +246,12 @@ async def complete(frame: PairComplete, *, identity: HostIdentity) -> Paired:
     is_code = _CODE.fullmatch(frame.ticket.strip().upper()) is not None
     async with open_session() as session:
         await _cleanup_edge_nonces(session, now)
-        stale = delete(PairingAttempt).where(PairingAttempt.created_at < now - _WINDOW)
+        # A pending edge pairing keeps its marker until it is confirmed or rolled back.
+        stale = (
+            delete(PairingAttempt)
+            .where(PairingAttempt.created_at < now - _WINDOW)
+            .where(PairingAttempt.id.not_like(f"{_PENDING_EDGE_PREFIX}%"))
+        )
         await session.execute(stale)
         if is_code and await _recent_failures(session, now) >= HOST_FAILURES_PER_HOUR:
             await session.commit()

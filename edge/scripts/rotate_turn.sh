@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Rotate TURN credentials (plan 0080 D12). Old credentials expire within 1 h (TTL 3600 s).
+# Rotate TURN credentials (plan 0080 D12). Old credentials expire within 1 h (TTL 3600 s),
+# except with --selfhost, where coturn refuses them as soon as it restarts.
 # --selfhost: coturn `static-auth-secret` in edge/selfhost/.env.
 # --cloudflare: rotate the Cloudflare Realtime TURN key (TURN_KEY_ID + TURN_KEY_API_TOKEN).
 # default: rotate the Worker static secret TURN_SECRET (keep TURN_URLS pointed at it).
@@ -17,8 +18,8 @@ fi
 
 if [ "${1:-}" = "--selfhost" ]; then
   if [ -f selfhost/.env ]; then
-    echo "Set a new random TURN_SECRET in selfhost/.env, then restart coturn:" >&2
-    echo "  docker compose -f selfhost/compose.yaml up -d --force-recreate coturn" >&2
+    echo "Set a new random TURN_SECRET in selfhost/.env, then recreate coturn and the edge, which signs with it:" >&2
+    echo "  docker compose -f selfhost/compose.yaml up -d --force-recreate coturn edge" >&2
   else
     echo "Copy selfhost/.env.example to selfhost/.env and set TURN_SECRET, then restart." >&2
   fi

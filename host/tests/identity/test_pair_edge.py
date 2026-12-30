@@ -679,6 +679,33 @@ async def test_pending_edge_marker_survives_for_confirm_or_recovery(
         assert len(_rows(tmp_path / "sevn.db", "devices")) == 2
 
 
+async def test_pending_edge_marker_outlives_the_attempt_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.contracts.frames import PairComplete
+    from sevn.identity import pairing
+
+    async with _host(tmp_path, monkeypatch) as host:
+        started = await start_pairing(await owner_client(host))
+        hello = build_hello(
+            started["ticket"],
+            host.hub.identity.host_id,
+            _device_fields(new_device()),
+            nonce=secrets.token_bytes(32),
+        )
+        assert await pairing.complete_edge(hello, identity=host.hub.identity) is not None
+        later = pairing.utcnow() + timedelta(hours=2)
+        monkeypatch.setattr(pairing, "utcnow", lambda: later)
+        frame = PairComplete(
+            t="pair.complete", ticket=secrets.token_urlsafe(32), **_device_fields(new_device())
+        )
+        with pytest.raises(pairing.PairingError) as refused:
+            await pairing.complete(frame, identity=host.hub.identity)
+        assert refused.value.code == "unauthorized"
+        assert await pairing.recover_pending_edges(identity=host.hub.identity) == 1
+        assert _rows(tmp_path / "sevn.db", "devices") == []
+
+
 async def test_edged_paired_device_can_auth_then_revocation_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

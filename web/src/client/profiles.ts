@@ -226,6 +226,10 @@ export function openProfileStore(
   };
 }
 
+/**
+ * Whether two profiles reach the same place. An edge address does not identify a host, so
+ * without two direct URLs to compare only the host id counts; callers also compare host keys.
+ */
 export function sameProfileOrigin(
   left: HostProfile,
   right: HostProfile,
@@ -239,14 +243,7 @@ export function sameProfileOrigin(
       return false;
     }
   }
-  if (left.direct_url === undefined && right.direct_url === undefined) {
-    return (
-      left.host_id === right.host_id &&
-      left.edge_url !== undefined &&
-      left.edge_url === right.edge_url
-    );
-  }
-  return false;
+  return left.host_id === right.host_id;
 }
 
 /** Refuse a profile whose host key or origin differs from the stored one for that host. */

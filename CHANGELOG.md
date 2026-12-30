@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Let a browser pair again with a host it already knows after the host moved to another edge or dropped its direct address, and ask before replacing the profile while the pairing link is still unused.
+- Retry a failed edge pairing rollback and keep its recovery marker, and recreate the self-hosted edge as well as coturn when the TURN secret changes.
 - Undo or confirm an edge pairing even when the `sevn-link` connection drops while it is being stored, so no device is left behind that the user never received.
 - Keep a device that has already connected when the edge's delivery confirmation is lost, refuse a reused peer id while it is still pairing, and never free a pairing ticket that a newer device has used.
 - Pair devices over the edge: both edges relay sealed `pair.hello`/`pair.paired` frames (HKDF-SHA256 from the ticket digest, AES-256-GCM bound to host and direction with fresh reply nonces, per-ticket request-nonce replay refusal, host signature, and host rollback when the edge cannot confirm delivery), the web client tries direct first and falls back only when the direct socket never opened, and public-mode `sevn pair` emits an edge-only link. The Cloudflare Worker mints Cloudflare Realtime TURN credentials when `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` are set (keeping static `TURN_SECRET` as the alternative) and accepts opaque usernames plus ports 80/443/5349 in both clients. HostDO uses WebSocket Hibernation so idle hosts sleep while keeping signalling, hooks and presence after wake.

@@ -41,6 +41,8 @@ export type PairLink = {
 const NOT_A_LINK = "not a sevn pairing link";
 const EDGE_FULL_LINK =
   "Edge pairing needs the full pairing link: paste or scan it instead of typing the short code.";
+const PROFILE_CONFLICT =
+  "Host identity conflicts with an existing profile; forget that profile before replacing it";
 const DIRECT_CONNECT_TIMEOUT_MS = 3_000;
 
 /** Read `sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>[&d=<direct_url>][&e=<edge_url>]`. */
@@ -170,6 +172,22 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
     );
   }
   const store = options.store;
+  // A full link names its host, so settle a clash with a stored profile before the one-time
+  // ticket is spent. Afterwards the host would keep a device that nobody can use.
+  let approved = false;
+  if (
+    options.expectedHostId !== undefined &&
+    options.expectedFp !== undefined
+  ) {
+    const known = await store.get(options.expectedHostId);
+    if (known !== undefined) {
+      if (known.host_pubkey_fp !== options.expectedFp) {
+        throw new HostIdentityChanged(PROFILE_CONFLICT);
+      }
+      await approveReplacement(known, options, directUrl, edgeUrl);
+      approved = true;
+    }
+  }
   const device = platform();
   const { key, pubkey: devicePubkey } = await device.keys.create();
   // Platforms without push support (the Linux app) pair with Ed25519 only; they do not
@@ -254,20 +272,11 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
     }
     const existing = await store.get(paired.host_id);
     if (existing !== undefined) {
-      if (
-        existing.host_pubkey !== paired.host_pubkey ||
-        !samePairingOrigin(existing, directUrl, edgeUrl)
-      ) {
-        throw new HostIdentityChanged(
-          "Host identity conflicts with an existing profile; forget that profile before replacing it",
-        );
+      if (existing.host_pubkey !== paired.host_pubkey) {
+        throw new HostIdentityChanged(PROFILE_CONFLICT);
       }
-      const confirmed =
-        options.confirmReplace !== undefined
-          ? await options.confirmReplace(existing)
-          : false;
-      if (!confirmed) {
-        throw new AlreadyPaired(paired.host_id);
+      if (!approved) {
+        await approveReplacement(existing, options, directUrl, edgeUrl);
       }
     }
     const nameSource =
@@ -306,25 +315,47 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
   }
 }
 
+/** Refuse a clash with the stored profile, then ask the user before replacing it. */
+async function approveReplacement(
+  existing: HostProfile,
+  options: PairOptions,
+  directUrl: string,
+  edgeUrl: string | undefined,
+): Promise<void> {
+  if (
+    !samePairingOrigin(
+      existing,
+      directUrl,
+      edgeUrl,
+      options.expectedFp !== undefined,
+    )
+  ) {
+    throw new HostIdentityChanged(PROFILE_CONFLICT);
+  }
+  if ((await options.confirmReplace?.(existing)) !== true) {
+    throw new AlreadyPaired(existing.host_id);
+  }
+}
+
+/** `pinned`: the link carries the host key's fingerprint, so the host may have moved. */
 function samePairingOrigin(
   existing: HostProfile,
   directUrl: string,
   edgeUrl: string | undefined,
+  pinned: boolean,
 ): boolean {
+  const next: HostProfile = { ...existing };
+  delete next.direct_url;
+  delete next.edge_url;
   if (directUrl !== "") {
-    return sameProfileOrigin(existing, {
-      ...existing,
-      direct_url: directUrl,
-      ...(edgeUrl === undefined ? {} : { edge_url: edgeUrl }),
-    });
+    next.direct_url = directUrl;
   }
-  if (existing.direct_url !== undefined) {
-    return false;
+  if (edgeUrl !== undefined) {
+    next.edge_url = edgeUrl;
   }
-  return (
-    edgeUrl !== undefined &&
-    sameProfileOrigin(existing, { ...existing, edge_url: edgeUrl })
-  );
+  const bothDirect =
+    existing.direct_url !== undefined && next.direct_url !== undefined;
+  return (bothDirect || pinned) && sameProfileOrigin(existing, next);
 }
 
 type Complete = {
