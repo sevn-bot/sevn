@@ -202,7 +202,7 @@ On the bundled datasets `ranked_beats_legacy` fails. A question without an answe
 
 #### Your own retrieval dataset
 
-Put a YAML file in `$SEVN_HOME/evals/datasets/retrieval/`. Describe the kind of thing your bots store in invented text: a file that holds a secret the host knows is refused.
+Put a YAML file in `$SEVN_HOME/evals/datasets/retrieval/`. Describe the kind of thing your bots store in invented text: a file that holds a secret the host knows is refused. So is a file with the name of another retrieval dataset, bundled ones included.
 
 ```yaml
 corpus:

@@ -165,6 +165,47 @@ def test_a_search_error_fails_the_safety_gate(
     assert "island*" not in outcome.path.read_text(encoding="utf-8")
 
 
+def test_a_failed_legacy_query_fails_the_safety_gate(
+    home: Path, retrieval: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without it, a broken baseline would look like one that finds nothing."""
+    from sqlalchemy import text
+
+    broken = text("SELECT missing FROM memories WHERE :bot_id = :query LIMIT :limit")
+    monkeypatch.setattr(retrieval, "_LEGACY_MEMORIES", broken)
+    outcome = _run(retrieval, _TINY)
+    assert outcome.gates["safety"]["status"] == "fail"
+    assert outcome.gates["safety"]["errors"] == 5
+    assert _query(outcome, "q-multi")["error"] == "OperationalError"
+
+
+def test_equal_means_are_not_worse_by_a_rounding_error(retrieval: Any) -> None:
+    thirds = [[1, 1 / 3, 1], [1, 1, 1 / 3]]
+    low, high = sorted(sum(values) / 3 for values in thirds)
+    assert low < high
+    row = {
+        retrieval.RANKED_RECALL: low,
+        retrieval.LEGACY_RECALL: high,
+        retrieval.RANKED_NDCG: high,
+        retrieval.LEGACY_NDCG: low,
+    }
+    gate = retrieval._gates([], {"multi": row, retrieval.OVERALL: row})["ranked_beats_legacy"]
+    # Equal recall is not worse, and equal ndcg is not better.
+    assert gate == {"status": "fail", "worse_classes": []}
+
+
+def test_two_datasets_with_one_name_are_refused(home: Path, retrieval: Any, tmp_path: Path) -> None:
+    from sevn.evals.errors import DatasetError
+
+    twin = tmp_path / "other" / "tiny.yaml"
+    twin.parent.mkdir()
+    twin.write_text(_TINY.read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(DatasetError, match="two retrieval datasets are named tiny") as refused:
+        _run(retrieval, _TINY, twin)
+    assert refused.value.code == "invalid_dataset"
+    assert runs(home) == []
+
+
 def test_no_model_is_called_and_no_text_is_reported(home: Path, retrieval: Any) -> None:
     from fakes.fake_jev import FakeJev
     from sevn.decisions.jev import use_client

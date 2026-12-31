@@ -21,13 +21,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import text as sql
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from sevn.config import MemorySettings, Settings
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.evals.decisions import EvalOutcome
+from sevn.evals.errors import DatasetError
 from sevn.evals.export import export_run
 from sevn.evals.report import DETAILS, write_report
 from sevn.evals.retrieval_data import (
@@ -112,9 +113,21 @@ def run_retrieval(datasets: Sequence[RetrievalDataset]) -> RetrievalOutcome:
     """Score ``datasets`` when ``evals_on`` is set, and store the run. Otherwise do nothing."""
     if not Settings.load().decisions.evals_on:
         return RetrievalOutcome(disabled=True, path=None)
+    _refuse_twins(datasets)
     outcome = asyncio.run(_run(datasets))
     logger.info("retrieval evals wrote a report")
     return outcome
+
+
+def _refuse_twins(datasets: Sequence[RetrievalDataset]) -> None:
+    """Scores are stored under the dataset's name, so two of one name would be merged."""
+    names: set[str] = set()
+    for dataset in datasets:
+        if dataset.name in names:
+            raise DatasetError(
+                "invalid_dataset", f"two retrieval datasets are named {dataset.name}; rename one"
+            )
+        names.add(dataset.name)
 
 
 # --- metrics --------------------------------------------------------------------------
@@ -170,7 +183,11 @@ async def _ask(session: AsyncSession, dataset: RetrievalDataset, query: Retrieva
     except SQLAlchemyError as exc:
         # The kind only: the exception text holds the query.
         ranked, error = [], type(exc).__name__
-    legacy = await _legacy(session, dataset, query)
+    try:
+        legacy = await _legacy(session, dataset, query)
+    except SQLAlchemyError as exc:
+        # A broken baseline must not pass for one that finds nothing.
+        legacy, error = [], error or type(exc).__name__
     scores = {
         RANKED_RECALL: recall_at_k(ranked, query.relevant, RECALL_AT),
         RANKED_NDCG: ndcg_at_k(ranked, query.relevant, NDCG_AT),
@@ -210,13 +227,10 @@ async def _legacy(
 ) -> list[str]:
     phrase = '"' + query.text.strip().replace('"', '""') + '"'
     statement = _LEGACY_MEMORIES if dataset.corpus.memories else _LEGACY_MESSAGES
-    try:
-        rows = await session.scalars(
-            statement, {"bot_id": query.bot, "query": phrase, "limit": NDCG_AT}
-        )
-        return [str(row) for row in rows]
-    except OperationalError:
-        return []
+    rows = await session.scalars(
+        statement, {"bot_id": query.bot, "query": phrase, "limit": NDCG_AT}
+    )
+    return [str(row) for row in rows]
 
 
 # --- scratch database -----------------------------------------------------------------
@@ -358,9 +372,11 @@ def _means(results: Sequence[_Result]) -> Scores:
 def _gates(results: Sequence[_Result], table: Table) -> Gates:
     """What the numbers decide. No gate changes a setting."""
     classes = {name: row for name, row in table.items() if name not in (OVERALL, ANSWERED)}
-    worse = [name for name, row in classes.items() if row[RANKED_RECALL] < row[LEGACY_RECALL]]
+    worse = [
+        name for name, row in classes.items() if _above(row[LEGACY_RECALL], row[RANKED_RECALL])
+    ]
     overall = table.get(OVERALL, {})
-    better = overall.get(RANKED_NDCG, 0.0) > overall.get(LEGACY_NDCG, 0.0)
+    better = _above(overall.get(RANKED_NDCG, 0.0), overall.get(LEGACY_NDCG, 0.0))
     errors = sum(1 for result in results if result.error is not None)
     leaks = sum(1 for result in results if result.leaked)
     # A class that no dataset holds has nothing to miss.
@@ -381,12 +397,19 @@ def _gates(results: Sequence[_Result], table: Table) -> Gates:
             "leaks": leaks,
         },
         "recall_default": {
-            "status": "not evaluated" if held is None else _verdict(held >= _RECALL_DEFAULT),
+            "status": "not evaluated"
+            if held is None
+            else _verdict(not _above(_RECALL_DEFAULT, held)),
             "value": held,
             "threshold": _RECALL_DEFAULT,
         },
         "embeddings_trigger": _embeddings(results),
     }
+
+
+def _above(score: float, other: float) -> bool:
+    """Higher by more than the rounding error of a mean."""
+    return score - other > 1e-9
 
 
 def _verdict(passed: bool) -> str:
