@@ -338,11 +338,6 @@ async def test_a_window_that_starts_at_a_steering_message_still_injects(
             "ORDER BY started_at DESC LIMIT 1",
         )
         assert "about the wombat vent" in row["model_messages"]
-        # The steering message's own turn row stores JSON null, which the next turn takes
-        # for the lane's archive. That loses the history before any window is chosen.
-        await write_row(
-            tmp_path, "UPDATE turns SET model_messages = NULL WHERE model_messages = 'null'"
-        )
         _arm(host)
         _jev({"context.history": ("summary", 0.99)})
         await _say(client, tmp_path, bot_id, "greenhouse vent", lane)
@@ -351,6 +346,44 @@ async def test_a_window_that_starts_at_a_steering_message_still_injects(
         # Both older messages have left the window. The steering message has not.
         asked = _message(tmp_path, {"turn": row["id"]})
         assert set(_events(tmp_path)[-1]["injected"]) == {_message(tmp_path, turns[0]), asked}
+
+
+@pytest.mark.parametrize("scope", ["thread", "bot"])
+async def test_a_message_that_still_waits_its_turn_is_not_an_older_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None, scope: str
+) -> None:
+    """A queued turn is dated when it was queued, which can be before the window began."""
+    from sevn.runtime.models import use_model
+
+    monkeypatch.setenv("SEVN_MEMORY__HISTORY_RECALL_SCOPE", scope)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL])
+        lane = turns[0]["agent"]
+        pause, recorded = asyncio.Event(), asyncio.Event()
+        use_model(
+            function_model([{"kind": "text", "text": "done"}], pause=pause, recorded=recorded)
+        )
+        await _post(client, bot_id, "quokka", lane)
+        await asyncio.wait_for(recorded.wait(), 10)
+        await _post(client, bot_id, "wombat", lane)
+        # Its window is the wombat turn alone, which starts after all of these are queued.
+        _jev({"context.history": ("summary", 0.99)})
+        await _post(client, bot_id, "greenhouse vent", lane)
+        last = await _post(client, bot_id, "greenhouse vent later", lane)
+        pause.set()
+        await _job_done(tmp_path, last)
+        (waited,) = fetch_all(
+            tmp_path, "SELECT id FROM messages WHERE parts LIKE '%greenhouse vent later%'"
+        )
+        event = _events(tmp_path)[0]
+        assert event["injected"] == [_message(tmp_path, turns[0])]
+        assert event["candidates"] == 1
+        # Once its turn is over, a message is an older one like any other.
+        await _say(client, tmp_path, bot_id, "numbat", lane)
+        await _say(client, tmp_path, bot_id, "greenhouse", lane)
+        assert waited["id"] in _events(tmp_path)[-1]["injected"]
 
 
 async def test_a_lane_stored_without_turn_names_waits_for_new_turns(

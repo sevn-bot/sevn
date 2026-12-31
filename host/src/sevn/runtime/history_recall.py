@@ -15,7 +15,7 @@ from pydantic_ai.messages import (
     TextPart,
     UserPromptPart,
 )
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +27,7 @@ from sevn.log import logger
 from sevn.memory.recall import RecallReport
 from sevn.runtime.base import TurnContext
 from sevn.runtime.context_selection import starts_turn
-from sevn.store.models import Message, Turn
+from sevn.store.models import Message, Thread, Turn
 from sevn.tools.history import search_messages
 
 _CANDIDATES = 20
@@ -102,6 +102,7 @@ class HistoryExcerpts:
                 session,
                 self._bot_id,
                 turn.agent.thread_id,
+                turn.turn_id,
                 query,
                 window_of(older, visible),
                 settings,
@@ -167,21 +168,22 @@ async def select_excerpts(
     session: AsyncSession,
     bot_id: str,
     thread_id: str,
+    turn_id: str,
     text: str,
     window: Window,
     settings: MemorySettings,
 ) -> tuple[list[str], RecallReport]:
     """The excerpt lines for the message ``text``, best first, and what to record of them.
 
-    Only messages older than the window count. A database error selects nothing and does not
-    fail the turn.
+    Only messages older than the window count, and only of turns that were over when
+    ``turn_id`` began. A database error selects nothing and does not fail the turn.
     """
     budget = settings.history_recall_budget
     if window.oldest is None:
         # A lane stored before prompts named their turn. Its recent turns do so soon.
         return [], RecallReport(mode="none", budget_bytes=budget, source="history")
     try:
-        recent = await _recent_turns(session, thread_id, window)
+        excluded = await _not_older(session, bot_id, thread_id, turn_id, window)
         visible = await _visible_messages(session, window) | window.excerpted
         hits = await search_messages(
             session,
@@ -190,7 +192,7 @@ async def select_excerpts(
             # Leave room, so a message the model still has does not hide another.
             _CANDIDATES + len(visible),
             thread_id=thread_id if settings.history_recall_scope == "thread" else None,
-            exclude_turn_ids=recent,
+            exclude_turn_ids=excluded,
             include_hidden=False,
             snippet_tokens=_SNIPPET_TOKENS,
         )
@@ -244,13 +246,32 @@ def without_excerpts(text: str) -> str:
     return before + after if start and end else text
 
 
-async def _recent_turns(session: AsyncSession, thread_id: str, window: Window) -> list[str]:
-    """The lane's turns after the one the window starts in, also failed and queued ones."""
-    started = await session.scalar(select(Turn.started_at).where(Turn.id == window.oldest))
-    turns = select(Turn.id).where(Turn.thread_id == thread_id, Turn.id != window.oldest)
-    if started is not None:
-        turns = turns.where(Turn.started_at >= started)
-    return list(await session.scalars(turns))
+async def _not_older(
+    session: AsyncSession, bot_id: str, thread_id: str, turn_id: str, window: Window
+) -> list[str]:
+    """Turns whose messages are not older ones: of the lane since its window began, and any of
+    the bot that was not over when this turn began.
+
+    ``started_at`` alone is not enough. A queued turn is dated when it was queued, and dated
+    again when it runs, so one that still waits can look older than the window.
+    """
+    began = select(Turn.started_at).where(Turn.id == turn_id).scalar_subquery()
+    oldest = select(Turn.started_at).where(Turn.id == window.oldest).scalar_subquery()
+    return list(
+        await session.scalars(
+            select(Turn.id)
+            .join(Thread, Thread.id == Turn.thread_id)
+            .where(
+                Thread.bot_id == bot_id,
+                Turn.id != window.oldest,
+                or_(
+                    Turn.finished_at.is_(None),
+                    Turn.finished_at > began,
+                    and_(Turn.thread_id == thread_id, Turn.started_at >= oldest),
+                ),
+            )
+        )
+    )
 
 
 async def _visible_messages(session: AsyncSession, window: Window) -> set[str]:
