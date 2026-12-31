@@ -50,6 +50,30 @@ class ContextUsage(BaseModel):
     compactions: list[str]
 
 
+type RecallSource = Literal["memory", "history"]
+type RecallMode = Literal["query", "fallback", "whole", "all", "none", "error"]
+
+
+class RecallUsage(BaseModel):
+    """What one turn's prompt gained from stored text (``turn.recall``): ids and sizes only.
+
+    ``mode`` says how it was chosen: by the message (``query``), the newest for a message
+    without usable words (``fallback``), a small set sent whole (``whole``), selection turned
+    off (``all``), nothing qualified (``none``) or a failed search (``error``).
+    """
+
+    bot_id: str
+    agent_id: str
+    turn_id: str
+    source: RecallSource
+    mode: RecallMode
+    injected: list[str]
+    skipped: list[str]
+    candidates: int
+    budget_bytes: int
+    used_bytes: int
+
+
 class HistoryResult(BaseModel):
     actions: list[ToolAction]
     context: ContextUsage | None = None

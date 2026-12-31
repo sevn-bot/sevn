@@ -36,13 +36,14 @@ from sevn.domain.workspace import drop_locks
 from sevn.evals.online import maybe_sample
 from sevn.log import logger, redact_string
 from sevn.memory.context import capture_after_turn
+from sevn.memory.recall import RecallReport
 from sevn.memory.store import MemoryStore
 from sevn.notify import publish_turn_notification
 from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, turn_span
 from sevn.protocol.hub import Hub
 from sevn.routines.outcomes import assess_silence, finish_run, silence_allowed, start_run, wait_run
 from sevn.routines.webhooks import model_text
-from sevn.runtime.activity import context_sample, record_action
+from sevn.runtime.activity import context_sample, recall_sample, record_action
 from sevn.runtime.approvals import (
     auto_low,
     pending_row,
@@ -461,6 +462,9 @@ class TurnRunner:
             await context_sample(self._hub, bot.id, agent.id, turn_id, used, window, compacted)
             reported = True
 
+        async def recalled(report: RecallReport) -> None:
+            await recall_sample(self._hub, bot.id, agent.id, turn_id, report)
+
         context = TurnContext(
             agent=agent,
             bot=bot,
@@ -472,6 +476,8 @@ class TurnRunner:
             ephemeral=job.origin == "chit_chat",
             routine_silence=job.routine_silence,
             report_context=sample,
+            query=job.text,
+            report_recall=recalled,
         )
         parts: list[str] = []
         tool_calls: dict[str, deque[str]] = defaultdict(deque)

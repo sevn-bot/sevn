@@ -168,9 +168,24 @@ class DecisionThresholds(BaseModel):
 
 
 class MemorySettings(BaseModel):
-    """Pinned memories share one byte budget (D9). Absent config keeps 4 KB."""
+    """Pinned memories share one byte budget (D9). Absent config keeps 4 KB.
+
+    Recall memories are chosen per turn from the message. Sizes are UTF-8 bytes of memory text.
+    """
 
     pinned_budget: int = 4096
+    recall_mode: Literal["retrieved", "all"] = "retrieved"
+    """``all`` puts every recall memory in the prompt, whatever the message is about."""
+    recall_whole_budget: int = Field(default=4096, ge=0)
+    """A bot whose recall memories total at most this many bytes gets all of them."""
+    recall_top_k: int = Field(default=5, ge=0)
+    """The most recall memories one turn adds."""
+    recall_turn_budget: int = Field(default=1024, ge=0)
+    """The most bytes one turn adds. A memory that does not fit is left out whole."""
+    recall_min_terms: int = Field(default=2, ge=1)
+    """Words a memory must share with the message, or all of them in a shorter message."""
+    recall_fallback_k: int = Field(default=3, ge=0)
+    """How many of the newest recall memories a message without usable words adds."""
 
 
 class DecisionsSettings(BaseModel):
