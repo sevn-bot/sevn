@@ -719,7 +719,7 @@ jobs:
         run: make build-xcframework
 
       - name: Upload XCFramework
-        uses: actions/upload-artifact@babccce4d52df4829a72cd2bbbf9a0f1f8568d4b # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -739,7 +739,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -795,7 +795,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -838,7 +838,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -863,7 +863,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
