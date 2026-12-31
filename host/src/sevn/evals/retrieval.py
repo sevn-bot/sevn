@@ -187,7 +187,7 @@ async def _ask(session: AsyncSession, dataset: RetrievalDataset, query: Retrieva
             error = error or "recall_turn"
         if query.kind in UNANSWERED:
             scores[TURN_HIT] = 0.0 if injected else 1.0
-        elif query.answers:
+        else:
             pinned = {row.id for row in dataset.corpus.memories if row.tier == "pinned"}
             scores[TURN_HIT] = 1.0 if query.answers & (pinned | set(injected)) else 0.0
     rows = (*dataset.corpus.memories, *dataset.corpus.messages)

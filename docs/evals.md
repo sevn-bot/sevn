@@ -218,7 +218,7 @@ queries:
 |---|---|
 | `corpus.memories` | Rows with `id`, `bot`, `text`, `age` in days, and `tier` (`recall` or `pinned`, by default `recall`) |
 | `corpus.messages` | In place of memories: rows with `id`, `bot`, `thread`, `role`, `text`, and `order`, their place in time |
-| `queries` | `id`, `class`, the asking `bot`, `text`, and `relevant`: row ids with grade 2 (the answer) or 1 (related) |
+| `queries` | `id`, `class`, the asking `bot`, `text`, and `relevant`: row ids with grade 2 (the answer) or 1 (related). A query with an answer needs at least one grade 2 |
 
 Ids are letters, digits, `_`, `.` and `-`, because reports show them. Reports and exports never hold the text. A bot whose recall memories total at most 4 KB gets all of them every turn, so use a larger corpus to measure `recall_turn`.
 

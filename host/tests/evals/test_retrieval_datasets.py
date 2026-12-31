@@ -174,6 +174,7 @@ def test_dataset_with_a_secret_is_refused(home: Path, retrieval: Any) -> None:
         ("{answer: 2, old: 1}", "{foreign: 2}", "foreign"),
         ("{answer: 2, old: 1}", "{answer: 3}", "queries"),
         ("{answer: 2, old: 1}", "{}", "q-phrase"),
+        ("{answer: 2, old: 1}", "{old: 1}", "q-phrase"),
         ("relevant: {}}", "relevant: {answer: 1}}", "q-negative"),
         ("class: phrase", "class: other", "queries"),
         ("id: answer", "id: old", "old"),

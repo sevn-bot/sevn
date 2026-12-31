@@ -101,6 +101,8 @@ class _File(BaseModel):
             if bool(query.relevant) == (query.kind in UNANSWERED):
                 wanted = "no" if query.kind in UNANSWERED else "a"
                 raise ValueError(f"query {query.id}: class {query.kind} takes {wanted} label")
+            if query.relevant and not query.answers:
+                raise ValueError(f"query {query.id}: no label has grade 2, the answer")
             for item in query.relevant:
                 if owner.get(item) != query.bot:
                     raise ValueError(f"query {query.id}: {item} is not a row of bot {query.bot}")
