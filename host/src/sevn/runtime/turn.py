@@ -43,25 +43,14 @@ from sevn.observability.spans import ToolSpans, cli_tool_spans, turn_result, tur
 from sevn.protocol.hub import Hub
 from sevn.routines.outcomes import assess_silence, finish_run, silence_allowed, start_run, wait_run
 from sevn.routines.webhooks import model_text
-from sevn.runtime.activity import (
-    context_sample,
-    recall_sample,
-    record_action,
-    was_compacted,
-)
+from sevn.runtime.activity import context_sample, recall_sample, record_action
 from sevn.runtime.approvals import (
     auto_low,
     pending_row,
     question_message,
 )
-from sevn.runtime.base import (
-    HistoryGap,
-    Runtime,
-    ToolDecision,
-    TurnContext,
-    requested_model,
-)
-from sevn.runtime.context_selection import select_history, starts_turn, turn_profile
+from sevn.runtime.base import Runtime, ToolDecision, TurnContext, requested_model
+from sevn.runtime.context_selection import select_history, turn_profile
 from sevn.runtime.errors import QuotaStop, TurnError
 from sevn.runtime.events import ApprovalCall, RuntimeEvent
 from sevn.runtime.transfer import transfer_for
@@ -92,9 +81,6 @@ from sevn.store.models import Turn as TurnRow
 from sevn.tools.bots import complete_peer_job
 from sevn.tools.case_guard import require_case_runtime
 from sevn.tools.routine import mark_jobs_silent
-
-_COMPACTED_TURNS = 2
-"""Turns that compaction leaves whole: it keeps the last six messages of a request."""
 
 
 class TurnWatch(Protocol):
@@ -469,8 +455,6 @@ class TurnRunner:
             packet = await transfer_for(agent, bot)
             text = f"Runtime handoff\n{packet}\n\nCurrent request\n{job.text}"
             selected = None
-        # A resumed turn sends no new prompt, and a handoff packet carries the older messages.
-        gap = await _history_gap(agent.id, history, selected) if decisions is None else None
         reported = False
 
         async def sample(used: int | None, window: int | None, compacted: bool) -> None:
@@ -494,7 +478,6 @@ class TurnRunner:
             report_context=sample,
             query=job.text,
             report_recall=recalled,
-            history_gap=gap,
         )
         parts: list[str] = []
         tool_calls: dict[str, deque[str]] = defaultdict(deque)
@@ -835,19 +818,6 @@ class TurnRunner:
             await session.commit()
             for event in events:
                 await self._hub.relay(event)
-
-
-async def _history_gap(
-    agent_id: str, history: list[object] | None, selected: list[object] | None
-) -> HistoryGap | None:
-    """What this turn's request leaves out of the lane, or ``None`` when it is complete."""
-    if not history or not selected:
-        return None
-    if len(selected) < len(history):
-        return HistoryGap("trim", sum(1 for raw in selected if starts_turn(raw)))
-    if await was_compacted(agent_id):
-        return HistoryGap("compaction", _COMPACTED_TURNS)
-    return None
 
 
 def _traced_tools(

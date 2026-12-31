@@ -101,12 +101,8 @@ def retain_snapshot(
     messages: list[object], snapshot: dict[str, tuple[str, str, int]] | None
 ) -> None:
     """Attach application-only metadata to the latest retained user request."""
-    if snapshot is not None:
-        retain_metadata(messages, _SNAPSHOT, snapshot)
-
-
-def retain_metadata(messages: list[object], key: str, value: object) -> None:
-    """Store ``value`` under ``key`` with the latest user request. No model is sent it."""
+    if snapshot is None:
+        return
     for raw in reversed(messages):
         if not isinstance(raw, dict):
             continue
@@ -124,7 +120,7 @@ def retain_metadata(messages: list[object], key: str, value: object) -> None:
         body: dict[str, object] = (
             dict(cast("dict[str, object]", metadata)) if isinstance(metadata, dict) else {}
         )
-        body[key] = value
+        body[_SNAPSHOT] = snapshot
         message["metadata"] = body
         return
 

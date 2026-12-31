@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
@@ -41,14 +41,6 @@ class ToolDecision:
 
 
 @dataclass(frozen=True, slots=True)
-class HistoryGap:
-    """Why the model no longer sees the lane's older turns, and how many recent ones it does."""
-
-    reason: Literal["trim", "compaction"]
-    kept_turns: int
-
-
-@dataclass(frozen=True, slots=True)
 class TurnContext:
     """Inputs for one ``run_turn`` call."""
 
@@ -65,8 +57,6 @@ class TurnContext:
     query: str | None = None
     """The message alone, when ``text`` wraps it in a handoff. Stored text is searched with it."""
     report_recall: Callable[[RecallReport], Awaitable[None]] | None = None
-    history_gap: HistoryGap | None = None
-    """Set when older turns of the lane are missing from what this turn sends."""
 
 
 class Runtime(Protocol):

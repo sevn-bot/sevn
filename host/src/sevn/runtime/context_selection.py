@@ -19,7 +19,7 @@ def select_history(
     selected = history
     if profile.history != "full":
         # Start on a fresh user request so a tool return keeps its preceding call.
-        starts = [index for index, raw in enumerate(history) if starts_turn(raw)]
+        starts = [index for index, raw in enumerate(history) if _starts_turn(raw)]
         keep = (3 if profile.history == "recent" else 1) + int(resuming)
         if len(starts) > keep:
             selected = history[starts[-keep] :]
@@ -28,8 +28,7 @@ def select_history(
     return selected
 
 
-def starts_turn(raw: object) -> bool:
-    """Whether a stored message is the user prompt that opened a turn."""
+def _starts_turn(raw: object) -> bool:
     msg = object_dict(raw)
     if not msg or msg.get("kind") != "request":
         return False
