@@ -116,7 +116,16 @@ def read_layout(layout_id: str | None = None) -> dict[str, MacKey]:
             length = ctypes.c_ulong(0)
             units = (ctypes.c_uint16 * 4)()
             carbon.UCKeyTranslate(
-                layout, code, 0, state, _ANSI_KEYBOARD, 0, dead, len(units), length, units
+                layout,
+                code,
+                0,
+                state,
+                _ANSI_KEYBOARD,
+                0,
+                ctypes.byref(dead),
+                len(units),
+                ctypes.byref(length),
+                units,
             )
             # A dead key types nothing by itself, so it has no character here.
             char = bytes(units)[: length.value * 2].decode("utf-16-le", "ignore")

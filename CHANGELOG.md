@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Docker images: pin the C++ compiler that builds `sevn-link`.
 - Computer panel: keep the bot paused when a second view takes control while the first one gives it up.
 - macOS app: do not show text of a finished reply again after switching from the backup connection to the direct link.
 - Computer panel: release a mouse button held in the bot's browser even after its request for help has ended, and refuse to open a view that was stopped while it was opening.
