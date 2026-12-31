@@ -1,4 +1,5 @@
 version: 2
+# Major versions are upgraded by hand. Dependabot still opens security updates.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -8,6 +9,9 @@ updates:
       github-actions-routine:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: uv
     directories: ["/", "/spikes/0003-cli-runtimes", "/spikes/0004-a2ui/python"]
     schedule: {interval: weekly}
@@ -16,6 +20,9 @@ updates:
       uv-routine:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directories: ["/web", "/edge", "/apps/linux", "/spikes/0004-a2ui/web", "/spikes/0002-link-webrtc/harness"]
     schedule: {interval: weekly}
@@ -24,6 +31,9 @@ updates:
       npm-routine:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
     directories: ["/link", "/apps/linux/src-tauri", "/spikes/0002-link-webrtc", "/spikes/0005-apple-packaging/helper"]
     schedule: {interval: weekly}
@@ -32,6 +42,9 @@ updates:
       cargo-routine:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: swift
     directories: ["/apps/apple/Packages/SevnKit", "/apps/apple/Packages/SevnUI", "/spikes/0004-a2ui/apple"]
     schedule: {interval: weekly}
@@ -40,6 +53,9 @@ updates:
       swift-routine:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /deploy
     schedule: {interval: weekly}
@@ -48,3 +64,6 @@ updates:
       docker-routine:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
