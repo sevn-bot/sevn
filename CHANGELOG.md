@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- CI: give the browser tests up to 5 minutes, stop stuck host and browser test jobs early, and print where a host test is stuck after 5 minutes.
 - CI: run the Apple jobs on `test` again. The workflow pinned two artifact actions to commits that do not exist.
 - Docker images: pin the C++ compiler that builds `sevn-link`.
 - Computer panel: keep the bot paused when a second view takes control while the first one gives it up.

@@ -7,6 +7,8 @@ members = ["host"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["host/tests"]
+# Print every thread's stack when one test runs this long, so a hang names its test.
+faulthandler_timeout = 300
 markers = [
   "live: requires credentials or a live service",
 ]

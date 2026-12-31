@@ -151,6 +151,7 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.required), 'test-host')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -318,6 +319,7 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.required), 'e2e')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -408,6 +410,7 @@ jobs:
     needs: changes
     if: contains(fromJSON(needs.changes.outputs.required), 'host-arch')
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     container:
       image: archlinux:base
       options: --privileged --init
