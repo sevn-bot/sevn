@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal, cast
@@ -71,6 +71,12 @@ _SEARCH = text(
     "ORDER BY bm25(memories_fts), memories.created_at DESC, memories.id LIMIT :limit"
 )
 
+# ``length`` of a text counts characters; of a blob, bytes.
+_SIZES = text(
+    "SELECT tier, count(*), sum(length(CAST(text AS BLOB))) "
+    "FROM memories WHERE bot_id = :bot_id GROUP BY tier"
+)
+
 
 async def search_memories(
     session: AsyncSession, bot_id: str, query: str, limit: int
@@ -85,6 +91,39 @@ async def search_memories(
         return []
     result = await session.execute(_SEARCH, {"bot_id": bot_id, "query": match, "limit": limit})
     return [_from_mapping(cast("Mapping[str, object]", dict(row))) for row in result.mappings()]
+
+
+async def list_memories(session: AsyncSession, bot_id: str) -> list[MemoryRecord]:
+    """Committed memories for ``bot_id``, oldest first."""
+    rows = await session.scalars(
+        select(MemoryRow).where(MemoryRow.bot_id == bot_id).order_by(MemoryRow.created_at)
+    )
+    return [_from_row(row) for row in rows]
+
+
+async def newest_recall(
+    session: AsyncSession, bot_id: str, limit: int, *, excluding: Collection[str] = ()
+) -> list[MemoryRecord]:
+    """``bot_id``'s most recently updated recall memories, then by id."""
+    rows = await session.scalars(
+        select(MemoryRow)
+        .where(
+            MemoryRow.bot_id == bot_id,
+            MemoryRow.tier == "recall",
+            MemoryRow.id.not_in(excluding),
+        )
+        .order_by(MemoryRow.updated_at.desc(), MemoryRow.id)
+        .limit(limit)
+    )
+    return [_from_row(row) for row in rows]
+
+
+async def tier_sizes(session: AsyncSession, bot_id: str) -> dict[str, tuple[int, int]]:
+    """Per tier: how many committed memories ``bot_id`` has, and their UTF-8 bytes."""
+    result = await session.execute(_SIZES, {"bot_id": bot_id})
+    return {
+        _text_cell(tier): (_int_cell(count), _int_cell(size)) for tier, count, size in result.all()
+    }
 
 
 class MemoryStore:
@@ -252,14 +291,7 @@ class MemoryStore:
     async def list_for(self, bot_id: str) -> list[MemoryRecord]:
         """Committed memories for ``bot_id``, oldest first."""
         async with open_session() as session:
-            rows = list(
-                await session.scalars(
-                    select(MemoryRow)
-                    .where(MemoryRow.bot_id == bot_id)
-                    .order_by(MemoryRow.created_at)
-                )
-            )
-            return [_from_row(row) for row in rows]
+            return await list_memories(session, bot_id)
 
     async def stage_delete(self, bot_id: str, memory_id: str, *, turn_id: str) -> None:
         """Stage a delete, or drop an insert from the same turn."""
