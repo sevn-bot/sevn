@@ -180,6 +180,8 @@ class PydanticAIRuntime:
                 prior=bool(turn.message_history),
                 history=turn.message_history or [],
                 mode=memory_mode,
+                query=turn.query,
+                on_recall=turn.report_recall,
             )
             if deferred is None
             else turn.text
