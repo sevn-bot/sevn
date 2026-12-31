@@ -19,6 +19,7 @@ from collections.abc import Generator, Mapping, Sequence
 from typing import Final, NamedTuple, cast
 
 from sevn.computer.errors import ComputerError
+from sevn.computer.mac_layout import active_layout
 from sevn.contracts.errors import JsonValue
 from sevn.log import logger
 
@@ -452,18 +453,20 @@ def _mac_flags(mods: list[str]) -> int:
 
 
 def _mac_keycode(key: str) -> tuple[int, int] | None:
-    name = key.lower()
-    if name in _MAC_KEYCODES:
-        return _MAC_KEYCODES[name], 0
-    if len(key) == 1:
-        if key.isupper() or key in _SHIFTED_BASE:
-            base = _SHIFTED_BASE.get(key, key.lower())
-            keycode = _MAC_KEYCODES.get(base)
-            return (keycode, _MAC_FLAGS["shift"]) if keycode is not None else None
-        keycode = _MAC_KEYCODES.get(key.lower())
-        if keycode is not None:
-            return keycode, 0
-    return None
+    """The key and extra flags for ``key`` on the active keyboard layout."""
+    if len(key) != 1 or key == " ":
+        code = _MAC_KEYCODES.get(key.lower())
+        return None if code is None else (code, 0)
+    layout = active_layout()
+    found = layout.get(key)
+    if found is not None:
+        return found.code, _MAC_FLAGS["shift"] if found.shift else 0
+    # Layouts without Latin letters keep the US keys for shortcuts, as macOS does.
+    base = _SHIFTED_BASE.get(key, key.lower())
+    code = _MAC_KEYCODES.get(base)
+    if code is None:
+        return None
+    return code, _MAC_FLAGS["shift"] if base != key else 0
 
 
 _BUTTON_NAMES: Final[dict[str, int]] = {
@@ -635,13 +638,13 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             cg.CGEventPost(0, cg_event)
             cg.CFRelease(cg_event)
 
-    def post_unicode(text: str, event_flags: int) -> None:
+    def post_unicode(text: str, event_flags: int, keycode: int = 0) -> None:
         for chunk in _utf16_chunks(text):
             if not chunk:
                 continue
             units = (ctypes.c_uint16 * len(chunk))(*chunk)
-            down = cg.CGEventCreateKeyboardEvent(None, 0, True)
-            up = cg.CGEventCreateKeyboardEvent(None, 0, False)
+            down = cg.CGEventCreateKeyboardEvent(None, keycode, True)
+            up = cg.CGEventCreateKeyboardEvent(None, keycode, False)
             if down and up:
                 cg.CGEventKeyboardSetUnicodeString(down, len(chunk), units)
                 cg.CGEventKeyboardSetUnicodeString(up, len(chunk), units)
@@ -707,8 +710,15 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
         key = cast("str", event.get("key", ""))
         if _is_modifier_key(key):
             return
-        resolved = _mac_keycode(key)
-        if resolved is not None:
+        shortcut = bool(flags & ~_MAC_FLAGS["shift"])
+        # Caps Lock must not turn a shortcut into its Shift variant.
+        resolved = _mac_keycode(key.lower() if shortcut else key)
+        if len(key) == 1 and key != " " and key.isprintable() and not shortcut:
+            # The user's keyboard already made this character. The key only helps programs
+            # that look at it, so the text stays right even when the layout is unknown.
+            keycode, extra = resolved or (0, 0)
+            post_unicode(key, extra, keycode)
+        elif resolved is not None:
             keycode, extra = resolved
             event_flags = flags | extra
             for is_down in (True, False):

@@ -2261,6 +2261,116 @@ def test_mac_injection_maps_drags_buttons_and_forward_delete(
     assert len(key_events) == sent, "pure modifier taps are no-ops on macOS"
 
 
+_SHIFT = 1 << 17
+_COMMAND = 1 << 20
+
+
+@pytest.mark.parametrize(
+    ("event", "layout", "expected"),
+    [
+        ({"key": "a"}, "french", (12, 0, "a")),
+        ({"key": "A", "mods": ["shift"]}, "french", (12, _SHIFT, "A")),
+        ({"key": "7", "mods": []}, "french", (26, _SHIFT, "7")),
+        ({"key": "é", "mods": []}, "french", (19, 0, "é")),
+        ({"key": "/", "mods": ["shift"]}, "us", (44, 0, "/")),
+        ({"key": "ж"}, "us", (0, 0, "ж")),
+        ({"key": "a", "mods": ["meta"]}, "french", (12, _COMMAND, None)),
+        ({"key": "q", "mods": ["meta"]}, "french", (0, _COMMAND, None)),
+        ({"key": "A", "mods": ["meta"]}, "french", (12, _COMMAND, None)),
+        ({"key": "z", "mods": ["meta", "shift"]}, "french", (13, _COMMAND | _SHIFT, None)),
+        ({"key": "c", "mods": ["meta"]}, "russian", (8, _COMMAND, None)),
+        ({"key": "a", "mods": ["meta"]}, "unknown", (0, _COMMAND, None)),
+        ({"key": "Enter", "mods": ["shift"]}, "french", (36, _SHIFT, None)),
+    ],
+)
+def test_mac_keys_follow_the_host_layout(
+    monkeypatch: pytest.MonkeyPatch,
+    event: dict[str, object],
+    layout: str,
+    expected: tuple[int, int, str | None],
+) -> None:
+    from unittest.mock import MagicMock
+
+    from sevn.computer import control
+    from sevn.computer.mac_layout import MacKey
+
+    layouts = {
+        "french": {
+            "a": MacKey(12, False),
+            "A": MacKey(12, True),
+            "q": MacKey(0, False),
+            "z": MacKey(13, False),
+            "é": MacKey(19, False),
+            "7": MacKey(26, True),
+        },
+        "us": {"/": MacKey(44, False), "?": MacKey(44, True)},
+        "russian": {"\u0441": MacKey(8, False)},
+        "unknown": {},
+    }
+    cg = MagicMock()
+    cg.CGEventCreateKeyboardEvent.side_effect = lambda _source, code, down: (code, down)
+    monkeypatch.setattr(control.ctypes, "CDLL", lambda _path: cg)
+    monkeypatch.setattr(control, "active_layout", lambda: layouts[layout])
+    control._inject_macos({"t": "key", **event}, 0.0, 0.0, 100, 100)
+
+    code, flags, text = expected
+    assert [call.args[1] for call in cg.CGEventPost.call_args_list] == [(code, True), (code, False)]
+    assert {call.args[1] for call in cg.CGEventSetFlags.call_args_list} == (
+        {flags} if flags or text is None else set()
+    )
+    typed = {
+        bytes(call.args[2]).decode("utf-16-le")
+        for call in cg.CGEventKeyboardSetUnicodeString.call_args_list
+    }
+    assert typed == (set() if text is None else {text})
+
+
+def test_mac_layout_is_cached_briefly_and_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from sevn.computer import mac_layout
+
+    now = [100.0]
+    outputs: list[bytes | Exception] = [
+        b'{"a": [12, false]}',
+        subprocess.TimeoutExpired("layout", 2),
+        b"not json",
+    ]
+    environments: list[object] = []
+
+    def run(argv: list[str], **options: Any) -> object:
+        environments.append(options["env"])
+        output = outputs.pop(0)
+        if isinstance(output, Exception):
+            raise output
+        return subprocess.CompletedProcess(argv, 0, output, b"")
+
+    monkeypatch.setattr(mac_layout, "_cached", None)
+    monkeypatch.setattr(mac_layout.sys, "platform", "darwin")
+    monkeypatch.setattr(mac_layout.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(mac_layout.subprocess, "run", run)
+    for _ in range(2):
+        assert mac_layout.active_layout() == {"a": (12, False)}
+    assert len(outputs) == 2, "the second lookup is cached"
+    for _ in range(2):
+        now[0] += 6
+        assert mac_layout.active_layout() == {}
+    assert all(set(env) == {"HOME"} for env in environments), "no host secrets are passed on"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads macOS keyboard layouts")
+def test_mac_layout_reads_real_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sevn.computer import mac_layout
+
+    french = mac_layout.read_layout("com.apple.keylayout.French")
+    assert (french["a"], french["q"], french["1"]) == ((12, False), (0, False), (18, True))
+    assert "^" not in french, "a dead key types nothing by itself"
+    assert mac_layout.read_layout("com.apple.keylayout.US")["a"] == (0, False)
+    assert mac_layout.read_layout("com.apple.keylayout.none") == {}
+    monkeypatch.setattr(mac_layout, "_cached", None)
+    assert mac_layout.active_layout() == mac_layout.read_layout(), "read by a separate process"
+
+
 def test_x11_injection_maps_drags_buttons_and_forward_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
