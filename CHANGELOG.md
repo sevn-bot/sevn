@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Memory search, history search, the memories a turn adds and its history excerpts no longer match on function words alone ("what", "is", "the"; English, German, French and Spanish), so a question without a stored answer usually finds nothing instead of unrelated rows.
 - After a compaction or a trimmed history, add short excerpts of matching earlier messages to the turn. They are screened, labelled as untrusted data and switched off with `memory.history_recall = false`. Add `sevn evals run retrieval`, which scores memory and history search with Recall@5 and nDCG@10.
 - Refuse a replayed edge pairing request even when the edge changes the unauthenticated end of its nonce, undo unconfirmed edge pairings at startup when the link is off, and stop at a broken pairing link pasted into the host address or code field. The pairing page also asks for the address when a link without one is pasted there, and a typed short code no longer uses the edge of an earlier link.
 - Let a browser pair again with a host it already knows after the host moved to another edge or dropped its direct address, and ask before replacing the profile while the pairing link is still unused.

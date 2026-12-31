@@ -105,3 +105,47 @@ def test_clip_cuts_at_a_character_boundary() -> None:
     fts = _fts()
     assert fts.clip("é" * 5, 10) == "é" * 5
     assert fts.clip("é" * 6, 11) == "é" * 5 + "…"
+
+
+def test_common_words_do_not_qualify_a_row() -> None:
+    fts = _fts()
+    assert fts.telling_terms("what is the colour of our kettle") == ["colour", "kettle"]
+    match = fts.match_query("what is the colour of our kettle")
+    assert match == '"colour" OR "kettle" OR "what is the colour of our kettle"'
+    rows = _index("the roof is old", "what we do is our own thing", "a kettle", "colour chart")
+    assert _found(rows, match) == ["2", "3"]
+
+
+@pytest.mark.parametrize(
+    ("query", "kept"),
+    [
+        ("Wo ist denn unser Reisepass?", ["reisepass"]),
+        ("die Leiter und das Seil", ["leiter", "seil"]),
+        ("Hast du das für mich notiert, Lötkolben", ["notiert", "lötkolben"]),
+        ("Où est notre échelle ?", ["échelle"]),
+        ("est-ce que tu as la perceuse", ["perceuse"]),
+        ("¿Dónde está nuestra escalera?", ["escalera"]),
+        ("donde esta la escalera", ["escalera"]),
+        ("didn't we've they're isn't ladder", ["ladder"]),
+        # A language without a list keeps every word.
+        ("gdzie jest nasza drabina", ["gdzie", "jest", "nasza", "drabina"]),
+    ],
+)
+def test_common_words_of_several_languages(query: str, kept: list[str]) -> None:
+    assert _fts().telling_terms(query) == kept
+
+
+@pytest.mark.parametrize(
+    "word",
+    # Each is a function word in one listed language and names a thing in another one.
+    ["car", "may", "bin", "hat", "man", "son", "sea", "war", "été", "ai", "eu", "dos", "fur"],
+)
+def test_a_word_with_a_meaning_elsewhere_is_never_common(word: str) -> None:
+    assert _fts().telling_terms(word) == [word]
+
+
+def test_only_common_words_match_as_a_phrase() -> None:
+    fts = _fts()
+    rows = _index("tickets for the who", "who has the tickets", "the roof")
+    assert _found(rows, fts.match_query("the who")) == ["0"]
+    assert _found(rows, fts.match_query("who")) == ["0", "1"]

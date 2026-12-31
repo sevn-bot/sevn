@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fakes.fake_jev import FakeJev
+from fakes.fake_jev import FakeJev, dump_requests
 from fakes.models import function_model
 from support.canary import canary, model_request_payloads, reset_model_requests
 from support.chat import (
@@ -213,6 +213,25 @@ async def test_no_gap_injects_nothing_and_emits_nothing(
         # The same lane, once trimmed, gets them.
         await _say(client, tmp_path, bot_id, _ASK, turns[0]["agent"])
         assert _TAG in _prompt()
+
+
+async def test_common_words_alone_bring_no_excerpt_and_no_screening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        texts = _with_detail()
+        texts[0] = "thanks, what is the plan"
+        turns = await _lane(client, tmp_path, bot_id, [*texts, "quokka", "wombat", "numbat"])
+        fake = _jev(_RECENT)
+        for text in ("what is the best chess opening", "thanks", "what is the"):
+            await _say(client, tmp_path, bot_id, text, turns[0]["agent"])
+            assert _TAG not in _prompt()
+            assert _events(tmp_path)[-1]["mode"] == "none"
+        assert _message(tmp_path, turns[0]) not in dump_requests(fake)
+        await _say(client, tmp_path, bot_id, _ASK, turns[0]["agent"])
+        assert len(_block(_prompt())) == 1
 
 
 async def test_a_compacted_request_injects(

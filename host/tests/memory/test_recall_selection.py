@@ -262,3 +262,27 @@ async def test_selection_error_reports_error_and_selects_nothing(
     assert (report.mode, report.injected, report.selected) == ("error", (), ())
     assert len(logs) == 1
     assert "orchid" not in logs[0]
+
+
+async def test_common_words_alone_never_qualify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bot_id = await _bot(tmp_path, monkeypatch)
+    _filler(tmp_path, bot_id)
+    seed_memory(tmp_path, bot_id, "what is left of the paint is in the attic", minute=100)
+    report = await _select(bot_id, "what is the best chess opening")
+    assert (report.mode, report.injected, report.candidates) == ("none", (), 0)
+    # Nor does a message of common words only, and it is not one without words either.
+    for text in ("what is it", "what", "and then?"):
+        report = await _select(bot_id, text)
+        assert (report.mode, report.injected, report.candidates) == ("none", (), 0)
+
+
+async def test_one_telling_word_and_a_common_one_qualify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bot_id = await _bot(tmp_path, monkeypatch)
+    _filler(tmp_path, bot_id)
+    wanted = seed_memory(tmp_path, bot_id, "the gazette is edited by Marta", minute=100)
+    report = await _select(bot_id, "who edits the gazette")
+    assert report.injected == (wanted,)
