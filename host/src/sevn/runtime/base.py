@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.runtime.events import RuntimeEvent
+
+if TYPE_CHECKING:
+    from sevn.memory.recall import RecallReport
 
 requested_model: ContextVar[str | None] = ContextVar("requested_runtime_model", default=None)
 
@@ -51,6 +54,9 @@ class TurnContext:
     ephemeral: bool = False
     routine_silence: bool = False
     report_context: Callable[[int | None, int | None, bool], Awaitable[None]] | None = None
+    query: str | None = None
+    """The message alone, when ``text`` wraps it in a handoff. Stored text is searched with it."""
+    report_recall: Callable[[RecallReport], Awaitable[None]] | None = None
 
 
 class Runtime(Protocol):

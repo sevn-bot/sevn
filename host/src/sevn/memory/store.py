@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Mapping
+import json
+from collections.abc import AsyncGenerator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal, cast
@@ -71,6 +72,30 @@ _SEARCH = text(
     "ORDER BY bm25(memories_fts), memories.created_at DESC, memories.id LIMIT :limit"
 )
 
+# ``length`` of a text counts characters; of a blob, bytes.
+_SIZES = text(
+    "SELECT tier, count(*), sum(length(CAST(text AS BLOB))) "
+    "FROM memories WHERE bot_id = :bot_id GROUP BY tier"
+)
+
+# ``shared`` counts the message's words a memory holds. The index does the counting, so it
+# reads the whole text and ignores accents exactly as the match itself does.
+_SEARCH_RECALL = text(
+    "WITH shared AS ("
+    "SELECT memories_fts.rowid AS row, count(*) AS words "
+    "FROM json_each(:terms) AS term JOIN memories_fts ON memories_fts MATCH term.value "
+    "GROUP BY memories_fts.rowid) "
+    "SELECT memories.id, memories.bot_id, memories.text, memories.tier, "
+    "memories.origin, memories.revision, shared.words "
+    "FROM memories JOIN memories_fts ON memories_fts.id = memories.id "
+    "JOIN shared ON shared.row = memories_fts.rowid "
+    "WHERE memories.bot_id = :bot_id AND memories.tier = 'recall' "
+    "AND memories.id NOT IN (SELECT value FROM json_each(:excluding)) "
+    "AND memories_fts MATCH :query "
+    "ORDER BY shared.words >= :needed DESC, bm25(memories_fts), "
+    "memories.created_at DESC, memories.id LIMIT :limit"
+)
+
 
 async def search_memories(
     session: AsyncSession, bot_id: str, query: str, limit: int
@@ -85,6 +110,72 @@ async def search_memories(
         return []
     result = await session.execute(_SEARCH, {"bot_id": bot_id, "query": match, "limit": limit})
     return [_from_mapping(cast("Mapping[str, object]", dict(row))) for row in result.mappings()]
+
+
+async def list_memories(session: AsyncSession, bot_id: str) -> list[MemoryRecord]:
+    """Committed memories for ``bot_id``, oldest first."""
+    rows = await session.scalars(
+        select(MemoryRow).where(MemoryRow.bot_id == bot_id).order_by(MemoryRow.created_at)
+    )
+    return [_from_row(row) for row in rows]
+
+
+async def newest_recall(
+    session: AsyncSession, bot_id: str, limit: int, *, excluding: Collection[str] = ()
+) -> list[MemoryRecord]:
+    """``bot_id``'s most recently updated recall memories, then by id."""
+    rows = await session.scalars(
+        select(MemoryRow)
+        .where(
+            MemoryRow.bot_id == bot_id,
+            MemoryRow.tier == "recall",
+            MemoryRow.id.not_in(excluding),
+        )
+        .order_by(MemoryRow.updated_at.desc(), MemoryRow.id)
+        .limit(limit)
+    )
+    return [_from_row(row) for row in rows]
+
+
+async def tier_sizes(session: AsyncSession, bot_id: str) -> dict[str, tuple[int, int]]:
+    """Per tier: how many committed memories ``bot_id`` has, and their UTF-8 bytes."""
+    result = await session.execute(_SIZES, {"bot_id": bot_id})
+    return {
+        _text_cell(tier): (_int_cell(count), _int_cell(size)) for tier, count, size in result.all()
+    }
+
+
+async def search_recall(
+    session: AsyncSession,
+    bot_id: str,
+    query: str,
+    words: Collection[str],
+    limit: int,
+    *,
+    needed: int,
+    excluding: Collection[str] = (),
+) -> list[tuple[MemoryRecord, int]]:
+    """``bot_id``'s recall memories that match ``query``, each with how many ``words`` it holds.
+
+    Memories holding at least ``needed`` words come first, so weaker matches never use up the
+    ``limit``. Then the most relevant, then the newest. ``words`` come from ``fts.terms``.
+    """
+    match = match_query(query)
+    if match is None:
+        return []
+    result = await session.execute(
+        _SEARCH_RECALL,
+        {
+            "bot_id": bot_id,
+            "query": match,
+            "terms": json.dumps([f'"{word}"' for word in words]),
+            "excluding": json.dumps(list(excluding)),
+            "needed": needed,
+            "limit": limit,
+        },
+    )
+    rows = [cast("Mapping[str, object]", dict(row)) for row in result.mappings()]
+    return [(_from_mapping(row), _int_cell(row["words"])) for row in rows]
 
 
 class MemoryStore:
@@ -252,14 +343,7 @@ class MemoryStore:
     async def list_for(self, bot_id: str) -> list[MemoryRecord]:
         """Committed memories for ``bot_id``, oldest first."""
         async with open_session() as session:
-            rows = list(
-                await session.scalars(
-                    select(MemoryRow)
-                    .where(MemoryRow.bot_id == bot_id)
-                    .order_by(MemoryRow.created_at)
-                )
-            )
-            return [_from_row(row) for row in rows]
+            return await list_memories(session, bot_id)
 
     async def stage_delete(self, bot_id: str, memory_id: str, *, turn_id: str) -> None:
         """Stage a delete, or drop an insert from the same turn."""

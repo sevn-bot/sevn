@@ -214,7 +214,7 @@ Every incoming message is routed, and the choice is written to the decision log.
 
 With the default provider, jev runs on every routed message. One redacted request chooses intent and target when no rule matches. A rule match fixes both. The same request selects context and, for a running or starting Pydantic AI target, whether to steer the current turn or queue the message. Answers and cancellations keep their defined effects. Claude queues. The log and chat distinguish injected steers from steers that arrived after the runtime stopped accepting input.
 
-The context profile selects full history, the last three user turns, or the task line and last turn. It also selects memory (full, diff or skip), sibling lane titles/statuses, and available attachments. Pydantic AI applies history selection to one request and retains the full lane archive. With recent or summary history, automatic and diff memory selections send a full memory block so retained snapshot metadata cannot hide a missing baseline. Claude owns its native session history and applies the sibling selection to its system prompt. Selecting a source never fetches new attachments or another lane's transcript.
+The context profile selects full history, the last three user turns, or the task line and last turn. It also selects memory (full, diff or skip), sibling lane titles/statuses, and available attachments. Pydantic AI applies history selection to one request and retains the full lane archive. With recent or summary history, automatic and diff memory selections send a full memory block (the pinned memories and the recall memories chosen for this message) so retained snapshot metadata cannot hide a missing baseline. Claude owns its native session history and applies the sibling selection to its system prompt. Selecting a source never fetches new attachments or another lane's transcript.
 
 The jev model defaults to `jev-1.13.0`. Set the `provider/typesafe` secret or `TYPESAFE_API_KEY`. In `decisions.thresholds`, intent defaults to 0.70 and target to 0.65. Delivery inherits the busy gate (0.60), and context inherits the intent gate. A rejected delivery choice keeps the original intent's behavior. If all context choices are rejected, the existing prompt is used. The routing call has a three-second deadline and no retries.
 
@@ -237,7 +237,22 @@ A bot stores memories in two tiers, `pinned` and `recall`, and searches them wit
 
 `memory.search` and `history.search` match a row that holds any word of the query, whatever its case or accents. Words of one character are ignored, and the first 16 are used. The most relevant rows come first, a row that holds the query as a phrase ranks higher, and the newest wins a tie. `memory.search` returns at most 20 memories (default 5) and cuts a text at 1,000 bytes. `history.search` returns at most 50 messages (default 20) as short excerpts, and `history.read` returns the whole message. Both only search the bot's own rows, replace known secrets, and score the result for prompt injection before the bot sees it.
 
-The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
+Every turn carries the pinned memories. While a bot's recall memories total at most 4 KB, it carries all of those too. Above that size, each turn adds only the recall memories that fit the message: they must share at least two words with it (one, if the message is a single word), counting its first 16 words, and the most relevant come first. A message without usable words, such as an attachment alone, adds the three most recently updated ones instead. A turn adds at most five memories and 1,024 bytes, and a memory that does not fit is left out whole. The agent can still find the rest with `memory.search`. If the search fails, the turn runs without new recall memories.
+
+Set these keys under `[memory]` in `config.toml`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `recall_mode` | `"retrieved"` | `"all"` sends every recall memory to each lane, as earlier versions did |
+| `recall_whole_budget` | 4096 | Up to this many bytes of recall text, all of it is sent |
+| `recall_top_k` | 5 | Most recall memories one turn adds |
+| `recall_turn_budget` | 1024 | Most bytes one turn adds |
+| `recall_min_terms` | 2 | Words a memory must share with the message |
+| `recall_fallback_k` | 3 | Newest memories added for a message without usable words |
+
+Each prompt records a `turn.recall` event: the ids it added (`injected`), the ids that matched but did not fit (`skipped`), how they were chosen (`mode`), and byte counts. It never holds memory text or the message. `sevn probe events` prints it. Only Pydantic AI bots receive memories in the prompt; Claude Code, Codex and ACP bots do not.
+
+The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed: newly added memories, and edits and deletions of the ones the lane has already seen. When a long lane is compacted, one block of every memory it has seen replaces its older memory blocks, and the messages they came with are summarized. With `recall_mode = "all"`, compaction keeps those messages whole. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
 
 The host does not save a memory on its own. After a successful turn, a jev score of at least 0.8 that the user stated a durable fact or preference adds a one-line hint on that agent's next turn to consider `memory.save`.
 
