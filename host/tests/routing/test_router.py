@@ -238,6 +238,88 @@ async def test_steer_enqueues_into_running_pydantic_turn(
         _clear()
 
 
+def _store_json_null(home: Path, turn_id: object) -> None:
+    """Rewrite an empty archive the way hosts stored it before it became SQL NULL."""
+    with sqlite3.connect(home / "sevn.db", timeout=10) as connection:
+        changed = connection.execute(
+            "UPDATE turns SET model_messages = 'null' WHERE id = ?",
+            (turn_id,),
+        )
+        assert changed.rowcount == 1
+
+
+@pytest.mark.parametrize("older_row", [False, True], ids=["new-row", "older-row"])
+async def test_turn_after_a_steered_turn_keeps_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, older_row: bool
+) -> None:
+    """The steering message has its own finished turn, which holds no model messages."""
+    from sevn.runtime.worker import bind
+    from support.canary import model_request_payloads
+
+    reset_model_requests()
+    pause = asyncio.Event()
+    recorded = asyncio.Event()
+    load_modules("sevn.api.bots", "sevn.api.messages")
+    _install(
+        [{"message.intent": ("new_request", 0.95), "message.target_agent": ("none", 0.9)}],
+        pause=pause,
+        recorded=recorded,
+    )
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            bind(host.hub)
+            bot = await _create_bot(client)
+            first = await _send(client, bot["id"], "opening-marker draft the note")
+            lane = str(first["agent_id"])
+            await asyncio.wait_for(recorded.wait(), 10)
+            _clear()
+            _install(
+                [
+                    {
+                        "message.intent": ("steer", 0.95),
+                        "message.target_agent": (lane, 0.94),
+                        "delivery.mode": ("steer", 0.92),
+                    },
+                    {
+                        "message.intent": ("follow_up", 0.95),
+                        "message.target_agent": (lane, 0.94),
+                    },
+                ]
+            )
+            steered = await _send(client, bot["id"], "steer-marker add a date", agent_id=lane)
+            await _assert_consumed_turn_done(tmp_path, client, steered["job_id"])
+            pause.set()
+            await _job_done(tmp_path, first["job_id"])
+            if older_row:
+                (row,) = fetch_all(
+                    tmp_path,
+                    "SELECT turns.id FROM turns, json_each(turns.job_ids) WHERE value = ?",
+                    (steered["job_id"],),
+                )
+                await asyncio.to_thread(_store_json_null, tmp_path, row["id"])
+
+            reset_model_requests()
+            following = await _send(client, bot["id"], "next-marker shorten it", agent_id=lane)
+            assert following["agent_id"] == lane
+            await _job_done(tmp_path, following["job_id"])
+            sent = str(model_request_payloads()[0]["messages"])
+            assert "next-marker" in sent
+            assert "opening-marker" in sent
+            assert "steer-marker" in sent
+    finally:
+        pause.set()
+        _clear()
+
+
+async def _job_done(home: Path, job_id: object) -> None:
+    await poll_rows(
+        home,
+        "SELECT status FROM jobs WHERE id = ?",
+        (job_id,),
+        lambda rows: bool(rows) and rows[0]["status"] == "done",
+    )
+
+
 async def _waiting_question(home: Path, bot_id: str) -> tuple[str, str]:
     """Spawn an agent whose turn waits on one question. Returns ``(agent_id, pending_id)``."""
     from sevn.domain.agents import AgentService

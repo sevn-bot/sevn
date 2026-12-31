@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.computer.approvals import end_turn as end_computer_turn
@@ -898,13 +898,17 @@ async def _job_profile(session: AsyncSession, job: JobRow) -> ContextProfile:
 
 
 async def _previous_messages(agent_id: str) -> list[object] | None:
-    """History for a new turn. A waiting turn still ends on an open tool call."""
+    """History for a new turn. A waiting turn still ends on an open tool call.
+
+    A finished turn can hold no archive: a steering message or a lock notice never ran
+    a model. Older hosts stored JSON "null" for those, which SQL counts as not null.
+    """
     async with open_session() as session:
         row = await session.scalar(
             select(TurnRow)
             .where(TurnRow.agent_id == agent_id)
             .where(TurnRow.status == "done")
-            .where(TurnRow.model_messages.is_not(None))
+            .where(func.json_type(TurnRow.model_messages) == "array")
             .order_by(TurnRow.started_at.desc())
             .limit(1)
         )
