@@ -36,9 +36,78 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  mergecraft:
-    name: mergecraft review
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+  # Dependabot may be retriggered by a human. Route by PR author, never actor.
+  # Only the base branch verifier runs here, with a read-only token and no provider.
+  dependabot:
+    name: Verify Dependabot provenance
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout only the verifier from the trusted test commit
+        if: github.repository == 'sevn-bot/sevn' && github.base_ref == 'test'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts/dependabot_review.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Read current PR, signed commit and reviews
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="/repos/$GITHUB_REPOSITORY"
+          gh api "$repo/pulls/$PR" > pr.json
+          jq -e --arg head "$EXPECTED_HEAD" '.state == "open" and .draft == false and .head.sha == $head' pr.json
+          gh api "$repo/commits/$EXPECTED_HEAD" > commit.json
+          gh api --paginate "$repo/pulls/$PR/reviews?per_page=100" | jq -s 'add' > reviews.json
+          parent=$(jq -r '.parents[0].sha // empty' commit.json)
+          base=$(jq -r '.base.sha' pr.json)
+          ancestor=false
+          if [[ "$parent" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            status=$(gh api "$repo/compare/$parent...$base?per_page=1" --jq .status)
+            if [[ "$status" == identical || "$status" == ahead ]]; then ancestor=true; fi
+          fi
+          echo "ancestor=$ancestor" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the exact Dependabot change
+        id: verify
+        if: github.repository == 'sevn-bot/sevn' && github.base_ref == 'test'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          ANCESTOR: ${{ steps.evidence.outputs.ancestor }}
+        run: |
+          python3 -I .github/scripts/dependabot_review.py "$RUNNER_TEMP" "$EXPECTED_HEAD" "$ANCESTOR" >> "$GITHUB_OUTPUT"
+
+      - name: Require independent approval for changes outside the verified path
+        if: steps.verify.outputs.eligible != 'true'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -e --arg head "$EXPECTED_HEAD" '
+            [ .[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED") ]
+            | group_by(.user.id) | map(last)
+            | all(.state != "CHANGES_REQUESTED") and
+              any(.user.login == "alexhawat" and .state == "APPROVED" and .commit_id == $head)
+          ' "$RUNNER_TEMP/reviews.json" ||
+            { echo "::error::This change needs independent approval of the current commit."; exit 1; }
+
+  review:
+    name: mergecraft review attempts
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     # Room for the 40-minute review plus the 30-minute backup: the action's
     # timeout must end before the job's, or it never posts its completion check.
@@ -209,8 +278,37 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$PR" ]]; then echo "::error::No reviewer credentials"; exit 1; fi
-          gh api --paginate --slurp "/repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" |
-            jq -e --arg head "$HEAD_SHA" '
+          gh api --paginate "/repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" |
+            jq -se --arg head "$HEAD_SHA" '
               [ .[][] | select(.user.login == "alexhawat" and .state != "COMMENTED") ]
               | last | .state == "APPROVED" and .commit_id == $head' ||
             { echo "::error::Obtain maintainer approval of this commit and rerun the job."; exit 1; }
+
+  # One stable required check. A failed, cancelled or skipped selected job blocks it.
+  mergecraft:
+    name: mergecraft review
+    needs: [dependabot, review]
+    if: always() && (github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Confirm the selected review succeeded on the current head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.base_ref }}
+          RESULT: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && needs.dependabot.result || needs.review.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$RESULT" != "success" ]]; then
+            echo "::error::Required review result was $RESULT."
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            gh api "/repos/$GITHUB_REPOSITORY/pulls/$PR" |
+              jq -e --arg head "$EXPECTED_HEAD" --arg base "$EXPECTED_BASE" '
+                .state == "open" and .draft == false and .head.sha == $head and .base.ref == $base'
+          fi
