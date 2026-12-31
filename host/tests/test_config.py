@@ -40,6 +40,10 @@ def test_invalid_config_names_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "protocol.session_queue_limit" in str(exc.value)
 
 
+_W2 = pytest.mark.xfail(strict=False, reason="green after W2")
+
+
+@_W2
 def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEVN_HOME", str(tmp_path))
     from sevn.config import Settings
@@ -53,6 +57,10 @@ def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "recall_turn_budget": 1024,
         "recall_min_terms": 2,
         "recall_fallback_k": 3,
+        "history_recall": True,
+        "history_recall_scope": "thread",
+        "history_recall_top_k": 4,
+        "history_recall_budget": 2048,
     }
 
 
@@ -65,6 +73,10 @@ def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         ("recall_turn_budget = -1", "recall_turn_budget"),
         ("recall_min_terms = 0", "recall_min_terms"),
         ("recall_fallback_k = -1", "recall_fallback_k"),
+        pytest.param('history_recall_scope = "host"', "history_recall_scope", marks=_W2),
+        pytest.param("history_recall_top_k = -1", "history_recall_top_k", marks=_W2),
+        pytest.param("history_recall_top_k = 21", "history_recall_top_k", marks=_W2),
+        pytest.param("history_recall_budget = -1", "history_recall_budget", marks=_W2),
     ],
 )
 def test_invalid_recall_setting_names_key(

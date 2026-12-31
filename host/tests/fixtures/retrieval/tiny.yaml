@@ -1,0 +1,14 @@
+# Built to separate the rankers: the oldest phrase match is not the labelled answer, and one
+# answer holds the words of its query apart.
+corpus:
+  memories:
+    - {id: old, bot: a, text: "the tea shop has a very long note about its tea shop hours and much more", age: 30}
+    - {id: answer, bot: a, text: "tea shop closes at six", age: 2}
+    - {id: apart, bot: a, text: "the ferry leaves for the island at noon", age: 5}
+    - {id: foreign, bot: b, text: "the vault opens with a brass key", age: 1}
+queries:
+  - {id: q-phrase, class: phrase, bot: a, text: "tea shop", relevant: {answer: 2, old: 1}}
+  - {id: q-multi, class: multi, bot: a, text: "island ferry", relevant: {apart: 2}}
+  - {id: q-operators, class: operators, bot: a, text: 'ferry AND ("island*")', relevant: {apart: 2}}
+  - {id: q-negative, class: negative, bot: a, text: "quarterly budget", relevant: {}}
+  - {id: q-cross, class: cross_bot, bot: a, text: "brass vault", relevant: {}}
