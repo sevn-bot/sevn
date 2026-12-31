@@ -29,6 +29,7 @@ DEVICE_TO_HOST_LABEL = "sevn-v1|pair|device-to-host|"
 HOST_TO_DEVICE_LABEL = "sevn-v1|pair|host-to-device|"
 RESPONSE_SIG_PREFIX = b"sevn-v1|pair|paired|"
 NONCE_BYTES = 32
+REQUEST_GCM_NONCE_BYTES = 12
 REPLY_NONCE_BYTES = 12
 MIN_RESPONSE_CT_BYTES = REPLY_NONCE_BYTES + 16
 PAIR_ID_BYTES = 16
@@ -145,7 +146,7 @@ def seal_request_with_digest(
         raise ValueError("pairing nonce must be 32 bytes")
     keys = derive_keys(ticket_hash, host_id)
     ct = AESGCM(keys.device_to_host).encrypt(
-        nonce[:12],
+        nonce[:REQUEST_GCM_NONCE_BYTES],
         _canonical(normalized),
         _aad(DEVICE_TO_HOST_LABEL, host_id, keys.pair_id),
     )
@@ -195,7 +196,7 @@ def open_request(hello: object, ticket_hash: bytes, host_id: str) -> OpenedReque
             return None
         ct = unb64u(ct_text)
         plain = AESGCM(keys.device_to_host).decrypt(
-            nonce[:12],
+            nonce[:REQUEST_GCM_NONCE_BYTES],
             ct,
             _aad(DEVICE_TO_HOST_LABEL, host_id, keys.pair_id),
         )

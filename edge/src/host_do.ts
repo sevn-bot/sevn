@@ -306,6 +306,8 @@ export class HostDO {
   private alarmSync: Promise<void> = Promise.resolve();
   private readonly socketAuthTimers = new Map<WebSocket, TimerHandle>();
   private lastHostHelloTs: number | null = null;
+  // The hello windows are only in memory. Cloudflare hibernates an object after 10 idle
+  // seconds, so with `PEER_HELLO_WINDOW_MS` at most that long, they have expired by then.
   private hostHelloWindowStart = 0;
   private hostHelloCount = 0;
   private readonly peerHelloWindows = new Map<

@@ -322,3 +322,21 @@ test("editing fields after a failed pasted link retries with the edits", async (
     expectedHostId: "host_edge",
   });
 });
+
+test.each(["Pairing link (paste or scan)", "Host address", "Short code"])(
+  "a broken pairing link in %s is reported and nothing is dialled",
+  async (label) => {
+    const testing = await import("@testing-library/react");
+    const pair = vi.fn(() =>
+      Promise.resolve({ host_id: "host_edge", name: "Edge host" }),
+    );
+    const PairingPage = await loadComponent(pagePath, "PairingPage");
+    testing.render(createElement(PairingPage, { pair }));
+    testing.fireEvent.change(await testing.screen.findByLabelText(label), {
+      target: { value: "sevn://pair?h=host_edge" },
+    });
+    (await testing.screen.findByRole("button", { name: "Pair" })).click();
+    await testing.screen.findByText(/not a valid sevn pairing link/);
+    expect(pair).not.toHaveBeenCalled();
+  },
+);

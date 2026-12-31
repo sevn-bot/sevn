@@ -305,6 +305,13 @@ async def test_edge_pair_reply_nonces_are_fresh_and_replay_is_refused(
         assert _rows(tmp_path / "sevn.db", "devices") == []
         assert await pairing.complete_edge(hello, identity=host.hub.identity) is None
         assert _rows(tmp_path / "sevn.db", "devices") == []
+        # The bytes after the GCM nonce are not authenticated: changing them is still a replay.
+        for index in (12, 31):
+            changed = bytearray(request_nonce)
+            changed[index] ^= 1
+            mutated = {**hello, "nonce": b64u(bytes(changed))}
+            assert await pairing.complete_edge(mutated, identity=host.hub.identity) is None
+        assert _rows(tmp_path / "sevn.db", "devices") == []
         # The first reply still verifies as the original signed bytes.
         assert (
             open_response(
@@ -377,6 +384,30 @@ async def test_accepted_nonce_survives_restart_and_is_cleaned_at_expiry(
             str(row[0]).startswith(("edge-nonce:", "edge-pending:"))
             for row in _rows(db, "pairing_attempts")
         )
+
+
+async def test_start_undoes_unconfirmed_pairings_when_the_link_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.identity import pairing
+    from sevn.paths import Paths
+    from sevn.transports.link import LinkSupervisor
+
+    async with _host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner)
+        hello = build_hello(
+            started["ticket"], host.hub.identity.host_id, _device_fields(new_device())
+        )
+        assert await pairing.complete_edge(hello, identity=host.hub.identity) is not None
+        assert len(_rows(tmp_path / "sevn.db", "devices")) == 1
+        supervisor = LinkSupervisor(paths=Paths.from_env(), hub=host.hub, settings=Settings())
+        supervisor.enabled = False
+        await supervisor.start()
+        assert _rows(tmp_path / "sevn.db", "devices") == []
+        assert all(row[-2] is None for row in _rows(tmp_path / "sevn.db", "pairing_tickets"))
+        assert supervisor._supervise_task is None
 
 
 async def test_recovery_keeps_device_that_already_connected(

@@ -426,10 +426,11 @@ class LinkSupervisor:
         return self.ready
 
     async def start(self) -> None:
+        # A crash can leave unconfirmed pairings behind even if the link is off now.
+        await self._recover_pending_edge_pairs()
         if not self.enabled:
             return
         self._stopping = False
-        await self._recover_pending_edge_pairs()
         await asyncio.to_thread(self._bind_socket)
         stale_key = self.paths.run / "link-edge.key"
         if self._edge_key_path is not None:

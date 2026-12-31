@@ -129,7 +129,8 @@ export function PairingPage({
     pairLink(link);
   }
 
-  function parsePastedLink(): PairLink | null {
+  /** The pasted link, `null` without one, or "invalid" after showing why it is not one. */
+  function parsePastedLink(): PairLink | "invalid" | null {
     for (const candidate of [linkText, url, code]) {
       const text = candidate.trim();
       if (!text.startsWith("sevn://pair?")) {
@@ -143,7 +144,7 @@ export function PairingPage({
           message:
             "That is not a valid sevn pairing link. Paste the whole link or scan its QR code.",
         });
-        return null;
+        return "invalid";
       }
     }
     return null;
@@ -167,6 +168,9 @@ export function PairingPage({
         onSubmit={(event) => {
           event.preventDefault();
           const pasted = parsePastedLink();
+          if (pasted === "invalid") {
+            return;
+          }
           if (pasted !== null) {
             pairLink(pasted);
             return;

@@ -317,7 +317,11 @@ async def complete_edge(hello: object, *, identity: HostIdentity) -> EdgePairing
         opened = pair_edge.open_request(frame, digest, identity.host_id)
         if opened is None:
             return None
-        nonce_marker = _edge_nonce_id(selected.id, opened.nonce_b64)
+        # Only the GCM nonce is authenticated here: an edge that changes the other bytes
+        # still replays the same request, so they must not make it look new.
+        nonce_marker = _edge_nonce_id(
+            selected.id, pair_edge.b64u(opened.nonce_bytes[: pair_edge.REQUEST_GCM_NONCE_BYTES])
+        )
         if (
             await session.scalar(select(PairingAttempt.id).where(PairingAttempt.id == nonce_marker))
             is not None
