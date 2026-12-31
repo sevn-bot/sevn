@@ -1750,12 +1750,14 @@ async def test_snapshot_returns_typed_errors_instead_of_placeholder(
     async with connected(tmp_path, monkeypatch) as (_, client):
         bot = await _bot(client)
         monkeypatch.setenv("SEVN_SCREEN__ENABLED", "false")
-        disabled, _ = await request(
-            client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"}
-        )
-        disabled_error = error_body(disabled)
-        assert disabled_error["code"] == "not_available"
-        assert "turned off" in disabled_error["message"]
+        for platform, screen in (("linux", "desktop"), ("darwin", "host")):
+            monkeypatch.setattr(screen_service, "host_platform", lambda value=platform: value)
+            disabled, _ = await request(
+                client, "screen.snapshot", {"bot_id": bot["id"], "source": screen}
+            )
+            disabled_error = error_body(disabled)
+            assert disabled_error["code"] == "not_available"
+            assert "turned off" in disabled_error["message"]
         # The bot browser is not a screen capture, so its preview keeps working.
         jpeg: dict[str, object] = {"mime": "image/jpeg", "data": "", "width": 2, "height": 2}
 
