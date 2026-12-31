@@ -3285,6 +3285,102 @@ final class ConnectionTests: XCTestCase {
         pump.cancel()
     }
 
+    func testFallbackConnectionReturnsToLinkAfterFallbackDropsDuringAReply() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 100
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        await primary.blockConnect()
+        await primary.emitStatus(.reconnecting)
+        let fellBack = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fellBack)
+        let connected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(connected)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("partial")]
+        )
+        await primary.releaseConnect()
+        let retried = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(retried)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let waiting = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(waiting, "must not switch while a reply is streaming")
+        // The dropped connection never says that the reply ended.
+        await fallback.emitStatus(.reconnecting)
+        let promoted = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promoted, "a reply lost with the fallback must not block the link")
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+    }
+
+    func testSessionSyncsWhenTheLinkRecoversAfterAFailedStart() async throws {
+        let primary = FakeConnection(handler: snapshotHandler())
+        await primary.failNextConnect(ConnectionError.transport("link down"))
+        let fallback = FakeConnection()
+        await fallback.failNextConnect(ConnectionError.transport("socket down"))
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 100,
+            retryMaxMillis: 100
+        )
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        do {
+            try await session.start()
+            XCTFail("start must fail while both connections are down")
+        } catch {
+            XCTAssertEqual(error as? ConnectionError, .transport("socket down"))
+        }
+        let synced = await waitUntilAsync {
+            await primary.requests.contains { $0.method == "sync.since" }
+        }
+        XCTAssertTrue(synced, "the first welcome after a failed start must load the state")
+        let status = await MainActor.run { session.status }
+        XCTAssertEqual(status, .connected)
+        await session.stop()
+    }
+
+    func testLateFallbackFailureDoesNotUndoTheRecoveredLink() async throws {
+        let primary = FakeConnection(handler: snapshotHandler())
+        await primary.failNextConnect(ConnectionError.transport("link down"))
+        let fallback = FakeConnection()
+        await fallback.failNextConnect(ConnectionError.transport("socket down"))
+        await fallback.blockConnect()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 50
+        )
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let starting = Task { try await session.start() }
+        let recovered = await waitForStatus(connection, .connected)
+        XCTAssertTrue(recovered)
+        await fallback.releaseConnect()
+        try await starting.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        let terminal = await connection.lastTerminalError()
+        XCTAssertNil(terminal)
+        let synced = await primary.requests.contains { $0.method == "sync.since" }
+        XCTAssertTrue(synced)
+        await session.stop()
+    }
+
     func testFallbackConnectionReconnectsAfterClose() async throws {
         let primary = FakeConnection()
         let fallback = FakeConnection()

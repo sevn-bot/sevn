@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Computer panel: release a mouse button held in the bot's browser even after its request for help has ended, and refuse to open a view that was stopped while it was opening.
+- macOS app: load the bots and messages when the first connection attempt fails and a later retry succeeds, return to the direct link after the backup connection drops during a reply, and ignore a late backup failure once the direct link is back.
 - Computer window in the macOS app: release held mouse buttons when the window loses focus, and close a view on the host when the connection changes while the view is opening.
 - Computer panel: Caps Lock no longer adds Shift to a shortcut on a Linux host, the bot browser is reported as unavailable on a restricted host instead of never loading, its preview works when screen capture is turned off, and the web client keeps a Browser tab for paired hosts that do not have the Computer panel yet.
 - Computer panel: typing and shortcuts on a macOS host follow its active keyboard layout. On a French layout `a` used to type `q`, and Cmd+A was sent as Cmd+Q. Shortcuts notice a layout switch right away, and reading the layout never blocks the host.

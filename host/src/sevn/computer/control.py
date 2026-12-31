@@ -41,6 +41,9 @@ _X11_WHEEL_STEP: Final[float] = 40.0
 #: Pixel-delta remainders keyed by screen session id.
 _x11_wheel_remaining: Final[dict[str, dict[str, float]]] = {}
 _x11_wheel_lock = threading.Lock()
+_releasing: Final[contextvars.ContextVar[bool]] = contextvars.ContextVar(
+    "screen_releasing", default=False
+)
 _wheel_session: Final[contextvars.ContextVar[str]] = contextvars.ContextVar(
     "screen_wheel_session", default=""
 )
@@ -542,7 +545,9 @@ async def _inject_browser(bot_id: str, event: dict[str, object], width: int, hei
     from sevn.browser.assist import dispatch_input, is_interactive
     from sevn.browser.tools import require_browser_enabled, view_session
 
-    if not is_interactive(bot_id):
+    # Ending an assist must not leave a button pressed that this session pressed itself.
+    releasing = _releasing.get() and event["t"] == "up"
+    if not releasing and not is_interactive(bot_id):
         raise ComputerError(
             "not_interactive", "the bot's browser takes input only while it asks for assist"
         )
@@ -1009,18 +1014,22 @@ async def release_held(
     points = _held_points.pop(session_id, {})
     if not buttons:
         return
-    for button in buttons:
-        x, y = points.get(button, (0.0, 0.0))
-        try:
-            await inject_input(
-                bot_id,
-                source,
-                {"t": "up", "x": x, "y": y, "button": button},
-                width,
-                height,
-            )
-        except Exception:  # noqa: BLE001 — one failed button must not skip the rest
-            logger.warning("releasing held screen button failed")
+    token = _releasing.set(True)
+    try:
+        for button in buttons:
+            x, y = points.get(button, (0.0, 0.0))
+            try:
+                await inject_input(
+                    bot_id,
+                    source,
+                    {"t": "up", "x": x, "y": y, "button": button},
+                    width,
+                    height,
+                )
+            except Exception:  # noqa: BLE001 — one failed button must not skip the rest
+                logger.warning("releasing held screen button failed")
+    finally:
+        _releasing.reset(token)
 
 
 def remember_held(session_id: str, event: dict[str, object]) -> bool:

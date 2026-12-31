@@ -309,6 +309,8 @@ public actor FallbackConnection: Connection {
             clearFallbackTask(id: id)
         } catch {
             clearFallbackTask(id: id)
+            // The primary came back while the fallback was still connecting.
+            if !closing, mode == .primary, currentStatus == .connected { return }
             recordFallbackFailure(error, id: id)
             throw error
         }
@@ -320,7 +322,7 @@ public actor FallbackConnection: Connection {
 
     private func recordFallbackFailure(_ error: Error, id: UUID) {
         clearFallbackTask(id: id)
-        if error is CancellationError {
+        if error is CancellationError || mode == .primary {
             return
         }
         let mapped = ConnectionError.mapped(from: error)
@@ -568,6 +570,10 @@ public actor FallbackConnection: Connection {
                 default:
                     break
                 }
+            } else if next != .connected {
+                // A dropped connection never reports the end of the replies it was carrying.
+                streamingKeys.removeAll()
+                signalStandbyWait()
             }
             setStatus(next)
         case .frame(let frame):

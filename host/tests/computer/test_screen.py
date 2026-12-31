@@ -841,6 +841,108 @@ async def test_stop_bot_without_session_stops_another_connections_view(
         assert row is not None and row[0] is not None
 
 
+@pytest.mark.parametrize("step", ["indicator", "audit", "attach"])
+@pytest.mark.parametrize("ending", ["stop_bot", "end_video"])
+async def test_open_screen_refuses_a_view_that_ended_while_opening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, ending: str
+) -> None:
+    from sevn.computer import audit, indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    _stub_screen_link(monkeypatch)
+    monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
+    monkeypatch.setenv("SEVN_SCREEN__TEST_PATTERN", "true")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        bot = await _bot(client)
+        other, session = host.open()
+        await handshake(other, host.token)
+        ended: list[str] = []
+
+        async def end_view() -> None:
+            if ended:
+                return
+            [live] = screen_service._sessions.values()
+            ended.append(live.session_id)
+            if ending == "stop_bot":
+                await screen_service.stop_bot(session, bot_id=bot["id"])
+            else:
+                await screen_service.end_video_sessions(live.owner)
+
+        target, name = {
+            "indicator": (indicator, "show"),
+            "audit": (audit, "record"),
+            "attach": (screen_service, "_sync_owner_attach"),
+        }[step]
+        original = getattr(target, name)
+
+        async def ends_meanwhile(*args: object, **kwargs: object) -> object:
+            result = await original(*args, **kwargs)
+            await end_view()
+            return result
+
+        monkeypatch.setattr(target, name, ends_meanwhile)
+        response, _ = await request(
+            client, "screen.open", {"bot_id": bot["id"], "source": "host", "mode": "control"}
+        )
+        assert ended
+        assert error_body(response)["code"] == "not_found"
+        assert screen_service._sessions == {}
+        assert is_paused(bot["id"]) is False
+        assert indicator.active() == []
+
+
+async def test_closing_releases_a_browser_button_after_the_assist_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    dispatched: list[dict[str, object]] = []
+    assisting = True
+
+    async def fake_dispatch(_session: object, event: dict[str, object]) -> None:
+        dispatched.append(event)
+
+    async def fake_view(_bot_id: str) -> object:
+        return object()
+
+    async def enabled(_bot_id: str) -> None:
+        return None
+
+    monkeypatch.setattr("sevn.browser.assist.is_interactive", lambda _bot: assisting)
+    monkeypatch.setattr("sevn.browser.assist.dispatch_input", fake_dispatch)
+    monkeypatch.setattr("sevn.browser.tools.view_session", fake_view)
+    monkeypatch.setattr("sevn.browser.tools.require_browser_enabled", enabled)
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        opened, _ = await request(
+            client,
+            "screen.open",
+            {"bot_id": bot["id"], "source": "browser", "mode": "control"},
+        )
+        session_id = ok(opened)["session_id"]
+
+        async def send(event: dict[str, object]) -> dict[str, Any]:
+            response, _ = await request(
+                client, "screen.input", {"session_id": session_id, "event": event}
+            )
+            return response
+
+        ok(await send({"t": "down", "x": 0.5, "y": 0.5, "button": 0}))
+        assert [item["type"] for item in dispatched] == ["down"]
+        assisting = False
+        # The user's own input is still refused: only the release is let through.
+        refused = await send({"t": "down", "x": 0.5, "y": 0.5, "button": 2})
+        assert error_body(refused)["code"] == "not_interactive"
+        closed, _ = await request(client, "screen.close", {"session_id": session_id})
+        assert ok(closed)["closed"] is True
+    assert [(item["type"], str(item.get("button"))) for item in dispatched] == [
+        ("down", "0"),
+        ("up", "0"),
+    ]
+
+
 async def test_open_screen_cleans_up_when_indicator_show_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

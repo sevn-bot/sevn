@@ -632,6 +632,14 @@ async def _refresh_live_dimensions(live: _Live) -> tuple[int, int]:
     return live.width, live.height
 
 
+def _require_still_open(ctx: _Ctx, live: _Live) -> None:
+    """Refuse a view that ended while it was opening (Stop bot, a lost capture, a closed client)."""
+    if _ctx_closed(ctx):
+        raise _protocol_error("forbidden", "connection closed")
+    if _sessions.get(live.session_id) is not live:
+        raise _protocol_error("not_found", "the screen session ended while it was opening")
+
+
 async def open_screen(
     ctx: _Ctx,
     *,
@@ -700,8 +708,7 @@ async def open_screen(
     if live.control_on:
         control.set_paused(bot_id, True)
     try:
-        if _ctx_closed(ctx):
-            raise _protocol_error("forbidden", "connection closed")
+        _require_still_open(ctx, live)
         await indicator.show(
             hub,
             session_id=session_id,
@@ -710,8 +717,7 @@ async def open_screen(
             mode=mode,
             control=live.control_on,
         )
-        if _ctx_closed(ctx):
-            raise _protocol_error("forbidden", "connection closed")
+        _require_still_open(ctx, live)
         await screen_audit.record(
             hub,
             "screen.open",
@@ -721,14 +727,14 @@ async def open_screen(
             source=source,
             mode=mode,
         )
+        _require_still_open(ctx, live)
         if _needs_video(live):
             try:
                 await _sync_owner_attach(ctx, strict=True)
             except ProtocolError:
                 await _finish(session_id, reason="capture_failed")
                 raise
-        if _ctx_closed(ctx):
-            raise _protocol_error("forbidden", "connection closed")
+        _require_still_open(ctx, live)
     except BaseException:
         await _finish(session_id, reason="failed")
         raise

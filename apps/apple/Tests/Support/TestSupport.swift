@@ -27,6 +27,8 @@ actor FakeConnection: Connection {
     private var updatesBlocked = false
     private var updatesWaiters: [CheckedContinuation<Void, Never>] = []
     private var updatesWaiting = false
+    private var connectBlocked = false
+    private var connectWaiters: [CheckedContinuation<Void, Never>] = []
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
@@ -68,6 +70,9 @@ actor FakeConnection: Connection {
     func connect() async throws {
         connects += 1
         operationLog.append("connect:\(seq)")
+        if connectBlocked {
+            await withCheckedContinuation { connectWaiters.append($0) }
+        }
         if !connectErrors.isEmpty {
             throw connectErrors.removeFirst()
         }
@@ -151,6 +156,19 @@ actor FakeConnection: Connection {
         updatesBlocked = false
         let waiters = updatesWaiters
         updatesWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    func blockConnect() {
+        connectBlocked = true
+    }
+
+    func releaseConnect() {
+        connectBlocked = false
+        let waiters = connectWaiters
+        connectWaiters = []
         for waiter in waiters {
             waiter.resume()
         }

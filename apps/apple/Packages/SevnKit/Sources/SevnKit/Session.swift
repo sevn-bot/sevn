@@ -75,6 +75,7 @@ public final class Session: ObservableObject {
 
     private var updateTask: Task<Void, Never>?
     private var started = false
+    private var startsInProgress = 0
     private var syncing = false
     private var syncEpoch = 0
     private var syncAbortReason: String?
@@ -152,6 +153,8 @@ public final class Session: ObservableObject {
     // MARK: - Lifecycle
 
     public func start() async throws {
+        startsInProgress += 1
+        defer { startsInProgress -= 1 }
         if !started {
             started = true
             welcomeAborted = false
@@ -316,7 +319,8 @@ public final class Session: ObservableObject {
             }
             welcomeCount += 1
             status = .connected
-            if !isFirst && !syncing {
+            // A running start() syncs after the first welcome itself; a failed one never will.
+            if (!isFirst || startsInProgress == 0) && !syncing {
                 Task { @MainActor [weak self] in
                     try? await self?.refreshAndSync()
                 }
