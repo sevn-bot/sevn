@@ -1921,3 +1921,62 @@ test("edge transport surfaces keyring errors while answering the DTLS challenge"
     vi.unstubAllGlobals();
   }
 });
+
+test("edge transport keeps Cloudflare Realtime TURN URLs and opaque username", async () => {
+  const { EdgeWebRtcTransport } = await import(
+    "../../src/client/transports/webrtc.ts"
+  );
+  const { newDeviceKey, newHostKey } = await import("../support/direct.ts");
+  const device = await newDeviceKey();
+  const host = await newHostKey();
+  vi.stubGlobal("RTCPeerConnection", FakePeerConnection);
+  FakePeerConnection.instances = [];
+  class CapturingPC extends FakePeerConnection {
+    config: RTCConfiguration | null = null;
+    override setConfiguration(config: RTCConfiguration) {
+      this.config = config;
+    }
+  }
+  const urls = [
+    "turn:turn.cloudflare.com:3478?transport=udp",
+    "turn:turn.cloudflare.com:3478?transport=tcp",
+    "turns:turn.cloudflare.com:5349?transport=tcp",
+    "turn:turn.cloudflare.com:443?transport=udp",
+    "turn:turn.cloudflare.com:80?transport=tcp",
+    "turns:turn.cloudflare.com:443?transport=tcp",
+  ];
+  const username =
+    "g26b1074e1.ASucXudeOkXwNPKp1ohmEDV8jAieB4b3c6m3t9dVTP8OUepixHMob9HYdQfAFRCKi9CClG4";
+  const transport = new EdgeWebRtcTransport({
+    edgeUrl: "https://edge.example",
+    hostId: "host_edge",
+    deviceId: "dev_edge",
+    deviceKey: device.pair.privateKey,
+    hostPubkey: host.pubkey,
+    onFrame: () => undefined,
+    onOpen: () => undefined,
+    onFallback: () => undefined,
+    PeerConnection: CapturingPC as unknown as typeof RTCPeerConnection,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          urls,
+          username,
+          credential: "credential",
+          ttl: 3600,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch,
+  });
+  const pc = FakePeerConnection.instances[0] as CapturingPC;
+  (transport as unknown as { accepted: boolean }).accepted = true;
+  await (
+    transport as unknown as { startOffer: () => Promise<void> }
+  ).startOffer();
+  transport.close();
+  expect(pc.config?.iceServers).toEqual([
+    { urls, username, credential: "credential" },
+  ]);
+  expect(pc.config?.iceTransportPolicy).toBe("relay");
+  vi.unstubAllGlobals();
+});

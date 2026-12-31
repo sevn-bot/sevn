@@ -129,34 +129,85 @@ export type RemoteStack = {
   stop: () => Promise<void>;
 };
 
-export async function startRemoteStack(tag: string): Promise<RemoteStack> {
+export async function startRemoteStack(
+  tag: string,
+  options: { edge?: "worker" | "selfhost" } = {},
+): Promise<RemoteStack> {
+  const edgeKind = options.edge ?? "worker";
   const turn = await startLocalTurnServer(TURN_SECRET);
   const edgePort = await freePort();
-  const script = await build({
-    entryPoints: [path.join(repo, "edge", "src", "index.ts")],
-    bundle: true,
-    format: "esm",
-    target: "es2022",
-    write: false,
-    logLevel: "silent",
-  });
-  const workerSource = script.outputFiles[0]?.text ?? "";
-  const mf = new Miniflare({
-    modules: true,
-    script: workerSource,
-    host: "127.0.0.1",
-    port: edgePort,
-    compatibilityDate: "2026-08-06",
-    kvNamespaces: ["SEVN_HOSTS"],
-    durableObjects: { HOST_DO: { className: "HostDO", useSQLite: true } },
-    bindings: {
-      TURN_SECRET,
-      TURN_URLS: `turn:127.0.0.1:${turn.port}?transport=udp`,
-      APNS_BASE_URL: "https://api.push.apple.com",
-    },
-  });
-  await mf.ready;
-  const kv = (await mf.getKVNamespace("SEVN_HOSTS")) as unknown as KVNamespace;
+  let mf: Miniflare | null = null;
+  let kv: KVNamespace | null = null;
+  let edgeProcess: ChildProcess | null = null;
+  const edgeDb = path.join(
+    tmpdir(),
+    `sevn-0080-edge-${tag}-${process.pid}.sqlite`,
+  );
+  rmSync(edgeDb, { recursive: true, force: true });
+  const edgeEnv = {
+    ...process.env,
+    SEVN_EDGE_DB: edgeDb,
+    TURN_SECRET,
+    TURN_URLS: `turn:127.0.0.1:${turn.port}?transport=udp`,
+  };
+  if (edgeKind === "worker") {
+    const script = await build({
+      entryPoints: [path.join(repo, "edge", "src", "index.ts")],
+      bundle: true,
+      format: "esm",
+      target: "es2022",
+      write: false,
+      logLevel: "silent",
+    });
+    const workerSource = script.outputFiles[0]?.text ?? "";
+    mf = new Miniflare({
+      modules: true,
+      script: workerSource,
+      host: "127.0.0.1",
+      port: edgePort,
+      compatibilityDate: "2026-08-06",
+      kvNamespaces: ["SEVN_HOSTS"],
+      durableObjects: { HOST_DO: { className: "HostDO", useSQLite: true } },
+      bindings: {
+        TURN_SECRET,
+        TURN_URLS: `turn:127.0.0.1:${turn.port}?transport=udp`,
+        APNS_BASE_URL: "https://api.push.apple.com",
+      },
+    });
+    await mf.ready;
+    kv = (await mf.getKVNamespace("SEVN_HOSTS")) as unknown as KVNamespace;
+  } else {
+    const python = path.join(repo, "edge", "selfhost", "app");
+    edgeProcess = spawn(
+      "uv",
+      [
+        "run",
+        "python",
+        "-c",
+        `import sys; sys.path.insert(0, ${JSON.stringify(python)}); import uvicorn; from main import create_app; uvicorn.run(create_app(), host="127.0.0.1", port=${edgePort}, log_level="error", ws="websockets", ws_max_size=65536, proxy_headers=False)`,
+      ],
+      { cwd: repo, detached: true, stdio: "ignore", env: edgeEnv },
+    );
+    edgeProcess.unref();
+    let ready = false;
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${edgePort}/health`, {
+          signal: AbortSignal.timeout(300),
+        });
+        if (response.ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        // still starting
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!ready) {
+      throw new Error("selfhost edge did not become healthy");
+    }
+  }
   const dist = path.join(repo, "web", "dist");
   const spa = await startSpa(dist);
   const hostPort = await freePort();
@@ -166,9 +217,11 @@ export async function startRemoteStack(tag: string): Promise<RemoteStack> {
   const edgeUrl = `http://127.0.0.1:${edgePort}`;
   writeFileSync(
     path.join(home, "config.toml"),
-    `[secrets]\nbackend = "age-file"\n\n[http]\nport = ${hostPort}\n` +
-      `allowed_hosts = ["${REMOTE_HOSTNAME}:${hostPort}"]\n` +
-      `allowed_origins = ["${spa.url}"]\n\n[edge]\nurl = "${edgeUrl}"\n`,
+    edgeKind === "selfhost"
+      ? `[secrets]\nbackend = "age-file"\n\n[http]\nport = ${hostPort}\n\n[edge]\nurl = "${edgeUrl}"\n`
+      : `[secrets]\nbackend = "age-file"\n\n[http]\nport = ${hostPort}\n` +
+          `allowed_hosts = ["${REMOTE_HOSTNAME}:${hostPort}"]\n` +
+          `allowed_origins = ["${spa.url}"]\n\n[edge]\nurl = "${edgeUrl}"\n`,
     "utf8",
   );
   const env = {
@@ -191,7 +244,25 @@ export async function startRemoteStack(tag: string): Promise<RemoteStack> {
       { cwd: repo, env, encoding: "utf8" },
     ),
   ) as { host_id: string; pubkey: string };
-  await kv.put(identity.host_id, identity.pubkey);
+  if (kv !== null) {
+    await kv.put(identity.host_id, identity.pubkey);
+  } else {
+    execFileSync(
+      "uv",
+      [
+        "run",
+        "python",
+        "-c",
+        "import sys; sys.path.insert(0, sys.argv[1]); from store import HostStore; HostStore(sys.argv[2]).put(sys.argv[3], sys.argv[4])",
+        path.join(repo, "edge", "selfhost", "app"),
+        edgeDb,
+        identity.host_id,
+        identity.pubkey,
+      ],
+      { cwd: repo, env: edgeEnv, encoding: "utf8" },
+    );
+  }
+  const hostProcessEnv = env;
   const child = spawn(
     "uv",
     [
@@ -205,7 +276,7 @@ export async function startRemoteStack(tag: string): Promise<RemoteStack> {
       "--port",
       String(hostPort),
     ],
-    { cwd: repo, detached: true, stdio: "ignore", env },
+    { cwd: repo, detached: true, stdio: "ignore", env: hostProcessEnv },
   );
   child.unref();
   const host: Host = {
@@ -224,7 +295,15 @@ export async function startRemoteStack(tag: string): Promise<RemoteStack> {
       // already gone
     }
     rmSync(home, { recursive: true, force: true });
-    await mf.dispose();
+    if (edgeProcess?.pid !== undefined) {
+      try {
+        process.kill(-edgeProcess.pid, "SIGTERM");
+      } catch {
+        // already gone
+      }
+    }
+    rmSync(edgeDb, { force: true });
+    await mf?.dispose();
     await turn.close();
     await new Promise<void>((resolve) => spa.server.close(() => resolve()));
     throw error;
@@ -251,7 +330,15 @@ export async function startRemoteStack(tag: string): Promise<RemoteStack> {
         maxRetries: 5,
         retryDelay: 100,
       });
-      await mf.dispose();
+      if (edgeProcess?.pid !== undefined) {
+        try {
+          process.kill(-edgeProcess.pid, "SIGTERM");
+        } catch {
+          // already gone
+        }
+      }
+      rmSync(edgeDb, { force: true });
+      await mf?.dispose();
       await turn.close();
       await new Promise<void>((resolve) => spa.server.close(() => resolve()));
     },

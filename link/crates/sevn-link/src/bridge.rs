@@ -41,6 +41,8 @@ struct EdgePeer {
 #[derive(Debug)]
 enum PendingControl {
     PeerHello { peer: String, device_id: String },
+    PairHello { peer: String },
+    PairLifecycle,
     Hook { edge_id: String },
     Presence { edge_id: String },
 }
@@ -433,6 +435,25 @@ impl Bridge {
                     self.send_edge(json!({"t": "peer.reject", "peer": peer}));
                 }
             }
+            PendingControl::PairHello { peer } => {
+                if kind != "pair.hello" {
+                    return Ok(());
+                }
+                let ok = payload.get("ok").and_then(Value::as_bool) == Some(true);
+                let ct = payload.get("ct").and_then(Value::as_str).unwrap_or("");
+                let sig = payload.get("sig").and_then(Value::as_str).unwrap_or("");
+                if ok && !ct.is_empty() && !sig.is_empty() {
+                    self.send_edge(json!({
+                        "t": "pair.paired",
+                        "peer": peer,
+                        "ct": ct,
+                        "sig": sig,
+                    }));
+                } else {
+                    self.send_edge(json!({"t": "pair.reject", "peer": peer}));
+                }
+            }
+            PendingControl::PairLifecycle => {}
             PendingControl::Hook { edge_id } => {
                 if kind != "hook" {
                     return Ok(());
@@ -509,6 +530,43 @@ impl Bridge {
                             id,
                             kind: "peer.hello".into(),
                             payload: json!({"peer": peer, "hello": hello}),
+                        })
+                        .await?;
+                    }
+                    "pair.hello" => {
+                        let peer = value
+                            .get("peer")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        if peer.is_empty() {
+                            return Ok(());
+                        }
+                        let hello = value.get("hello").cloned().unwrap_or(Value::Null);
+                        let id = self.next_control_id();
+                        self.pending
+                            .insert(id.clone(), PendingControl::PairHello { peer: peer.clone() });
+                        self.write(&Frame::EdgeRequest {
+                            id,
+                            kind: "pair.hello".into(),
+                            payload: json!({"peer": peer, "hello": hello}),
+                        })
+                        .await?;
+                    }
+                    "pair.delivered" | "pair.cancel" => {
+                        let Some(peer) = value.get("peer").and_then(Value::as_str) else {
+                            return Ok(());
+                        };
+                        if peer.is_empty() {
+                            return Ok(());
+                        }
+                        let id = self.next_control_id();
+                        self.pending
+                            .insert(id.clone(), PendingControl::PairLifecycle);
+                        self.write(&Frame::EdgeRequest {
+                            id,
+                            kind: kind.to_owned(),
+                            payload: json!({"peer": peer}),
                         })
                         .await?;
                     }

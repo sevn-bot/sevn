@@ -33,6 +33,7 @@ async def pairing_start(ctx: Ctx, params: PairingStartParams) -> PairingStartRes
         name=params.name,
         direct_url=params.direct_url,
         edge_url=settings.edge.url,
+        public_mode=settings.public_mode,
     )
     return PairingStartResult(
         ticket=ticket.ticket,

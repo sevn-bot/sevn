@@ -117,18 +117,21 @@ export function createHosts(options: {
       setStatus(entry, "refused");
       return;
     }
+    const directUrl = profile.direct_url;
     let preferDirect = false;
-    const directCheck = checkDirectUrl(profile.direct_url, {
-      private_networks: profile.private_networks,
-      allow_plain_ws: profile.allow_plain_ws,
-    });
     if (edgeUrl === undefined) {
+      if (directUrl === undefined) {
+        entry.error = new Error("profile has no direct URL");
+        setStatus(entry, "refused");
+        return;
+      }
+      const directCheck = checkDirectUrl(directUrl, {
+        private_networks: profile.private_networks,
+        allow_plain_ws: profile.allow_plain_ws,
+      });
       // D7 runs before any direct socket exists.
       if (!directCheck.ok) {
-        entry.error = new DirectUrlRefused(
-          profile.direct_url,
-          directCheck.reason,
-        );
+        entry.error = new DirectUrlRefused(directUrl, directCheck.reason);
         setStatus(entry, "refused");
         return;
       }
@@ -143,13 +146,18 @@ export function createHosts(options: {
         setStatus(entry, "refused");
         return;
       }
-      // Edge profiles keep direct_url too: try it first when D7 allows it, and
-      // fall back to the edge when the direct path is unreachable.
-      preferDirect = directCheck.ok;
+      if (directUrl !== undefined) {
+        // Edge profiles keep direct_url too: try it first when D7 allows it, and
+        // fall back to the edge when the direct path is unreachable.
+        preferDirect = checkDirectUrl(directUrl, {
+          private_networks: profile.private_networks,
+          allow_plain_ws: profile.allow_plain_ws,
+        }).ok;
+      }
     }
     entry.error = null;
     const { connection, ready } = openConnection({
-      url: profile.direct_url,
+      url: directUrl ?? "",
       lastSeq: entry.lastSeq,
       device: {
         id: profile.device_id,

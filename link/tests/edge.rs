@@ -45,6 +45,35 @@ fn turn_credentials_used_for_remote() {
     assert!(TurnCredentials::from_json(&json!({"urls": []})).is_err());
 }
 
+#[test]
+fn turn_credentials_accept_cloudflare_realtime_urls_and_opaque_username() {
+    let username =
+        "g26b1074e1.ASucXudeOkXwNPKp1ohmEDV8jAieB4b3c6m3t9dVTP8OUepixHMob9HYdQfAFRCKi9CClG4";
+    assert!(username.len() <= 126);
+    let urls = [
+        "turn:turn.cloudflare.com:3478?transport=udp",
+        "turn:turn.cloudflare.com:3478?transport=tcp",
+        "turns:turn.cloudflare.com:5349?transport=tcp",
+        "turn:turn.cloudflare.com:443?transport=udp",
+        "turn:turn.cloudflare.com:80?transport=tcp",
+        "turns:turn.cloudflare.com:443?transport=tcp",
+    ];
+    let response = json!({
+        "urls": urls,
+        "username": username,
+        "credential": "credential",
+        "ttl": 3600
+    });
+    let creds = TurnCredentials::from_json(&response).expect("credentials");
+    assert_eq!(creds.username, username);
+    let endpoints = creds.endpoints();
+    assert_eq!(endpoints.len(), urls.len());
+    assert!(endpoints.iter().any(|e| e.udp() && e.port == 443));
+    assert!(endpoints.iter().any(|e| e.tcp() && e.port == 80));
+    assert!(endpoints.iter().any(|e| e.tls() && e.port == 5349));
+    assert!(endpoints.iter().any(|e| e.tls() && e.port == 443));
+}
+
 #[tokio::test]
 async fn edge_client_reconnects_and_signs_hello() {
     let seed = [23u8; 32];
@@ -1557,7 +1586,10 @@ async fn edge_bridge_forwards_host_conn_close_to_the_edge_peer() {
         .await
         .expect("edge task timeout")
         .expect("edge task");
-    let _ = host_task.await;
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), host_task)
+        .await
+        .expect("host task timeout")
+        .expect("host task");
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(&key_path);
 }
@@ -1949,4 +1981,135 @@ async fn edge_relay_peer_reports_screen_capture_failure_reason() {
     assert_eq!(error.0, "not_available");
     assert!(error.1.contains("unavailable"), "{}", error.1);
     task.abort();
+}
+
+#[tokio::test]
+async fn edge_bridge_relays_pair_hello_and_returns_sealed_frame() {
+    use sevn_link::bridge::{read_frame, write_frame};
+    use sevn_link_proto::{Frame, HELLO_VERSION, validate_hello};
+
+    let (key_path, sock_path, host_listener, edge_listener, edge_addr) =
+        bridge_fixture("bpair").await;
+    let host_task = tokio::spawn(async move {
+        let (mut stream, _) = host_listener.accept().await.expect("host accept");
+        let hello = read_frame(&mut stream)
+            .await
+            .expect("read hello")
+            .expect("hello frame");
+        assert_eq!(validate_hello(&hello), Ok(HELLO_VERSION));
+        write_frame(
+            &mut stream,
+            &Frame::Hello {
+                version: HELLO_VERSION,
+            },
+        )
+        .await
+        .expect("write hello");
+        for (expected_id, payload) in [
+            ("pair_1", json!({"ok": true, "ct": "Y3Q", "sig": "c2ln"})),
+            ("pair_2", json!({"ok": false})),
+        ] {
+            let request = read_frame(&mut stream)
+                .await
+                .expect("read pair request")
+                .expect("pair request");
+            let Frame::EdgeRequest {
+                id,
+                kind,
+                payload: request_payload,
+            } = request
+            else {
+                panic!("expected edge request");
+            };
+            assert_eq!(kind, "pair.hello");
+            assert_eq!(request_payload["peer"], expected_id);
+            assert_eq!(request_payload["hello"]["pair_id"], expected_id);
+            assert_eq!(request_payload["hello"]["ct"], "Y3Q");
+            write_frame(&mut stream, &Frame::EdgeResponse { id, kind, payload })
+                .await
+                .expect("write pair response");
+        }
+        let lifecycle = read_frame(&mut stream)
+            .await
+            .expect("read lifecycle")
+            .expect("lifecycle frame");
+        let Frame::EdgeRequest { id, kind, payload } = lifecycle else {
+            panic!("expected lifecycle request");
+        };
+        assert_eq!(kind, "pair.cancel");
+        assert_eq!(payload["peer"], "pair_1");
+        write_frame(
+            &mut stream,
+            &Frame::EdgeResponse {
+                id,
+                kind,
+                payload: json!({"ok": true}),
+            },
+        )
+        .await
+        .expect("write lifecycle response");
+    });
+    let edge_task = tokio::spawn(async move {
+        let (stream, _) = edge_listener.accept().await.expect("edge accept");
+        let mut ws = accept_async(stream).await.expect("ws accept");
+        edge_hello(&mut ws).await;
+        ws.send(Message::Text(
+            json!({
+                "t": "pair.hello",
+                "peer": "pair_1",
+                "hello": {"pair_id": "pair_1", "nonce": "bg", "ct": "Y3Q"}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("pair hello");
+        let mut replies = Vec::new();
+        while replies.len() < 2 {
+            let reply = next_edge_reply(&mut ws).await;
+            if reply.get("t").and_then(Value::as_str) == Some("pair.paired")
+                || reply.get("t").and_then(Value::as_str) == Some("pair.reject")
+            {
+                replies.push(reply);
+                if replies.len() == 1 {
+                    ws.send(Message::Text(
+                        json!({
+                            "t": "pair.hello",
+                            "peer": "pair_2",
+                            "hello": {"pair_id": "pair_2", "nonce": "bg", "ct": "Y3Q"}
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await
+                    .expect("pair hello 2");
+                }
+            }
+        }
+        ws.send(Message::Text(
+            json!({"t": "pair.cancel", "peer": "pair_1"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("pair cancel");
+        assert_eq!(
+            replies,
+            vec![
+                json!({"t": "pair.paired", "peer": "pair_1", "ct": "Y3Q", "sig": "c2ln"}),
+                json!({"t": "pair.reject", "peer": "pair_2"}),
+            ]
+        );
+    });
+    let _child = spawn_bridge_process(&sock_path, &key_path, edge_addr);
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), edge_task)
+        .await
+        .expect("edge task timeout")
+        .expect("edge task");
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), host_task)
+        .await
+        .expect("host task timeout")
+        .expect("host task");
+    let _ = std::fs::remove_file(&sock_path);
+    let _ = std::fs::remove_file(&key_path);
 }
