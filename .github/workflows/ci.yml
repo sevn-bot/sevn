@@ -38,7 +38,19 @@ jobs:
             ci:
               - '.github/workflows/**'
               - '.github/scripts/**'
+              - '.github/dependabot.yml'
+            dockerfiles:
+              - 'deploy/Dockerfile*'
+            swift-deps:
+              - 'apps/apple/**/Package.swift'
+              - 'apps/apple/**/Package.resolved'
+            linux-deps:
+              - 'apps/linux/package.json'
+              - 'apps/linux/pnpm-lock.yaml'
+              - 'apps/linux/src-tauri/Cargo.toml'
+              - 'apps/linux/src-tauri/Cargo.lock'
             host:
+              - '.github/dependabot.yml'
               - 'host/**'
               - 'README.md'
               - 'docs/**'
@@ -256,6 +268,9 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: link
+
+      - name: Verify Swift dependency resolution without an Apple build
+        run: sh link/scripts/tests/test_swift_resolution.sh
 
       - name: test-link
         run: make test-link

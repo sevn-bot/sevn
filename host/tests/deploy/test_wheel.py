@@ -168,7 +168,9 @@ def test_ci_policy_files_run_the_full_matrix() -> None:
     steps = _ci()["jobs"]["changes"]["steps"]
     filters = yaml.safe_load(steps[1]["with"]["filters"])
     for name in ("ci", "host"):
-        assert {".github/scripts/**", ".github/workflows/**"} <= set(filters[name])
+        assert {".github/scripts/**", ".github/workflows/**", ".github/dependabot.yml"} <= set(
+            filters[name]
+        )
 
 
 def test_ci_runs_every_shared_job_on_pushes_and_filters_pull_requests(
@@ -196,6 +198,11 @@ def test_ci_runs_every_shared_job_on_pushes_and_filters_pull_requests(
         ci_gate.main("plan")
         return set(json.loads(output.read_text().removeprefix("required=")))
 
+    assert plan("pull_request", "test", "dockerfiles") == baseline | {"images"}
+    assert plan("pull_request", "test", "linux-deps") == baseline | {"linux-app", "linux-app-smoke"}
+    assert plan("pull_request", "test", "swift-deps") == baseline | {
+        job for job in jobs if job.startswith("apple-")
+    }
     assert plan("push", "main") == all_jobs
     assert plan("push", "test") == all_jobs - {"install-sh", "linux-app", "linux-app-smoke"}
     assert plan("pull_request", "test", "ci") == all_jobs

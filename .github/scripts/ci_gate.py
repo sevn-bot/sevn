@@ -26,9 +26,9 @@ def required_jobs(event: str, branch: str, changed: set[str]) -> set[str]:
         jobs.add("build-web")
     if shared or (main and "host" in changed):
         jobs.add("host-arch")
-    if shared or (main and "deploy" in changed):
+    if shared or "dockerfiles" in changed or (main and "deploy" in changed):
         jobs.add("images")
-    if shared or (main and "apple" in changed):
+    if shared or "swift-deps" in changed or (main and "apple" in changed):
         jobs.update(
             {
                 "apple-xcframework",
@@ -40,8 +40,8 @@ def required_jobs(event: str, branch: str, changed: set[str]) -> set[str]:
         )
     if full or main:
         jobs.add("install-sh")
-        if full or push or "linux-app" in changed:
-            jobs.update({"linux-app", "linux-app-smoke"})
+    if full or "linux-deps" in changed or (main and (push or "linux-app" in changed)):
+        jobs.update({"linux-app", "linux-app-smoke"})
     return jobs
 
 
