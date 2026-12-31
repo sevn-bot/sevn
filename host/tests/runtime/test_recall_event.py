@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fakes.models import function_model
 from support.canary import canary, model_request_payloads, reset_model_requests
-from support.chat import connected, drain, fetch_all, load_modules, mint_id, ok, poll_rows, request
+from support.chat import (
+    connected,
+    db_path,
+    drain,
+    fetch_all,
+    load_modules,
+    mint_id,
+    ok,
+    poll_rows,
+    request,
+)
 from support.memory import handshake
 from support.retrieval import seed_memory
-
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
 
 _FIELDS = {
     "bot_id",
@@ -185,3 +194,22 @@ async def test_event_is_durable_and_replays(
         (replayed,) = [frame for frame in frames if frame.get("k") == "turn.recall"]
         assert replayed["d"] == _events(tmp_path)[0]
         assert RecallUsage.model_validate(replayed["d"]).source == "memory"
+
+
+async def test_a_handoff_is_searched_with_the_request_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The packet in front of the request would use up the words a search reads."""
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client, tmp_path)
+        orchid = seed_memory(tmp_path, bot_id, "water the orchid on Mondays", minute=99)
+        job = await _send(client, bot_id, "hello there")
+        await _done(tmp_path, job)
+        with sqlite3.connect(db_path(tmp_path)) as connection:
+            connection.execute("UPDATE agents SET runtime_transfer_pending = 1")
+        text = "when do I water the orchid"
+        await _done(tmp_path, await _send(client, bot_id, text, str(job["agent_id"])))
+        assert "Runtime handoff" in str(model_request_payloads()[-1]["messages"])
+        assert _events(tmp_path)[-1]["injected"] == [orchid]
