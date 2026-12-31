@@ -19,7 +19,7 @@ from collections.abc import Generator, Mapping, Sequence
 from typing import Final, NamedTuple, cast
 
 from sevn.computer.errors import ComputerError
-from sevn.computer.mac_layout import active_layout
+from sevn.computer.mac_layout import SHORTCUT_MAX_AGE, TYPING_MAX_AGE, active_layout
 from sevn.contracts.errors import JsonValue
 from sevn.log import logger
 
@@ -452,12 +452,14 @@ def _mac_flags(mods: list[str]) -> int:
     return flags
 
 
-def _mac_keycode(key: str) -> tuple[int, int] | None:
+def _mac_keycode(key: str, *, shortcut: bool) -> tuple[int, int] | None:
     """The key and extra flags for ``key`` on the active keyboard layout."""
     if len(key) != 1 or key == " ":
         code = _MAC_KEYCODES.get(key.lower())
         return None if code is None else (code, 0)
-    layout = active_layout()
+    if shortcut:
+        key = key.lower()  # Caps Lock must not turn a shortcut into its Shift variant.
+    layout = active_layout(SHORTCUT_MAX_AGE if shortcut else TYPING_MAX_AGE)
     found = layout.get(key)
     if found is not None:
         return found.code, _MAC_FLAGS["shift"] if found.shift else 0
@@ -711,8 +713,7 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
         if _is_modifier_key(key):
             return
         shortcut = bool(flags & ~_MAC_FLAGS["shift"])
-        # Caps Lock must not turn a shortcut into its Shift variant.
-        resolved = _mac_keycode(key.lower() if shortcut else key)
+        resolved = _mac_keycode(key, shortcut=shortcut)
         if len(key) == 1 and key != " " and key.isprintable() and not shortcut:
             # The user's keyboard already made this character. The key only helps programs
             # that look at it, so the text stays right even when the layout is unknown.

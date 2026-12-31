@@ -18,7 +18,11 @@ from collections.abc import Mapping
 from typing import Final, NamedTuple, cast
 
 _FRAMEWORKS: Final = "/System/Library/Frameworks"
-_CACHE_SECONDS: Final = 5.0
+#: Typing sends the character itself, so an older layout only changes the key reported with it.
+TYPING_MAX_AGE: Final = 5.0
+#: A shortcut depends on the key. This is shorter than switching layouts takes, and still
+#: spares a held shortcut from one lookup per repeat.
+SHORTCUT_MAX_AGE: Final = 0.25
 _TIMEOUT_SECONDS: Final = 2.0
 #: Virtual key codes above this are the keypad and function keys.
 _LAST_KEYCODE: Final = 50
@@ -36,12 +40,15 @@ _lock = threading.Lock()
 _cached: tuple[float, Mapping[str, MacKey]] | None = None
 
 
-def active_layout() -> Mapping[str, MacKey]:
-    """Characters of the active layout and their keys; empty when it cannot be read."""
+def active_layout(max_age: float) -> Mapping[str, MacKey]:
+    """Characters of the active layout and their keys; empty when it cannot be read.
+
+    A layout read up to ``max_age`` seconds ago is reused.
+    """
     global _cached
     with _lock:
         now = time.monotonic()
-        if _cached is None or now - _cached[0] >= _CACHE_SECONDS:
+        if _cached is None or now - _cached[0] >= max_age:
             _cached = (now, _read_in_process())
         return _cached[1]
 
