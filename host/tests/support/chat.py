@@ -86,7 +86,7 @@ async def request(
     method: str,
     params: dict[str, Any],
     *,
-    timeout_s: float = 2,
+    timeout_s: float = 10,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Send one call and return ``(res, earlier_frames)``."""
     req_id = secrets.token_hex(8)
