@@ -252,7 +252,7 @@ Set these keys under `[memory]` in `config.toml`:
 
 Each prompt records a `turn.recall` event: the ids it added (`injected`), the ids that matched but did not fit (`skipped`), how they were chosen (`mode`), and byte counts. It never holds memory text or the message. `sevn probe events` prints it. Only Pydantic AI bots receive memories in the prompt; Claude Code, Codex and ACP bots do not.
 
-The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed: newly added memories, and edits and deletions of the ones the lane has already seen. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
+The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed: newly added memories, and edits and deletions of the ones the lane has already seen. When a long lane is compacted, one block of every memory it has seen replaces its older memory blocks, and the messages they came with are summarized. With `recall_mode = "all"`, compaction keeps those messages whole. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
 
 The host does not save a memory on its own. After a successful turn, a jev score of at least 0.8 that the user stated a durable fact or preference adds a one-line hint on that agent's next turn to consider `memory.save`.
 

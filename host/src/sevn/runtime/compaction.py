@@ -22,7 +22,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model, ModelRequestParameters
 
 from sevn.log import logger
-from sevn.memory.context import carries_memories
+from sevn.memory.context import carries_memories, is_full_block, without_memories
 from sevn.runtime.errors import ModelError
 from sevn.runtime.models import cheapest_configured_model, model_override_active, resolve_model
 from sevn.runtime.usage import record_side_response
@@ -43,6 +43,8 @@ class Compaction(AbstractCapability[Any]):
     id: str | None = "compaction"
     report: Callable[[int | None, int | None, bool], Awaitable[None]] | None = None
     compacted: bool = False
+    memories: str | None = None
+    """The block that replaces older memory prompts. ``None`` keeps those prompts whole."""
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -63,6 +65,7 @@ class Compaction(AbstractCapability[Any]):
                 messages,
                 model_window=window,
                 estimated_tokens=_estimate_tokens(messages),
+                memories=self.memories,
             )
         except (ModelError, ModelAPIError, HTTPError, OSError):
             logger.warning("compaction skipped: summary model unavailable")
@@ -88,23 +91,31 @@ async def compact_messages(
     *,
     model_window: int,
     estimated_tokens: int,
+    memories: str | None = None,
 ) -> list[ModelMessage]:
-    """Keep the last six messages and capability pairs; summarize the rest."""
+    """Keep the last six messages and capability pairs; summarize the rest.
+
+    A lane may gain memories on every turn. With ``memories``, one block of all it was shown
+    replaces the older prompts that carry some, and their text is summarized like any other.
+    """
+    folding = memories is not None
     if not _over_threshold(estimated_tokens, model_window) or len(messages) <= _KEEP:
         return list(messages)
-    split = _split_point(messages, len(messages) - _KEEP)
+    split = _split_point(messages, len(messages) - _KEEP, folding=folding)
     older = messages[:split]
     recent = list(messages[split:])
-    dropped = [message for message in older if not _keeps_capability(message)]
+    dropped = [message for message in older if not _kept(message, folding=folding)]
     if len(dropped) == 0:
         return list(messages)
-    summary = await _summarize(dropped)
+    summary = await _summarize(dropped, bare=folding)
     if summary == "":
         return list(messages)
     compacted: list[ModelMessage] = []
+    if memories and not any(_replaces_memories(message) for message in recent):
+        compacted.append(ModelRequest(parts=[UserPromptPart(content=memories)]))
     inserted = False
     for message in older:
-        if _keeps_capability(message):
+        if _kept(message, folding=folding):
             compacted.append(message)
             continue
         if not inserted:
@@ -114,7 +125,7 @@ async def compact_messages(
     return compacted
 
 
-def _split_point(messages: Sequence[ModelMessage], start: int) -> int:
+def _split_point(messages: Sequence[ModelMessage], start: int, *, folding: bool) -> int:
     """Move ``start`` back until every tool return kept verbatim has its call.
 
     A return whose call was summarized away is an unknown ``tool_call_id`` to
@@ -124,7 +135,7 @@ def _split_point(messages: Sequence[ModelMessage], start: int) -> int:
     split = start
     while split > 0:
         kept = list(messages[split:])
-        kept.extend(message for message in messages[:split] if _keeps_capability(message))
+        kept.extend(message for message in messages[:split] if _kept(message, folding=folding))
         called = {
             call_id
             for message in kept
@@ -158,15 +169,25 @@ def _over_threshold(estimated_tokens: int, model_window: int) -> bool:
     return estimated_tokens * 4 > model_window * 3
 
 
-def _keeps_capability(message: ModelMessage) -> bool:
+def _replaces_memories(message: ModelMessage) -> bool:
+    return any(
+        isinstance(part, UserPromptPart)
+        and isinstance(part.content, str)
+        and is_full_block(part.content)
+        for part in message.parts
+    )
+
+
+def _kept(message: ModelMessage, *, folding: bool) -> bool:
     """Kept verbatim: capability pairs, and the user prompt carrying memories.
 
     Later turns send only a memory diff, so the full block must stay in the
-    window or the model loses the memories the diff builds on.
+    window or the model loses the memories the diff builds on. When ``folding``,
+    one rebuilt block takes the place of those prompts.
     """
     for part in message.parts:
         if isinstance(part, UserPromptPart) and isinstance(part.content, str):
-            if carries_memories(part.content):
+            if not folding and carries_memories(part.content):
                 return True
         if isinstance(part, LoadCapabilityCallPart | LoadCapabilityReturnPart):
             return True
@@ -180,11 +201,11 @@ def _estimate_tokens(messages: Sequence[ModelMessage]) -> int:
     return sum(len(_message_text(message)) for message in messages) // 4
 
 
-async def _summarize(messages: Sequence[ModelMessage]) -> str:
+async def _summarize(messages: Sequence[ModelMessage], *, bare: bool) -> str:
     model = await _cheap_model()
     lines = ["Summarize the earlier conversation in one short message."]
     for message in messages:
-        text = _message_text(message)
+        text = _message_text(message, bare=bare)
         if text != "":
             lines.append(text)
     response = await model.request(
@@ -210,10 +231,13 @@ async def _cheap_model() -> Model:
     return await asyncio.to_thread(resolve_model, cheap)
 
 
-def _message_text(message: ModelMessage) -> str:
+def _message_text(message: ModelMessage, *, bare: bool = False) -> str:
+    """The message's text parts; ``bare`` leaves out the memory block of a user prompt."""
     chunks: list[str] = []
     for part in message.parts:
         content = getattr(part, "content", None)
+        if bare and isinstance(part, UserPromptPart) and isinstance(content, str):
+            content = without_memories(content)
         if isinstance(content, str) and content != "":
             chunks.append(content)
     return "\n".join(chunks)

@@ -50,7 +50,12 @@ from sevn.domain.workspace import placed
 from sevn.log import logger
 from sevn.mcp.toolsets import toolsets_for_bot
 from sevn.memory import with_memories
-from sevn.memory.context import memory_snapshot, retain_snapshot
+from sevn.memory.context import (
+    memory_snapshot,
+    retain_snapshot,
+    retained_snapshot,
+    shown_block,
+)
 from sevn.observability.spans import capture_content, note_agent_span, tracing_on
 from sevn.runtime.activity import safe_output
 from sevn.runtime.base import PendingAnswer, SessionRef, ToolDecision, TurnContext
@@ -122,6 +127,7 @@ class PydanticAIRuntime:
         if computer is not None and computer.instructions:
             instructions += f"\n{computer.instructions}\n"
         history = _history(turn.message_history)
+        compaction = Compaction(report=turn.report_context)
         agent: Agent[None, str | DeferredToolRequests] = Agent(
             model=model,
             instructions=instructions,
@@ -129,7 +135,7 @@ class PydanticAIRuntime:
             capabilities=[
                 _thinking(bot.effort),
                 _NoteAgentSpan(),
-                Compaction(report=turn.report_context),
+                compaction,
                 RedactToolResults(),
                 FinishAfterPeerMessage(),
                 # Deferred browser and computer tools plus device tools share the catalog;
@@ -187,6 +193,9 @@ class PydanticAIRuntime:
             else turn.text
         )
         snapshot = memory_snapshot(bot.id, turn.agent.id)
+        compaction.memories = shown_block(
+            snapshot if deferred is None else retained_snapshot(turn.message_history or [])
+        )
         task = asyncio.current_task()
         if task is not None:
             self._tasks[turn.agent.id] = task
