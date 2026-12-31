@@ -6,12 +6,23 @@ import {
   useCall,
   useHostClient,
 } from "../../client/hooks.ts";
+import { BrowserTab } from "../browser/BrowserTab.tsx";
 import { useOpenBrowserView } from "../browser/openView.ts";
 import { ComputerPanel } from "../computer/ComputerPanel.tsx";
 import { ActionsTab } from "./ActionsTab.tsx";
 import { DetailsTab } from "./DetailsTab.tsx";
 import { FilesTab } from "./FilesTab.tsx";
 import { PanelOpenContext } from "./panelOpen.ts";
+
+const SCREEN_METHODS = [
+  "screen.sources",
+  "screen.open",
+  "screen.control",
+  "screen.close",
+  "screen.snapshot",
+  "screen.input",
+  "screen.stop_bot",
+];
 
 export type LaneView = {
   botId: string;
@@ -51,7 +62,9 @@ export function RightPanel(props: LaneView) {
 }
 
 function Inspector({ botId, agentId, hostId }: LaneView) {
-  const [tab, setTab] = useState<"Details" | "Library" | "Computer">("Details");
+  const [selected, setTab] = useState<
+    "Details" | "Library" | "Computer" | "Browser"
+  >("Details");
   const [computerSource, setComputerSource] = useState<
     ScreenSourceName | undefined
   >();
@@ -79,18 +92,19 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
       (await host.call("files.read", { bot_id: botId, path })).text,
     [host, botId],
   );
-  const tabs = (["Details", "Library", "Computer"] as const).filter(
+  const hasComputer = SCREEN_METHODS.every((name) => methods.includes(name));
+  // A paired host from before the Computer panel still shows its bot's browser.
+  const hasBrowser =
+    !hasComputer &&
+    methods.includes("browser.view.open") &&
+    profile.data?.browser_enabled !== false;
+  const tab = selected === "Computer" && hasBrowser ? "Browser" : selected;
+  const tabs = (["Details", "Library", "Computer", "Browser"] as const).filter(
     (name) =>
       (name !== "Library" ||
         (methods.includes("files.list") && methods.includes("files.read"))) &&
-      (name !== "Computer" ||
-        (methods.includes("screen.sources") &&
-          methods.includes("screen.open") &&
-          methods.includes("screen.control") &&
-          methods.includes("screen.close") &&
-          methods.includes("screen.snapshot") &&
-          methods.includes("screen.input") &&
-          methods.includes("screen.stop_bot"))),
+      (name !== "Computer" || hasComputer) &&
+      (name !== "Browser" || hasBrowser),
   );
   return (
     <div className="space-y-4 text-sm">
@@ -140,6 +154,9 @@ function Inspector({ botId, agentId, hostId }: LaneView) {
           botId={botId}
           initialSource={computerSource}
         />
+      ) : null}
+      {panelOpen && tab === "Browser" && hasBrowser ? (
+        <BrowserTab botId={botId} />
       ) : null}
     </div>
   );

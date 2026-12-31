@@ -1514,6 +1514,12 @@ async def test_restricted_profile_reports_and_refuses_screen_control(
         return fake_jpeg
 
     monkeypatch.setattr(screen_service, "_capture_source_jpeg", fake_capture)
+    monkeypatch.setattr(screen_service, "_mac_display_size", lambda: (1280, 720))
+
+    async def attached(_owner: object, _attach: bool) -> None:
+        """The view has its video link."""
+
+    monkeypatch.setattr(screen_service, "_link_screen_attach", attached)
     async with connected(tmp_path, monkeypatch) as (_host, client):
         bot = await _bot(client)
         listed, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
@@ -1521,29 +1527,31 @@ async def test_restricted_profile_reports_and_refuses_screen_control(
         assert sources["host"]["available"] is True
         assert sources["host"]["control"] is False
         assert "restricted" in (sources["host"]["reason"] or "")
-        assert sources["browser"]["available"] is True
+        # The bot browser itself is off there, so its view must not be offered.
+        assert sources["browser"]["available"] is False
         assert sources["browser"]["control"] is False
         assert "restricted" in (sources["browser"]["reason"] or "")
 
-        for source in ("host", "browser"):
-            denied, _ = await request(
-                client,
-                "screen.open",
-                {"bot_id": bot["id"], "source": source, "mode": "control"},
-            )
+        for method, params, code in (
+            ("screen.open", {"source": "host", "mode": "control"}, "control_unavailable"),
+            ("screen.open", {"source": "browser", "mode": "control"}, "not_available"),
+            ("screen.open", {"source": "browser", "mode": "view"}, "not_available"),
+            ("screen.snapshot", {"source": "browser"}, "not_available"),
+        ):
+            denied, _ = await request(client, method, {"bot_id": bot["id"], **params})
             body = error_body(denied)
-            assert body["code"] == "control_unavailable"
+            assert body["code"] == code
             assert "restricted" in body["message"]
 
         snapshot, _ = await request(
-            client, "screen.snapshot", {"bot_id": bot["id"], "source": "browser"}
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "host"}
         )
         assert ok(snapshot)["mime"] == "image/jpeg"
 
         viewed, _ = await request(
             client,
             "screen.open",
-            {"bot_id": bot["id"], "source": "browser", "mode": "view"},
+            {"bot_id": bot["id"], "source": "host", "mode": "view"},
         )
         session_id = ok(viewed)["session_id"]
         turned_on, _ = await request(
@@ -1748,6 +1756,20 @@ async def test_snapshot_returns_typed_errors_instead_of_placeholder(
         disabled_error = error_body(disabled)
         assert disabled_error["code"] == "not_available"
         assert "turned off" in disabled_error["message"]
+        # The bot browser is not a screen capture, so its preview keeps working.
+        jpeg: dict[str, object] = {"mime": "image/jpeg", "data": "", "width": 2, "height": 2}
+
+        async def browser_jpeg(_bot_id: str) -> dict[str, object]:
+            return jpeg
+
+        monkeypatch.setattr(screen_service, "_capture_browser_jpeg", browser_jpeg)
+        listed, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
+        offered = {item["source"]: item["available"] for item in ok(listed)["sources"]}
+        assert offered["browser"] is True
+        browser, _ = await request(
+            client, "screen.snapshot", {"bot_id": bot["id"], "source": "browser"}
+        )
+        assert ok(browser) == jpeg
 
         monkeypatch.setenv("SEVN_SCREEN__ENABLED", "true")
         monkeypatch.setattr(screen_service, "host_platform", lambda: "darwin")
@@ -2605,6 +2627,11 @@ def test_x11_key_events_follow_the_host_layout_and_keep_shortcuts(
     assert pressed({"key": "T", "mods": ["shift"]}) == [_SHIFT_CODE, 28]
     assert pressed({"key": "T", "mods": []}, locked=2) == [28], "Caps Lock is on at the host"
     assert pressed({"key": "T", "mods": ["ctrl", "shift"]}) == [37, _SHIFT_CODE, 28]
+    # Caps Lock at the viewer, at the host, or both: Ctrl+T never becomes Ctrl+Shift+T.
+    assert pressed({"key": "T", "mods": ["ctrl"]}) == [37, 28]
+    assert pressed({"key": "t", "mods": ["ctrl"]}, locked=2) == [37, 28]
+    assert pressed({"key": "T", "mods": ["ctrl"]}, locked=2) == [37, 28]
+    assert pressed({"key": "?", "mods": ["ctrl"]}) == [37, _SHIFT_CODE, 20]
 
 
 def _type_x11(

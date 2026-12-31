@@ -23,7 +23,7 @@ to the app and apply the confirmed change within five minutes. Each code approve
 from the issuing device.
 
 Pydantic AI exposes named package and user service operations when the host profile permits
-them. Each mutation requires approval for that call. Under the restricted profile remote screen control is unavailable (`control_unavailable`); viewing and snapshots remain available. The package runner supports `pip`, `uv`,
+them. Each mutation requires approval for that call. Under the restricted profile remote screen control is unavailable (`control_unavailable`); viewing and snapshots of the screen remain available. The bot browser is off there, so its view is unavailable too. The package runner supports `pip`, `uv`,
 `cargo` and `npm` with a dedicated installation prefix under `SEVN_HOME/packages` and an explicit argument list. The package process does not mount bot workspaces or Shared. User
 service actions target the host user's service manager. The audit log records decisions
 and exit codes. A profile change to `never` cancels managed processes for the affected field.

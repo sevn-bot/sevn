@@ -103,6 +103,7 @@ _WAYLAND_UNAVAILABLE_REASON: Final = (
 _RESTRICTED_CONTROL_REASON: Final = (
     "remote control is unavailable under the restricted host profile"
 )
+_RESTRICTED_BROWSER_REASON: Final = "the browser is off under the restricted host profile"
 
 
 class _Ctx(Protocol):
@@ -253,13 +254,10 @@ def _linux_sources(settings: Settings, bot: BotRecord, *, restricted: bool) -> l
 def _browser_source(bot: BotRecord, *, restricted: bool = False) -> Source:
     if not bot.browser_enabled:
         return Source("browser", False, "unavailable", False, "browser tools are off for this bot")
-    return Source(
-        "browser",
-        True,
-        "available",
-        not restricted,
-        _RESTRICTED_CONTROL_REASON if restricted else None,
-    )
+    if restricted:
+        # The browser refuses views and captures there too (`browser_allowed`).
+        return Source("browser", False, "unavailable", False, _RESTRICTED_BROWSER_REASON)
+    return Source("browser", True, "available", True)
 
 
 async def sources(bot_id: str) -> list[Source]:
@@ -959,8 +957,6 @@ async def _capture_source_jpeg(
 async def snapshot(bot_id: str, source: SourceName) -> dict[str, object]:
     await _known_bot(bot_id)
     settings = await asyncio.to_thread(Settings.load)
-    if settings.screen.enabled is False:
-        raise _protocol_error("not_available", "screen capture is turned off")
     available = await sources(bot_id)
     found = _find(available, source)
     if found is None or not found.available:

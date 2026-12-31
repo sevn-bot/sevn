@@ -199,3 +199,25 @@ test("a repeated browser-assist event switches the panel back from Host", async 
     ).toBe("true"),
   );
 });
+
+test("a host without the Computer panel still shows the bot's browser", async () => {
+  harness.stop();
+  harness = await startHarness({
+    "browser.view.open": { view_id: null, assist: null },
+    "system.info": { caps: { panel_methods: ["browser.view.open"] } },
+    "bots.get": { id: "bot_a", name: "Alpha", browser_enabled: true },
+  });
+  localStorage.setItem(`sevn.right-panel:${route}`, "open");
+  mount("browser-assist-asst_1");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open browser view" }),
+  );
+  const tab = await screen.findByRole("tab", { name: "Browser" });
+  await waitFor(() => expect(tab.getAttribute("aria-selected")).toBe("true"));
+  expect(screen.queryByRole("tab", { name: "Computer" })).toBeNull();
+  await waitFor(() =>
+    expect(
+      requestParams(harness.requests, "browser.view.open").length,
+    ).toBeGreaterThan(0),
+  );
+});

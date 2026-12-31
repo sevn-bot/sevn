@@ -843,7 +843,12 @@ def _x11_event_key(
     """Resolve a key event; the flag says that ``name`` is a printed character."""
     known = _X11_KEY_NAMES.get(name.lower())
     if known is None and len(name) == 1:
-        found = _x11_keymap(x11, display).get(name)
+        keymap = _x11_keymap(x11, display)
+        found = keymap.get(name)
+        if shortcut and name.isalpha():
+            # Caps Lock, on either side, must not turn a shortcut into its Shift variant.
+            found = keymap.get(name.lower(), found)
+            found = None if found is None else found._replace(shift=False)
         if found is not None:
             return found, name != " "
         if not shortcut:
