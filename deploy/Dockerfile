@@ -42,7 +42,7 @@ RUN pnpm run build
 # The sevn-link sidecar (plan 0080 D4/D9): the Rust edge/WebRTC host client.
 # The final image installs it under /opt/sevn/runtimes/sevn-link, outside the
 # /data volume, where the host resolves it through SEVN_RUNTIMES_DIR.
-FROM rust:1.98.1-slim-bookworm AS link
+FROM rust:1.100.1-slim-bookworm AS link
 
 WORKDIR /src
 
@@ -58,7 +58,7 @@ RUN cargo build --release --locked --manifest-path link/Cargo.toml --bin sevn-li
 
 # The runtimes stage only produces files, so deploy/Dockerfile.ubuntu uses the
 # same stage and the two builds share its cache.
-FROM python:3.13-slim AS runtimes
+FROM python:3.15-slim AS runtimes
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 
@@ -93,7 +93,7 @@ RUN case "${TARGETARCH:-}:$(uname -m)" in \
     && rm -rf /opt/sevn/runtimes/.tmp /tmp/sevn-home \
     && chmod -R a+rX,go-w /opt/sevn
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 
