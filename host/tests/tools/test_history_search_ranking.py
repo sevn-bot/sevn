@@ -16,8 +16,6 @@ from support.canary import canary
 from support.chat import insert_turn, mint_id
 from support.retrieval import seed_memory, seed_message
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
-
 
 @pytest.fixture(autouse=True)
 def _jev() -> Iterator[FakeJev]:
