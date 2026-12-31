@@ -10,11 +10,10 @@ MAX_TERMS = 16
 _TERM = re.compile(r"[^\W_]+")
 
 
-def terms(text: str, limit: int | None = MAX_TERMS) -> list[str]:
+def terms(text: str) -> list[str]:
     """The distinct words of ``text`` in order: runs of letters and digits, case-folded.
 
-    Words under ``MIN_TERM_CHARS`` are dropped. At most ``limit`` are kept; ``None`` keeps
-    every word, for stored text that a query is compared with.
+    Words under ``MIN_TERM_CHARS`` are dropped and at most ``MAX_TERMS`` are kept.
     """
     found: dict[str, None] = {}
     for run in _TERM.finditer(unicodedata.normalize("NFC", text)):
@@ -22,7 +21,7 @@ def terms(text: str, limit: int | None = MAX_TERMS) -> list[str]:
         if len(term) < MIN_TERM_CHARS:
             continue
         found[term] = None
-        if len(found) == limit:
+        if len(found) == MAX_TERMS:
             break
     return list(found)
 

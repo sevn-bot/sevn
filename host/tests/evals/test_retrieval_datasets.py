@@ -61,6 +61,13 @@ def _cli(*args: str) -> Any:
     return CliRunner().invoke(app, list(args))
 
 
+def _words(text: str) -> set[str]:
+    """Every word of ``text``. ``terms`` alone stops after the 16 a query may use."""
+    from sevn.store.fts import terms
+
+    return {term for part in text.split() for term in terms(part)}
+
+
 def _own(home: Path, name: str, text: str) -> Path:
     path = home / "evals" / "datasets" / "retrieval" / f"{name}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +105,7 @@ def test_bundled_paraphrase_shares_no_word_with_its_answer(bundled: list[Any]) -
                 continue
             checked += 1
             for item, grade in query.relevant.items():
-                shared = set(terms(query.text)) & set(terms(text[item], limit=None))
+                shared = set(terms(query.text)) & _words(text[item])
                 assert grade == 1 or not shared, (query.id, shared)
     assert checked >= 6
 
@@ -122,11 +129,11 @@ def test_bundled_cross_bot_answers_exist_for_another_bot_only(bundled: list[Any]
             if query.kind != "cross_bot":
                 continue
             wanted = set(terms(query.text))
-            shared = {row.bot for row in rows if len(wanted & set(terms(row.text, None))) >= 2}
+            shared = {row.bot for row in rows if len(wanted & _words(row.text)) >= 2}
             assert shared and query.bot not in shared, query.id
-            assert not any(
-                row.bot == query.bot and wanted & set(terms(row.text, None)) for row in rows
-            ), query.id
+            assert not any(row.bot == query.bot and wanted & _words(row.text) for row in rows), (
+                query.id
+            )
 
 
 def test_bundled_memory_sets_are_over_the_size_rule(bundled: list[Any]) -> None:

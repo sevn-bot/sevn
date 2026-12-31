@@ -93,6 +93,22 @@ async def test_min_terms_filters_single_word_overlap(
     assert report.candidates == 1
 
 
+async def test_weaker_matches_never_hide_a_qualifying_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Short memories sharing one word outrank a long one sharing both, on every turn."""
+    bot_id = await _bot(tmp_path, monkeypatch)
+    _filler(tmp_path, bot_id)
+    for index in range(120):
+        seed_memory(tmp_path, bot_id, "orchid" if index % 2 else "watering", minute=200 + index)
+    padding = " ".join(f"pad{index}" for index in range(60))
+    wanted = seed_memory(tmp_path, bot_id, f"orchid {padding} watering", minute=100)
+    report = await _select(bot_id, "orchid watering")
+    assert (report.mode, report.injected) == ("query", (wanted,))
+    # The work stays bounded, and the weaker matches still do not qualify.
+    assert report.candidates == 50
+
+
 async def test_a_single_word_message_needs_one_shared_word(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -236,7 +252,7 @@ async def test_selection_error_reports_error_and_selects_nothing(
     async def broken(*_args: object, **_kwargs: object) -> list[object]:
         raise OperationalError("SELECT", {"query": "orchid watering"}, Exception("no index"))
 
-    monkeypatch.setattr(recall, "search_memories", broken)
+    monkeypatch.setattr(recall, "search_recall", broken)
     logs: list[str] = []
     sink = logger.add(lambda message: logs.append(str(message)))
     try:
