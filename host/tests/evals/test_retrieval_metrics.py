@@ -7,8 +7,6 @@ from typing import Any
 
 import pytest
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
-
 
 @pytest.fixture
 def metrics() -> Any:

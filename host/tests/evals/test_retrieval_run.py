@@ -16,8 +16,6 @@ from support.chat import fetch_all
 from support.evals import reports_dir, runs, scores, work_dir
 from support.repo import repo_root
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W3")
-
 _TINY = repo_root() / "host" / "tests" / "fixtures" / "retrieval" / "tiny.yaml"
 _CLASSES = {"phrase", "multi", "operators", "negative", "cross_bot"}
 
