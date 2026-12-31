@@ -12,10 +12,10 @@ from pathlib import Path
 
 from spike_rt.events import RuntimeEvent, map_native_event
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
 _EVIDENCE = (
     Path(__file__).resolve().parents[4] / ".ignorelocal" / "evidence" / "0003-spike-cli-runtimes"
 )
+CAPTURE_DIR = _EVIDENCE / "captures"
 _SCRUBBERS = (
     (re.compile(r"/Users/[^/\s\"]+"), "<HOME>"),
     (re.compile(r"/home/[^/\s\"]+"), "<HOME>"),
@@ -97,7 +97,7 @@ def scrub(
     for pattern, replacement in _SCRUBBERS:
         text = pattern.sub(replacement, text)
     for name in _account_names():
-        text = text.replace(name, "<USER>")
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<USER>", text)
     for pattern, replacement in _TEMP_FRAGMENTS:
         text = pattern.sub(replacement, text)
     return text
@@ -125,7 +125,7 @@ def write_turn_fixture(
         return
     if kinds.index("session_bound") > kinds.index("turn_finished"):
         return
-    directory = _FIXTURES / runtime
+    directory = CAPTURE_DIR / runtime
     directory.mkdir(parents=True, exist_ok=True)
     lines = [
         scrub(json.dumps(native, ensure_ascii=False, default=str), secrets=secrets, paths=paths)

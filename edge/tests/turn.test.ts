@@ -3,11 +3,10 @@ import { mintCredentials, type TurnCredentials } from "../src/turn.ts";
 
 const HOST_ID = "host_5giyhl5vrqjpbthvtlx5xf2va4";
 const DEVICE_ID = "dev_0123456789ABCDEFGHJKMNPQRS";
-const KEY_ID = "2b9c5ee75e3a45f034f2a9d688661035";
-const API_TOKEN =
-  "k1ASucXudeOkXwNPKp1ohmEDVrMi8f8xduMkUIMT6pODNzoBlPHAZRZZjB3lOu9HkV";
-const USERNAME =
-  "g26b1074e1.ASucXudeOkXwNPKp1ohmEDV8jAieB4b3c6m3t9dVTP8OUepixHMob9HYdQfAFRCKi9CClG4";
+const KEY_ID = "test-key-id";
+const API_TOKEN = "test-only";
+const USERNAME = "synthetic.opaque-username";
+const CREDENTIAL = "test-credential";
 
 test("static TURN mode requires both TURN_SECRET and TURN_URLS, never turn.example", async () => {
   for (const env of [
@@ -75,8 +74,7 @@ test("Cloudflare Realtime TURN maps the iceServers entry with opaque username an
           {
             urls,
             username: USERNAME,
-            credential:
-              "4009f81678411368b3575b02745c838c47079482232ad20d43aa61740761456c",
+            credential: CREDENTIAL,
           },
         ],
       }),
@@ -112,8 +110,7 @@ test("Cloudflare Realtime TURN maps the iceServers entry with opaque username an
   expect(creds).toEqual({
     urls,
     username: USERNAME,
-    credential:
-      "4009f81678411368b3575b02745c838c47079482232ad20d43aa61740761456c",
+    credential: CREDENTIAL,
     ttl: 3600,
   });
   expect(creds.username.length).toBeLessThanOrEqual(126);

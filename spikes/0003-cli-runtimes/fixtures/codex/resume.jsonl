@@ -1,0 +1,11 @@
+{"method":"thread/resume","params":{"threadId":"fixture-2"}}
+{"method":"turn/started","params":{}}
+{"method":"item/started","params":{"item":{"type":"commandExecution","command":"echo ping"}}}
+{"method":"item/commandExecution/requestApproval","params":{"itemId":"r3"}}
+{"method":"item/completed","params":{"item":{"type":"commandExecution","status":"declined"}}}
+{"method":"item/started","params":{"item":{"type":"fileChange"}}}
+{"method":"item/fileChange/requestApproval","params":{"itemId":"r4"}}
+{"method":"item/completed","params":{"item":{"type":"fileChange","status":"completed"}}}
+{"method":"turn/diff/updated","params":{"diff":""}}
+{"method":"item/agentMessage/delta","params":{"delta":"done"}}
+{"method":"turn/completed","params":{"turn":{"status":"completed"}}}

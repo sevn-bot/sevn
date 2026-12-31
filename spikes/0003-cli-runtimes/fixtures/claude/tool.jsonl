@@ -1,0 +1,13 @@
+{"type":"system","subtype":"init","session_id":"fixture-1"}
+{"type":"system","subtype":"status"}
+{"type":"rate_limit_event"}
+{"type":"stream_event","event":{"type":"content_block_start"}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"<placeholder>"}}}
+{"type":"assistant","block":{"type":"thinking","thinking":"<placeholder>"}}
+{"type":"assistant","block":{"type":"tool_use","name":"echo","input":{"text":"ping"}}}
+{"type":"permission_request","tool":"echo","args":{"text":"ping"},"request_id":"r1"}
+{"type":"user","block":{"type":"tool_result","name":"echo","is_error":false}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"po"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"ng"}}}
+{"type":"assistant","block":{"type":"text","text":"pong"}}
+{"type":"result","is_error":false,"usage":{}}
