@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -196,6 +197,11 @@ async def test_event_is_durable_and_replays(
         assert RecallUsage.model_validate(replayed["d"]).source == "memory"
 
 
+def _request_handoff(home: Path) -> None:
+    with sqlite3.connect(db_path(home)) as connection:
+        connection.execute("UPDATE agents SET runtime_transfer_pending = 1")
+
+
 async def test_a_handoff_is_searched_with_the_request_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,8 +214,8 @@ async def test_a_handoff_is_searched_with_the_request_alone(
         # The packet repeats the lane's history: more words than a search reads.
         job = await _send(client, bot_id, " ".join(f"chatter{n}" for n in range(30)))
         await _done(tmp_path, job)
-        with sqlite3.connect(db_path(tmp_path)) as connection:
-            connection.execute("UPDATE agents SET runtime_transfer_pending = 1")
+        # Off the event loop: the host may still be writing, and must be able to finish.
+        await asyncio.to_thread(_request_handoff, tmp_path)
         text = "when do I water the orchid"
         await _done(tmp_path, await _send(client, bot_id, text, str(job["agent_id"])))
         assert "Runtime handoff" in str(model_request_payloads()[-1]["messages"])
