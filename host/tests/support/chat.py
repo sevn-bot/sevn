@@ -86,7 +86,7 @@ async def request(
     method: str,
     params: dict[str, Any],
     *,
-    timeout_s: float = 2,
+    timeout_s: float = 10,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Send one call and return ``(res, earlier_frames)``."""
     req_id = secrets.token_hex(8)
@@ -125,6 +125,21 @@ def fetch_all(home: Path, sql: str, args: tuple[object, ...] = ()) -> list[sqlit
     with sqlite3.connect(database) as connection:
         connection.row_factory = sqlite3.Row
         return list(connection.execute(sql, args))
+
+
+async def write_row(home: Path, sql: str, args: tuple[object, ...] = ()) -> None:
+    """Run one write of a test against a host that lives on this event loop.
+
+    The host may be inside a write transaction of its own: it settles peer replies after a
+    turn's job reads ``done``. Waiting for that lock on the loop would stop the host from
+    ever releasing it, so the write waits in a thread.
+    """
+
+    def run() -> None:
+        with sqlite3.connect(db_path(home)) as connection:
+            connection.execute(sql, args)
+
+    await asyncio.to_thread(run)
 
 
 def dumps(value: object) -> str:

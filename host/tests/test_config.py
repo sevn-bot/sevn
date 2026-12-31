@@ -53,6 +53,10 @@ def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "recall_turn_budget": 1024,
         "recall_min_terms": 2,
         "recall_fallback_k": 3,
+        "history_recall": True,
+        "history_recall_scope": "thread",
+        "history_recall_top_k": 4,
+        "history_recall_budget": 2048,
     }
 
 
@@ -65,6 +69,10 @@ def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         ("recall_turn_budget = -1", "recall_turn_budget"),
         ("recall_min_terms = 0", "recall_min_terms"),
         ("recall_fallback_k = -1", "recall_fallback_k"),
+        ('history_recall_scope = "host"', "history_recall_scope"),
+        ("history_recall_top_k = -1", "history_recall_top_k"),
+        ("history_recall_top_k = 21", "history_recall_top_k"),
+        ("history_recall_budget = -1", "history_recall_budget"),
     ],
 )
 def test_invalid_recall_setting_names_key(

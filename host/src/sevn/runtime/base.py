@@ -57,6 +57,8 @@ class TurnContext:
     query: str | None = None
     """The message alone, when ``text`` wraps it in a handoff. Stored text is searched with it."""
     report_recall: Callable[[RecallReport], Awaitable[None]] | None = None
+    history_trimmed: bool = False
+    """``message_history`` leaves out older turns of the lane."""
 
 
 class Runtime(Protocol):

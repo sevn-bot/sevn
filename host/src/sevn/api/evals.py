@@ -14,13 +14,18 @@ from sevn.contracts.methods import (
     EvalsScoresResult,
 )
 from sevn.domain.session import open_session
+from sevn.evals.report import DETAILS
 from sevn.protocol.registry import Ctx, method
 from sevn.store.models import EvalRun, EvalScore
 
 
 @method("evals.runs", params=EvalsRunsParams, result=EvalsRunsResult, mutating=False)
 async def evals_runs(_ctx: Ctx, params: EvalsRunsParams) -> EvalsRunsResult:
-    """Stored runs, newest first. ``before`` a run id gives the page after that run."""
+    """Stored runs, newest first. ``before`` a run id gives the page after that run.
+
+    A summary's details stay in the report: those of one run can take 20 KB, and a page
+    holds up to 500 runs.
+    """
     query = select(EvalRun).order_by(EvalRun.started_at.desc(), EvalRun.id.desc())
     if params.bot_id is not None:
         query = query.where(EvalRun.bot_id == params.bot_id)
@@ -38,7 +43,10 @@ async def evals_runs(_ctx: Ctx, params: EvalsRunsParams) -> EvalsRunsResult:
                 )
             )
         rows = list(await session.scalars(query.limit(params.limit)))
-    return EvalsRunsResult(runs=[EvalRunRecord.model_validate(row) for row in rows])
+    runs = [EvalRunRecord.model_validate(row) for row in rows]
+    for run in runs:
+        run.summary = {key: value for key, value in run.summary.items() if key != DETAILS}
+    return EvalsRunsResult(runs=runs)
 
 
 @method("evals.scores", params=EvalsScoresParams, result=EvalsScoresResult, mutating=False)

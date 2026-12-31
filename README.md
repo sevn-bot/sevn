@@ -249,10 +249,16 @@ Set these keys under `[memory]` in `config.toml`:
 | `recall_turn_budget` | 1024 | Most bytes one turn adds |
 | `recall_min_terms` | 2 | Words a memory must share with the message |
 | `recall_fallback_k` | 3 | Newest memories added for a message without usable words |
+| `history_recall` | `true` | `false` adds no excerpts of older messages (see below) |
+| `history_recall_scope` | `"thread"` | `"bot"` also takes excerpts from the bot's other lanes |
+| `history_recall_top_k` | 4 | Most excerpts one turn adds, up to 20 |
+| `history_recall_budget` | 2048 | Most bytes one turn's excerpts take |
 
 Each prompt records a `turn.recall` event: the ids it added (`injected`), the ids that matched but did not fit (`skipped`), how they were chosen (`mode`), and byte counts. It never holds memory text or the message. `sevn probe events` prints it. Only Pydantic AI bots receive memories in the prompt; Claude Code, Codex and ACP bots do not.
 
-The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed: newly added memories, and edits and deletions of the ones the lane has already seen. When a long lane is compacted, one block of every memory it has seen replaces its older memory blocks, and the messages they came with are summarized. With `recall_mode = "all"`, compaction keeps those messages whole. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
+When a lane's older turns are no longer sent to the model, because the context profile shortened the history or this request is compacted, the turn carries short excerpts of the older messages that match the current one. They come from the same lane, never messages the model still sees, and the most relevant come first. Each is at most 48 words with its message id, so the agent can read the whole message with `history.read`. The block follows the memory block, is labelled untrusted data, has known secrets replaced, and is scored for prompt injection like a `history.search` result, which sends it to the configured `jev` service when a key is set. A message whose excerpt the model still has is not sent again. If the search fails, the turn runs without excerpts. These turns record a second `turn.recall` event with `source = "history"`.
+
+The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed: newly added memories, and edits and deletions of the ones the lane has already seen. When a long lane is compacted, one block of every memory it has seen replaces its older memory blocks, and the messages they came with are summarized without the history excerpts they carried. With `recall_mode = "all"`, compaction keeps those messages whole. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
 
 The host does not save a memory on its own. After a successful turn, a jev score of at least 0.8 that the user stated a durable fact or preference adds a one-line hint on that agent's next turn to consider `memory.save`.
 
@@ -320,7 +326,7 @@ The host exports OpenTelemetry traces, logs and metrics to Logfire, a Datadog Ag
 
 ## Evals
 
-Evals are off until you set `decisions.evals_on = true`. `sevn evals run agents --bot <bot_id>` then runs YAML datasets on a bot and grades the replies with fixed checks, an LLM judge or `judge-jev`. The host also scores a small sample of finished turns in the background, within an hourly cap and a daily judge budget. `sevn evals run decisions` replays labelled messages through the router.
+Evals are off until you set `decisions.evals_on = true`. `sevn evals run agents --bot <bot_id>` then runs YAML datasets on a bot and grades the replies with fixed checks, an LLM judge or `judge-jev`. The host also scores a small sample of finished turns in the background, within an hourly cap and a daily judge budget. `sevn evals run decisions` replays labelled messages through the router. `sevn evals run retrieval` scores memory and history search on invented datasets with Recall@5 and nDCG@10, without a model.
 
 Scores are stored on the host, shown under a bot's **Details**, written as JSON and Markdown reports, and exported to Logfire and Datadog when an exporter is on. Do not chat with a bot while an agent eval runs on it: your message could be routed into an eval case. Datasets, evaluators, keys and export are described in [docs/evals.md](docs/evals.md).
 
