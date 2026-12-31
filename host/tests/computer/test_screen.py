@@ -45,6 +45,65 @@ def _stub_screen_link(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sevn.transports.link.active", lambda: StubLink())
 
 
+_SHIFT_CODE, _ALTGR_CODE = 50, 92
+
+
+def _ascii_us_levels() -> dict[int, tuple[int, ...]]:
+    """A US keyboard: every ASCII key at its own keycode, with its shifted character."""
+    shifted = dict(zip("1234567890-=[]\\;',./`", '!@#$%^&*()_+{}|:"<>?~', strict=True))
+    levels = {0x20: (0x20,), 36: (0xFF0D,), 23: (0xFF09,)}
+    for char in "abcdefghijklmnopqrstuvwxyz":
+        levels[ord(char)] = (ord(char), ord(char.upper()))
+    for char, upper in shifted.items():
+        levels[ord(char) + 100] = (ord(char), ord(upper))
+    return levels
+
+
+def _install_keymap(x11: Any, levels: dict[int, tuple[int, ...]], *, locked: int = 0) -> None:
+    """Give a fake libX11 a layout: keycode -> keysyms at none, Shift, AltGr, Shift+AltGr."""
+    altgr_mask = 0x80
+
+    class Call:
+        restype: object = None
+        argtypes: object = None
+
+        def __init__(self, fn: Callable[..., int]) -> None:
+            self._fn = fn
+
+        def __call__(self, *args: Any) -> int:
+            return self._fn(*args)
+
+    def keycodes(_display: object, first: Any, last: Any) -> int:
+        first._obj.value, last._obj.value = 8, 255
+        return 1
+
+    def state(_display: object, _device: int, out: Any) -> int:
+        out[9] = locked
+        return 0
+
+    def lookup(_display: object, code: int, mods: int, _consumed: Any, out: Any) -> int:
+        syms = levels.get(code, ())
+        level = (1 if mods & 1 else 0) + (2 if mods & altgr_mask else 0)
+        if locked & 2 and level < 2 and syms and chr(syms[0]).isalpha():
+            level = 1 - level
+        out._obj.value = syms[level] if level < len(syms) else 0
+        return int(level < len(syms))
+
+    def keycode(_display: object, sym: int) -> int:
+        if sym == 0xE1:
+            return _SHIFT_CODE
+        if sym == 0xFE03:
+            return _ALTGR_CODE
+        return next((code for code, syms in levels.items() if sym in syms), 0)
+
+    x11.XDisplayKeycodes = Call(keycodes)
+    x11.XkbGetState = Call(state)
+    x11.XkbKeysymToModifiers = Call(lambda _display, _sym: altgr_mask)
+    x11.XkbLookupKeySym = Call(lookup)
+    if levels:
+        x11.XKeysymToKeycode = Call(keycode)
+
+
 async def test_sources_reflect_capabilities(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1373,13 +1432,9 @@ def test_x11_real_libx11_resolves_ascii_and_pastes_url() -> None:
         x11.XSync(display, 0)
         x11.XKeysymToKeycode.restype = ctypes.c_ubyte
         x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-        for codepoint in range(0x20, 0x7F):
-            char = chr(codepoint)
-            sym, _shift = control._x11_char_keysym(x11, char)
-            assert sym, f"{char!r} has no keysym"
-            assert x11.XKeysymToKeycode(display, sym) != 0, (
-                f"{char!r} keysym {sym:#x} is not in the X11 keymap"
-            )
+        keymap = control._x11_keymap(control._x11_libraries()[0], display)
+        missing = [chr(code) for code in range(0x20, 0x7F) if chr(code) not in keymap]
+        assert missing == []
         x11.XPending.restype = ctypes.c_int
         x11.XPending.argtypes = [ctypes.c_void_p]
         x11.XNextEvent.restype = ctypes.c_int
@@ -2247,6 +2302,7 @@ def test_x11_injection_maps_drags_buttons_and_forward_delete(
             )
 
     x11 = FakeX11()
+    _install_keymap(x11, {})
     xtst = FakeXtst()
     monkeypatch.setattr(
         control.ctypes,
@@ -2329,6 +2385,7 @@ def test_x11_text_and_paste_reject_unmapped_unicode_without_partial_input(
             )
 
     x11 = FakeX11()
+    _install_keymap(x11, _ascii_us_levels())
     xtst = FakeXtst()
     monkeypatch.setattr(
         control.ctypes,
@@ -2340,19 +2397,97 @@ def test_x11_text_and_paste_reject_unmapped_unicode_without_partial_input(
     key_events.clear()
     url = "https://a.b/c?d=1&a_b~"
     control._inject_x11({"t": "paste", "text": url}, 0.0, 0.0, 100, 100)
-    expected_keys = sum(
-        4 if (char in control._X11_SHIFTED or (char.isascii() and char.isupper())) else 2
-        for char in url
-    )
-    assert len(key_events) == expected_keys
+    shifted = sum(char in ":?&_~" for char in url)
+    assert len(key_events) == 2 * len(url) + 2 * shifted
     for kind, text in (("text", "hi é"), ("paste", "hi 😀")):
         key_events.clear()
         with pytest.raises(ComputerError) as caught:
             control._inject_x11({"t": kind, "text": text}, 0.0, 0.0, 100, 100)
         assert caught.value.code == "unsupported_platform"
         assert key_events == [], "unmapped text must fail before typing any character"
-    sym, shift = control._x11_char_keysym(x11, "é")
-    assert (sym, shift) == (0xE9, False)
+
+
+@pytest.mark.parametrize(
+    ("char", "expected"),
+    [
+        ("e", [26]),
+        ("€", [_ALTGR_CODE, 26]),
+        ("É", [_SHIFT_CODE, 11]),
+        ("é", [11]),
+        ("7", [_SHIFT_CODE, 16]),
+        ("`", [_ALTGR_CODE, 16]),
+        ("¿", [_SHIFT_CODE, _ALTGR_CODE, 16]),
+        ("Ж", [_SHIFT_CODE, 47]),
+        ("ł", [_ALTGR_CODE, 46]),
+        ("\n", [36]),
+    ],
+)
+def test_x11_types_each_character_with_the_modifiers_its_layout_needs(
+    monkeypatch: pytest.MonkeyPatch, char: str, expected: list[int]
+) -> None:
+    from sevn.computer import control
+
+    levels = {
+        11: (0xE9, 0xC9),
+        16: (0xE8, ord("7"), ord("`"), 0xBF),
+        26: (ord("e"), ord("E"), 0x20AC),
+        36: (0xFF0D,),
+        46: (ord("l"), ord("L"), 0x1B3),
+        47: (0x6D6, 0x6F6),
+    }
+    events = _type_x11(monkeypatch, levels, {"t": "text", "text": char})
+    assert [code for code, press in events if press] == expected
+    held = expected[:-1]
+    key = expected[-1]
+    assert events == [
+        *((code, 1) for code in held),
+        (key, 1),
+        (key, 0),
+        *((code, 0) for code in reversed(held)),
+    ]
+    assert control._held == {}
+
+
+def test_x11_key_events_follow_the_host_layout_and_keep_shortcuts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    levels = {20: (ord("/"), ord("?")), 28: (ord("t"), ord("T")), 54: (0x6D3, 0x6F3)}
+
+    def pressed(event: dict[str, object], *, locked: int = 0) -> list[int]:
+        events = _type_x11(monkeypatch, levels, {"t": "key", **event}, locked=locked)
+        assert sorted(code for code, press in events if press) == sorted(
+            code for code, press in events if not press
+        )
+        return [code for code, press in events if press]
+
+    assert pressed({"key": "/", "mods": ["shift"]}) == [20], "Shift+7 on a German keyboard"
+    assert pressed({"key": "T", "mods": ["shift"]}) == [_SHIFT_CODE, 28]
+    assert pressed({"key": "T", "mods": []}, locked=2) == [28], "Caps Lock is on at the host"
+    assert pressed({"key": "T", "mods": ["ctrl", "shift"]}) == [37, _SHIFT_CODE, 28]
+
+
+def _type_x11(
+    monkeypatch: pytest.MonkeyPatch,
+    levels: dict[int, tuple[int, ...]],
+    event: dict[str, object],
+    *,
+    locked: int = 0,
+) -> list[tuple[int, int]]:
+    """Inject one event on a fake X11 keyboard and return its (keycode, press) events."""
+    from unittest.mock import MagicMock
+
+    from sevn.computer import control
+
+    sent: list[tuple[int, int]] = []
+    x11, xtst = MagicMock(), MagicMock()
+    x11.XStringToKeysym.side_effect = lambda name: {b"Shift_L": 0xE1, b"Control_L": 0xE3}.get(
+        name, 0
+    )
+    _install_keymap(x11, {**levels, 37: (0xE3,)}, locked=locked)
+    xtst.XTestFakeKeyEvent.side_effect = lambda _d, code, press, _t: sent.append((code, press))
+    monkeypatch.setattr(control, "_x11_libraries", lambda: (x11, xtst))
+    control._inject_x11(event, 0.0, 0.0, 100, 100)
+    return sent
 
 
 def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(
@@ -2388,6 +2523,7 @@ def test_x11_wheel_remainder_is_scoped_per_session_and_cleared(
             self.XTestFakeKeyEvent = Fn()
 
     x11 = FakeX11()
+    _install_keymap(x11, {})
     xtst = FakeXtst()
     monkeypatch.setattr(
         control.ctypes,
@@ -2677,6 +2813,22 @@ async def test_close_releases_dragged_right_button_at_last_drag_point(
         assert len(ups) == 1, released
         assert ups[0]["button"] == "2", "right button identity survives to release"
         assert ups[0]["x"] == 0.7 and ups[0]["y"] == 0.8, "release uses the last drag point"
+
+
+@pytest.mark.parametrize("setting", ["test_pattern = true", "enabled = false"])
+async def test_a_linux_host_always_calls_its_screen_desktop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        bot = await _bot(client)
+        with (tmp_path / "config.toml").open("a") as config:
+            config.write(f"\n[screen]\n{setting}\n")
+        monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "linux")
+        listed, _ = await request(client, "screen.sources", {"bot_id": bot["id"]})
+        sources = {item["source"]: item for item in ok(listed)["sources"]}
+        assert set(sources) == {"desktop", "browser"}
+        assert sources["desktop"]["available"] is (setting == "test_pattern = true")
 
 
 async def test_pure_wayland_desktop_is_unavailable_with_reason(

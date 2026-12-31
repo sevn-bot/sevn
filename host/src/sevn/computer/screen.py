@@ -270,6 +270,8 @@ async def sources(bot_id: str) -> list[Source]:
     settings = await asyncio.to_thread(Settings.load)
     restricted = await restricted_host()
     platform = host_platform()
+    if platform.startswith("linux"):
+        return _linux_sources(settings, bot, restricted=restricted)
     if settings.screen.enabled is False:
         host = Source("host", False, "unavailable", False, "screen capture is turned off")
     elif settings.screen.test_pattern:
@@ -304,9 +306,6 @@ async def sources(bot_id: str) -> list[Source]:
                     else "Accessibility permission is needed for control"
                 ),
             )
-    elif platform.startswith("linux"):
-        desktop_list = _linux_sources(settings, bot, restricted=restricted)
-        return [*desktop_list]
     else:
         host = Source(
             "host",

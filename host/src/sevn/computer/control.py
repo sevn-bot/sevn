@@ -15,8 +15,8 @@ import ctypes
 import math
 import sys
 import threading
-from collections.abc import Generator, Mapping
-from typing import Final, cast
+from collections.abc import Generator, Mapping, Sequence
+from typing import Final, NamedTuple, cast
 
 from sevn.computer.errors import ComputerError
 from sevn.contracts.errors import JsonValue
@@ -258,29 +258,22 @@ _X11_MODS: Final[dict[str, str]] = {
     "meta": "Super_L",
     "super": "Super_L",
 }
-_X11_SHIFTED: Final[dict[str, str]] = {
-    "!": "1",
-    "@": "2",
-    "#": "3",
-    "$": "4",
-    "%": "5",
-    "^": "6",
-    "&": "7",
-    "*": "8",
-    "(": "9",
-    ")": "0",
-    "_": "-",
-    "+": "=",
-    "{": "[",
-    "}": "]",
-    "|": "\\",
-    ":": ";",
-    '"': "'",
-    "<": ",",
-    ">": ".",
-    "?": "/",
-    "~": "`",
+#: Characters that are typed with a named key.
+_X11_KEY_CHARS: Final[dict[int, str]] = {0xFF0D: "\n", 0xFF09: "\t"}
+_X11_EURO: Final = 0x20AC
+#: Keysyms older than Unicode ones: the high byte names the character set of the low byte.
+_X11_LEGACY_CHARSETS: Final[dict[int, str]] = {
+    0x01: "iso8859-2",
+    0x02: "iso8859-3",
+    0x03: "iso8859-4",
+    0x05: "iso8859-6",
+    0x06: "koi8-u",
+    0x07: "iso8859-7",
+    0x0C: "iso8859-8",
+    0x13: "iso8859-15",
 }
+_X11_SHIFT_MASK: Final = 1
+_X11_LEVEL3_SYM: Final = 0xFE03  # ISO_Level3_Shift, the AltGr key
 
 
 def is_paused(bot_id: str) -> bool:
@@ -728,79 +721,134 @@ def _inject_macos(event: dict[str, object], x: float, y: float, width: int, heig
             post_unicode(key, flags)
 
 
-def _x11_send_key(
-    display: int,
-    x11: ctypes.CDLL,
-    xtst: ctypes.CDLL,
-    keysym: int,
-    shift: bool = False,
-) -> bool:
-    if keysym == 0:
-        return False
-    keycode = int(x11.XKeysymToKeycode(display, keysym))
-    if keycode == 0:
-        return False
-    shift_code = 0
-    if shift:
-        shift_sym = int(x11.XStringToKeysym(b"Shift_L"))
-        shift_code = int(x11.XKeysymToKeycode(display, shift_sym))
-        if shift_code:
-            xtst.XTestFakeKeyEvent(display, shift_code, 1, 0)
-    xtst.XTestFakeKeyEvent(display, keycode, 1, 0)
-    xtst.XTestFakeKeyEvent(display, keycode, 0, 0)
-    if shift_code:
-        xtst.XTestFakeKeyEvent(display, shift_code, 0, 0)
-    return True
+class _X11Key(NamedTuple):
+    """The key and the modifiers that type one character on the active layout."""
+
+    code: int
+    shift: bool
+    level3: bool
 
 
-def _x11_keysym(x11: ctypes.CDLL, char: str) -> int:
-    encoded = char.encode("utf-8")
-    sym = int(x11.XStringToKeysym(encoded)) if len(encoded) == 1 else 0
-    if sym != 0:
-        return sym
-    codepoint = ord(char)
-    return codepoint if 0x20 <= codepoint <= 0xFF else 0x01000000 | codepoint
+def _x11_keysym_char(sym: int) -> str | None:
+    """The character a keysym types, or None for function keys and dead keys."""
+    if sym in _X11_KEY_CHARS:
+        return _X11_KEY_CHARS[sym]
+    if 0x20 <= sym <= 0x7E or 0xA0 <= sym <= 0xFF:
+        return chr(sym)
+    if sym == _X11_EURO:
+        return "€"
+    if 0x01000100 <= sym <= 0x0110FFFF:
+        return chr(sym - 0x01000000)
+    charset = _X11_LEGACY_CHARSETS.get(sym >> 8)
+    if charset is None or sym & 0xFF < 0xA0:
+        return None
+    with contextlib.suppress(UnicodeDecodeError):
+        char = bytes([sym & 0xFF]).decode(charset)
+        if char.isalpha():
+            return char
+    return None
 
 
-def _x11_char_keysym(x11: ctypes.CDLL, char: str) -> tuple[int, bool]:
-    if char == "\n":
-        char = "\r"
-    named = {"\r": "Return", "\t": "Tab", " ": "space"}
-    if char in named:
-        return int(x11.XStringToKeysym(named[char].encode("utf-8"))), False
-    if char.isascii() and char.isalpha() and char.isupper():
-        return _x11_keysym(x11, char.lower()), True
-    if char in _X11_SHIFTED:
-        return _x11_keysym(x11, _X11_SHIFTED[char]), True
-    return _x11_keysym(x11, char), False
+def _x11_keymap(x11: ctypes.CDLL, display: int) -> dict[str, _X11Key]:
+    """Every character the active layout can type, with the fewest modifiers for each.
+
+    A keycode alone is not enough: ``XKeysymToKeycode`` also finds characters that need
+    Shift or AltGr, and pressing only their key types a different character.
+    """
+    # XkbStateRec starts with: group, locked_group, two shorts, mods, base, latched, locked.
+    state = (ctypes.c_ubyte * 32)()
+    x11.XkbGetState(display, 0x100, state)
+    active = (state[0] & 3) << 13 | state[9]
+    has_shift = int(x11.XKeysymToKeycode(display, x11.XStringToKeysym(b"Shift_L"))) != 0
+    level3_mask = 0
+    if int(x11.XKeysymToKeycode(display, _X11_LEVEL3_SYM)) != 0:
+        level3_mask = int(x11.XkbKeysymToModifiers(display, _X11_LEVEL3_SYM))
+    combinations = [(False, False)]
+    if has_shift:
+        combinations.append((True, False))
+    if level3_mask:
+        combinations.append((False, True))
+    if has_shift and level3_mask:
+        combinations.append((True, True))
+    first, last = ctypes.c_int(), ctypes.c_int()
+    x11.XDisplayKeycodes(display, ctypes.byref(first), ctypes.byref(last))
+    consumed, sym = ctypes.c_uint(), ctypes.c_ulong()
+    keymap: dict[str, _X11Key] = {}
+    for shift, level3 in combinations:
+        mods = active | (_X11_SHIFT_MASK if shift else 0) | (level3_mask if level3 else 0)
+        for code in range(first.value, last.value + 1):
+            if not x11.XkbLookupKeySym(
+                display, code, mods, ctypes.byref(consumed), ctypes.byref(sym)
+            ):
+                continue
+            char = _x11_keysym_char(sym.value)
+            if char is not None:
+                keymap.setdefault(char, _X11Key(code, shift, level3))
+    return keymap
+
+
+def _x11_press(
+    x11: ctypes.CDLL, xtst: ctypes.CDLL, display: int, key: _X11Key, held: Sequence[int] = ()
+) -> None:
+    """Type one key with the modifiers it needs, except those already ``held``."""
+    codes: list[int] = []
+    for needed, sym in (
+        (key.shift, int(x11.XStringToKeysym(b"Shift_L"))),
+        (key.level3, _X11_LEVEL3_SYM),
+    ):
+        if needed:
+            code = int(x11.XKeysymToKeycode(display, sym))
+            if code not in held:
+                codes.append(code)
+    for code in codes:
+        xtst.XTestFakeKeyEvent(display, code, 1, 0)
+    xtst.XTestFakeKeyEvent(display, key.code, 1, 0)
+    xtst.XTestFakeKeyEvent(display, key.code, 0, 0)
+    for code in reversed(codes):
+        xtst.XTestFakeKeyEvent(display, code, 0, 0)
+
+
+def _x11_event_key(
+    x11: ctypes.CDLL, display: int, name: str, *, shortcut: bool
+) -> tuple[_X11Key, bool]:
+    """Resolve a key event; the flag says that ``name`` is a printed character."""
+    known = _X11_KEY_NAMES.get(name.lower())
+    if known is None and len(name) == 1:
+        found = _x11_keymap(x11, display).get(name)
+        if found is not None:
+            return found, name != " "
+        if not shortcut:
+            raise ComputerError("unsupported_platform", "the X11 keymap cannot type that key")
+        # Ctrl+C on a Cyrillic layout: the letter is on the user's other layout.
+        sym = ord(name.lower()) if name.isascii() else 0
+    else:
+        sym = int(x11.XStringToKeysym((known or name).encode("utf-8")))
+    code = int(x11.XKeysymToKeycode(display, sym)) if sym else 0
+    if code == 0:
+        raise ComputerError("unsupported_platform", "the X11 keymap cannot type that key")
+    return _X11Key(code, False, False), False
 
 
 _X11_BUTTONS: Final[dict[int, int]] = {0: 1, 1: 2, 2: 3, 3: 8, 4: 9}
 
 
-def _x11_text_keys(x11: ctypes.CDLL, display: int, text: str) -> list[tuple[int, bool]]:
+def _x11_text_keys(x11: ctypes.CDLL, display: int, text: str) -> list[_X11Key]:
     """Resolve every character before sending any, so text is never silently dropped."""
-    keys: list[tuple[int, bool]] = []
-    for char in text:
-        key_sym, shift = _x11_char_keysym(x11, char)
-        if key_sym == 0 or int(x11.XKeysymToKeycode(display, key_sym)) == 0:
+    keymap = _x11_keymap(x11, display)
+    keys: list[_X11Key] = []
+    for char in text.replace("\r\n", "\n").replace("\r", "\n"):
+        key = keymap.get(char)
+        if key is None:
             raise ComputerError(
                 "unsupported_platform",
                 "the X11 keymap cannot type every character in this text",
             )
-        keys.append((key_sym, shift))
+        keys.append(key)
     return keys
 
 
-def _inject_x11(
-    event: dict[str, object],
-    x: float,
-    y: float,
-    width: int,
-    height: int,
-    session_id: str = "",
-) -> None:
-    """XTest fake input on Linux X11 / Xvfb (D4)."""
+def _x11_libraries() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    """Load libX11 and libXtst with the argument types of every call used here."""
     try:
         x11 = ctypes.CDLL("libX11.so.6")
         xtst = ctypes.CDLL("libXtst.so.6")
@@ -813,6 +861,22 @@ def _inject_x11(
     x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
     x11.XKeysymToKeycode.restype = ctypes.c_ubyte
     x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XDisplayKeycodes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+    x11.XkbKeysymToModifiers.restype = ctypes.c_uint
+    x11.XkbKeysymToModifiers.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XkbLookupKeySym.restype = ctypes.c_int
+    x11.XkbLookupKeySym.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ubyte,
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_uint),
+        ctypes.POINTER(ctypes.c_ulong),
+    ]
     x11.XFlush.argtypes = [ctypes.c_void_p]
     xtst.XTestFakeMotionEvent.argtypes = [
         ctypes.c_void_p,
@@ -828,6 +892,19 @@ def _inject_x11(
         ctypes.c_ulong,
     ]
     xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    return x11, xtst
+
+
+def _inject_x11(
+    event: dict[str, object],
+    x: float,
+    y: float,
+    width: int,
+    height: int,
+    session_id: str = "",
+) -> None:
+    """XTest fake input on Linux X11 / Xvfb (D4)."""
+    x11, xtst = _x11_libraries()
     display = x11.XOpenDisplay(None)
     if not display:
         raise ComputerError("unsupported_platform", "could not open the X11 display")
@@ -856,6 +933,11 @@ def _inject_x11(
             if _is_modifier_key(key):
                 return
             mods = _mod_names(event)
+            shortcut = any(name in _X11_MODS and name != "shift" for name in mods)
+            pressed, printed = _x11_event_key(x11, display, key, shortcut=shortcut)
+            if printed and not shortcut:
+                # Shift made this character on the user's keyboard; this layout may differ.
+                mods = []
             mod_codes: list[int] = []
             for name in mods:
                 sym_name = _X11_MODS.get(name)
@@ -866,29 +948,15 @@ def _inject_x11(
                 if code:
                     mod_codes.append(code)
                     xtst.XTestFakeKeyEvent(display, code, 1, 0)
-            key_sym = 0
-            shift = False
-            name = _X11_KEY_NAMES.get(key.lower())
             try:
-                if name is not None:
-                    key_sym = int(x11.XStringToKeysym(name.encode("utf-8")))
-                elif len(key) == 1:
-                    key_sym, shift = _x11_char_keysym(x11, key)
-                else:
-                    key_sym = int(x11.XStringToKeysym(key.encode("utf-8")))
-                sent = _x11_send_key(display, x11, xtst, key_sym, shift and "shift" not in mods)
-                if not sent:
-                    raise ComputerError(
-                        "unsupported_platform",
-                        "the X11 keymap cannot type that key",
-                    )
+                _x11_press(x11, xtst, display, pressed, mod_codes)
             finally:
                 for code in reversed(mod_codes):
                     xtst.XTestFakeKeyEvent(display, code, 0, 0)
         elif kind in {"text", "paste"}:
             text = cast("str", event.get("text", ""))
-            for key_sym, shift in _x11_text_keys(x11, display, text):
-                _x11_send_key(display, x11, xtst, key_sym, shift)
+            for item in _x11_text_keys(x11, display, text):
+                _x11_press(x11, xtst, display, item)
         x11.XFlush(display)
     finally:
         x11.XCloseDisplay(display)

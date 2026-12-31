@@ -23,7 +23,8 @@ final class ScreenIndicatorController {
         let hosting = NSHostingController(rootView: root)
         let panel = NSWindow(contentViewController: hosting)
         panel.title = "sevn"
-        panel.styleMask = [.titled, .closable]
+        // Not closable: it is the only notice on this Mac that someone sees the screen.
+        panel.styleMask = [.titled]
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

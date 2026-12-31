@@ -2244,7 +2244,8 @@ function start(
   }
 
   function linkHasPendingWork(): boolean {
-    if (activeDeviceCalls.size > 0) {
+    // A device call that came in over the WebSocket does not use the link.
+    if ([...activeDeviceCalls.values()].includes("link")) {
       return true;
     }
     for (const waiter of pending.values()) {

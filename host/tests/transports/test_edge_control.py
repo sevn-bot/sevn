@@ -430,6 +430,8 @@ async def _edge_client(host: Any, device: Any) -> AsyncIterator[tuple[Any, Any]]
 
 @asynccontextmanager
 async def _screen_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    # Linux calls its screen "desktop"; these tests ask for the Mac's "host".
+    monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "darwin")
     stack = AsyncExitStack()
     host = await stack.enter_async_context(
         memory_host(tmp_path, monkeypatch, config_extra="[screen]\ntest_pattern = true\n")

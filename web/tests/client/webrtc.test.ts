@@ -771,6 +771,48 @@ test("the video track serves later views and goes away with the connection", asy
   }
 });
 
+test("a device call over the WebSocket does not hold up screen video", async () => {
+  const { connect } = await loadClient();
+  const { server, socket } = await setupHost(["link"]);
+  const { setCapEnabled } = await import("../../src/client/device/index.ts");
+  const locate = vi.fn();
+  vi.stubGlobal("navigator", { geolocation: { getCurrentPosition: locate } });
+  setCapEnabled("device.location", true);
+  try {
+    const connection = await connect({
+      url,
+      token: "tok",
+      screenVideoDrainMs: 25,
+    });
+    await openFirstLink(connection);
+    socket()?.send(
+      JSON.stringify({
+        t: "device.call",
+        call_id: "call_slow",
+        cap: "device.location",
+        action: "get",
+        args: {},
+      }),
+    );
+    // The browser is still looking for the position: the call stays open.
+    await vi.waitFor(() => expect(locate).toHaveBeenCalled());
+    const video = connection.enableScreenVideo?.();
+    video?.catch(() => undefined);
+    await vi.waitFor(() => {
+      if (!FakePeerConnection.instances[1]?.remoteDescription) {
+        throw new Error("waiting for the video peer");
+      }
+    });
+    FakePeerConnection.instances[1]?.openAll();
+    await video;
+    connection.close();
+  } finally {
+    setCapEnabled("device.location", false);
+    server.stop();
+    vi.unstubAllGlobals();
+  }
+});
+
 test("a new call during a screen-video drain uses the WebSocket", async () => {
   const { connect } = await loadClient();
   const { server, wsRequests } = await setupHost(["link"]);
