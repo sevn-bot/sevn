@@ -33,7 +33,7 @@ dependencies = [
     "typesafe-sdk==0.7.5",
     "uvicorn[standard]>=0.54.0",
     # google-genai (the pydantic-ai google extra) requires websockets<17.
-    "websockets>=13,<17",
+    "websockets>=17.4,<18",
 ]
 
 [dependency-groups]
