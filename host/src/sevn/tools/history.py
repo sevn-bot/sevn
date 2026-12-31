@@ -15,7 +15,7 @@ from sevn.decisions.base import redact_text
 from sevn.decisions.registry import screen_inbound
 from sevn.domain.errors import DomainError
 from sevn.domain.session import open_session
-from sevn.store.fts import clip, match_query, terms
+from sevn.store.fts import clip, match_query, telling_terms, terms
 from sevn.store.models import Message, Thread
 from sevn.tools.registry import TurnDeps, register_toolset
 
@@ -70,11 +70,11 @@ async def search_messages(
     include_hidden: bool = True,
     snippet_tokens: int = _SNIPPET_TOKENS,
 ) -> list[HistoryHit]:
-    """``bot_id``'s UI messages that hold any word of ``query``, as redacted excerpts.
+    """``bot_id``'s UI messages that match ``query``, as redacted excerpts.
 
-    The most relevant come first, the newest first among equals. ``snippet_tokens`` is
-    1 to 64, the range SQLite accepts. A database error is raised: the caller decides
-    what an unavailable search means.
+    ``fts.match_query`` says which match. The most relevant come first, the newest first
+    among equals. ``snippet_tokens`` is 1 to 64, the range SQLite accepts. A database error
+    is raised: the caller decides what an unavailable search means.
     """
     match = match_query(query)
     if match is None:
@@ -170,9 +170,9 @@ def history_toolset(deps: TurnDeps) -> dict[str, object]:
 
 
 def _excerpt(body: str, query: str, tokens: int) -> str:
-    """At most ``tokens`` words of ``body`` from just before the first word of ``query``."""
+    """At most ``tokens`` words of ``body`` from just before the first telling word of ``query``."""
     words = list(_WORD.finditer(body))
-    wanted = set(terms(query))
+    wanted = set(telling_terms(query) or terms(query))
     hit = next((i for i, word in enumerate(words) if wanted & set(terms(word.group()))), 0)
     first = max(0, min(hit - tokens // 4, len(words) - tokens))
     last = first + tokens

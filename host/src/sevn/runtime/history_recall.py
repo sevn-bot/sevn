@@ -27,6 +27,7 @@ from sevn.log import logger
 from sevn.memory.recall import RecallReport
 from sevn.runtime.base import TurnContext
 from sevn.runtime.context_selection import starts_turn
+from sevn.store.fts import telling_terms
 from sevn.store.models import Message, Thread, Turn
 from sevn.tools.history import search_messages
 
@@ -181,6 +182,9 @@ async def select_excerpts(
     budget = settings.history_recall_budget
     if window.oldest is None:
         # A lane stored before prompts named their turn. Its recent turns do so soon.
+        return [], RecallReport(mode="none", budget_bytes=budget, source="history")
+    if not telling_terms(text):
+        # "Thanks" would quote every earlier thanks.
         return [], RecallReport(mode="none", budget_bytes=budget, source="history")
     try:
         excluded = await _not_older(session, bot_id, thread_id, turn_id, window)
