@@ -3322,6 +3322,95 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(status, .connected)
     }
 
+    func testPromotedLinkDoesNotRepeatTextTheFallbackAlreadyDelivered() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 50
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.tick(let tick)) = update, let mark = tick.d["mark"]?.intValue {
+                    await collector.append(mark)
+                } else if case .frame(.evt(let event)) = update {
+                    await collector.append(-event.s)
+                }
+            }
+        }
+        defer { pump.cancel() }
+        func delta(_ mark: Int) -> JSONObject {
+            ["agent_id": .string("agent_1"), "text": .string("text"), "mark": .int(mark)]
+        }
+        let agent: JSONObject = ["agent_id": .string("agent_1")]
+        try await connection.connect()
+        await primary.blockConnect()
+        await primary.emitStatus(.reconnecting)
+        let fellBack = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fellBack)
+        await fallback.emitTick(kind: "turn.delta", data: delta(1))
+        await fallback.emitEvent(seq: 9, kind: "turn.finished", data: agent)
+        let delivered = await waitUntilAsync { await collector.seqs == [1, -9] }
+        XCTAssertTrue(delivered)
+        await primary.releaseConnect()
+        let promoted = await waitUntilAsync {
+            let connects = await primary.connectCount
+            let reason = await connection.liveVideoUnavailableReason()
+            return connects >= 2 && reason == nil
+        }
+        XCTAssertTrue(promoted)
+        // The link lags: its copy of the finished reply arrives only now.
+        await primary.emitTick(kind: "turn.delta", data: delta(2))
+        await primary.emitEvent(seq: 9, kind: "turn.finished", data: agent)
+        await primary.emitTick(kind: "turn.delta", data: delta(3))
+        let caughtUp = await waitUntilAsync { await collector.seqs.contains(3) }
+        XCTAssertTrue(caughtUp, "text after the last delivered event is new")
+        let marks = await collector.seqs
+        XCTAssertEqual(marks, [1, -9, -9, 3], "the event log drops the repeated event itself")
+    }
+
+    func testPromotedLinkThatStartedUpToDateDeliversTextAtOnce() async throws {
+        let primary = FakeConnection(welcomeHostSeq: 9)
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 50
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.tick(let tick)) = update, let mark = tick.d["mark"]?.intValue {
+                    await collector.append(mark)
+                }
+            }
+        }
+        defer { pump.cancel() }
+        try await connection.connect()
+        await connection.setLastSeq(9)
+        await primary.emitStatus(.reconnecting)
+        let promoted = await waitUntilAsync {
+            let connects = await primary.connectCount
+            let reason = await connection.liveVideoUnavailableReason()
+            return connects >= 2 && reason == nil
+        }
+        XCTAssertTrue(promoted)
+        await primary.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("text"), "mark": .int(1)]
+        )
+        let delivered = await waitUntilAsync { await collector.seqs == [1] }
+        XCTAssertTrue(delivered)
+    }
+
     func testSessionSyncsWhenTheLinkRecoversAfterAFailedStart() async throws {
         let primary = FakeConnection(handler: snapshotHandler())
         await primary.failNextConnect(ConnectionError.transport("link down"))

@@ -7,6 +7,11 @@ use str0m::RtcConfig;
 
 pub const H264_PT: u8 = 108;
 pub const H264_RTX_PT: u8 = 109;
+/// Constrained baseline, level 3.1: the level browsers offer, whatever they can decode.
+///
+/// Captures up to 1920x1200 need a higher level, which the encoder writes into the stream.
+/// A higher value here would not raise the browser's own offer, and Chromium decodes
+/// 1920x1200 video negotiated at this level.
 pub const H264_PROFILE_LEVEL_ID: u32 = 0x0042_e01f;
 
 /// Configure a str0m RTC instance with only the H.264 video codec plus RTP.

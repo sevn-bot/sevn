@@ -943,6 +943,40 @@ async def test_closing_releases_a_browser_button_after_the_assist_ended(
     ]
 
 
+async def test_giving_up_control_keeps_the_pause_of_a_view_that_just_took_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused, set_paused
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot = await _bot(client)
+        ids: list[str] = []
+        for mode in ("control", "view"):
+            opened, _ = await request(
+                client, "screen.open", {"bot_id": bot["id"], "source": "browser", "mode": mode}
+            )
+            ids.append(ok(opened)["session_id"])
+        first, second = ids
+        original = screen_service._uninterrupted
+
+        async def second_takes_control(work: Any) -> Any:
+            result = await original(work)
+            screen_service._sessions[second].control_on = True
+            set_paused(bot["id"], True)
+            return result
+
+        monkeypatch.setattr(screen_service, "_uninterrupted", second_takes_control)
+        released, _ = await request(client, "screen.control", {"session_id": first, "on": False})
+        monkeypatch.setattr(screen_service, "_uninterrupted", original)
+        reply = ok(released)
+        assert (reply["control"], reply["paused"]) == (False, True)
+        assert is_paused(bot["id"]) is True
+        await request(client, "screen.close", {"session_id": second})
+        assert is_paused(bot["id"]) is False
+
+
 async def test_open_screen_cleans_up_when_indicator_show_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

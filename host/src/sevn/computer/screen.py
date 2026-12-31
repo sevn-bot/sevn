@@ -450,20 +450,15 @@ async def _tear_down(live: _Live, *, reason: str, audit: bool, sync_attach: bool
     )
 
 
-async def _release_control(live: _Live) -> bool:
-    """Return whether the bot is still paused by another control session."""
+async def _release_control(live: _Live) -> None:
+    """Release held input, and unpause the bot unless another session controls it."""
     async with _input_lock(live.session_id):
         width, height = await _refresh_live_dimensions(live)
         try:
             await control.release_held(live.bot_id, live.source, live.session_id, width, height)
         except Exception:  # noqa: BLE001 — teardown must not block session close
             logger.warning("screen held-input release failed")
-    still_controlled = any(
-        item.control_on and item.bot_id == live.bot_id for item in _sessions.values()
-    )
-    if not still_controlled:
-        control.set_paused(live.bot_id, False)
-    return still_controlled
+    _clear_pause_unless_controlled(live.bot_id)
 
 
 async def _link_screen_attach(owner: object, attach: bool) -> None:
@@ -782,9 +777,7 @@ async def control_session(
             raise _protocol_error("not_found", "screen session not found")
     else:
         live.control_on = False
-        still = await _uninterrupted(_release_control(live))
-        if not still:
-            control.set_paused(live.bot_id, False)
+        await _uninterrupted(_release_control(live))
     await indicator.update(live.hub, session_id, control=live.control_on)
     if on and _sessions.get(session_id) is not live:
         _clear_pause_unless_controlled(live.bot_id)

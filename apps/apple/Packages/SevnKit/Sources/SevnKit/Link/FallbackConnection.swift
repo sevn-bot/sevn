@@ -56,6 +56,10 @@ public actor FallbackConnection: Connection {
     private var primaryStandbyFailed = false
     private var pendingPrimaryWelcome: ProtocolFrame?
     private var standbyEvents: [(seq: Int, frame: ProtocolFrame)] = []
+    /// The newest event the primary has reported; its own stream may lag behind the fallback's.
+    private var primarySeq = 0
+    /// Ticks carry no seq: those the primary sends before this event were already delivered.
+    private var primaryTicksAfterSeq = 0
     private var standbyWaiter: CheckedContinuation<Void, Never>?
 
     /// Test and embedding seam: drive any two `Connection`s with the same fallback policy.
@@ -186,6 +190,7 @@ public actor FallbackConnection: Connection {
             waiter.resume()
         }
         streamingKeys.removeAll()
+        primaryTicksAfterSeq = 0
         inFlightOperations = 0
         standbyEvents.removeAll()
         pendingPrimaryWelcome = nil
@@ -440,6 +445,7 @@ public actor FallbackConnection: Connection {
         }
         switching = true
         mode = .primary
+        primaryTicksAfterSeq = lastSeq
         let bufferedEvents = standbyEvents
         standbyEvents.removeAll()
         pendingPrimaryWelcome = nil
@@ -491,6 +497,7 @@ public actor FallbackConnection: Connection {
                 break
             }
         case .frame(let frame):
+            notePrimarySeq(frame)
             switch frame {
             case .welcome:
                 pendingPrimaryWelcome = frame
@@ -506,6 +513,18 @@ public actor FallbackConnection: Connection {
             default:
                 break
             }
+        }
+    }
+
+    private func notePrimarySeq(_ frame: ProtocolFrame) {
+        switch frame {
+        case .welcome(let welcome):
+            // A new connection sends every later event, so nothing before this is still to come.
+            primarySeq = welcome.host_seq
+        case .evt(let event):
+            primarySeq = max(primarySeq, event.s)
+        default:
+            break
         }
     }
 
@@ -577,6 +596,10 @@ public actor FallbackConnection: Connection {
             }
             setStatus(next)
         case .frame(let frame):
+            if side == .primary {
+                notePrimarySeq(frame)
+                if case .tick = frame, primarySeq < primaryTicksAfterSeq { return }
+            }
             if case .evt(let event) = frame, event.s > lastSeq {
                 lastSeq = event.s
             }
@@ -747,6 +770,7 @@ public actor FallbackConnection: Connection {
 
     public func resetLastSeq(to seq: Int) async {
         lastSeq = max(0, seq)
+        primaryTicksAfterSeq = min(primaryTicksAfterSeq, lastSeq)
         await awaitNotSwitching()
         await active.resetLastSeq(to: lastSeq)
     }
