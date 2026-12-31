@@ -19,6 +19,7 @@ from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.store.db import utcnow
+from sevn.store.fts import match_query
 from sevn.store.models import Memory as MemoryRow
 
 type Tier = Literal["pinned", "recall"]
@@ -60,6 +61,30 @@ async def bot_write_lock(bot_id: str) -> AsyncGenerator[None]:
         _locks[bot_id] = lock
     async with lock:
         yield
+
+
+_SEARCH = text(
+    "SELECT memories.id, memories.bot_id, memories.text, memories.tier, "
+    "memories.origin, memories.revision "
+    "FROM memories JOIN memories_fts ON memories_fts.id = memories.id "
+    "WHERE memories.bot_id = :bot_id AND memories_fts MATCH :query "
+    "ORDER BY bm25(memories_fts), memories.created_at DESC, memories.id LIMIT :limit"
+)
+
+
+async def search_memories(
+    session: AsyncSession, bot_id: str, query: str, limit: int
+) -> list[MemoryRecord]:
+    """``bot_id``'s committed memories that hold any word of ``query``.
+
+    The most relevant come first, the newest first among equals. A database error is
+    raised: the caller decides what an unavailable search means.
+    """
+    match = match_query(query)
+    if match is None:
+        return []
+    result = await session.execute(_SEARCH, {"bot_id": bot_id, "query": match, "limit": limit})
+    return [_from_mapping(cast("Mapping[str, object]", dict(row))) for row in result.mappings()]
 
 
 class MemoryStore:
@@ -104,27 +129,10 @@ class MemoryStore:
         await _apply(session, batch)
 
     async def search(self, bot_id: str, query: str, *, limit: int = 5) -> list[MemoryRecord]:
-        """Committed memories whose text matches ``query``. Staged rows are hidden."""
-        match = _match_query(query)
-        if match is None:
-            return []
-        statement = text(
-            "SELECT memories.id, memories.bot_id, memories.text, memories.tier, "
-            "memories.origin, memories.revision "
-            "FROM memories JOIN memories_fts ON memories_fts.id = memories.id "
-            "WHERE memories.bot_id = :bot_id AND memories_fts MATCH :query "
-            "ORDER BY memories.created_at LIMIT :limit"
-        )
+        """Committed memories that match ``query``, best first. Staged rows are hidden."""
         try:
             async with open_session() as session:
-                result = await session.execute(
-                    statement,
-                    {"bot_id": bot_id, "query": match, "limit": limit},
-                )
-                found: list[MemoryRecord] = []
-                for row in result.mappings():
-                    found.append(_from_mapping(cast("Mapping[str, object]", dict(row))))
-                return found
+                return await search_memories(session, bot_id, query, limit)
         except OperationalError:
             return []
 
@@ -433,13 +441,6 @@ def _origin(value: str) -> Origin:
     if value == "user" or value == "bot":
         return value
     raise DomainError("invalid_params", "unknown memory origin")
-
-
-def _match_query(query: str) -> str | None:
-    stripped = query.strip()
-    if stripped == "":
-        return None
-    return '"' + stripped.replace('"', '""') + '"'
 
 
 def _from_row(row: MemoryRow) -> MemoryRecord:
