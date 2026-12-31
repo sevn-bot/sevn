@@ -1,9 +1,12 @@
-"""Audit Sevn repository rules, or provision missing rules with an admin gh login."""
+"""Audit Sevn repository rules, or provision missing rules with GH_TOKEN."""
 
 import argparse
 import json
-import subprocess
+import os
+from http.client import HTTPSConnection
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 REPO = "sevn-bot/sevn"
 REVIEWER_ID = 1254687  # alexhawat
@@ -11,17 +14,35 @@ CHECKS = ["CI gate", "Secret scan", "Dependency review", "mergecraft review"]
 
 
 def api(path: str, method: str = "GET", data: Any = None) -> Any:
-    args = ["gh", "api", "--method", method, f"repos/{REPO}{path}"]
-    if data is not None:
-        args += ["--input", "-"]
-    result = subprocess.run(  # noqa: S603 - fixed GitHub CLI and repository
-        args,
-        check=True,
-        text=True,
-        stdout=subprocess.PIPE,
-        input=json.dumps(data) if data is not None else None,
-    )
-    return json.loads(result.stdout) if result.stdout else None
+    token = os.environ.get("GH_TOKEN")
+    if not token:
+        raise SystemExit("Set GH_TOKEN using your GitHub CLI login")
+    host = "api.github.com"
+    proxy = urlsplit(getproxies().get("https", ""))
+    if proxy.scheme == "http" and proxy.hostname and not proxy_bypass(host):
+        connection = HTTPSConnection(proxy.hostname, proxy.port or 80, timeout=30)
+        connection.set_tunnel(host, 443)
+    else:
+        connection = HTTPSConnection(host, timeout=30)
+    try:
+        connection.request(
+            method,
+            f"/repos/{REPO}{path}",
+            body=json.dumps(data) if data is not None else None,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "User-Agent": "sevn-repository-policy",
+                "Content-Type": "application/json",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        response = connection.getresponse()
+        body = response.read()
+        if not 200 <= response.status < 300:
+            raise SystemExit(f"{method} {path} failed with HTTP {response.status}")
+        return json.loads(body) if body else None
+    finally:
+        connection.close()
 
 
 def rulesets(main_ready: bool) -> list[dict[str, Any]]:

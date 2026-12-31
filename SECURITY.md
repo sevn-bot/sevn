@@ -10,10 +10,10 @@ Use synthetic protocol fixtures. Keep signing keys, local environment files and 
 
 ## Maintainer setup
 
-Use an administrator's GitHub CLI login with repository administration, environment, Actions and security write access. From a reviewed checkout, run:
+Enable **Dependency graph** in [repository security settings](https://github.com/sevn-bot/sevn/settings/security_analysis) and confirm the native dependency review runs. Pull requests always scan the checkout for high and critical vulnerabilities with Trivy, including development dependencies. When the GitHub dependency graph API is available, GitHub also reviews the dependency diff. Use an administrator's GitHub CLI login with repository administration, environment, Actions and security write access. From a reviewed checkout, run:
 
 ```sh
-python3 .github/scripts/repository_policy.py --apply
+GH_TOKEN="$(gh auth token)" python3 .github/scripts/repository_policy.py --apply
 ```
 
 This targets only `sevn-bot/sevn`. It protects `test` and `main`, restricts version tags to admins and prevents replacing or deleting them, configures two reviewed environments, enables private reporting and Dependabot alerts and updates, enables secret scanning and push protection, and limits default workflow permissions. It stops on API errors or conflicting controls. Check the output and rerun after resolving missing permissions. Without `--apply` it checks rulesets only. GitHub may hide bypass lists from non-admin tokens.

@@ -27,16 +27,62 @@ jobs:
           curl -fsSLo gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
           tar xzf gitleaks.tar.gz gitleaks
+          umask 077
+          scan=$(mktemp -d)
+          trap 'rm -rf -- "$scan"' EXIT
           cd "$GITHUB_WORKSPACE"
-          "$RUNNER_TEMP/gitleaks" git --redact --log-opts=--all .
+          # The reviewed set ends at the original integration commit, even on future PRs.
+          git rev-list 7b9ae8421b75711a904a413f1845d6df1ca60a44 > "$scan/history"
+          # Always use built-in rules. Never hide matches via repository configuration.
+          if [[ -e .gitleaksignore || -e .gitleaks.toml ]]; then
+            echo "::error::Repository scanner overrides are not permitted."
+            exit 1
+          fi
+          status=0
+          "$RUNNER_TEMP/gitleaks" git --redact --ignore-gitleaks-allow --log-opts=--all \
+            --exit-code 42 --report-format json --report-path "$scan/report.json" . \
+            > /dev/null 2>&1 || status=$?
+          python3 -I .github/scripts/verify_history.py "$status" "$scan/report.json" "$scan/history"
 
   dependencies:
     name: Dependency review
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: candidate
+      - name: Scan all lockfiles including development dependencies
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_INCLUDE_DEV_DEPS: 'true'
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: candidate
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          timeout: 15m
+      - name: Check GitHub dependency graph availability
+        id: graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASE...$HEAD")
+          case "$status" in
+            200) echo 'available=true' >> "$GITHUB_OUTPUT" ;;
+            403) echo "::warning::Dependency graph unavailable. Enable it in repository settings for GitHub diff review in addition to the Trivy scan." ;;
+            *) echo "::error::Dependency graph returned HTTP $status"; exit 1 ;;
+          esac
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        if: steps.graph.outputs.available == 'true'
         with:
           fail-on-severity: high
           retry-on-snapshot-warnings: true
