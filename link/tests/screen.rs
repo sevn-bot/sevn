@@ -16,6 +16,20 @@ fn repo_root() -> PathBuf {
 /// its last client leaves, and a capture that connects again at that moment is refused.
 #[cfg(target_os = "linux")]
 fn capture_virtual_desktop(screen: &str) -> std::process::Output {
+    with_virtual_desktop(screen, |display| {
+        Command::new(env!("CARGO_BIN_EXE_sevn-link"))
+            .args(["selftest", "capture-once", "--screen-source", "desktop"])
+            .env("DISPLAY", display)
+            .output()
+    })
+}
+
+/// Run a program on a new virtual desktop.
+#[cfg(target_os = "linux")]
+fn with_virtual_desktop(
+    screen: &str,
+    run: impl FnOnce(&str) -> std::io::Result<std::process::Output>,
+) -> std::process::Output {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
 
@@ -27,14 +41,11 @@ fn capture_virtual_desktop(screen: &str) -> std::process::Output {
         .expect("start Xvfb");
     let mut number = String::new();
     let ready = BufReader::new(xvfb.stdout.take().expect("Xvfb stdout")).read_line(&mut number);
-    let output = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
-        .args(["selftest", "capture-once", "--screen-source", "desktop"])
-        .env("DISPLAY", format!(":{}", number.trim()))
-        .output();
+    let output = run(&format!(":{}", number.trim()));
     let _ = xvfb.kill();
     let _ = xvfb.wait();
     ready.expect("display number");
-    output.expect("run capture selftest")
+    output.expect("run on the virtual desktop")
 }
 
 #[cfg(target_os = "linux")]
@@ -133,6 +144,7 @@ struct FakeStream {
     asleep: bool,
     start_error: Option<sevn_link::screen::ScreenError>,
     stop_reason: Option<String>,
+    by_user: bool,
 }
 
 impl sevn_link::screen::live::CaptureStream for FakeStream {
@@ -165,6 +177,10 @@ impl sevn_link::screen::live::CaptureStream for FakeStream {
 
     fn stop_reason(&self) -> Option<String> {
         self.stop_reason.clone()
+    }
+
+    fn stopped_by_user(&self) -> bool {
+        self.stop_reason.is_some() && self.by_user
     }
 }
 
@@ -652,4 +668,98 @@ fn live_capture_never_restarts_or_repeats_a_frame_after_the_system_stops_it() {
     assert_eq!(live.stream().started, 3);
     live.stream_mut().latest = Some(test_frame(3));
     assert_eq!(live.capture(50).expect("restarted frame").rgb, vec![3; 12]);
+}
+
+#[test]
+fn a_stop_is_not_forgotten_when_the_display_sleeps_or_changes_first() {
+    use sevn_link::screen::ScreenError;
+    use sevn_link::screen::live::LiveCapture;
+
+    type Live = LiveCapture<FakeStream>;
+    type Interrupt = fn(&mut Live);
+    let interruptions: [(&str, Interrupt); 4] = [
+        ("sleep seen by capture", |live| {
+            live.stream_mut().asleep = true;
+            let _ = live.capture(20);
+            live.stream_mut().asleep = false;
+        }),
+        ("display change seen by capture", |live| {
+            live.stream_mut().changed = true;
+        }),
+        ("sleep and wake", |live| {
+            live.sleep();
+            live.wake().expect("wake");
+        }),
+        ("display change", |live| {
+            live.display_changed().expect("display change");
+        }),
+    ];
+    for (name, interrupt) in interruptions {
+        let mut live = LiveCapture::new(FakeStream::default());
+        live.viewer_attached().expect("viewer starts stream");
+        live.stream_mut().stop_reason = Some("the user stopped sharing".to_owned());
+        live.stream_mut().by_user = true;
+        interrupt(&mut live);
+        assert_eq!(
+            live.capture(30),
+            Err(ScreenError::Stopped("the user stopped sharing".to_owned())),
+            "{name}"
+        );
+        assert_eq!(live.stream().started, 1, "{name}: sharing started again");
+    }
+}
+
+#[test]
+fn a_stream_the_system_ends_for_sleep_resumes_on_wake() {
+    use sevn_link::screen::ScreenError;
+    use sevn_link::screen::live::LiveCapture;
+
+    let mut live = LiveCapture::new(FakeStream::default());
+    live.viewer_attached().expect("viewer starts stream");
+    live.stream_mut().asleep = true;
+    live.stream_mut().stop_reason = Some("the display went away".to_owned());
+    assert_eq!(live.capture(10), Err(ScreenError::Asleep));
+    live.stream_mut().asleep = false;
+    assert_eq!(live.capture(20), Err(ScreenError::NoFrameYet));
+    assert_eq!(live.stream().started, 2);
+}
+
+/// Every viewer captures from its own thread. Runs itself again with `DISPLAY` set, because
+/// a test must not change the environment of the tests that run beside it.
+#[cfg(target_os = "linux")]
+#[test]
+fn x11_viewers_capture_at_the_same_time() {
+    use sevn_link::screen::x11;
+
+    const CHILD: &str = "SEVN_TEST_X11_VIEWERS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = with_virtual_desktop("640x480x24", |display| {
+            Command::new(std::env::current_exe()?)
+                .args(["--exact", "x11_viewers_capture_at_the_same_time"])
+                .env("DISPLAY", display)
+                .env(CHILD, "1")
+                .output()
+        });
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    std::thread::scope(|scope| {
+        for viewer in 0..4 {
+            scope.spawn(move || {
+                for index in 0..30 {
+                    let frame = x11::capture_display(index).expect("capture");
+                    assert_eq!((frame.width, frame.height), (640, 480));
+                    if index % 10 == viewer {
+                        // A viewer that leaves must not take the desktop from the others.
+                        x11::release_display();
+                    }
+                }
+            });
+        }
+    });
 }

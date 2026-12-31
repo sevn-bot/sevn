@@ -202,7 +202,8 @@ impl CaptureSource {
                     }
                 }
             }
-            _ => {}
+            Self::Desktop => x11::release_display(),
+            Self::Disabled => {}
         }
     }
 

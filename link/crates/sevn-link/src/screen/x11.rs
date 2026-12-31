@@ -145,7 +145,7 @@ fn channel(pixel: u32, mask: u32) -> u8 {
 mod xlib {
     use std::ffi::c_void;
     use std::os::raw::{c_char, c_int, c_uint, c_ulong};
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
     use libloading::Library;
 
@@ -209,6 +209,11 @@ mod xlib {
     ) -> *mut XImage;
     pub type ErrorHandler = unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int;
     pub type SetErrorHandler = unsafe extern "C" fn(Option<ErrorHandler>) -> Option<ErrorHandler>;
+    type IoErrorHandler = unsafe extern "C" fn(*mut Display) -> c_int;
+    type SetIoErrorHandler = unsafe extern "C" fn(Option<IoErrorHandler>) -> Option<IoErrorHandler>;
+    type IoErrorExitHandler = unsafe extern "C" fn(*mut Display, *mut c_void);
+    type SetIoErrorExitHandler =
+        unsafe extern "C" fn(*mut Display, Option<IoErrorExitHandler>, *mut c_void);
 
     /// Xlib's own handler exits the process, for example when the desktop is resized
     /// between reading its size and its pixels. The failed call already returns null.
@@ -216,10 +221,20 @@ mod xlib {
         0
     }
 
+    unsafe extern "C" fn ignore_io_error(_display: *mut Display) -> c_int {
+        0
+    }
+
+    /// Returning keeps the process alive when the X server goes away; the call that was
+    /// waiting for it then fails, and only closing the display is allowed.
+    unsafe extern "C" fn stay_alive(_display: *mut Display, _data: *mut c_void) {}
+
     pub struct Xlib {
         _library: Library,
-        pub open_display: OpenDisplay,
-        pub close_display: CloseDisplay,
+        open_display: OpenDisplay,
+        /// Missing before libX11 1.7, where a lost X server always ends the process.
+        set_io_error_exit_handler: Option<SetIoErrorExitHandler>,
+        close_display: CloseDisplay,
         pub default_root_window: DefaultRootWindow,
         pub get_geometry: GetGeometry,
         pub get_image: GetImage,
@@ -246,7 +261,11 @@ mod xlib {
             let set_error_handler: SetErrorHandler = resolve(&library, "XSetErrorHandler")?;
             // SAFETY: the handler is a static function that never touches its arguments.
             unsafe { set_error_handler(Some(ignore_error)) };
+            let set_io_error_handler: SetIoErrorHandler = resolve(&library, "XSetIOErrorHandler")?;
+            // SAFETY: as above.
+            unsafe { set_io_error_handler(Some(ignore_io_error)) };
             Ok(Self {
+                set_io_error_exit_handler: resolve(&library, "XSetIOErrorExitHandler").ok(),
                 open_display: resolve(&library, "XOpenDisplay")?,
                 close_display: resolve(&library, "XCloseDisplay")?,
                 default_root_window: resolve(&library, "XDefaultRootWindow")?,
@@ -254,6 +273,42 @@ mod xlib {
                 get_image: resolve(&library, "XGetImage")?,
                 _library: library,
             })
+        }
+
+        pub fn open(&self) -> *mut Display {
+            // SAFETY: a null name selects $DISPLAY; the handler is static and ignores its data.
+            unsafe {
+                let display = (self.open_display)(std::ptr::null());
+                if !display.is_null()
+                    && let Some(set_handler) = self.set_io_error_exit_handler
+                {
+                    set_handler(display, Some(stay_alive), std::ptr::null_mut());
+                }
+                display
+            }
+        }
+    }
+
+    /// The connection every viewer in this process shares. Xlib calls are made only while
+    /// its lock is held, because Xlib is not safe to use from several threads at once.
+    pub struct Connection(pub *mut Display);
+
+    // SAFETY: the pointer is used only behind the `CONNECTION` lock.
+    unsafe impl Send for Connection {}
+
+    static CONNECTION: Mutex<Connection> = Mutex::new(Connection(std::ptr::null_mut()));
+
+    pub fn connection() -> MutexGuard<'static, Connection> {
+        CONNECTION.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    impl Connection {
+        pub fn close(&mut self, xlib: &Xlib) {
+            let display = std::mem::replace(&mut self.0, std::ptr::null_mut());
+            if !display.is_null() {
+                // SAFETY: the pointer came from `Xlib::open` and is forgotten above.
+                unsafe { (xlib.close_display)(display) };
+            }
         }
     }
 
@@ -268,8 +323,6 @@ mod xlib {
 
 #[cfg(target_os = "linux")]
 pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
-    use std::ptr;
-
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
         return Err(ScreenError::Unsupported(
             "Wayland capture requires the desktop portal".to_owned(),
@@ -284,14 +337,39 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
         Ok(library) => library,
         Err(message) => return Err(ScreenError::Unsupported(message)),
     };
-    // SAFETY: Xlib calls use the display returned by XOpenDisplay and are released below.
+    let mut connection = xlib::connection();
+    if connection.0.is_null() {
+        connection.0 = xlib.open();
+    }
+    if connection.0.is_null() {
+        return Err(ScreenError::Capture(
+            "could not open the X11 display".to_owned(),
+        ));
+    }
+    let frame = capture_root(xlib, connection.0, timestamp_us);
+    if frame.is_err() {
+        // The X server may be gone; the next capture connects again.
+        connection.close(xlib);
+    }
+    frame
+}
+
+/// Close the shared connection. A viewer that is still watching opens it again.
+#[cfg(target_os = "linux")]
+pub fn release_display() {
+    if let Ok(xlib) = xlib::loaded() {
+        xlib::connection().close(xlib);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn capture_root(
+    xlib: &xlib::Xlib,
+    display: *mut xlib::Display,
+    timestamp_us: u64,
+) -> Result<Frame, ScreenError> {
+    // SAFETY: `display` is open and its lock is held; the image is released below.
     unsafe {
-        let display = (xlib.open_display)(ptr::null());
-        if display.is_null() {
-            return Err(ScreenError::Capture(
-                "could not open the X11 display".to_owned(),
-            ));
-        }
         let root = (xlib.default_root_window)(display);
         let mut root_return = 0;
         let mut x = 0;
@@ -312,21 +390,18 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
             &mut depth,
         );
         if geometry == 0 || width == 0 || height == 0 {
-            (xlib.close_display)(display);
             return Err(ScreenError::Capture(
                 "could not read the X11 root geometry".to_owned(),
             ));
         }
         let (frame_width, frame_height) = even_dimensions(width, height);
         if frame_width == 0 || frame_height == 0 {
-            (xlib.close_display)(display);
             return Err(ScreenError::Capture(
                 "the X11 display is too small to capture".to_owned(),
             ));
         }
         let image = (xlib.get_image)(display, root, 0, 0, frame_width, frame_height, !0, 2);
         if image.is_null() {
-            (xlib.close_display)(display);
             return Err(ScreenError::Capture(
                 "could not capture the X11 root window".to_owned(),
             ));
@@ -378,10 +453,12 @@ pub fn capture_display(timestamp_us: u64) -> Result<Frame, ScreenError> {
         if let Some(destroy) = (*image).funcs.destroy_image {
             destroy(image);
         }
-        (xlib.close_display)(display);
         result
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn release_display() {}
 
 #[cfg(not(target_os = "linux"))]
 pub fn capture_display(_timestamp_us: u64) -> Result<Frame, ScreenError> {

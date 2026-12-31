@@ -10,7 +10,7 @@ use crate::screen::{CaptureSource, ScreenError};
 
 pub const FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 
-/// How long capture may keep failing before the view counts as lost.
+/// How long capture or encoding may keep failing before the view counts as lost.
 pub const CAPTURE_LOST_AFTER: Duration = Duration::from_secs(5);
 
 pub struct VideoTrack {
@@ -101,10 +101,7 @@ impl VideoTrack {
             .source
             .capture(timestamp_us.max(elapsed_us / 1_000 * 1_000))
         {
-            Ok(frame) => {
-                self.failing_since = None;
-                frame
-            }
+            Ok(frame) => frame,
             Err(err) => {
                 if matches!(err, ScreenError::Asleep) {
                     self.failing_since = None;
@@ -120,20 +117,21 @@ impl VideoTrack {
         self.next_due = Some(now + FRAME_INTERVAL);
         match encoded {
             Ok(encoded) => {
+                self.failing_since = None;
                 self.last_frame = Some(encoded.clone());
                 Some(Ok(encoded))
             }
-            Err(err) => Some(Err(err)),
+            Err(err) => {
+                self.failing_since.get_or_insert(now);
+                Some(Err(err))
+            }
         }
     }
 
-    /// Whether `err` means this view will not recover: capture was ended, or it has
-    /// failed for [`CAPTURE_LOST_AFTER`]. A sleeping display is never lost.
+    /// Whether `err` means this view will not recover: capture was ended, or no frame was
+    /// produced for [`CAPTURE_LOST_AFTER`]. A sleeping display is never lost.
     pub fn is_lost(&self, now: Instant, err: &EncodeError) -> bool {
-        let EncodeError::Capture(err) = err else {
-            return false;
-        };
-        matches!(err, ScreenError::Stopped(_))
+        matches!(err, EncodeError::Capture(ScreenError::Stopped(_)))
             || self
                 .failing_since
                 .is_some_and(|since| now.duration_since(since) >= CAPTURE_LOST_AFTER)

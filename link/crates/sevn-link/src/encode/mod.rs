@@ -31,8 +31,45 @@ pub fn default_encoder() -> Result<Box<dyn VideoEncoder>, EncodeError> {
     if videotoolbox::hardware_available()
         && let Ok(encoder) = videotoolbox::VideoToolboxEncoder::new()
     {
-        return Ok(Box::new(encoder));
+        return Ok(Box::new(FallbackEncoder::new(Box::new(encoder), software)));
     }
     let _ = videotoolbox::hardware_available();
+    software()
+}
+
+fn software() -> Result<Box<dyn VideoEncoder>, EncodeError> {
     Ok(Box::new(openh264::OpenH264Encoder::new()?))
+}
+
+type MakeEncoder = fn() -> Result<Box<dyn VideoEncoder>, EncodeError>;
+
+/// Uses `encoder` until it fails, then switches to the fallback for good. VideoToolbox
+/// creates its session with the first frame, so only encoding shows that it cannot work.
+pub struct FallbackEncoder {
+    encoder: Box<dyn VideoEncoder>,
+    fallback: Option<MakeEncoder>,
+}
+
+impl FallbackEncoder {
+    pub fn new(encoder: Box<dyn VideoEncoder>, fallback: MakeEncoder) -> Self {
+        Self {
+            encoder,
+            fallback: Some(fallback),
+        }
+    }
+}
+
+impl VideoEncoder for FallbackEncoder {
+    fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, EncodeError> {
+        let error = match self.encoder.encode(frame) {
+            Ok(encoded) => return Ok(encoded),
+            Err(error) => error,
+        };
+        let Some(make) = self.fallback.take() else {
+            return Err(error);
+        };
+        tracing::warn!(error = %error, "video encoder failed, using the software encoder");
+        self.encoder = make()?;
+        self.encoder.encode(frame)
+    }
 }

@@ -27,6 +27,10 @@ pub trait CaptureStream: Send {
     fn stop_reason(&self) -> Option<String> {
         None
     }
+    /// True when a person ended the stream ("Stop Sharing"), not the system.
+    fn stopped_by_user(&self) -> bool {
+        false
+    }
 }
 
 /// Lifecycle wrapper enforcing viewer-only capture, newest-frame delivery, display-change
@@ -102,8 +106,9 @@ impl<S: CaptureStream> LiveCapture<S> {
 
     /// Display reconfiguration (resolution/arrangement change): restart with fresh config.
     pub fn display_changed(&mut self) -> Result<(), ScreenError> {
+        self.note_end();
         self.stop_running();
-        if self.viewers > 0 && !self.sleeping && !self.stream.is_asleep() {
+        if self.may_run() {
             self.ensure_running()?;
         }
         Ok(())
@@ -111,12 +116,13 @@ impl<S: CaptureStream> LiveCapture<S> {
 
     pub fn sleep(&mut self) {
         self.sleeping = true;
+        self.note_end();
         self.stop_running();
     }
 
     pub fn wake(&mut self) -> Result<(), ScreenError> {
         self.sleeping = false;
-        if self.viewers > 0 && !self.stream.is_asleep() {
+        if self.may_run() {
             self.ensure_running()?;
         }
         Ok(())
@@ -138,33 +144,48 @@ impl<S: CaptureStream> LiveCapture<S> {
                 "screen capture is paused without a viewer".to_owned(),
             ));
         }
-        if self.sleeping {
-            return Err(ScreenError::Asleep);
-        }
-        if self.stream.is_asleep() {
-            self.stop_running();
-            return Err(ScreenError::Asleep);
-        }
+        let changed = self.running && self.stream.display_changed();
+        self.note_end();
         if let Some(reason) = &self.ended {
             return Err(ScreenError::Stopped(reason.clone()));
         }
+        if self.sleeping || self.stream.is_asleep() {
+            self.stop_running();
+            return Err(ScreenError::Asleep);
+        }
+        if changed {
+            self.stop_running();
+        }
         self.ensure_running()?;
-        if self.stream.display_changed() {
-            self.stop_running();
-            self.ensure_running()?;
-        }
-        if let Some(reason) = self.stream.stop_reason() {
-            // The last frame is stale now; repeating it would look like a live screen.
-            self.stop_running();
-            self.ended = Some(reason.clone());
-            return Err(ScreenError::Stopped(reason));
-        }
         if let Some(frame) = self.stream.take_latest() {
             self.last = Some(frame);
         }
         let mut frame = self.last.clone().ok_or(ScreenError::NoFrameYet)?;
         frame.timestamp_us = timestamp_us;
         Ok(frame)
+    }
+
+    /// Remember why the platform ended the stream before anything stops it, because
+    /// stopping clears the reason and the next start would share the screen again.
+    ///
+    /// The system also ends streams when the display sleeps; those resume on wake.
+    fn note_end(&mut self) {
+        if !self.running {
+            return;
+        }
+        let Some(reason) = self.stream.stop_reason() else {
+            return;
+        };
+        let asleep = self.sleeping || self.stream.is_asleep();
+        if self.stream.stopped_by_user() || !asleep {
+            // The last frame is stale now; repeating it would look like a live screen.
+            self.stop_running();
+            self.ended = Some(reason);
+        }
+    }
+
+    fn may_run(&self) -> bool {
+        self.viewers > 0 && self.ended.is_none() && !self.sleeping && !self.stream.is_asleep()
     }
 
     fn ensure_running(&mut self) -> Result<(), ScreenError> {

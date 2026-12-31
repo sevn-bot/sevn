@@ -95,7 +95,7 @@ mod stream {
     use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
     use objc2_screen_capture_kit::{
         SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
-        SCStreamOutput, SCStreamOutputType,
+        SCStreamErrorCode, SCStreamOutput, SCStreamOutputType,
     };
 
     use super::ffi;
@@ -106,9 +106,14 @@ mod stream {
     const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
     const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 
+    struct StreamEnd {
+        reason: String,
+        by_user: bool,
+    }
+
     struct OutputIvars {
         latest: Arc<Mutex<Option<Frame>>>,
-        stopped: Arc<Mutex<Option<String>>>,
+        stopped: Arc<Mutex<Option<StreamEnd>>>,
     }
 
     define_class!(
@@ -122,10 +127,10 @@ mod stream {
             #[unsafe(method(stream:didStopWithError:))]
             fn stream_did_stop_with_error(&self, _stream: &SCStream, error: &NSError) {
                 if let Ok(mut slot) = self.ivars().stopped.lock() {
-                    *slot = Some(format!(
-                        "screen capture stopped: {}",
-                        error.localizedDescription()
-                    ));
+                    *slot = Some(StreamEnd {
+                        reason: format!("screen capture stopped: {}", error.localizedDescription()),
+                        by_user: error.code() == SCStreamErrorCode::UserStopped.0,
+                    });
                 }
             }
         }
@@ -195,7 +200,7 @@ mod stream {
     impl CaptureOutput {
         fn new(
             latest: Arc<Mutex<Option<Frame>>>,
-            stopped: Arc<Mutex<Option<String>>>,
+            stopped: Arc<Mutex<Option<StreamEnd>>>,
         ) -> Retained<Self> {
             let this = Self::alloc().set_ivars(OutputIvars { latest, stopped });
             unsafe { msg_send![super(this), init] }
@@ -216,7 +221,7 @@ mod stream {
         state: Option<StreamState>,
         latest: Arc<Mutex<Option<Frame>>>,
         /// One slot per started stream, so a late callback never marks its successor.
-        stopped: Arc<Mutex<Option<String>>>,
+        stopped: Arc<Mutex<Option<StreamEnd>>>,
         configured: Option<(u32, u32)>,
     }
 
@@ -418,7 +423,14 @@ mod stream {
         }
 
         fn stop_reason(&self) -> Option<String> {
-            self.stopped.lock().ok().and_then(|slot| slot.clone())
+            let slot = self.stopped.lock().ok()?;
+            slot.as_ref().map(|end| end.reason.clone())
+        }
+
+        fn stopped_by_user(&self) -> bool {
+            self.stopped
+                .lock()
+                .is_ok_and(|slot| slot.as_ref().is_some_and(|end| end.by_user))
         }
     }
 

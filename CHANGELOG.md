@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Computer panel: the macOS app types capital letters, symbols and Option characters correctly on a Linux host; "Stop Sharing" on macOS stays in force when the display sleeps or changes at that moment; a Linux desktop that disappears during a capture no longer ends `sevn-link`; and the view falls back to software encoding, or ends with a message, when the video encoder fails.
 - Docker with `SEVN_DISPLAY=1`: keep the virtual desktop running when no program uses it. It used to reset, which could refuse a screen view and slowed every captured frame.
 - Computer panel on Linux: type characters that need Shift or AltGr on the host's keyboard layout (`€`, `É`, Cyrillic) instead of the key's plain character, and always list the screen as Desktop. The macOS "being viewed" window can no longer be closed while someone is watching, and a slow device call no longer blocks screen video on the web.
 - Computer panel: ending several views of one connection after the screen capture stops no longer starts the capture again for a moment, mouse wheels that report lines or pages scroll at a normal speed on the web, and a closed connection no longer leaves its old video behind.

@@ -301,19 +301,19 @@ impl Bridge {
                         false
                     };
                     if !delivered && let Some(request_id) = request_id {
-                        let _ = self
-                            .event_tx
-                            .send(PeerEnvelope {
-                                conn_id,
-                                event: PeerEvent::Screen {
-                                    request_id,
-                                    error: Some((
-                                        "link_unavailable".to_owned(),
-                                        "the screen video link is not connected".to_owned(),
-                                    )),
-                                },
-                            })
-                            .await;
+                        // Not through `event_tx`: this task drains it, so a full queue would
+                        // block the whole bridge.
+                        self.handle_event(PeerEnvelope {
+                            conn_id,
+                            event: PeerEvent::Screen {
+                                request_id,
+                                error: Some((
+                                    "link_unavailable".to_owned(),
+                                    "the screen video link is not connected".to_owned(),
+                                )),
+                            },
+                        })
+                        .await?;
                     }
                     return Ok(());
                 }

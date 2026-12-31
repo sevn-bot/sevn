@@ -312,6 +312,17 @@ async fn a_desktop_that_goes_away_reports_the_view_as_lost() {
 
     let mut viewer = connect_viewer("desktop", &[("DISPLAY", &display)]).await;
     viewer.pump_until_frames(2).await;
+    // Freeze the X server first, so it dies while a capture waits for its answer: Xlib ends
+    // the whole process then, unless told otherwise.
+    let frozen = Command::new("kill")
+        .args(["-STOP", &xvfb.0.id().to_string()])
+        .status()
+        .expect("freeze Xvfb");
+    assert!(frozen.success());
+    let blocked = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < blocked {
+        viewer.pump().await;
+    }
     drop(xvfb);
 
     let mut bytes = Vec::new();
@@ -540,4 +551,57 @@ fn a_view_is_lost_when_capture_stopped_but_not_while_the_display_sleeps() {
     assert!(!track.is_lost(later, &asleep));
     let encoder = EncodeError::Encoder("slow".to_owned());
     assert!(!track.is_lost(later, &encoder));
+}
+
+struct BrokenEncoder;
+
+impl sevn_link::encode::VideoEncoder for BrokenEncoder {
+    fn encode(
+        &mut self,
+        _frame: &sevn_link::screen::Frame,
+    ) -> Result<sevn_link::encode::EncodedFrame, sevn_link::encode::EncodeError> {
+        Err(sevn_link::encode::EncodeError::Encoder(
+            "no session".to_owned(),
+        ))
+    }
+}
+
+#[test]
+fn a_failing_encoder_is_replaced_by_the_fallback() {
+    use sevn_link::encode::{FallbackEncoder, VideoEncoder, openh264::OpenH264Encoder};
+    use sevn_link::screen::Frame;
+
+    let frame = Frame::new(64, 36, 1, vec![40; 64 * 36 * 3]);
+    let mut encoder = FallbackEncoder::new(Box::new(BrokenEncoder), || {
+        Ok(Box::new(OpenH264Encoder::new()?))
+    });
+    let first = encoder.encode(&frame).expect("software encoder");
+    assert!(first.keyframe && !first.data.is_empty());
+
+    let mut broken = FallbackEncoder::new(Box::new(BrokenEncoder), || Ok(Box::new(BrokenEncoder)));
+    for _ in 0..2 {
+        let error = broken.encode(&frame).expect_err("nothing works");
+        assert_eq!(error.to_string(), "encode: no session");
+    }
+}
+
+#[test]
+fn a_view_is_lost_when_no_frame_can_be_encoded() {
+    use sevn_link::screen::{CaptureSource, TestPattern};
+    use sevn_link::video_track::{CAPTURE_LOST_AFTER, VideoTrack};
+
+    let _turn = TEST_PATTERN.lock().unwrap_or_else(|held| held.into_inner());
+    let source = CaptureSource::TestPattern(TestPattern::new(64, 36));
+    let mut track = VideoTrack::from_encoder(source, Box::new(BrokenEncoder));
+    let start = Instant::now();
+    track.attach_viewer(start).expect("attach");
+    for (after, lost) in [
+        (Duration::ZERO, false),
+        (CAPTURE_LOST_AFTER / 2, false),
+        (CAPTURE_LOST_AFTER, true),
+    ] {
+        let now = start + after;
+        let error = track.advance(now).expect("frame due").expect_err("broken");
+        assert_eq!(track.is_lost(now, &error), lost, "after {after:?}");
+    }
 }

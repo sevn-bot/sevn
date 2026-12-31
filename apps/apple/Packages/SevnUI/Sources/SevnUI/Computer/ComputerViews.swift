@@ -357,6 +357,12 @@ public final class ScreenControlView: NSView {
             return
         }
         guard let key = keyName(for: event) else { return }
+        if event.modifierFlags.contains(.option), key.count == 1, !isShortcut(event) {
+            // Option typed this character on the viewer's layout (`@`, `€`); replayed on the
+            // host it would be a shortcut.
+            onInput?(["t": .string("text"), "text": .string(key)])
+            return
+        }
         var mods: [JSONValue] = []
         if event.modifierFlags.contains(.command) { mods.append(.string("meta")) }
         if event.modifierFlags.contains(.control) { mods.append(.string("ctrl")) }
@@ -367,6 +373,10 @@ public final class ScreenControlView: NSView {
             "key": .string(key),
             "mods": .array(mods),
         ])
+    }
+
+    private func isShortcut(_ event: NSEvent) -> Bool {
+        !event.modifierFlags.isDisjoint(with: [.command, .control])
     }
 
     private func keyName(for event: NSEvent) -> String? {
@@ -398,10 +408,12 @@ public final class ScreenControlView: NSView {
         case 103: return "F11"
         case 111: return "F12"
         default:
-            guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else {
-                return nil
-            }
-            return chars.count == 1 ? chars.lowercased() : chars
+            // Typing sends the character itself, so the host does not have to know what Shift,
+            // Option or Caps Lock do on this keyboard. Shortcuts send their plain key.
+            let shortcut = isShortcut(event)
+            let typed = shortcut ? event.charactersIgnoringModifiers : event.characters
+            guard let chars = typed, !chars.isEmpty else { return nil }
+            return shortcut && chars.count == 1 ? chars.lowercased() : chars
         }
     }
 }

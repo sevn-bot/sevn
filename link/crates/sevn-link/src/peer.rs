@@ -108,6 +108,8 @@ struct ChannelState {
 struct PeerVideo {
     source: Option<CaptureSource>,
     track: Option<VideoTrack>,
+    /// The answer accepted a video line. `mid` follows only once the peer is connected.
+    negotiated: bool,
     mid: Option<Mid>,
     want_viewer: bool,
 }
@@ -118,12 +120,18 @@ impl PeerVideo {
         Self {
             source,
             track: None,
+            negotiated: false,
             mid: None,
             want_viewer: false,
         }
     }
 
     fn attach(&mut self, now: Instant) -> Result<(), ScreenError> {
+        if self.source.is_some() && !self.negotiated {
+            return Err(ScreenError::Capture(
+                "this connection was set up without screen video".to_owned(),
+            ));
+        }
         if self.track.is_none() {
             let Some(source) = self.source.clone() else {
                 return Err(ScreenError::Unsupported(
@@ -307,6 +315,7 @@ async fn run_peer(
         initial,
         &candidates,
         &mut channels,
+        &mut video,
         event_tx,
     )
     .await?;
@@ -420,7 +429,7 @@ async fn run_peer(
                         return Ok(());
                     }
                     Some(PeerCommand::Signal(value)) => {
-                        handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, event_tx).await?;
+                        handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, &mut video, event_tx).await?;
                     }
                     Some(PeerCommand::Screen { attach, request_id }) => {
                         let result = if attach {
@@ -604,6 +613,7 @@ async fn handle_signal(
     value: &Value,
     candidates: &[String],
     channels: &mut Vec<ChannelState>,
+    video: &mut PeerVideo,
     event_tx: &mpsc::Sender<PeerEvent>,
 ) -> Result<(), String> {
     if let Ok(signal::PeerSignal::Candidate { candidate, .. }) = signal::parse_signal(value) {
@@ -626,6 +636,11 @@ async fn handle_signal(
                     open: false,
                 });
             }
+            // Port 0 marks a line that was refused.
+            video.negotiated = sdp.lines().any(|line| {
+                line.strip_prefix("m=video ")
+                    .is_some_and(|rest| !rest.starts_with("0 "))
+            });
             let _ = event_tx
                 .send(PeerEvent::Signal(json!({
                     "kind": "answer",
@@ -811,14 +826,16 @@ fn pump_video(rtc: &mut Rtc, video: &mut PeerVideo) -> Option<ScreenError> {
         Err(err) => {
             debug!(error = %err, "screen frame skipped");
             let lost = track.is_lost(now, &err);
-            let EncodeError::Capture(err) = err else {
-                return None;
-            };
             if !lost {
                 return None;
             }
             video.detach();
-            return Some(err);
+            return Some(match err {
+                EncodeError::Capture(err) => err,
+                EncodeError::Encoder(_) => {
+                    ScreenError::Capture("the screen video could not be encoded".to_owned())
+                }
+            });
         }
     };
     let pt = h264_payload_type(rtc, mid)?;

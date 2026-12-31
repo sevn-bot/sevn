@@ -773,3 +773,45 @@ async fn screen_attach_failure_is_reported_over_the_bridge() {
         "{message}"
     );
 }
+
+/// Ask for the screen on `conn_id` and return the sidecar's answer.
+async fn attach_screen(stream: &mut UnixStream, conn_id: &str) -> Value {
+    send_frame(
+        stream,
+        &Frame::Signal {
+            conn_id: conn_id.to_owned(),
+            json: json!({"kind": "screen", "attach": true, "request_id": "attach-1"}),
+        },
+    )
+    .await;
+    let answer = read_until(
+        stream,
+        |frame| matches!(frame, Frame::Signal { json, .. } if json["request_id"] == "attach-1"),
+    )
+    .await;
+    let Frame::Signal { json, .. } = answer else {
+        unreachable!();
+    };
+    json
+}
+
+#[tokio::test]
+async fn screen_attach_needs_a_connection_that_negotiated_video() {
+    let (_guard, mut stream) = start_link_with(&["--screen-source", "test-pattern"]).await;
+    let _peer = open_peer(&mut stream, "conn-no-video").await;
+    let answer = attach_screen(&mut stream, "conn-no-video").await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "not_available");
+    assert_eq!(
+        answer["error"]["message"],
+        "this connection was set up without screen video"
+    );
+}
+
+#[tokio::test]
+async fn screen_attach_on_an_unknown_connection_is_answered() {
+    let (_guard, mut stream) = start_link().await;
+    let answer = attach_screen(&mut stream, "conn-gone").await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["code"], "link_unavailable");
+}

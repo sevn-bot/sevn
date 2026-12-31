@@ -306,6 +306,48 @@ final class ComputerTests: XCTestCase {
         XCTAssertEqual(events[1]["key"]?.stringValue, "Enter")
     }
 
+    func testControlTypingSendsTheCharacterThatWasTyped() throws {
+        let view = ScreenControlView()
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        let typed: [(NSEvent.ModifierFlags, String, String, UInt16)] = [
+            ([.shift], "A", "A", 0),
+            ([.capsLock], "A", "a", 0),
+            ([.shift], "?", "?", 44),
+            ([.option], "@", "l", 37),
+            ([.control], "\u{1}", "a", 0),
+        ]
+        for (flags, characters, plain, code) in typed {
+            view.keyDown(
+                with: try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: .keyDown,
+                        location: .zero,
+                        modifierFlags: flags,
+                        timestamp: 0,
+                        windowNumber: 0,
+                        context: nil,
+                        characters: characters,
+                        charactersIgnoringModifiers: plain,
+                        isARepeat: false,
+                        keyCode: code
+                    )
+                )
+            )
+        }
+        XCTAssertEqual(
+            events,
+            [
+                ["t": .string("key"), "key": .string("A"), "mods": .array([.string("shift")])],
+                ["t": .string("key"), "key": .string("A"), "mods": .array([])],
+                ["t": .string("key"), "key": .string("?"), "mods": .array([.string("shift")])],
+                ["t": .string("text"), "text": .string("@")],
+                ["t": .string("key"), "key": .string("a"), "mods": .array([.string("ctrl")])],
+            ]
+        )
+    }
+
     func testControlPointerDragsAndButtonsUseDomIds() throws {
         let view = ScreenControlView()
         view.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
