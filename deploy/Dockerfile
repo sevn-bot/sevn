@@ -25,7 +25,7 @@
 # deploy/chromium-sandbox.sh adds --no-sandbox only where the container cannot
 # create user namespaces (Docker's default seccomp profile).
 
-FROM node:22 AS web
+FROM node:26 AS web
 
 WORKDIR /src/web
 

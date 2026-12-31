@@ -12,7 +12,7 @@
 # root and read-only to sevn. Log in inside the container, for example
 # `docker exec -it sevn claude login`; the login lands in /home/sevn.
 
-FROM node:22 AS web
+FROM node:26 AS web
 
 WORKDIR /src/web
 
