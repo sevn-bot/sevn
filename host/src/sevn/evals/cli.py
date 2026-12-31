@@ -1,4 +1,4 @@
-"""``sevn evals``: run, list and report agent and decision evals (plan 0095 D8).
+"""``sevn evals``: run, list and report agent, decision and retrieval evals (plan 0095 D8).
 
 Mounted on the main CLI as ``evals``. Nothing runs unless ``decisions.evals_on`` is set.
 """
@@ -9,7 +9,7 @@ import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 import typer
 
@@ -21,6 +21,7 @@ from sevn.store.db import upgrade
 if TYPE_CHECKING:
     from sevn.evals.agents import RunResult
     from sevn.evals.datasets import AgentDataset
+    from sevn.evals.retrieval import RetrievalOutcome
 
 evals_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
@@ -38,11 +39,11 @@ def evals_run(
     concurrency: Annotated[int, typer.Option("--concurrency", min=1, max=4)] = 2,
     keep: Annotated[bool, typer.Option("--keep", help="Keep the case workspaces.")] = False,
 ) -> None:
-    """Run ``agents`` datasets on a bot, or replay the ``decisions`` suite or one of its files.
+    """Run ``agents`` datasets on a bot, score ``retrieval``, or replay ``decisions`` or one file.
 
     Nothing runs unless ``decisions.evals_on`` is set. ``agents`` exits 1 when a case
     fails, and 2 when no case failed but an evaluator could not judge or a case had every
-    check skipped.
+    check skipped. ``retrieval`` calls no model and exits 1 when its safety gate fails.
     """
     if suite == "agents":
         _evals_run_agents(
@@ -54,6 +55,9 @@ def evals_run(
             concurrency=concurrency,
             keep=keep,
         )
+        return
+    if suite == "retrieval":
+        _evals_run_retrieval()
         return
     from sevn.evals.decisions import decision_suites, run_decisions
     from sevn.evals.errors import EvalsError
@@ -72,6 +76,62 @@ def evals_run(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"report: {outcome.path}")
+
+
+def _evals_run_retrieval() -> None:
+    from sevn.evals.errors import EvalsError
+    from sevn.evals.retrieval import discover_retrieval, load_retrieval_dataset, run_retrieval
+
+    settings = Settings.load()
+    if not settings.decisions.evals_on:
+        typer.echo("evals disabled")
+        return
+    refs = discover_retrieval()
+    if not refs:
+        typer.echo("no retrieval eval datasets found", err=True)
+        raise typer.Exit(code=2)
+    try:
+        datasets = [load_retrieval_dataset(ref.path) for ref in refs]
+        with _telemetry(settings):
+            outcome = run_retrieval(datasets)
+    except EvalsError as exc:
+        typer.echo(exc.message, err=True)
+        raise typer.Exit(code=2) from exc
+    _print_retrieval(outcome)
+    if outcome.gates["safety"]["status"] == "fail":
+        raise typer.Exit(code=1)
+
+
+def _print_retrieval(outcome: RetrievalOutcome) -> None:
+    from sevn.evals.retrieval import (
+        LEGACY_NDCG,
+        LEGACY_RECALL,
+        RANKED_NDCG,
+        RANKED_RECALL,
+        TURN_HIT,
+    )
+
+    columns = (RANKED_RECALL, RANKED_NDCG, LEGACY_RECALL, LEGACY_NDCG, TURN_HIT)
+    titles = [column.replace("/", " ") for column in columns]
+    typer.echo(f"{'class':<16}" + "  ".join(titles))
+    for name, scores in outcome.table.items():
+        cells = (f"{scores[column]:.2f}" if column in scores else "-" for column in columns)
+        typer.echo(
+            f"{name:<16}"
+            + "  ".join(f"{cell:>{len(title)}}" for cell, title in zip(cells, titles, strict=True))
+        )
+    for name, gate in outcome.gates.items():
+        facts = ", ".join(f"{key} {_fact(value)}" for key, value in gate.items() if key != "status")
+        typer.echo(f"{name}: {gate['status']} ({facts})")
+    typer.echo(f"report: {outcome.path}")
+
+
+def _fact(value: object) -> str:
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    if isinstance(value, list):
+        return " ".join(map(str, cast("list[object]", value))) or "none"
+    return "-" if value is None else str(value)
 
 
 @contextmanager
@@ -180,12 +240,17 @@ def evals_list(
     bot: Annotated[str | None, typer.Option("--bot")] = None,
     skill: Annotated[str | None, typer.Option("--skill")] = None,
 ) -> None:
-    """List agent eval datasets and where each comes from."""
+    """List agent and retrieval eval datasets and where each comes from."""
     from sevn.evals.datasets import discover
+    from sevn.evals.retrieval_data import discover_retrieval
 
     for ref in discover(bot_id=bot, skill=skill):
         label = "bundled" if ref.source == "bundled" else f"{ref.source}:{ref.owner}"
         typer.echo(f"{ref.name}\t{label}\t{ref.path}")
+    if bot is None and skill is None:
+        # A retrieval dataset belongs to no bot and no skill.
+        for ref in discover_retrieval():
+            typer.echo(f"{ref.path.stem}\tretrieval:{ref.source}\t{ref.path}")
 
 
 @evals_app.command("report")

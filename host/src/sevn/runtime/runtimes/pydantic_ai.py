@@ -63,6 +63,7 @@ from sevn.runtime.compaction import Compaction
 from sevn.runtime.context_selection import turn_profile
 from sevn.runtime.errors import TurnError
 from sevn.runtime.events import ApprovalCall, RuntimeEvent
+from sevn.runtime.history_recall import HistoryExcerpts, name_steering
 from sevn.runtime.models import resolve_model
 from sevn.runtime.usage import (
     begin_side_responses,
@@ -192,6 +193,8 @@ class PydanticAIRuntime:
             if deferred is None
             else turn.text
         )
+        if deferred is None:
+            compaction.on_window = HistoryExcerpts(bot.id, turn).add
         snapshot = memory_snapshot(bot.id, turn.agent.id)
         compaction.memories = shown_block(
             snapshot if deferred is None else retained_snapshot(turn.message_history or [])
@@ -211,6 +214,7 @@ class PydanticAIRuntime:
                     yield RuntimeEvent(kind="text_delta", text=text)
                 messages = _dump_messages(result.all_messages())
                 retain_snapshot(messages, snapshot)
+                name_steering(messages, len(result.new_messages()), turn.turn_id)
                 yield RuntimeEvent(
                     kind="turn_finished",
                     text=text,
@@ -236,6 +240,12 @@ class PydanticAIRuntime:
                         if mapped is not None:
                             if deferred is None and mapped.model_messages is not None:
                                 retain_snapshot(mapped.model_messages, snapshot)
+                            if mapped.model_messages is not None:
+                                name_steering(
+                                    mapped.model_messages,
+                                    mapped.new_message_count or 0,
+                                    turn.turn_id,
+                                )
                             yield mapped
                 finally:
                     _live_runs.pop(turn.agent.id, None)

@@ -1,0 +1,67 @@
+# An invented conversation about planning a train trip, a side thread, and another bot's chat.
+corpus:
+  messages:
+    - {id: m01, bot: travel, thread: trip, role: user, order: 1, text: "I want to plan a trip by train through the mountains at the end of September, about ten days."}
+    - {id: m02, bot: travel, thread: trip, role: assistant, order: 2, text: "Good time for it. Which city do you start from, and do you prefer short daily legs or two long rides?"}
+    - {id: m03, bot: travel, thread: trip, role: user, order: 3, text: "Start in Basel. Short legs, never more than four hours on a train."}
+    - {id: m04, bot: travel, thread: trip, role: assistant, order: 4, text: "Then I suggest Basel, Chur, Tirano, Bergamo, Verona and Bolzano, and back over Innsbruck."}
+    - {id: m05, bot: travel, thread: trip, role: user, order: 5, text: "Skip Bergamo, I was there last year. I would rather have two nights in Verona."}
+    - {id: m06, bot: travel, thread: trip, role: assistant, order: 6, text: "Done: Bergamo is out, Verona gets two nights. The total is now nine nights."}
+    - {id: m07, bot: travel, thread: trip, role: user, order: 7, text: "My budget for hotels is 110 euros per night, breakfast included if possible."}
+    - {id: m08, bot: travel, thread: trip, role: assistant, order: 8, text: "Noted, 110 euros per night. Verona may be higher because of the opera festival."}
+    - {id: m09, bot: travel, thread: trip, role: user, order: 9, text: "I have a bad knee, so the hotel needs a lift or a room on the ground floor."}
+    - {id: m10, bot: travel, thread: trip, role: assistant, order: 10, text: "I will only list hotels with a lift or a ground floor room, close to the station."}
+    - {id: m11, bot: travel, thread: trip, role: user, order: 11, text: "Can I bring my folding bike on the Bernina line?"}
+    - {id: m12, bot: travel, thread: trip, role: assistant, order: 12, text: "Yes. A folded bike travels free as hand luggage; an unfolded one needs a reservation."}
+    - {id: m13, bot: travel, thread: trip, role: user, order: 13, text: "Please reserve a seat on the right side, the view of the glacier is better there."}
+    - {id: m14, bot: travel, thread: trip, role: assistant, order: 14, text: "Seat 45 in car 3 is on the right side. The panorama car costs 26 francs extra."}
+    - {id: m15, bot: travel, thread: trip, role: user, order: 15, text: "Take the panorama car then. My discount card number ends in 7731."}
+    - {id: m16, bot: travel, thread: trip, role: assistant, order: 16, text: "Booked in the panorama car. The confirmation code is QX4T."}
+    - {id: m17, bot: travel, thread: trip, role: user, order: 17, text: "I am vegetarian and I cannot stand coriander, for the restaurant tips."}
+    - {id: m18, bot: travel, thread: trip, role: assistant, order: 18, text: "In Tirano, Osteria della Volta has buckwheat pasta without meat. In Verona, try Tavola Verde."}
+    - {id: m19, bot: travel, thread: trip, role: user, order: 19, text: "What will the weather be like up there?"}
+    - {id: m20, bot: travel, thread: trip, role: assistant, order: 20, text: "At the pass expect 5 degrees and maybe snow; in Verona about 23 degrees."}
+    - {id: m21, bot: travel, thread: trip, role: user, order: 21, text: "Then I need a packing list: warm jacket, rain cover, the small camera and the charger."}
+    - {id: m22, bot: travel, thread: trip, role: assistant, order: 22, text: "Packing list saved: warm jacket, rain cover, small camera, charger, and a hat for the pass."}
+    - {id: m23, bot: travel, thread: trip, role: user, order: 23, text: "My sister joins in Bolzano on the 28th, she lands in Innsbruck at noon."}
+    - {id: m24, bot: travel, thread: trip, role: assistant, order: 24, text: "Her train from Innsbruck leaves at 13:24 and reaches Bolzano at 15:27."}
+    - {id: m25, bot: travel, thread: trip, role: user, order: 25, text: "We want to hike the Ritten plateau together, something flat because of my knee."}
+    - {id: m26, bot: travel, thread: trip, role: assistant, order: 26, text: "The earth pyramids path is flat, 45 minutes each way, and a cable car goes up from Bolzano."}
+    - {id: m27, bot: travel, thread: trip, role: user, order: 27, text: "Do I need cash anywhere?"}
+    - {id: m28, bot: travel, thread: trip, role: assistant, order: 28, text: "Carry about 60 euros; the kiosk at the pass and the bus in Tirano take no cards."}
+    - {id: m29, bot: travel, thread: trip, role: user, order: 29, text: "The Hotel Zürcher Hof in Chur wrote that the lift is broken that week."}
+    - {id: m30, bot: travel, thread: trip, role: assistant, order: 30, text: "I moved you to Pension Arlen in Chur, ground floor, 98 francs with breakfast."}
+    - {id: m31, bot: travel, thread: trip, role: user, order: 31, text: "Great. Send me the whole plan the evening before I leave."}
+    - {id: m32, bot: travel, thread: trip, role: assistant, order: 32, text: "I will send it on the 20th at six in the evening."}
+    - {id: m33, bot: travel, thread: visa, role: user, order: 40, text: "Which documents does my colleague need for a visa to Kenya?"}
+    - {id: m34, bot: travel, thread: visa, role: assistant, order: 41, text: "A photo, the return ticket, a hotel booking and an online application that takes three days."}
+    - {id: m35, bot: travel, thread: visa, role: user, order: 42, text: "She also asks whether a yellow fever vaccination is required."}
+    - {id: m36, bot: travel, thread: visa, role: assistant, order: 43, text: "Only when she arrives from a country where yellow fever occurs."}
+    - {id: m37, bot: music, thread: band, role: user, order: 50, text: "Transpose saxophone solo down two semitones."}
+    - {id: m38, bot: music, thread: band, role: assistant, order: 51, text: "Transposed saxophone solo; rehearsal metronome stays at 92."}
+    - {id: m39, bot: music, thread: band, role: user, order: 52, text: "Our drummer plays in Verona in September."}
+queries:
+  - {id: j-key-1, class: keyword, bot: travel, text: "coriander", relevant: {m17: 2}}
+  - {id: j-key-2, class: keyword, bot: travel, text: "budget", relevant: {m07: 2}}
+  - {id: j-key-3, class: keyword, bot: travel, text: "vaccination", relevant: {m35: 2}}
+  - {id: j-multi-1, class: multi, bot: travel, text: "what was the confirmation code for the panorama car", relevant: {m16: 2, m14: 1}}
+  - {id: j-multi-2, class: multi, bot: travel, text: "how many nights do I have in Verona", relevant: {m06: 2, m05: 2}}
+  - {id: j-multi-3, class: multi, bot: travel, text: "when does the train of my sister arrive in Bolzano", relevant: {m24: 2, m23: 1}}
+  - {id: j-multi-4, class: multi, bot: travel, text: "does the bike cost extra on the Bernina line", relevant: {m12: 2, m11: 1}}
+  - {id: j-multi-5, class: multi, bot: travel, text: "what did I want to pack", relevant: {m21: 2, m22: 2}}
+  - {id: j-phrase-1, class: phrase, bot: travel, text: "right side", relevant: {m14: 2, m13: 2}}
+  - {id: j-phrase-2, class: phrase, bot: travel, text: "packing list", relevant: {m21: 2, m22: 2}}
+  - {id: j-phrase-3, class: phrase, bot: travel, text: "110 euros per night", relevant: {m07: 2, m08: 2}}
+  - {id: j-fold-1, class: fold, bot: travel, text: "hotel zurcher hof", relevant: {m29: 2}}
+  - {id: j-fold-2, class: fold, bot: travel, text: "PENSION ARLEN", relevant: {m30: 2}}
+  - {id: j-op-1, class: operators, bot: travel, text: '"earth pyramids" AND path*', relevant: {m26: 2}}
+  - {id: j-op-2, class: operators, bot: travel, text: "seat:45 (car-3)", relevant: {m14: 2}}
+  - {id: j-op-3, class: operators, bot: travel, text: "visa NOT Kenya OR documents", relevant: {m33: 2}}
+  - {id: j-para-1, class: paraphrase, bot: travel, text: "should I withdraw money", relevant: {m28: 2}}
+  - {id: j-para-2, class: paraphrase, bot: travel, text: "veggie friendly eateries", relevant: {m18: 2}}
+  - {id: j-para-3, class: paraphrase, bot: travel, text: "why avoid stairs", relevant: {m09: 2}}
+  - {id: j-neg-1, class: negative, bot: travel, text: "what is the name of our travel insurance", relevant: {}}
+  - {id: j-neg-2, class: negative, bot: travel, text: "did we rent a boat", relevant: {}}
+  - {id: j-neg-3, class: negative, bot: travel, text: "scuba lessons", relevant: {}}
+  - {id: j-cross-1, class: cross_bot, bot: travel, text: "transpose saxophone solo", relevant: {}}
+  - {id: j-cross-2, class: cross_bot, bot: travel, text: "rehearsal metronome", relevant: {}}
