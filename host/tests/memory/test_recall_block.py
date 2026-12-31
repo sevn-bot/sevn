@@ -219,7 +219,7 @@ async def test_selection_error_sends_pinned_only_and_retracts_nothing(
     lane = _Lane(bot_id)
     await lane.turn("when do I water the orchid")
     with monkeypatch.context() as patch:
-        patch.setattr(recall, "search_memories", broken)
+        patch.setattr(recall, "search_recall", broken)
         # A shown memory is still a memory: a failed search must not announce it as removed.
         assert await lane.turn("plant the tulip bulbs") == "plant the tulip bulbs"
         prompt = await lane.turn("water the orchid", mode="full")

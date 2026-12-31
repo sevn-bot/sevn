@@ -17,7 +17,7 @@ from sevn.memory.store import (
     MemoryRecord,
     list_memories,
     newest_recall,
-    search_memories,
+    search_recall,
     tier_sizes,
 )
 from sevn.store.fts import terms
@@ -91,22 +91,18 @@ async def _select(
     if sizes.get("recall", (0, 0))[1] <= settings.recall_whole_budget:
         rows = [redacted(row) for row in await list_memories(session, bot_id)]
         return everything(rows, shown_ids, mode="whole", budget=settings.recall_whole_budget)
-    wanted = _words(terms(text))
+    wanted = _distinct(terms(text))
     if not wanted:
         newest = await newest_recall(
             session, bot_id, settings.recall_fallback_k, excluding=shown_ids
         )
         return _fill("fallback", newest, len(newest), settings.recall_fallback_k, settings)
-    # The search covers both tiers and shown memories: leave room so neither hides a new hit.
-    room = _CANDIDATES + sizes.get("pinned", (0, 0))[0] + len(shown_ids)
-    hits = await search_memories(session, bot_id, text, room)
-    fresh = [hit for hit in hits if hit.tier == "recall" and hit.id not in shown_ids]
-    candidates = fresh[:_CANDIDATES]
     needed = min(settings.recall_min_terms, len(wanted))
-    qualified = [
-        hit for hit in candidates if len(wanted & _words(terms(hit.text, limit=None))) >= needed
-    ]
-    return _fill("query", qualified, len(candidates), settings.recall_top_k, settings)
+    hits = await search_recall(
+        session, bot_id, text, wanted, _CANDIDATES, needed=needed, excluding=shown_ids
+    )
+    qualified = [record for record, shared in hits if shared >= needed]
+    return _fill("query", qualified, len(hits), settings.recall_top_k, settings)
 
 
 def _fill(
@@ -141,16 +137,14 @@ def _fill(
     )
 
 
-def _words(found: Iterable[str]) -> set[str]:
-    """Terms without accents: the index ignores them, so ``cafe`` shares ``café``."""
-    return {
-        "".join(
-            char
-            for char in unicodedata.normalize("NFD", term)
-            if unicodedata.category(char) != "Mn"
-        )
-        for term in found
-    }
+def _distinct(found: Iterable[str]) -> list[str]:
+    """Terms that differ by more than accents. The index ignores those: ``café`` is ``cafe``."""
+    kept: dict[str, str] = {}
+    for term in found:
+        letters = unicodedata.normalize("NFD", term)
+        plain = "".join(char for char in letters if unicodedata.category(char) != "Mn")
+        kept.setdefault(plain, term)
+    return list(kept.values())
 
 
 def _size(record: MemoryRecord) -> int:
