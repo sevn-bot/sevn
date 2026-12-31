@@ -14,14 +14,31 @@ permissions:
 
 jobs:
   wheel:
+    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Require a successful main CI run for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          sha=$(git rev-parse HEAD)
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')
+          if [ "$conclusion" != success ]; then
+            echo "::error::main CI must pass for $sha before tagging"
+            exit 1
+          fi
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -75,14 +92,40 @@ jobs:
           sha256sum sevn-*-py3-none-any.whl > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Attach the .whl and SHA256SUMS to the release
+      - name: Stage verified wheel and checksums
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wheel
+          path: |
+            dist/sevn-*-py3-none-any.whl
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: wheel
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wheel
+          path: dist
+
+      - name: Publish new assets without overwriting existing ones
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/sevn-*-py3-none-any.whl dist/SHA256SUMS --clobber
+            gh release upload "$GITHUB_REF_NAME" sevn-*-py3-none-any.whl SHA256SUMS
           else
-            gh release create "$GITHUB_REF_NAME" dist/sevn-*-py3-none-any.whl dist/SHA256SUMS \
+            gh release create "$GITHUB_REF_NAME" sevn-*-py3-none-any.whl SHA256SUMS \
               --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi

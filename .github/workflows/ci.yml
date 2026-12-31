@@ -1,10 +1,7 @@
 name: ci
 
-# - Pull requests to test: lint, types and the unit tests of the changed components.
-# - Pull requests to main: also e2e, Arch, images and Apple for the changed components.
-# - Pushes to test and main: all of those, whatever changed. Path filters are not used on
-#   pushes, because on main they would compare with test and find no changes.
-# - The installer and the Linux desktop app run only for main.
+# Changed components get unit tests on test PRs and integration tests on main PRs.
+# Pushes run the shared suite. Changes to CI itself run every job before merge.
 on:
   push:
     branches: [main, test]
@@ -21,14 +18,11 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      host: ${{ steps.filter.outputs.host }}
-      web: ${{ steps.filter.outputs.web }}
-      link: ${{ steps.filter.outputs.link }}
-      edge: ${{ steps.filter.outputs.edge }}
-      deploy: ${{ steps.filter.outputs.deploy }}
-      apple: ${{ steps.filter.outputs.apple }}
-      linux-app: ${{ steps.filter.outputs.linux-app }}
+      required: ${{ steps.plan.outputs.required }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -38,8 +32,12 @@ jobs:
       - name: Path filters
         uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
         id: filter
+        if: github.event_name == 'pull_request'
         with:
           filters: |
+            ci:
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/release*.yml'
             host:
               - 'host/**'
               - 'README.md'
@@ -99,6 +97,41 @@ jobs:
               - 'Makefile'
               - '.github/workflows/release-linux.yml'
 
+      - name: Select required jobs
+        id: plan
+        env:
+          CHANGED: ${{ steps.filter.outputs.changes }}
+        shell: python
+        run: |
+          import json, os
+
+          push = os.environ["GITHUB_EVENT_NAME"] == "push"
+          changed = set() if push else set(json.loads(os.environ["CHANGED"]))
+          main = os.environ.get("GITHUB_BASE_REF") == "main"
+          full = "ci" in changed
+          shared = push or full
+          required = ["changes", "lint-typecheck"]
+          for component in ("host", "web", "link", "edge"):
+              if shared or component in changed:
+                  required.append("test-" + component)
+          if shared or main and changed.intersection({"host", "web", "link", "edge"}):
+              required.append("e2e")
+          if shared or main and changed.intersection({"host", "web"}):
+              required.append("build-web")
+          if shared or main and "host" in changed:
+              required.append("host-arch")
+          if shared or main and "deploy" in changed:
+              required.append("images")
+          if shared or main and "apple" in changed:
+              required.extend(["apple-xcframework", "apple-test-macos", "apple-test-link-ios",
+                               "apple-build-macos", "apple-build-ios"])
+          if full or main or os.environ["GITHUB_REF"] == "refs/heads/main":
+              required.append("install-sh")
+              if full or push or "linux-app" in changed:
+                  required.extend(["linux-app", "linux-app-smoke"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("required=" + json.dumps(required), file=out)
+
   lint-typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -144,7 +177,7 @@ jobs:
 
   test-host:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.host == 'true'
+    if: contains(fromJSON(needs.changes.outputs.required), 'test-host')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -204,7 +237,7 @@ jobs:
 
   test-web:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.web == 'true'
+    if: contains(fromJSON(needs.changes.outputs.required), 'test-web')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -233,7 +266,7 @@ jobs:
 
   test-link:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.link == 'true'
+    if: contains(fromJSON(needs.changes.outputs.required), 'test-link')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -256,7 +289,7 @@ jobs:
 
   test-edge:
     needs: changes
-    if: github.event_name == 'push' || needs.changes.outputs.edge == 'true'
+    if: contains(fromJSON(needs.changes.outputs.required), 'test-edge')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -311,9 +344,7 @@ jobs:
 
   e2e:
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true' || needs.changes.outputs.link == 'true' || needs.changes.outputs.edge == 'true'))
+    if: contains(fromJSON(needs.changes.outputs.required), 'e2e')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -371,9 +402,7 @@ jobs:
 
   build-web:
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && (needs.changes.outputs.host == 'true' || needs.changes.outputs.web == 'true'))
+    if: contains(fromJSON(needs.changes.outputs.required), 'build-web')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -405,9 +434,7 @@ jobs:
   # the tests run as an unprivileged user that owns the checkout.
   host-arch:
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.host == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'host-arch')
     runs-on: ubuntu-latest
     container:
       image: archlinux:base
@@ -457,7 +484,8 @@ jobs:
             'pnpm --dir web install --frozen-lockfile && uv sync --all-packages --all-groups --python 3.13 && make test-host'
 
   install-sh:
-    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.required), 'install-sh')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -513,9 +541,7 @@ jobs:
 
   images:
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.deploy == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'images')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -573,9 +599,7 @@ jobs:
 
   linux-app:
     needs: changes
-    if: >-
-      github.ref == 'refs/heads/main'
-      || (github.base_ref == 'main' && needs.changes.outputs.linux-app == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'linux-app')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -635,9 +659,7 @@ jobs:
 
   linux-app-smoke:
     needs: changes
-    if: >-
-      github.ref == 'refs/heads/main'
-      || (github.base_ref == 'main' && needs.changes.outputs.linux-app == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'linux-app-smoke')
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -693,9 +715,7 @@ jobs:
 
   apple-xcframework:
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'apple-xcframework')
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -719,17 +739,16 @@ jobs:
         run: make build-xcframework
 
       - name: Upload XCFramework
-        uses: actions/upload-artifact@babccce4d52df4829a72cd2bbbf9a0f1f8568d4b # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
           retention-days: 1
+          if-no-files-found: error
 
   apple-test-macos:
     needs: [changes, apple-xcframework]
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'apple-test-macos')
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -739,7 +758,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -783,9 +802,7 @@ jobs:
 
   apple-test-link-ios:
     needs: [changes, apple-xcframework]
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'apple-test-link-ios')
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -795,7 +812,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -826,9 +843,7 @@ jobs:
 
   apple-build-macos:
     needs: [changes, apple-xcframework]
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'apple-build-macos')
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -838,7 +853,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -851,9 +866,7 @@ jobs:
 
   apple-build-ios:
     needs: [changes, apple-xcframework]
-    if: >-
-      github.event_name == 'push'
-      || (github.base_ref == 'main' && needs.changes.outputs.apple == 'true')
+    if: contains(fromJSON(needs.changes.outputs.required), 'apple-build-ios')
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -863,7 +876,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@02f39ebc308dfd64d7e0754e04de7d29efda9a59 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -873,3 +886,43 @@ jobs:
           xcodebuild build -project apps/apple/Sevn.xcodeproj -scheme Sevn-iOS \
             -destination 'generic/platform=iOS' -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+
+  gate:
+    name: CI gate
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    needs:
+      - changes
+      - lint-typecheck
+      - test-host
+      - test-web
+      - test-link
+      - test-edge
+      - e2e
+      - build-web
+      - host-arch
+      - install-sh
+      - images
+      - linux-app
+      - linux-app-smoke
+      - apple-xcframework
+      - apple-test-macos
+      - apple-test-link-ios
+      - apple-build-macos
+      - apple-build-ios
+    steps:
+      - name: Check every required result
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python
+        run: |
+          import json, os
+
+          jobs = json.loads(os.environ["RESULTS"])
+          required = set(json.loads(jobs["changes"]["outputs"]["required"]))
+          for name in sorted(required | jobs.keys()):
+              result = jobs.get(name, {}).get("result", "missing")
+              if result == "success" or (result == "skipped" and name not in required):
+                  continue
+              raise SystemExit(f"{name}: {result}")

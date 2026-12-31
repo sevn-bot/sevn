@@ -1,8 +1,8 @@
 name: release-macos
 
 # Plan 0070 D11: manual dispatch only. Signs, notarizes, staples and packages Sevn.app
-# using repository secrets held by the operator; uploads the DMG as a workflow artifact
-# (not a public release until the operator decides).
+# using the protected macos-signing environment. The DMG artifact is publicly
+# downloadable for one day. Approve only builds suitable for distribution.
 on:
   workflow_dispatch:
 
@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   release-macos:
+    if: github.ref == 'refs/heads/main'
+    environment: macos-signing
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -151,6 +153,7 @@ jobs:
           name: Sevn-macos-dmg
           path: ${{ runner.temp }}/Sevn.dmg
           if-no-files-found: error
+          retention-days: 1
 
       - name: Clean up the temporary keychain
         if: always()
