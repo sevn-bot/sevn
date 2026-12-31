@@ -14,8 +14,6 @@ from support.botcore import arm_configured, upgrade_home
 from support.chat import mint_id
 from support.retrieval import seed_memory
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2")
-
 _WRAP = '<untrusted_content flagged="injection">'
 
 

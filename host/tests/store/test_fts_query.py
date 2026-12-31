@@ -10,8 +10,6 @@ from types import ModuleType
 
 import pytest
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2")
-
 
 def _fts() -> ModuleType:
     assert importlib.util.find_spec("sevn.store.fts") is not None, "no query builder"
