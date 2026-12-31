@@ -38,7 +38,9 @@ concurrency:
 jobs:
   mergecraft:
     name: mergecraft review
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.draft == false && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     # Room for the 40-minute review plus the 30-minute backup: the action's
     # timeout must end before the job's, or it never posts its completion check.
