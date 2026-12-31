@@ -43,8 +43,8 @@ libc = "0.2"
 jpeg-encoder = "0.7.1"
 openh264 = "0.9.10"
 rand_core = "0.6"
-rtc-shared = "=0.21.1"
-rtc-turn = { version = "=0.21.1", default-features = false, features = ["crypto-aws-lc-rs"] }
+rtc-shared = "=0.21.5"
+rtc-turn = { version = "=0.21.5", default-features = false, features = ["crypto-aws-lc-rs"] }
 rustls = "0.23"
 sansio = "1"
 serde = { version = "1", features = ["derive"] }
