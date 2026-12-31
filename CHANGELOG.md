@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Memory and history search match any word of the query, rank by relevance instead of age, and return bounded results. `memory.search` results are now scored for prompt injection, like `history.search` results.
 - Run CI in parallel jobs. Pull requests to `test` get lint, type checks and the tests of the components they change. Every push to `test` or `main` runs the full set, including the browser, Arch Linux, container image and Apple jobs. The clean-system installer and Linux desktop app jobs run only for `main`. A check fails pull requests into `main` that come from any branch but `test`.
 - Remote access: pairing with scopes, end-to-end WebRTC via edge (Cloudflare or self-hosted), multi-host clients, fly.io hosts via TURN, authenticated push envelopes; the container images ship the `sevn-link` sidecar under `/opt/sevn/runtimes/sevn-link/` for edge-connected hosts.
 - Fix an answer that could stay queued forever: when it arrived just as the bot's turn was being stored as waiting, the turn kept waiting for an answer it already had. The turn now finishes and the answer runs. A cancel or host shutdown at that moment no longer costs the finished turn its reply, and a cancel of a turn that is still open is not lost.
