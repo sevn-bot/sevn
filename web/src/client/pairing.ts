@@ -1,11 +1,12 @@
 /**
- * The device side of pairing (plan 0055 D1, D6, D7, D8).
+ * The device side of pairing (plan 0055 D1, D6, D7, D8; edge pairing follow-up 0080 D2).
  *
  * A device reads a `sevn://pair` link (QR) or takes a host address plus a short code, makes
  * its own Ed25519 key for that host through `platform().keys` (a non-extractable WebCrypto key
- * in a browser, a Secret Service key in the Linux app), and proves the one-time ticket over a
- * direct WebSocket: `hello`, then `pair.complete`. The host answers `paired` and closes; the
- * profile is stored only then, and the device reconnects with the D3 handshake.
+ * in a browser, a Secret Service key in the Linux app), and proves the one-time ticket either
+ * directly over WebSocket (`hello`, then `pair.complete`) or, when the link carries `e=` and
+ * the direct socket never opens, through the untrusted edge (`pair.hello` sealed with keys
+ * derived from SHA-256(ticket)). The profile is stored only after the host's reply verifies.
  */
 import {
   AlreadyPaired,
@@ -17,6 +18,7 @@ import {
 } from "./errors.ts";
 import { exportRawPublicKey, generateX25519Key } from "./identity.ts";
 import { fingerprint } from "./keys.ts";
+import { openPairPaired, sealPairHello } from "./pair_edge.ts";
 import { platform } from "./platform.ts";
 import {
   checkDirectUrl,
@@ -37,6 +39,11 @@ export type PairLink = {
 };
 
 const NOT_A_LINK = "not a sevn pairing link";
+const EDGE_FULL_LINK =
+  "Edge pairing needs the full pairing link: paste or scan it instead of typing the short code.";
+const PROFILE_CONFLICT =
+  "Host identity conflicts with an existing profile; forget that profile before replacing it";
+const DIRECT_CONNECT_TIMEOUT_MS = 3_000;
 
 /** Read `sevn://pair?h=<host_id>&k=<host_pubkey_fp>&t=<ticket>[&d=<direct_url>][&e=<edge_url>]`. */
 export function parsePairUri(uri: string): PairLink {
@@ -72,9 +79,9 @@ export function parsePairUri(uri: string): PairLink {
 }
 
 export type PairOptions = {
-  /** The host's direct WebSocket URL (`wss://mac.tailnet.ts.net/ws`). */
-  url: string;
-  /** The full ticket from the QR, or the 8-character short code. */
+  /** The host's direct WebSocket URL (`wss://mac.tailnet.ts.net/ws`); omit for an edge-only link. */
+  url?: string;
+  /** The full ticket from the QR, or the 8-character short code (direct only). */
   ticket: string;
   deviceName: string;
   platform?: string;
@@ -109,6 +116,7 @@ function cleanEdgeUrl(raw: string | undefined): string | undefined {
 
 const SCOPES: ReadonlySet<string> = new Set(["owner", "member", "read_only"]);
 const DEFAULT_TIMEOUT_MS = 15_000;
+const SHORT_CODE = /^[0-9A-HJKMNP-TV-Z]{8}$/;
 
 type PairedFrame = {
   device_id: string;
@@ -118,19 +126,44 @@ type PairedFrame = {
   host_push_pubkey: string | null;
 };
 
+function isShortCode(ticket: string): boolean {
+  const compact = ticket.trim().replace(/[\s-]/g, "").toUpperCase();
+  return SHORT_CODE.test(compact);
+}
+
+function edgePeerUrl(edgeUrl: string, hostId: string): string {
+  const ws = edgeUrl.startsWith("https://")
+    ? `wss://${edgeUrl.slice("https://".length)}`
+    : `ws://${edgeUrl.slice("http://".length)}`;
+  return `${ws}/v1/peer/${encodeURIComponent(hostId)}`;
+}
+
+function assertEdgeLink(complete: Complete): void {
+  if (
+    isShortCode(complete.ticket) ||
+    complete.expectedFp === undefined ||
+    complete.expectedFp === "" ||
+    complete.expectedHostId === undefined ||
+    complete.expectedHostId === ""
+  ) {
+    throw new Error(EDGE_FULL_LINK);
+  }
+}
+
 /**
  * Pair this browser with a host and store the profile. Runs the D7 check before any socket
  * opens. Rejects `DirectUrlRefused`, `CspBlocked`, `Unauthorized` (ticket refused),
  * `HostIdentityChanged` (the host key does not match `expectedFp`), or an `Error`.
  */
 export async function pairDevice(options: PairOptions): Promise<HostProfile> {
-  const url = options.url.trim();
-  const check = checkDirectUrl(url, {
-    private_networks: options.privateNetworks,
-    allow_plain_ws: options.allowPlainWs,
-  });
-  if (!check.ok) {
-    throw new DirectUrlRefused(url, check.reason);
+  const directUrl = options.url?.trim() ?? "";
+  const edgeUrl = cleanEdgeUrl(options.edgeUrl);
+  if (directUrl === "" && edgeUrl === undefined) {
+    const check = checkDirectUrl(directUrl, {
+      private_networks: options.privateNetworks,
+      allow_plain_ws: options.allowPlainWs,
+    });
+    throw new DirectUrlRefused(directUrl, check.ok ? "scheme" : check.reason);
   }
   if (globalThis.crypto?.subtle === undefined) {
     // WebCrypto exists only in a secure context: https://, or http://localhost / 127.0.0.1.
@@ -138,7 +171,23 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
       "this page is not a secure context: open it over https:// or on localhost to pair",
     );
   }
-  const edgeUrl = cleanEdgeUrl(options.edgeUrl);
+  const store = options.store;
+  // A full link names its host, so settle a clash with a stored profile before the one-time
+  // ticket is spent. Afterwards the host would keep a device that nobody can use.
+  let approved = false;
+  if (
+    options.expectedHostId !== undefined &&
+    options.expectedFp !== undefined
+  ) {
+    const known = await store.get(options.expectedHostId);
+    if (known !== undefined) {
+      if (known.host_pubkey_fp !== options.expectedFp) {
+        throw new HostIdentityChanged(PROFILE_CONFLICT);
+      }
+      await approveReplacement(known, options, directUrl, edgeUrl);
+      approved = true;
+    }
+  }
   const device = platform();
   const { key, pubkey: devicePubkey } = await device.keys.create();
   // Platforms without push support (the Linux app) pair with Ed25519 only; they do not
@@ -146,18 +195,72 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
   const x25519 = device.push ? await generateX25519Key() : null;
   const x25519Pubkey =
     x25519 === null ? null : await exportRawPublicKey(x25519.publicKey);
+  const complete: Complete = {
+    ticket: options.ticket,
+    device_pubkey_ed25519: devicePubkey,
+    ...(x25519Pubkey === null ? {} : { device_pubkey_x25519: x25519Pubkey }),
+    device_name: options.deviceName,
+    platform: options.platform ?? "web",
+    timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    expectedFp: options.expectedFp,
+    expectedHostId: options.expectedHostId,
+    // Hosts refuse unknown origins; the app's origin is never same-origin (plan 0072 D4).
+    appOrigin:
+      device.kind === "tauri" ? globalThis.location?.origin : undefined,
+  };
   try {
-    const paired = await exchange(url, {
-      ticket: options.ticket,
-      device_pubkey_ed25519: devicePubkey,
-      ...(x25519Pubkey === null ? {} : { device_pubkey_x25519: x25519Pubkey }),
-      device_name: options.deviceName,
-      platform: options.platform ?? "web",
-      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      // Hosts refuse unknown origins; the app's origin is never same-origin (plan 0072 D4).
-      appOrigin:
-        device.kind === "tauri" ? globalThis.location?.origin : undefined,
-    });
+    let paired: PairedFrame;
+    const tryEdge = async (): Promise<PairedFrame> => {
+      if (edgeUrl === undefined) {
+        throw new Error("edge pairing is not configured");
+      }
+      assertEdgeLink(complete);
+      return exchangeEdge(
+        edgeUrl,
+        complete,
+        options.expectedFp ?? "",
+        options.expectedHostId ?? "",
+      );
+    };
+    if (directUrl !== "") {
+      const check = checkDirectUrl(directUrl, {
+        private_networks: options.privateNetworks,
+        allow_plain_ws: options.allowPlainWs,
+      });
+      if (edgeUrl === undefined) {
+        if (!check.ok) {
+          throw new DirectUrlRefused(directUrl, check.reason);
+        }
+        paired = await exchangeDirect(directUrl, complete);
+      } else if (check.ok) {
+        const outcome = await exchange(
+          directUrl,
+          complete,
+          DIRECT_CONNECT_TIMEOUT_MS,
+        );
+        if (outcome.ok) {
+          paired = outcome.paired;
+        } else if (outcome.opened) {
+          throw outcome.error;
+        } else {
+          paired = await tryEdge();
+        }
+      } else if (
+        complete.expectedFp === undefined ||
+        complete.expectedFp === "" ||
+        complete.expectedHostId === undefined ||
+        complete.expectedHostId === "" ||
+        isShortCode(complete.ticket)
+      ) {
+        // A short code cannot pair over the edge; show the direct-URL rule first so the
+        // owner can opt into plain ws:// or paste the full link.
+        throw new DirectUrlRefused(directUrl, check.reason);
+      } else {
+        paired = await tryEdge();
+      }
+    } else {
+      paired = await tryEdge();
+    }
     const hostFp = await fingerprint(paired.host_pubkey).catch(() => null);
     if (
       hostFp === null ||
@@ -167,35 +270,25 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
     ) {
       throw new HostIdentityChanged();
     }
-    const existing = await options.store.get(paired.host_id);
+    const existing = await store.get(paired.host_id);
     if (existing !== undefined) {
-      if (
-        existing.host_pubkey !== paired.host_pubkey ||
-        !sameProfileOrigin(existing, {
-          ...existing,
-          direct_url: url,
-        })
-      ) {
-        throw new HostIdentityChanged(
-          "Host identity conflicts with an existing profile; forget that profile before replacing it",
-        );
+      if (existing.host_pubkey !== paired.host_pubkey) {
+        throw new HostIdentityChanged(PROFILE_CONFLICT);
       }
-      const confirmed =
-        options.confirmReplace !== undefined
-          ? await options.confirmReplace(existing)
-          : false;
-      if (!confirmed) {
-        throw new AlreadyPaired(paired.host_id);
+      if (!approved) {
+        await approveReplacement(existing, options, directUrl, edgeUrl);
       }
     }
+    const nameSource =
+      directUrl !== "" ? directUrl : (options.expectedHostId ?? edgeUrl ?? "");
     const profile: HostProfile = {
       host_id: paired.host_id,
-      name: hostName(url),
+      name: hostName(nameSource),
       host_pubkey: paired.host_pubkey,
       host_pubkey_fp: hostFp,
-      // Edge profiles keep direct_url as well; clients try direct first when reachable.
+      // Edge profiles keep direct_url when the link carries one; clients try direct first.
       transport: edgeUrl === undefined ? "direct" : "edge",
-      direct_url: url,
+      ...(directUrl === "" ? {} : { direct_url: directUrl }),
       allow_plain_ws: options.allowPlainWs === true,
       device_id: paired.device_id,
       device_key: key,
@@ -222,6 +315,49 @@ export async function pairDevice(options: PairOptions): Promise<HostProfile> {
   }
 }
 
+/** Refuse a clash with the stored profile, then ask the user before replacing it. */
+async function approveReplacement(
+  existing: HostProfile,
+  options: PairOptions,
+  directUrl: string,
+  edgeUrl: string | undefined,
+): Promise<void> {
+  if (
+    !samePairingOrigin(
+      existing,
+      directUrl,
+      edgeUrl,
+      options.expectedFp !== undefined,
+    )
+  ) {
+    throw new HostIdentityChanged(PROFILE_CONFLICT);
+  }
+  if ((await options.confirmReplace?.(existing)) !== true) {
+    throw new AlreadyPaired(existing.host_id);
+  }
+}
+
+/** `pinned`: the link carries the host key's fingerprint, so the host may have moved. */
+function samePairingOrigin(
+  existing: HostProfile,
+  directUrl: string,
+  edgeUrl: string | undefined,
+  pinned: boolean,
+): boolean {
+  const next: HostProfile = { ...existing };
+  delete next.direct_url;
+  delete next.edge_url;
+  if (directUrl !== "") {
+    next.direct_url = directUrl;
+  }
+  if (edgeUrl !== undefined) {
+    next.edge_url = edgeUrl;
+  }
+  const bothDirect =
+    existing.direct_url !== undefined && next.direct_url !== undefined;
+  return (bothDirect || pinned) && sameProfileOrigin(existing, next);
+}
+
 type Complete = {
   ticket: string;
   device_pubkey_ed25519: string;
@@ -229,17 +365,39 @@ type Complete = {
   device_name: string;
   platform: string;
   timeoutMs: number;
+  expectedFp: string | undefined;
+  expectedHostId: string | undefined;
   /** Set in the Linux app: a socket closed before it opened is reported as an Origin refusal. */
   appOrigin: string | undefined;
 };
 
-function exchange(url: string, complete: Complete): Promise<PairedFrame> {
+type DirectOutcome =
+  | { ok: true; paired: PairedFrame }
+  | { ok: false; opened: boolean; error: Error };
+
+async function exchangeDirect(
+  url: string,
+  complete: Complete,
+): Promise<PairedFrame> {
+  const outcome = await exchange(url, complete, complete.timeoutMs);
+  if (outcome.ok) {
+    return outcome.paired;
+  }
+  throw outcome.error;
+}
+
+function exchange(
+  url: string,
+  complete: Complete,
+  connectTimeoutMs: number,
+): Promise<DirectOutcome> {
   const origin = originOf(url);
-  return new Promise<PairedFrame>((resolve, reject) => {
+  return new Promise<DirectOutcome>((resolve) => {
     let settled = false;
     let challenged = false;
     let opened = false;
     let socket: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const onViolation = (event: Event): void => {
       // Browsers that do not throw from the constructor report the connect-src block here.
       const blocked = (event as SecurityPolicyViolationEvent).blockedURI;
@@ -247,15 +405,22 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
         finish(new CspBlocked(origin));
       }
     };
-    const timer = setTimeout(() => {
-      finish(new Error("pairing timed out: the host did not answer"));
-    }, complete.timeoutMs);
+    const armTimeout = (ms: number): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        finish(new Error("pairing timed out: the host did not answer"));
+      }, ms);
+    };
     const finish = (outcome: PairedFrame | Error): void => {
       if (settled) {
         return;
       }
       settled = true;
-      clearTimeout(timer);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
       if (typeof document !== "undefined") {
         document.removeEventListener("securitypolicyviolation", onViolation);
       }
@@ -267,11 +432,12 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
         ) {
           socket.close();
         }
-        reject(outcome);
+        resolve({ ok: false, opened, error: outcome });
         return;
       }
-      resolve(outcome);
+      resolve({ ok: true, paired: outcome });
     };
+    armTimeout(connectTimeoutMs);
     if (typeof document !== "undefined") {
       document.addEventListener("securitypolicyviolation", onViolation);
     }
@@ -290,6 +456,7 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
     const live = socket;
     live.addEventListener("open", () => {
       opened = true;
+      armTimeout(complete.timeoutMs);
       live.send(
         JSON.stringify({
           t: "hello",
@@ -350,6 +517,126 @@ function exchange(url: string, complete: Complete): Promise<PairedFrame> {
                 "This host requires a local login: run sevn serve --open, or pair using its remote address",
               )
             : new Error("pairing failed: the connection closed"),
+      );
+    });
+  });
+}
+
+async function exchangeEdge(
+  edgeUrl: string,
+  complete: Complete,
+  expectedFp: string,
+  expectedHostId: string,
+): Promise<PairedFrame> {
+  const peerUrl = edgePeerUrl(edgeUrl, expectedHostId);
+  const origin = originOf(peerUrl);
+  const { hello, session } = await sealPairHello(
+    complete.ticket,
+    expectedHostId,
+    {
+      device_pubkey_ed25519: complete.device_pubkey_ed25519,
+      ...(complete.device_pubkey_x25519 === undefined
+        ? {}
+        : { device_pubkey_x25519: complete.device_pubkey_x25519 }),
+      device_name: complete.device_name,
+      platform: complete.platform,
+    },
+  );
+  return new Promise<PairedFrame>((resolve, reject) => {
+    let settled = false;
+    let verifyingPaired = false;
+    let socket: WebSocket | null = null;
+    const onViolation = (event: Event): void => {
+      const blocked = (event as SecurityPolicyViolationEvent).blockedURI;
+      if (typeof blocked === "string" && blocked.startsWith(origin)) {
+        finish(new CspBlocked(origin));
+      }
+    };
+    const timer = setTimeout(() => {
+      finish(new Error("pairing timed out: the host did not answer"));
+    }, complete.timeoutMs);
+    const finish = (outcome: PairedFrame | Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("securitypolicyviolation", onViolation);
+      }
+      if (outcome instanceof Error) {
+        if (
+          socket !== null &&
+          socket.readyState !== WebSocket.CLOSING &&
+          socket.readyState !== WebSocket.CLOSED
+        ) {
+          socket.close();
+        }
+        reject(outcome);
+        return;
+      }
+      resolve(outcome);
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("securitypolicyviolation", onViolation);
+    }
+    try {
+      socket = new WebSocket(peerUrl);
+    } catch (error) {
+      finish(
+        error instanceof DOMException && error.name === "SecurityError"
+          ? new CspBlocked(origin)
+          : error instanceof Error
+            ? error
+            : new Error(String(error)),
+      );
+      return;
+    }
+    const live = socket;
+    live.addEventListener("open", () => {
+      live.send(JSON.stringify(hello));
+    });
+    live.addEventListener("message", (event) => {
+      const frame = parseFrame(event);
+      if (frame === null) {
+        return;
+      }
+      if (frame.t === "pair.reject") {
+        finish(new Unauthorized("the host refused this pairing link"));
+        return;
+      }
+      if (frame.t !== "pair.paired") {
+        return;
+      }
+      verifyingPaired = true;
+      void openPairPaired(frame, session, {
+        hostId: expectedHostId,
+        hostPubkeyFp: expectedFp,
+      }).then(
+        (paired) => {
+          finish({
+            device_id: paired.device_id,
+            host_id: paired.host_id,
+            host_pubkey: paired.host_pubkey,
+            scope: paired.scope,
+            host_push_pubkey: paired.host_push_pubkey,
+          });
+        },
+        (error: unknown) => {
+          finish(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+    live.addEventListener("close", (event) => {
+      if (verifyingPaired) {
+        // The edge closes right after sending pair.paired; let verification settle.
+        return;
+      }
+      const code = "code" in event ? (event as CloseEvent).code : 1005;
+      finish(
+        code === 4001
+          ? new Unauthorized("the host refused this pairing link")
+          : new Error("pairing failed: the connection closed"),
       );
     });
   });

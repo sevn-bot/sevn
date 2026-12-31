@@ -1,0 +1,74 @@
+{
+  "description": "Edge pairing vectors (sevn-v1|pair). Test-only ticket, keys and nonce: never use them anywhere else.",
+  "device": {
+    "pubkey": "zDMsMePBXvgzWZd_HnimMfhIJPMYSGlWMxzJ6N65ju8",
+    "pubkey_x25519": "ZIIYNZPEsZm3-iACXHapdnggSDPb3RmkJVBntVrHpA4",
+    "seed_hex": "7365766e2d746573742d766563746f722d706169722d6465766963652d736431",
+    "x25519_seed_hex": "7365766e2d746573742d766563746f722d706169722d7832353531392d736431"
+  },
+  "device_to_host_key_hex": "e9f6de238f5f2bc3cf75f2d8d9fbdadc2183c89e5c0c27a6505aa108db55a56f",
+  "host": {
+    "pubkey": "OfISJBAuLUSzHZ-0G1ddCHlKYI7UtZXKSvcNTm5uKls",
+    "pubkey_fp": "8WhmQ0l4EEMctm9pryuDEg",
+    "seed_hex": "7365766e2d746573742d766563746f722d706169722d686f73742d7365656431"
+  },
+  "host_id": "host_6fugmq2jpaieghfwn5u26k4dcl",
+  "host_push_pubkey": "RPj5ga9qcZR15czVmNGh6-zdEo3H0iS3Btd3IsZgaG8",
+  "host_to_device_key_hex": "612453fd1b2395382aa41fbc19c51112827cb1f22f35afaf8160f6dd2b8be7cf",
+  "layout": {
+    "aad": "utf8(label || host_id || '|' || pair_id)",
+    "aead": "AES-256-GCM; request ct is base64url-nopad(ciphertext || 16-byte tag); response ct is base64url-nopad(reply_nonce(12) || ciphertext || 16-byte tag) and the response IV is reply_nonce",
+    "device_to_host_label": "sevn-v1|pair|device-to-host|",
+    "digest": "sha256(utf8(ticket)) raw 32 bytes; the host stores only its lowercase hex",
+    "hkdf": "HKDF-SHA256(salt empty, ikm=digest, info=utf8(label || host_id))",
+    "host_to_device_label": "sevn-v1|pair|host-to-device|",
+    "keys": "32-byte HKDF-SHA256 outputs with device_to_host_label/host_to_device_label concatenated with host_id",
+    "lookup_label": "sevn-v1|pair|lookup|",
+    "nonce": "32 random bytes base64url-nopad for each request; request AES-GCM IV=nonce[0:12]; each response draws a fresh 12-byte reply nonce",
+    "pair_id": "base64url-nopad(HKDF-SHA256(digest, lookup_label||host_id, 16))",
+    "plaintext": "canonical JSON: sorted keys, compact separators, UTF-8, omit absent optional fields",
+    "response_signature": "Ed25519 by host key over utf8('sevn-v1|pair|paired|') || host_id || '|' || request nonce(32 raw) || '|' || sha256(whole response ct field raw 32)"
+  },
+  "nonce": "c2V2bi10ZXN0LXZlY3Rvci1wYWlyLW5vbmNlLTAwMDE",
+  "pair_id": "ux4mEqFBmLIJOYc5B31aKw",
+  "request": {
+    "aad": "sevn-v1|pair|device-to-host|host_6fugmq2jpaieghfwn5u26k4dcl|ux4mEqFBmLIJOYc5B31aKw",
+    "ct": "xoZqOM1q6elXS0ncchWzwWvy-FSOXKHN2oZDB71WKmO0p-hjIhe2bsrUR399TPLekmyU4r4mLzBpNmIeoomJDIXd5vs-LAm3zI2Dnh7H56SD6VZ2SW-xGE4PK8aWJumj__FRHtBHaaue7z1poGzL06wnhzq-zT2goYWR0_R3Z1_oH40IVsp88vLzUePj9Qp6o0IGOkc7YiT41ihU5EgczFf6MvSeqHWghEy1c7F-4bEr3IUktvmlejEBO4bhC72vZ80ksa_3ZiXaqOU",
+    "fields": {
+      "device_name": "Kitchen phone",
+      "device_pubkey_ed25519": "zDMsMePBXvgzWZd_HnimMfhIJPMYSGlWMxzJ6N65ju8",
+      "device_pubkey_x25519": "ZIIYNZPEsZm3-iACXHapdnggSDPb3RmkJVBntVrHpA4",
+      "platform": "web"
+    },
+    "hello": {
+      "ct": "xoZqOM1q6elXS0ncchWzwWvy-FSOXKHN2oZDB71WKmO0p-hjIhe2bsrUR399TPLekmyU4r4mLzBpNmIeoomJDIXd5vs-LAm3zI2Dnh7H56SD6VZ2SW-xGE4PK8aWJumj__FRHtBHaaue7z1poGzL06wnhzq-zT2goYWR0_R3Z1_oH40IVsp88vLzUePj9Qp6o0IGOkc7YiT41ihU5EgczFf6MvSeqHWghEy1c7F-4bEr3IUktvmlejEBO4bhC72vZ80ksa_3ZiXaqOU",
+      "nonce": "c2V2bi10ZXN0LXZlY3Rvci1wYWlyLW5vbmNlLTAwMDE",
+      "pair_id": "ux4mEqFBmLIJOYc5B31aKw",
+      "t": "pair.hello"
+    },
+    "iv_hex": "7365766e2d746573742d7665",
+    "plaintext": "{\"device_name\":\"Kitchen phone\",\"device_pubkey_ed25519\":\"zDMsMePBXvgzWZd_HnimMfhIJPMYSGlWMxzJ6N65ju8\",\"device_pubkey_x25519\":\"ZIIYNZPEsZm3-iACXHapdnggSDPb3RmkJVBntVrHpA4\",\"platform\":\"web\"}",
+    "plaintext_hex": "7b226465766963655f6e616d65223a224b69746368656e2070686f6e65222c226465766963655f7075626b65795f65643235353139223a227a444d734d6550425876677a575a645f486e696d4d6668494a504d5953476c574d787a4a364e36356a7538222c226465766963655f7075626b65795f783235353139223a225a4949594e5a5045735a6d332d69414358486170646e67675344506233526d6b4a56426e74567248704134222c22706c6174666f726d223a22776562227d"
+  },
+  "response": {
+    "aad": "sevn-v1|pair|host-to-device|host_6fugmq2jpaieghfwn5u26k4dcl|ux4mEqFBmLIJOYc5B31aKw",
+    "ct": "c2V2bi12ZWMtaXYxQAf0gu9ZWOM5fW0dtRcD-g0ULlPNlk_K1ftEAG89Y4vu1UC-1PNP60jy0Cgh9qr7IIINzkCaN-XuZxZWdGO_9NMVIfnjOrJ_rcFXwCupsisahD8qQqtql5-mLwWKHJsS_cE6bjVa6imN8C_xNj6zb0fxaGTynZE_4TLHGjTIAHxQyaxlyWxEa0hfIlokzDLfnmJG6rBl6OS4AnvzBauz7kHkpJzqKhDdtwG104c92IOBS15yB3EbA7_uH5ejxEiQPcHd5SCTnR0u7dAWzPThbsqxoDztZeuMrMsiY-pgfLpjRNdfaNSyi73h8CL4atQYWjgz7qw1Ew",
+    "iv_hex": "7365766e2d7665632d697631",
+    "message_hex": "7365766e2d76317c706169727c7061697265647c686f73745f366675676d71326a70616965676866776e357532366b3464636c7c7365766e2d746573742d766563746f722d706169722d6e6f6e63652d303030317cafdbdb00c4d42d4f3152e1f1909a3db976cd60d04f6cbc0697f604b45ecd4177",
+    "paired": {
+      "device_id": "dev_vector_phone",
+      "host_id": "host_6fugmq2jpaieghfwn5u26k4dcl",
+      "host_pubkey": "OfISJBAuLUSzHZ-0G1ddCHlKYI7UtZXKSvcNTm5uKls",
+      "host_push_pubkey": "RPj5ga9qcZR15czVmNGh6-zdEo3H0iS3Btd3IsZgaG8",
+      "scope": "member",
+      "t": "paired"
+    },
+    "plaintext": "{\"device_id\":\"dev_vector_phone\",\"host_id\":\"host_6fugmq2jpaieghfwn5u26k4dcl\",\"host_pubkey\":\"OfISJBAuLUSzHZ-0G1ddCHlKYI7UtZXKSvcNTm5uKls\",\"host_push_pubkey\":\"RPj5ga9qcZR15czVmNGh6-zdEo3H0iS3Btd3IsZgaG8\",\"scope\":\"member\",\"t\":\"paired\"}",
+    "plaintext_hex": "7b226465766963655f6964223a226465765f766563746f725f70686f6e65222c22686f73745f6964223a22686f73745f366675676d71326a70616965676866776e357532366b3464636c222c22686f73745f7075626b6579223a224f6649534a4241754c55537a485a2d304731646443486c4b59493755745a584b5376634e546d35754b6c73222c22686f73745f707573685f7075626b6579223a2252506a3567613971635a523135637a566d4e4768362d7a64456f3348306953334274643349735a67614738222c2273636f7065223a226d656d626572222c2274223a22706169726564227d",
+    "reply_nonce_hex": "7365766e2d7665632d697631",
+    "sig": "qzEvXqtKtIyw5pUltIssnpUXDOiTFiEIClOCJvkUGBxthyLQab-JnHm1J7uLqC_h4oAX7H_AQLclTJ6TomyoBQ"
+  },
+  "ticket": "c2V2bi10ZXN0LXZlY3Rvci1wYWlyLXRpY2tldC0wMDE",
+  "ticket_hash_hex": "7b5da264ae05e64788aebdecbc94f5d6dfc35ccb7f6ee30d4bf6ee37c9f1c33d",
+  "version": 1
+}

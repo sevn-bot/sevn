@@ -1,6 +1,8 @@
 /**
  * One Durable Object per host (plan 0080 D4): host socket auth, peer routing, webhook
- * forwarding and presence. It stores routing only; bodies, tokens and push data are never
+ * forwarding and presence. It uses the WebSocket Hibernation API so idle hosts sleep while
+ * their sockets stay connected; per-socket attachments hold only routing state (never raw
+ * addresses, hook bodies or signalling payloads). Bodies, tokens and push data are never
  * persisted or logged.
  */
 import type { EdgeEnv } from "./env.ts";
@@ -18,6 +20,15 @@ type Pending = {
   resolve: (frame: Record<string, unknown>) => void;
 };
 
+type TimerHandle = {
+  cancel: () => void;
+};
+
+type Deadline = {
+  at: number;
+  run: () => void;
+};
+
 type Peer = {
   id: string;
   ws: WebSocket;
@@ -26,16 +37,38 @@ type Peer = {
   accepted: boolean;
   pending: Record<string, unknown>[];
   pendingBytes: number;
-  acceptTimer?: ReturnType<typeof setTimeout>;
+  acceptTimer?: TimerHandle;
+};
+
+type PairPending = {
+  id: string;
+  ws: WebSocket;
+  clientKey: string;
+  timer?: TimerHandle;
 };
 
 type Host = {
   ws: WebSocket;
   hostId: string;
   authed: boolean;
-  authTimer?: ReturnType<typeof setTimeout>;
+  authTimer?: TimerHandle;
   peers: Map<string, Peer>;
+  pairs: Map<string, PairPending>;
   pending: Map<string, Pending>;
+};
+
+type SocketRole = "host" | "peer" | "pair";
+
+type SocketAttachment = {
+  role: SocketRole;
+  hostId: string;
+  authenticated: boolean;
+  peerId: string;
+  deviceId: string | null;
+  accepted: boolean;
+  expiresAt: number | null;
+  /** Non-raw hashed client address for restored pending-pair rate limits. */
+  clientKey: string;
 };
 
 const PRESENCE_TIMEOUT_MS = 3_000;
@@ -55,7 +88,7 @@ function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }
 
-/** In-memory rate-limit key only; raw client addresses are never stored or logged. */
+/** Hashed rate-limit key; raw client addresses are never stored or logged. */
 function addressKey(address: string): string {
   let a = 0x811c9dc5;
   let b = 0x9e3779b9;
@@ -106,6 +139,20 @@ function decodeSegment(value: string): string | null {
   }
 }
 
+function validPairHello(frame: Record<string, unknown>): boolean {
+  return (
+    typeof frame.pair_id === "string" &&
+    frame.pair_id !== "" &&
+    frame.pair_id.length <= 128 &&
+    typeof frame.nonce === "string" &&
+    frame.nonce !== "" &&
+    frame.nonce.length <= 128 &&
+    typeof frame.ct === "string" &&
+    frame.ct !== "" &&
+    frame.ct.length <= 16 * 1024
+  );
+}
+
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -122,15 +169,13 @@ function parseObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
-function acceptSocket(ws: WebSocket): void {
-  (ws as unknown as { accept(): void }).accept();
-}
-
-function sendJson(ws: WebSocket, value: Record<string, unknown>): void {
+function sendJson(ws: WebSocket, value: Record<string, unknown>): boolean {
   try {
     ws.send(JSON.stringify(value));
+    return true;
   } catch {
     // socket already closed
+    return false;
   }
 }
 
@@ -149,11 +194,120 @@ function wsResponse(client: WebSocket): Response {
   } as unknown as ResponseInit);
 }
 
+function hostAttachment(
+  hostId: string,
+  authenticated: boolean,
+): SocketAttachment {
+  return {
+    role: "host",
+    hostId,
+    authenticated,
+    peerId: "",
+    deviceId: null,
+    accepted: false,
+    expiresAt: null,
+    clientKey: "",
+  };
+}
+
+function peerAttachment(
+  hostId: string,
+  authenticated: boolean,
+  peerId: string,
+  deviceId: string | null,
+  accepted: boolean,
+): SocketAttachment {
+  return {
+    role: "peer",
+    hostId,
+    authenticated,
+    peerId,
+    deviceId,
+    accepted,
+    expiresAt: null,
+    clientKey: "",
+  };
+}
+
+function pairAttachment(
+  hostId: string,
+  peerId: string,
+  expiresAt: number,
+  clientKey: string,
+): SocketAttachment {
+  return {
+    role: "pair",
+    hostId,
+    authenticated: false,
+    peerId,
+    deviceId: null,
+    accepted: false,
+    expiresAt,
+    clientKey,
+  };
+}
+
+function readAttachment(ws: WebSocket): SocketAttachment | null {
+  try {
+    const value: unknown = ws.deserializeAttachment();
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return null;
+    }
+    const raw = value as Record<string, unknown>;
+    const expiresAt = raw.expiresAt ?? null;
+    const clientKey = raw.clientKey ?? "";
+    if (
+      (raw.role !== "host" && raw.role !== "peer" && raw.role !== "pair") ||
+      typeof raw.hostId !== "string" ||
+      typeof raw.authenticated !== "boolean" ||
+      typeof raw.peerId !== "string" ||
+      (raw.deviceId !== null && typeof raw.deviceId !== "string") ||
+      typeof raw.accepted !== "boolean" ||
+      (expiresAt !== null && typeof expiresAt !== "number") ||
+      typeof clientKey !== "string"
+    ) {
+      return null;
+    }
+    return {
+      role: raw.role,
+      hostId: raw.hostId,
+      authenticated: raw.authenticated,
+      peerId: raw.peerId,
+      deviceId: raw.deviceId,
+      accepted: raw.accepted,
+      expiresAt,
+      clientKey,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function setAttachment(ws: WebSocket, attachment: SocketAttachment): void {
+  try {
+    ws.serializeAttachment(attachment);
+  } catch {
+    // socket already closed
+  }
+}
+
+/** Mark a socket closed/invalid before its close frame so a wake cannot restore it. */
+function invalidateAttachment(ws: WebSocket): void {
+  setAttachment(ws, peerAttachment("", false, "", null, false));
+}
+
 export class HostDO {
   private readonly ctx: DurableObjectState;
   private readonly env: EdgeEnv;
   private host: Host | null = null;
+  private readonly hostSockets = new Map<WebSocket, Host>();
+  private readonly socketClientKeys = new Map<WebSocket, string>();
+  private readonly deadlines = new Set<Deadline>();
+  private alarmSync: Promise<void> = Promise.resolve();
+  private readonly socketAuthTimers = new Map<WebSocket, TimerHandle>();
   private lastHostHelloTs: number | null = null;
+  // The hello windows are only in memory. Cloudflare hibernates an object after 10 idle
+  // seconds, so with `PEER_HELLO_WINDOW_MS` at most that long, they have expired by then.
   private hostHelloWindowStart = 0;
   private hostHelloCount = 0;
   private readonly peerHelloWindows = new Map<
@@ -165,10 +319,167 @@ export class HostDO {
   constructor(ctx: DurableObjectState, env: EdgeEnv) {
     this.ctx = ctx;
     this.env = env;
+    this.restoreSockets();
     this.hostHelloLoaded = ctx.blockConcurrencyWhile(async () => {
       const stored = await ctx.storage.get<number>("host_last_ts");
       this.lastHostHelloTs = typeof stored === "number" ? stored : null;
+      if (this.deadlines.size === 0) {
+        const alarm = await ctx.storage.getAlarm();
+        if (alarm !== null) {
+          await ctx.storage.deleteAlarm();
+        }
+      }
     });
+  }
+
+  /** Rebuild live host/peer routing from hibernated attachments; close stale sockets. */
+  private restoreSockets(): void {
+    const sockets = this.ctx.getWebSockets();
+    const hosts: Array<{ ws: WebSocket; attachment: SocketAttachment }> = [];
+    const peers: Array<{ ws: WebSocket; attachment: SocketAttachment }> = [];
+    const pairPending: Array<{ ws: WebSocket; attachment: SocketAttachment }> =
+      [];
+    const rejected: WebSocket[] = [];
+    const pairSockets: Array<{
+      ws: WebSocket;
+      attachment: SocketAttachment;
+    }> = [];
+    const now = Date.now();
+    for (const ws of sockets) {
+      const attachment = readAttachment(ws);
+      if (attachment === null) {
+        rejected.push(ws);
+        continue;
+      }
+      if (attachment.role === "host") {
+        if (attachment.authenticated && attachment.hostId !== "") {
+          hosts.push({ ws, attachment });
+        } else {
+          rejected.push(ws);
+        }
+      } else if (attachment.role === "peer") {
+        if (
+          attachment.accepted &&
+          attachment.authenticated &&
+          attachment.hostId !== "" &&
+          attachment.peerId !== "" &&
+          attachment.deviceId !== null
+        ) {
+          peers.push({ ws, attachment });
+        } else {
+          rejected.push(ws);
+        }
+      } else if (attachment.role === "pair") {
+        if (
+          attachment.hostId !== "" &&
+          attachment.peerId !== "" &&
+          attachment.expiresAt !== null &&
+          attachment.expiresAt > now
+        ) {
+          pairPending.push({ ws, attachment });
+        } else {
+          pairSockets.push({ ws, attachment });
+        }
+      } else {
+        rejected.push(ws);
+      }
+    }
+    const active = hosts.pop();
+    const orphanPeers: WebSocket[] = [];
+    for (const extra of hosts) {
+      invalidateAttachment(extra.ws);
+      closeSocket(extra.ws, 1000, "replaced");
+      this.replyClose(extra.ws, 1000, "replaced");
+    }
+    if (active !== undefined) {
+      const host: Host = {
+        ws: active.ws,
+        hostId: active.attachment.hostId,
+        authed: true,
+        peers: new Map(),
+        pairs: new Map(),
+        pending: new Map(),
+      };
+      this.host = host;
+      this.hostSockets.set(host.ws, host);
+      for (const entry of peers) {
+        if (entry.attachment.hostId !== host.hostId) {
+          orphanPeers.push(entry.ws);
+          continue;
+        }
+        const restored: Peer = {
+          id: entry.attachment.peerId,
+          ws: entry.ws,
+          clientKey: "",
+          deviceId: entry.attachment.deviceId ?? "",
+          accepted: true,
+          pending: [],
+          pendingBytes: 0,
+        };
+        host.peers.set(restored.id, restored);
+      }
+      for (const entry of pairPending) {
+        if (entry.attachment.hostId !== host.hostId) {
+          pairSockets.push(entry);
+          continue;
+        }
+        const restored: PairPending = {
+          id: entry.attachment.peerId,
+          ws: entry.ws,
+          clientKey: entry.attachment.clientKey,
+        };
+        restored.timer = this.startDeadlineAt(
+          entry.attachment.expiresAt ?? now,
+          () => {
+            const current = this.host;
+            if (
+              current === null ||
+              current.pairs.get(restored.id) !== restored
+            ) {
+              return;
+            }
+            current.pairs.delete(restored.id);
+            sendJson(current.ws, { t: "pair.cancel", peer: restored.id });
+            sendJson(restored.ws, { t: "pair.reject" });
+            this.endSocket(restored.ws, 4001, "unauthorized");
+          },
+        );
+        host.pairs.set(restored.id, restored);
+      }
+    } else {
+      for (const entry of peers) {
+        orphanPeers.push(entry.ws);
+      }
+      for (const entry of pairPending) {
+        pairSockets.push(entry);
+      }
+    }
+    for (const ws of orphanPeers) {
+      invalidateAttachment(ws);
+      closeSocket(ws, 1011, "host_closed");
+      this.replyClose(ws, 1011, "host_closed");
+    }
+    for (const entry of pairSockets) {
+      if (
+        this.host !== null &&
+        entry.attachment.hostId === this.host.hostId &&
+        entry.attachment.peerId !== ""
+      ) {
+        sendJson(this.host.ws, {
+          t: "pair.cancel",
+          peer: entry.attachment.peerId,
+        });
+      }
+      sendJson(entry.ws, { t: "pair.reject" });
+      invalidateAttachment(entry.ws);
+      closeSocket(entry.ws, 4001, "unauthorized");
+      this.replyClose(entry.ws, 4001, "unauthorized");
+    }
+    for (const ws of rejected) {
+      invalidateAttachment(ws);
+      closeSocket(ws, 4001, "unauthorized");
+      this.replyClose(ws, 4001, "unauthorized");
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -204,20 +515,124 @@ export class HostDO {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 
+  /**
+   * Short handshake deadline stored as an alarm so it survives hibernation and runs in an
+   * event context; completed handshakes cancel it so idle keepalives never wake the object.
+   */
+  private startDeadlineAt(at: number, fn: () => void): TimerHandle {
+    const deadline: Deadline = { at, run: fn };
+    this.deadlines.add(deadline);
+    this.queueAlarmSync();
+    return {
+      cancel: () => {
+        this.deadlines.delete(deadline);
+        this.queueAlarmSync();
+      },
+    };
+  }
+
+  private startTimer(ms: number, fn: () => void): TimerHandle {
+    return this.startDeadlineAt(Date.now() + ms, fn);
+  }
+
+  private stopTimer(timer: TimerHandle | undefined): void {
+    timer?.cancel();
+  }
+
+  private queueAlarmSync(): void {
+    this.alarmSync = this.alarmSync
+      .then(async () => {
+        let earliest: number | null = null;
+        for (const deadline of this.deadlines) {
+          if (earliest === null || deadline.at < earliest) {
+            earliest = deadline.at;
+          }
+        }
+        try {
+          if (earliest === null) {
+            await this.ctx.storage.deleteAlarm();
+          } else {
+            await this.ctx.storage.setAlarm(earliest);
+          }
+        } catch {
+          // storage unavailable during teardown
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const deadline of [...this.deadlines]) {
+      if (deadline.at <= now) {
+        this.deadlines.delete(deadline);
+        deadline.run();
+      }
+    }
+    if (this.deadlines.size > 0) {
+      this.queueAlarmSync();
+    }
+    // Let queued close frames leave before the alarm event finishes.
+    await Promise.all([
+      this.alarmSync,
+      new Promise<void>((resolve) => setTimeout(resolve, 100)),
+    ]);
+  }
+
+  private clearSocketAuthTimer(ws: WebSocket): void {
+    const timer = this.socketAuthTimers.get(ws);
+    if (timer !== undefined) {
+      timer.cancel();
+      this.socketAuthTimers.delete(ws);
+    }
+  }
+
+  /** Server-initiated close: clean maps/timers, invalidate the attachment, then close. */
+  private endSocket(ws: WebSocket, code: number, reason: string): void {
+    this.cleanupSocket(ws);
+    invalidateAttachment(ws);
+    closeSocket(ws, code, reason);
+  }
+
+  private closeHostPeersAndPairs(
+    host: Host,
+    code: number,
+    reason: string,
+  ): void {
+    for (const peer of host.peers.values()) {
+      this.stopTimer(peer.acceptTimer);
+      peer.acceptTimer = undefined;
+      invalidateAttachment(peer.ws);
+      closeSocket(peer.ws, code, reason);
+    }
+    host.peers.clear();
+    for (const pair of host.pairs.values()) {
+      this.stopTimer(pair.timer);
+      pair.timer = undefined;
+      sendJson(host.ws, { t: "pair.cancel", peer: pair.id });
+      invalidateAttachment(pair.ws);
+      closeSocket(pair.ws, code, reason);
+    }
+    host.pairs.clear();
+    for (const pending of host.pending.values()) {
+      pending.resolve({ t: "error" });
+    }
+    host.pending.clear();
+  }
+
   private replaceHost(host: Host): void {
     const previous = this.host;
     if (previous !== null && previous !== host) {
+      this.hostSockets.delete(previous.ws);
+      this.stopTimer(previous.authTimer);
+      previous.authTimer = undefined;
+      // Clear the old socket's attachment so it can never be restored as the host.
+      invalidateAttachment(previous.ws);
       closeSocket(previous.ws, 1000, "replaced");
-      for (const peer of previous.peers.values()) {
-        closeSocket(peer.ws, 1011, "host_closed");
-      }
-      previous.peers.clear();
-      for (const pending of previous.pending.values()) {
-        pending.resolve({ t: "error" });
-      }
-      previous.pending.clear();
+      this.closeHostPeersAndPairs(previous, 1011, "host_closed");
     }
     this.host = host;
+    this.hostSockets.set(host.ws, host);
   }
 
   private openHost(hostId: string): Response {
@@ -226,43 +641,21 @@ export class HostDO {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    acceptSocket(server);
+    this.ctx.acceptWebSocket(server, ["host"]);
+    setAttachment(server, hostAttachment(hostId, false));
     const host: Host = {
       ws: server,
       hostId,
       authed: false,
       peers: new Map(),
+      pairs: new Map(),
       pending: new Map(),
     };
-    host.authTimer = setTimeout(() => {
+    this.hostSockets.set(server, host);
+    host.authTimer = this.startTimer(5_000, () => {
       if (!host.authed) {
-        closeSocket(server, 4001, "unauthorized");
+        this.endSocket(host.ws, 4001, "unauthorized");
       }
-    }, 5_000);
-    server.addEventListener("message", (event: MessageEvent) => {
-      const text = boundedTextOf(event.data);
-      if (text === null) {
-        closeSocket(server, 1009, "message_too_big");
-        return;
-      }
-      void this.onHostMessage(host, text);
-    });
-    server.addEventListener("close", () => {
-      if (host.authTimer !== undefined) {
-        clearTimeout(host.authTimer);
-        host.authTimer = undefined;
-      }
-      if (this.host === host) {
-        this.host = null;
-      }
-      for (const peer of host.peers.values()) {
-        closeSocket(peer.ws, 1011, "host_closed");
-      }
-      host.peers.clear();
-      for (const pending of host.pending.values()) {
-        pending.resolve({ t: "error" });
-      }
-      host.pending.clear();
     });
     return wsResponse(client);
   }
@@ -300,103 +693,276 @@ export class HostDO {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    acceptSocket(server);
-    let peer: Peer | null = null;
-    const authTimer = setTimeout(() => {
-      if (peer === null) {
-        closeSocket(server, 4001, "unauthorized");
+    this.ctx.acceptWebSocket(server, ["peer"]);
+    setAttachment(server, peerAttachment("", false, "", null, false));
+    this.socketClientKeys.set(server, clientKey);
+    const authTimer = this.startTimer(PEER_AUTH_TIMEOUT_MS, () => {
+      const att = readAttachment(server);
+      if (att?.role === "peer" && att.peerId === "") {
+        this.endSocket(server, 4001, "unauthorized");
       }
-    }, PEER_AUTH_TIMEOUT_MS);
-    server.addEventListener("message", (event: MessageEvent) => {
-      const rawText = boundedTextOf(event.data);
-      if (rawText === null) {
-        closeSocket(server, 1009, "message_too_big");
+    });
+    this.socketAuthTimers.set(server, authTimer);
+    return wsResponse(client);
+  }
+
+  private peerPendingCounts(
+    host: Host,
+    clientKey: string,
+  ): {
+    forClient: number;
+    total: number;
+  } {
+    const pendingPeers = [...host.peers.values()].filter(
+      (item) => !item.accepted,
+    );
+    return {
+      forClient:
+        pendingPeers.filter((item) => item.clientKey === clientKey).length +
+        [...host.pairs.values()].filter((item) => item.clientKey === clientKey)
+          .length,
+      total: pendingPeers.length + host.pairs.size,
+    };
+  }
+
+  async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
+    const text = boundedTextOf(message);
+    if (text === null) {
+      this.endSocket(ws, 1009, "message_too_big");
+      return;
+    }
+    const attachment = readAttachment(ws);
+    if (attachment?.role === "host") {
+      const host = this.host?.ws === ws ? this.host : this.hostSockets.get(ws);
+      if (host === undefined) {
+        this.endSocket(ws, 4001, "unauthorized");
         return;
       }
-      const frame = parseObject(rawText);
-      if (frame === null) {
-        return;
+      await this.onHostMessage(host, text);
+      return;
+    }
+    if (attachment?.role === "peer" || attachment?.role === "pair") {
+      await this.onPeerSocketMessage(ws, attachment, text);
+      return;
+    }
+    this.endSocket(ws, 4001, "unauthorized");
+  }
+
+  async webSocketClose(
+    ws: WebSocket,
+    code: number,
+    reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
+    this.cleanupSocket(ws);
+    this.replyClose(ws, code, reason);
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    this.cleanupSocket(ws);
+    invalidateAttachment(ws);
+    closeSocket(ws, 1011, "error");
+  }
+
+  private replyClose(ws: WebSocket, code: number, reason: string): void {
+    try {
+      if (
+        code >= 1000 &&
+        code < 5000 &&
+        ![1004, 1005, 1006, 1015].includes(code)
+      ) {
+        ws.close(code, reason);
+      } else {
+        ws.close();
       }
-      const host = this.host;
+    } catch {
+      // already closed
+    }
+  }
+
+  private cleanupSocket(ws: WebSocket): void {
+    this.clearSocketAuthTimer(ws);
+    this.socketClientKeys.delete(ws);
+    const candidate = this.hostSockets.get(ws);
+    if (candidate !== undefined) {
+      this.hostSockets.delete(ws);
+      this.stopTimer(candidate.authTimer);
+      candidate.authTimer = undefined;
+      if (this.host === candidate) {
+        this.host = null;
+        this.closeHostPeersAndPairs(candidate, 1011, "host_closed");
+      }
+      invalidateAttachment(ws);
+      return;
+    }
+    const attachment = readAttachment(ws);
+    const host = this.host;
+    if (host !== null && attachment !== null) {
+      if (attachment.role === "peer" && attachment.peerId !== "") {
+        const peer = host.peers.get(attachment.peerId);
+        if (peer !== undefined && peer.ws === ws) {
+          this.stopTimer(peer.acceptTimer);
+          peer.acceptTimer = undefined;
+          host.peers.delete(peer.id);
+          sendJson(host.ws, { t: "peer.gone", peer: peer.id });
+        }
+      } else if (attachment.role === "pair") {
+        const pending = host.pairs.get(attachment.peerId);
+        if (pending !== undefined && pending.ws === ws) {
+          this.stopTimer(pending.timer);
+          pending.timer = undefined;
+          host.pairs.delete(pending.id);
+          sendJson(host.ws, { t: "pair.cancel", peer: pending.id });
+        }
+      }
+    }
+    invalidateAttachment(ws);
+  }
+
+  private async onPeerSocketMessage(
+    ws: WebSocket,
+    attachment: SocketAttachment,
+    rawText: string,
+  ): Promise<void> {
+    const host = this.host;
+    if (attachment.role === "pair") {
+      if (host !== null) {
+        const pending = host.pairs.get(attachment.peerId);
+        if (pending !== undefined && pending.ws === ws) {
+          this.stopTimer(pending.timer);
+          pending.timer = undefined;
+          host.pairs.delete(pending.id);
+          sendJson(host.ws, { t: "pair.cancel", peer: pending.id });
+        }
+      }
+      sendJson(ws, { t: "pair.reject" });
+      this.endSocket(ws, 4001, "unauthorized");
+      return;
+    }
+    const frame = parseObject(rawText);
+    if (frame === null) {
+      return;
+    }
+    if (attachment.peerId === "") {
       if (host === null || !host.authed) {
-        closeSocket(server, 1011, "host_offline");
+        this.clearSocketAuthTimer(ws);
+        if (frame.t === "pair.hello") {
+          sendJson(ws, { t: "pair.reject" });
+          this.endSocket(ws, 4001, "unauthorized");
+        } else {
+          this.endSocket(ws, 1011, "host_offline");
+        }
         return;
       }
-      if (peer === null) {
-        if (
-          frame.t !== "hello" ||
-          typeof frame.device_id !== "string" ||
-          frame.device_id === ""
-        ) {
-          closeSocket(server, 4001, "unauthorized");
+      if (frame.t === "pair.hello") {
+        this.clearSocketAuthTimer(ws);
+        if (!validPairHello(frame)) {
+          sendJson(ws, { t: "pair.reject" });
+          this.endSocket(ws, 4001, "unauthorized");
           return;
         }
-        const pending = [...host.peers.values()].filter(
-          (item) => !item.accepted,
-        );
-        const pendingForClient = pending.filter(
-          (item) => item.clientKey === clientKey,
-        ).length;
+        const clientKey = this.socketClientKeys.get(ws) ?? "";
+        const counts = this.peerPendingCounts(host, clientKey);
         if (
-          pendingForClient >= MAX_PENDING_PEERS_PER_CLIENT ||
-          pending.length >= MAX_PENDING_PEERS_PER_HOST ||
+          counts.forClient >= MAX_PENDING_PEERS_PER_CLIENT ||
+          counts.total >= MAX_PENDING_PEERS_PER_HOST ||
           !this.allowPeerHello(clientKey)
         ) {
-          clearTimeout(authTimer);
-          closeSocket(server, 1011, "busy");
+          this.endSocket(ws, 1011, "busy");
           return;
         }
-        clearTimeout(authTimer);
-        const created: Peer = {
+        const created: PairPending = {
           id: randomId("peer"),
-          ws: server,
+          ws,
           clientKey,
-          deviceId: frame.device_id,
-          accepted: false,
-          pending: [],
-          pendingBytes: 0,
-          acceptTimer: setTimeout(() => {
-            if (!created.accepted) {
-              closeSocket(server, 4001, "unauthorized");
-            }
-          }, PEER_ACCEPT_TIMEOUT_MS),
         };
-        peer = created;
-        host.peers.set(created.id, created);
-        sendJson(host.ws, {
-          t: "peer.hello",
-          peer: created.id,
-          hello: frame,
+        const expiresAt = Date.now() + PEER_ACCEPT_TIMEOUT_MS;
+        created.timer = this.startDeadlineAt(expiresAt, () => {
+          if (host.pairs.get(created.id) !== created) {
+            return;
+          }
+          host.pairs.delete(created.id);
+          sendJson(host.ws, { t: "pair.cancel", peer: created.id });
+          sendJson(created.ws, { t: "pair.reject" });
+          this.endSocket(created.ws, 4001, "unauthorized");
         });
+        host.pairs.set(created.id, created);
+        setAttachment(
+          ws,
+          pairAttachment(host.hostId, created.id, expiresAt, clientKey),
+        );
+        sendJson(host.ws, { t: "pair.hello", peer: created.id, hello: frame });
         return;
       }
-      if (!peer.accepted) {
-        peer.pendingBytes += rawText.length;
-        if (
-          peer.pending.length >= MAX_PENDING_PEER_FRAMES ||
-          peer.pendingBytes > MAX_PENDING_PEER_BYTES
-        ) {
-          closeSocket(server, 4001, "unauthorized");
-          return;
-        }
-        peer.pending.push(frame);
+      if (
+        frame.t !== "hello" ||
+        typeof frame.device_id !== "string" ||
+        frame.device_id === ""
+      ) {
+        this.clearSocketAuthTimer(ws);
+        this.endSocket(ws, 4001, "unauthorized");
         return;
       }
-      sendJson(host.ws, { t: "signal", peer: peer.id, signal: frame });
-    });
-    server.addEventListener("close", () => {
-      clearTimeout(authTimer);
-      const host = this.host;
-      if (peer !== null && peer.acceptTimer !== undefined) {
-        clearTimeout(peer.acceptTimer);
-        peer.acceptTimer = undefined;
+      this.clearSocketAuthTimer(ws);
+      const clientKey = this.socketClientKeys.get(ws) ?? "";
+      const counts = this.peerPendingCounts(host, clientKey);
+      if (
+        counts.forClient >= MAX_PENDING_PEERS_PER_CLIENT ||
+        counts.total >= MAX_PENDING_PEERS_PER_HOST ||
+        !this.allowPeerHello(clientKey)
+      ) {
+        this.endSocket(ws, 1011, "busy");
+        return;
       }
-      if (host !== null && peer !== null) {
-        host.peers.delete(peer.id);
-        sendJson(host.ws, { t: "peer.gone", peer: peer.id });
+      const created: Peer = {
+        id: randomId("peer"),
+        ws,
+        clientKey,
+        deviceId: frame.device_id,
+        accepted: false,
+        pending: [],
+        pendingBytes: 0,
+        acceptTimer: this.startTimer(PEER_ACCEPT_TIMEOUT_MS, () => {
+          if (!created.accepted) {
+            this.endSocket(ws, 4001, "unauthorized");
+          }
+        }),
+      };
+      host.peers.set(created.id, created);
+      setAttachment(
+        ws,
+        peerAttachment(host.hostId, false, created.id, created.deviceId, false),
+      );
+      sendJson(host.ws, {
+        t: "peer.hello",
+        peer: created.id,
+        hello: frame,
+      });
+      return;
+    }
+    if (host === null) {
+      return;
+    }
+    const peer = host.peers.get(attachment.peerId);
+    if (peer === undefined || peer.ws !== ws) {
+      return;
+    }
+    if (!peer.accepted) {
+      peer.pendingBytes += rawText.length;
+      if (
+        peer.pending.length >= MAX_PENDING_PEER_FRAMES ||
+        peer.pendingBytes > MAX_PENDING_PEER_BYTES
+      ) {
+        this.endSocket(ws, 4001, "unauthorized");
+        return;
       }
-    });
-    return wsResponse(client);
+      peer.pending.push(frame);
+      return;
+    }
+    sendJson(host.ws, { t: "signal", peer: peer.id, signal: frame });
   }
 
   private async onHostMessage(host: Host, text: string): Promise<void> {
@@ -406,7 +972,7 @@ export class HostDO {
     }
     if (!host.authed) {
       if (frame.t !== "hello") {
-        closeSocket(host.ws, 4001, "unauthorized");
+        this.endSocket(host.ws, 4001, "unauthorized");
         return;
       }
       const ts = frame.ts;
@@ -416,33 +982,74 @@ export class HostDO {
         !Number.isInteger(ts) ||
         typeof frame.sig !== "string"
       ) {
-        closeSocket(host.ws, 4001, "unauthorized");
+        this.endSocket(host.ws, 4001, "unauthorized");
         return;
       }
       await this.hostHelloLoaded;
       if (this.lastHostHelloTs !== null && ts <= this.lastHostHelloTs) {
-        closeSocket(host.ws, 4001, "unauthorized");
+        this.endSocket(host.ws, 4001, "unauthorized");
         return;
       }
       const ok = await verifyHostHello(this.env, host.hostId, ts, frame.sig);
       if (!ok) {
-        closeSocket(host.ws, 4001, "unauthorized");
+        this.endSocket(host.ws, 4001, "unauthorized");
         return;
       }
       if (this.lastHostHelloTs !== null && ts <= this.lastHostHelloTs) {
-        closeSocket(host.ws, 4001, "unauthorized");
+        this.endSocket(host.ws, 4001, "unauthorized");
         return;
       }
       this.lastHostHelloTs = ts;
       await this.ctx.storage.put("host_last_ts", ts);
       host.authed = true;
-      if (host.authTimer !== undefined) {
-        clearTimeout(host.authTimer);
-        host.authTimer = undefined;
-      }
+      this.stopTimer(host.authTimer);
+      host.authTimer = undefined;
+      setAttachment(host.ws, hostAttachment(host.hostId, true));
       this.replaceHost(host);
       log("host.authenticated", { host_id: host.hostId });
       sendJson(host.ws, { t: "hello.ok" });
+      return;
+    }
+    if (frame.t === "pair.paired" || frame.t === "pair.reject") {
+      const pairId = typeof frame.peer === "string" ? frame.peer : "";
+      const pending = host.pairs.get(pairId);
+      if (pending === undefined) {
+        if (frame.t === "pair.paired") {
+          sendJson(host.ws, { t: "pair.cancel", peer: pairId });
+        }
+        return;
+      }
+      this.stopTimer(pending.timer);
+      pending.timer = undefined;
+      host.pairs.delete(pairId);
+      if (
+        frame.t === "pair.paired" &&
+        typeof frame.ct === "string" &&
+        frame.ct !== "" &&
+        typeof frame.sig === "string" &&
+        frame.sig !== ""
+      ) {
+        const delivered = sendJson(pending.ws, {
+          t: "pair.paired",
+          ct: frame.ct,
+          sig: frame.sig,
+        });
+        sendJson(host.ws, {
+          t: delivered ? "pair.delivered" : "pair.cancel",
+          peer: pairId,
+        });
+        this.endSocket(
+          pending.ws,
+          delivered ? 1000 : 4001,
+          delivered ? "paired" : "unauthorized",
+        );
+      } else {
+        sendJson(pending.ws, { t: "pair.reject" });
+        if (frame.t === "pair.paired") {
+          sendJson(host.ws, { t: "pair.cancel", peer: pairId });
+        }
+        this.endSocket(pending.ws, 4001, "unauthorized");
+      }
       return;
     }
     if (
@@ -455,12 +1062,14 @@ export class HostDO {
       if (peer === undefined) {
         return;
       }
-      if (peer.acceptTimer !== undefined) {
-        clearTimeout(peer.acceptTimer);
-        peer.acceptTimer = undefined;
-      }
+      this.stopTimer(peer.acceptTimer);
+      peer.acceptTimer = undefined;
       if (frame.t === "peer.accept") {
         peer.accepted = true;
+        setAttachment(
+          peer.ws,
+          peerAttachment(host.hostId, true, peer.id, peer.deviceId, true),
+        );
         sendJson(peer.ws, { t: "peer.accepted" });
         const queued = peer.pending.splice(0);
         for (const signal of queued) {
@@ -470,10 +1079,10 @@ export class HostDO {
         host.peers.delete(peerId);
         if (frame.t === "peer.retry") {
           sendJson(peer.ws, { t: "peer.retry" });
-          closeSocket(peer.ws, 1011, "retry");
+          this.endSocket(peer.ws, 1011, "retry");
         } else {
           sendJson(peer.ws, { t: "peer.rejected" });
-          closeSocket(peer.ws, 4001, "unauthorized");
+          this.endSocket(peer.ws, 4001, "unauthorized");
         }
       }
       return;
@@ -484,10 +1093,8 @@ export class HostDO {
       if (peer === undefined) {
         return;
       }
-      if (peer.acceptTimer !== undefined) {
-        clearTimeout(peer.acceptTimer);
-        peer.acceptTimer = undefined;
-      }
+      this.stopTimer(peer.acceptTimer);
+      peer.acceptTimer = undefined;
       host.peers.delete(peerId);
       const rawCode = frame.code;
       const code =
@@ -501,7 +1108,7 @@ export class HostDO {
         typeof frame.reason === "string" && frame.reason !== ""
           ? frame.reason.slice(0, 120)
           : "closed";
-      closeSocket(peer.ws, code, reason);
+      this.endSocket(peer.ws, code, reason);
       return;
     }
     if (frame.t === "signal") {

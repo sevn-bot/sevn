@@ -82,8 +82,9 @@ function socketUrl(): string {
 async function ownDevice(): Promise<DeviceAuth | undefined> {
   try {
     const own = socketUrl();
-    const profile = (await profileStore().list()).find((item) =>
-      sameOrigin(item.direct_url, own),
+    const profile = (await profileStore().list()).find(
+      (item) =>
+        item.direct_url !== undefined && sameOrigin(item.direct_url, own),
     );
     if (profile === undefined) {
       return undefined;
@@ -186,7 +187,11 @@ function OwnerApp() {
           : false,
     });
     reloadProfiles();
-    if (served && sameOrigin(profile.direct_url, socketUrl())) {
+    if (
+      served &&
+      profile.direct_url !== undefined &&
+      sameOrigin(profile.direct_url, socketUrl())
+    ) {
       connectionRef.current = null;
       setScope("read_only");
       setOwnVersion((current) => current + 1);

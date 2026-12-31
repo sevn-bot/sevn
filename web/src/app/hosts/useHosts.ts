@@ -148,7 +148,8 @@ export function useMultiHost(
     (profile) =>
       local === null ||
       (profile.host_id !== local.hostId &&
-        !sameOrigin(profile.direct_url, local.url)),
+        (profile.direct_url === undefined ||
+          !sameOrigin(profile.direct_url, local.url))),
   );
   const remoteKey = remotes
     .map((profile) => `${profile.host_id}|${profile.device_id}`)

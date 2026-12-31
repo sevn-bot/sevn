@@ -1,8 +1,12 @@
 # Cloudflare Worker + per-host Durable Object (plan 0080 D4, D11).
 # Operator: create the KV namespace and replace the placeholder id; set secrets with
-# `wrangler secret put TURN_SECRET|APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`.
-# TURN_URLS below must point at the TURN service using that static TURN_SECRET (the Worker
-# mints HMAC-SHA1 REST credentials locally; it never calls a Cloudflare TURN API token).
+# `wrangler secret put TURN_KEY_ID|TURN_KEY_API_TOKEN` (Cloudflare Realtime TURN) or
+# `wrangler secret put TURN_SECRET` plus TURN_URLS below (static HMAC-SHA1 TURN), and the
+# optional APNs secrets `APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`.
+# Configure exactly one TURN method: when TURN_KEY_ID and TURN_KEY_API_TOKEN are both set the
+# Worker calls Cloudflare's generate-ice-servers API and maps its TURN entry; otherwise static
+# TURN_SECRET and non-empty TURN_URLS are required. Partial or missing TURN configuration is a
+# clear configuration error (503 turn_unavailable), never the turn.example default.
 name = "sevn-edge"
 main = "src/index.ts"
 compatibility_date = "2026-08-06"
@@ -21,5 +25,6 @@ tag = "v1"
 new_sqlite_classes = ["HostDO"]
 
 [vars]
+# Only used with the static TURN_SECRET mode; Cloudflare Realtime TURN returns its own URL list.
 TURN_URLS = "turn:turn.sevn.example:3478?transport=udp,turn:turn.sevn.example:3478?transport=tcp,turns:turn.sevn.example:443?transport=tcp"
 APNS_BASE_URL = "https://api.push.apple.com"

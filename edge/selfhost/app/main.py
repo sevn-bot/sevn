@@ -261,11 +261,20 @@ class Peer:
 
 
 @dataclass
+class PairRequest:
+    id: str
+    client_key: str
+    ws: WebSocket
+    task: asyncio.Task[None] | None = None
+
+
+@dataclass
 class Host:
     host_id: str
     ws: WebSocket
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     peers: dict[str, Peer] = field(default_factory=dict)
+    pairs: dict[str, PairRequest] = field(default_factory=dict)
     pending: dict[str, asyncio.Future[dict[str, object]]] = field(default_factory=dict)
     host_hello_window_start: float = 0.0
     host_hello_count: int = 0
@@ -312,6 +321,11 @@ class Hub:
             await _safe_close(old.ws, 1000, "replaced")
             for peer in list(old.peers.values()):
                 await _safe_close(peer.ws, 1011, "host_replaced")
+            for pair in list(old.pairs.values()):
+                if pair.task is not None:
+                    pair.task.cancel()
+                await _safe_close(pair.ws, 1011, "host_replaced")
+            old.pairs.clear()
             for future in list(old.pending.values()):
                 if not future.done():
                     future.set_result({"t": "error"})
@@ -322,6 +336,11 @@ class Hub:
                 self.hosts.pop(host.host_id, None)
         for peer in list(host.peers.values()):
             await _safe_close(peer.ws, 1011, "host_closed")
+        for pair in list(host.pairs.values()):
+            if pair.task is not None:
+                pair.task.cancel()
+            await _safe_close(pair.ws, 1011, "host_closed")
+        host.pairs.clear()
         for future in list(host.pending.values()):
             if not future.done():
                 future.set_result({"t": "error"})
@@ -539,6 +558,9 @@ def create_app(
                 await _safe_close(websocket, 1009, "message_too_big")
                 return
             first = _parse_object(first_raw)
+            if first is not None and first.get("t") == "pair.hello":
+                await _handle_pair_peer(hub, host, websocket, first, first_raw)
+                return
             if (
                 first is None
                 or first.get("t") != "hello"
@@ -552,9 +574,12 @@ def create_app(
             client_key = _client_key(_client_address(websocket))
             pending = [item for item in host.peers.values() if not item.accepted]
             pending_for_client = sum(1 for item in pending if item.client_key == client_key)
+            pending_for_client += sum(
+                1 for item in host.pairs.values() if item.client_key == client_key
+            )
             if (
                 pending_for_client >= MAX_PENDING_PEERS_PER_CLIENT
-                or len(pending) >= MAX_PENDING_PEERS_PER_HOST
+                or len(pending) + len(host.pairs) >= MAX_PENDING_PEERS_PER_HOST
                 or not host.allow_peer_hello(client_key)
             ):
                 await _safe_close(websocket, 1011, "busy")
@@ -786,6 +811,79 @@ def create_app(
     return app
 
 
+async def _reject_pair(ws: WebSocket) -> None:
+    with suppress(Exception):
+        await ws.send_text(json.dumps({"t": "pair.reject"}))
+    await _safe_close(ws, 4001, "unauthorized")
+
+
+async def _notify_pair(host: Host, kind: str, peer: str) -> None:
+    with suppress(Exception):
+        await host.send({"t": kind, "peer": peer})
+
+
+async def _handle_pair_peer(
+    hub: Hub,
+    host: Host | None,
+    websocket: WebSocket,
+    frame: dict[str, object],
+    raw: str,
+) -> None:
+    valid = (
+        isinstance(frame.get("pair_id"), str)
+        and bool(frame.get("pair_id"))
+        and len(str(frame.get("pair_id"))) <= 128
+        and isinstance(frame.get("nonce"), str)
+        and bool(frame.get("nonce"))
+        and len(str(frame.get("nonce"))) <= 128
+        and isinstance(frame.get("ct"), str)
+        and bool(frame.get("ct"))
+        and len(str(frame.get("ct"))) <= 16 * 1024
+    )
+    if host is None or not valid:
+        await _reject_pair(websocket)
+        return
+    client_key = _client_key(_client_address(websocket))
+    pending = [item for item in host.peers.values() if not item.accepted]
+    pending_for_client = sum(1 for item in pending if item.client_key == client_key)
+    pending_for_client += sum(1 for item in host.pairs.values() if item.client_key == client_key)
+    if (
+        pending_for_client >= MAX_PENDING_PEERS_PER_CLIENT
+        or len(pending) + len(host.pairs) >= MAX_PENDING_PEERS_PER_HOST
+        or not host.allow_peer_hello(client_key)
+    ):
+        await _safe_close(websocket, 1011, "busy")
+        return
+    pair = PairRequest(id=f"peer_{uuid.uuid4()}", client_key=client_key, ws=websocket)
+
+    async def expire() -> None:
+        await asyncio.sleep(PEER_ACCEPT_TIMEOUT_S)
+        if host.pairs.get(pair.id) is pair:
+            host.pairs.pop(pair.id, None)
+            await _notify_pair(host, "pair.cancel", pair.id)
+            await _reject_pair(websocket)
+
+    pair.task = asyncio.create_task(expire())
+    host.pairs[pair.id] = pair
+    try:
+        await host.send({"t": "pair.hello", "peer": pair.id, "hello": frame})
+        while True:
+            raw_next = await websocket.receive_text()
+            if _ws_frame_too_large(raw_next):
+                await _safe_close(websocket, 1009, "message_too_big")
+                return
+            # Pairing peers never signal or become accepted; any extra frame is refused.
+            await _reject_pair(websocket)
+            return
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if host.pairs.pop(pair.id, None) is pair:
+            await _notify_pair(host, "pair.cancel", pair.id)
+        if pair.task is not None:
+            pair.task.cancel()
+
+
 def _parse_object(raw: str) -> dict[str, object] | None:
     try:
         parsed = json.loads(raw)
@@ -796,6 +894,40 @@ def _parse_object(raw: str) -> dict[str, object] | None:
 
 async def _on_host_frame(host: Host, frame: dict[str, object]) -> None:
     kind = frame.get("t")
+    if kind in ("pair.paired", "pair.reject"):
+        peer = str(frame.get("peer"))
+        pair = host.pairs.pop(peer, None)
+        if pair is None:
+            if kind == "pair.paired":
+                await _notify_pair(host, "pair.cancel", peer)
+            return
+        if pair.task is not None:
+            pair.task.cancel()
+        if (
+            kind == "pair.paired"
+            and isinstance(frame.get("ct"), str)
+            and bool(frame.get("ct"))
+            and isinstance(frame.get("sig"), str)
+            and bool(frame.get("sig"))
+        ):
+            delivered = True
+            try:
+                await pair.ws.send_text(
+                    json.dumps({"t": "pair.paired", "ct": frame["ct"], "sig": frame["sig"]})
+                )
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                delivered = False
+            if delivered:
+                await _notify_pair(host, "pair.delivered", pair.id)
+                await _safe_close(pair.ws, 1000, "paired")
+            else:
+                await _notify_pair(host, "pair.cancel", pair.id)
+                await _reject_pair(pair.ws)
+        else:
+            if kind == "pair.paired":
+                await _notify_pair(host, "pair.cancel", pair.id)
+            await _reject_pair(pair.ws)
+        return
     if kind == "peer.close":
         peer_id = frame.get("peer")
         peer = host.peers.get(str(peer_id))
