@@ -157,3 +157,257 @@ test("an origin refusal shows a [http] line and reachability/allowed_hosts hint"
   expect(document.body.textContent ?? "").toContain("[http]");
   expect(document.body.textContent ?? "").not.toContain("http.allowed_origins");
 });
+
+test("pasting a full edge-only pairing link pairs through the edge with its k= and h=", async () => {
+  const testing = await import("@testing-library/react");
+  const calls: Array<Record<string, unknown>> = [];
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: (input: Record<string, unknown>) => {
+        calls.push(input);
+        return Promise.resolve({ host_id: "host_edge", name: "Edge host" });
+      },
+    }),
+  );
+  const link =
+    "sevn://pair?h=host_edge&k=fp_edge&t=full-ticket-value-000000000000000000000000&e=https%3A%2F%2Fedge.example";
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+    { target: { value: link } },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Edge host");
+  expect(calls[0]).toMatchObject({
+    url: "",
+    code: "full-ticket-value-000000000000000000000000",
+    expectedFp: "fp_edge",
+    expectedHostId: "host_edge",
+    edgeUrl: "https://edge.example",
+  });
+  expect(document.body.textContent ?? "").toContain("short code");
+  expect(document.body.textContent ?? "").toContain("full");
+});
+
+test("a full link can also be pasted into the host address field", async () => {
+  const testing = await import("@testing-library/react");
+  const calls: Array<Record<string, unknown>> = [];
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: (input: Record<string, unknown>) => {
+        calls.push(input);
+        return Promise.resolve({ host_id: "host_edge", name: "Edge host" });
+      },
+    }),
+  );
+  const link =
+    "sevn://pair?h=host_edge&k=fp_edge&t=ticket123&e=https%3A%2F%2Fedge.example";
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Host address"),
+    { target: { value: link } },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Edge host");
+  expect(calls[0]).toMatchObject({
+    url: "",
+    code: "ticket123",
+    expectedFp: "fp_edge",
+    expectedHostId: "host_edge",
+    edgeUrl: "https://edge.example",
+  });
+});
+
+test("a pasted link without d= or e= uses the typed host address", async () => {
+  const testing = await import("@testing-library/react");
+  const calls: Array<Record<string, unknown>> = [];
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: (input: Record<string, unknown>) => {
+        calls.push(input);
+        return Promise.resolve({ host_id: "host_linux", name: "Typed host" });
+      },
+    }),
+  );
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Host address"),
+    { target: { value: "wss://linux.tailnet.ts.net" } },
+  );
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+    {
+      target: {
+        value: "sevn://pair?h=host_linux&k=fp_linux&t=ticket_no_url",
+      },
+    },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Typed host");
+  expect(calls[0]).toMatchObject({
+    url: "wss://linux.tailnet.ts.net/ws",
+    code: "ticket_no_url",
+    expectedFp: "fp_linux",
+    expectedHostId: "host_linux",
+  });
+  expect(calls[0]).not.toHaveProperty("edgeUrl");
+});
+
+test("a pasted link without any URL asks for the host address", async () => {
+  const testing = await import("@testing-library/react");
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: () =>
+        Promise.resolve({ host_id: "host_linux", name: "Typed host" }),
+    }),
+  );
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+    {
+      target: {
+        value: "sevn://pair?h=host_linux&k=fp_linux&t=ticket_no_url",
+      },
+    },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText(/Enter the host address here/);
+});
+
+test("a link without any URL pasted into the host address field asks for the address", async () => {
+  const testing = await import("@testing-library/react");
+  const pair = vi.fn((_input: Record<string, unknown>) =>
+    Promise.resolve({ host_id: "host_linux", name: "Typed host" }),
+  );
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(createElement(PairingPage, { pair }));
+  const address = await testing.screen.findByLabelText("Host address");
+  testing.fireEvent.change(address, {
+    target: { value: "sevn://pair?h=host_linux&k=fp_linux&t=ticket_no_url" },
+  });
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText(/Enter the host address here/);
+  expect(pair).not.toHaveBeenCalled();
+  expect((address as HTMLInputElement).value).toBe("");
+  testing.fireEvent.change(address, {
+    target: { value: "wss://linux.tailnet.ts.net" },
+  });
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Typed host");
+  expect(pair.mock.calls[0]?.[0]).toMatchObject({
+    url: "wss://linux.tailnet.ts.net/ws",
+    code: "ticket_no_url",
+    expectedFp: "fp_linux",
+    expectedHostId: "host_linux",
+  });
+});
+
+test.each([
+  { typedEdge: null, edge: undefined },
+  { typedEdge: "https://edge2.example", edge: "https://edge2.example" },
+])(
+  "a short code typed after a failed link drops the link's edge (typed edge: $typedEdge)",
+  async ({ typedEdge, edge }) => {
+    const testing = await import("@testing-library/react");
+    const pair = vi
+      .fn((_input: Record<string, unknown>) =>
+        Promise.resolve({ host_id: "host_other", name: "Other host" }),
+      )
+      .mockRejectedValueOnce(new Error("simulated failure"));
+    const PairingPage = await loadComponent(pagePath, "PairingPage");
+    testing.render(createElement(PairingPage, { pair }));
+    testing.fireEvent.change(
+      await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+      {
+        target: {
+          value:
+            "sevn://pair?h=host_edge&k=fp_edge&t=ticket_retry&d=wss%3A%2F%2Fhost.example%2Fws&e=https%3A%2F%2Fedge.example",
+        },
+      },
+    );
+    (await testing.screen.findByRole("button", { name: "Pair" })).click();
+    await testing.screen.findByText(/simulated failure/);
+    if (typedEdge !== null) {
+      testing.fireEvent.change(
+        await testing.screen.findByLabelText("Edge URL (optional)"),
+        { target: { value: typedEdge } },
+      );
+    }
+    await fill("wss://other.example/ws", "k7m2-q9xr");
+    await testing.screen.findByText("Paired with Other host");
+    const retry = pair.mock.calls[1]?.[0];
+    expect(retry).toMatchObject({
+      url: "wss://other.example/ws",
+      code: "K7M2Q9XR",
+    });
+    expect(retry?.edgeUrl).toBe(edge);
+    expect(retry).not.toHaveProperty("expectedHostId");
+  },
+);
+
+test("editing fields after a failed pasted link retries with the edits", async () => {
+  const testing = await import("@testing-library/react");
+  const calls: Array<Record<string, unknown>> = [];
+  let failed = false;
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(
+    createElement(PairingPage, {
+      pair: (input: Record<string, unknown>) => {
+        calls.push(input);
+        if (!failed) {
+          failed = true;
+          return Promise.reject(new Error("simulated failure"));
+        }
+        return Promise.resolve({ host_id: "host_edge", name: "Edge host" });
+      },
+    }),
+  );
+  const link =
+    "sevn://pair?h=host_edge&k=fp_edge&t=ticket_retry&d=wss%3A%2F%2Fhost.example%2Fws&e=https%3A%2F%2Fedge.example";
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+    { target: { value: link } },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText(/simulated failure/);
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Host address"),
+    { target: { value: "wss://edited.example/ws" } },
+  );
+  testing.fireEvent.change(
+    await testing.screen.findByLabelText("Edge URL (optional)"),
+    { target: { value: "https://edge2.example" } },
+  );
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Edge host");
+  expect(calls[0]).toMatchObject({
+    url: "wss://host.example/ws",
+    code: "ticket_retry",
+    edgeUrl: "https://edge.example",
+  });
+  expect(calls[1]).toMatchObject({
+    url: "wss://edited.example/ws",
+    code: "ticket_retry",
+    edgeUrl: "https://edge2.example",
+    expectedFp: "fp_edge",
+    expectedHostId: "host_edge",
+  });
+});
+
+test.each(["Pairing link (paste or scan)", "Host address", "Short code"])(
+  "a broken pairing link in %s is reported and nothing is dialled",
+  async (label) => {
+    const testing = await import("@testing-library/react");
+    const pair = vi.fn(() =>
+      Promise.resolve({ host_id: "host_edge", name: "Edge host" }),
+    );
+    const PairingPage = await loadComponent(pagePath, "PairingPage");
+    testing.render(createElement(PairingPage, { pair }));
+    testing.fireEvent.change(await testing.screen.findByLabelText(label), {
+      target: { value: "sevn://pair?h=host_edge" },
+    });
+    (await testing.screen.findByRole("button", { name: "Pair" })).click();
+    await testing.screen.findByText(/not a valid sevn pairing link/);
+    expect(pair).not.toHaveBeenCalled();
+  },
+);

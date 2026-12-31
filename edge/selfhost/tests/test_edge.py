@@ -1353,3 +1353,141 @@ def test_huge_json_integer_websocket_frames_do_not_crash_edges(tmp_path: Path) -
         host.send(json.dumps({"t": "peer.accept", "peer": hello["peer"]}))
         healthy.close()
         host.close()
+
+
+def test_pair_hello_is_relayed_and_closes_without_becoming_a_peer(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {
+                    "t": "pair.hello",
+                    "pair_id": "ux4mEqFBmLIJOYc5B31aKw",
+                    "nonce": "bg",
+                    "ct": "Y3Q",
+                }
+            )
+        )
+        request = recv_until(host, lambda frame: frame.get("t") == "pair.hello")
+        assert request["hello"]["pair_id"] == "ux4mEqFBmLIJOYc5B31aKw"
+        host.send(
+            json.dumps(
+                {
+                    "t": "pair.paired",
+                    "peer": request["peer"],
+                    "ct": "c2VhbGVk",
+                    "sig": "c2ln",
+                }
+            )
+        )
+        reply = recv_json(peer)
+        assert reply == {"t": "pair.paired", "ct": "c2VhbGVk", "sig": "c2ln"}
+        delivered = recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "pair.delivered" and frame.get("peer") == request["peer"]
+            ),
+        )
+        assert delivered == {"t": "pair.delivered", "peer": request["peer"]}
+        with pytest.raises(ConnectionClosed) as exc:
+            recv_json(peer, timeout=2.0)
+        assert exc.value.rcvd is not None
+        assert exc.value.rcvd.code == 1000
+        assert exc.value.rcvd.reason == "paired"
+        refused = httpx.post(
+            f"{edge.http}/v1/turn",
+            json={"host_id": HOST_ID, "device_id": "dev_phone"},
+            timeout=3.0,
+        )
+        assert refused.status_code == 403
+        host.close()
+
+
+def test_pair_hello_refusal_is_uniform(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(json.dumps({"t": "pair.hello", "pair_id": "unknown", "nonce": "bg", "ct": "Y3Q"}))
+        request = recv_until(host, lambda frame: frame.get("t") == "pair.hello")
+        host.send(json.dumps({"t": "pair.reject", "peer": request["peer"]}))
+        assert recv_json(peer) == {"t": "pair.reject"}
+        with pytest.raises(ConnectionClosed) as exc:
+            recv_json(peer, timeout=2.0)
+        assert exc.value.rcvd is not None
+        assert exc.value.rcvd.code == 4001
+        assert exc.value.rcvd.reason == "unauthorized"
+        host.close()
+
+
+def test_pair_hello_disconnect_and_timeout_cancel_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import main
+
+    monkeypatch.setattr(main, "PEER_ACCEPT_TIMEOUT_S", 0.15)
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(
+            json.dumps(
+                {
+                    "t": "pair.hello",
+                    "pair_id": "disconnect_pair",
+                    "nonce": "bg",
+                    "ct": "Y3Q",
+                }
+            )
+        )
+        request = recv_until(host, lambda frame: frame.get("t") == "pair.hello")
+        peer.close()
+        cancel = recv_until(
+            host,
+            lambda frame: frame.get("t") == "pair.cancel" and frame.get("peer") == request["peer"],
+        )
+        assert cancel == {"t": "pair.cancel", "peer": request["peer"]}
+        # A late sealed response after the pending pair disappeared also cancels.
+        host.send(
+            json.dumps(
+                {
+                    "t": "pair.paired",
+                    "peer": request["peer"],
+                    "ct": "c2VhbGVk",
+                    "sig": "c2ln",
+                }
+            )
+        )
+        late = recv_until(
+            host,
+            lambda frame: frame.get("t") == "pair.cancel" and frame.get("peer") == request["peer"],
+        )
+        assert late == {"t": "pair.cancel", "peer": request["peer"]}
+        # An unanswered pair expires at the accept deadline and cancels the host.
+        expiring = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        expiring.send(
+            json.dumps(
+                {
+                    "t": "pair.hello",
+                    "pair_id": "expiring_pair",
+                    "nonce": "bg",
+                    "ct": "Y3Q",
+                }
+            )
+        )
+        expiring_request = recv_until(host, lambda frame: frame.get("t") == "pair.hello")
+        rejected = recv_json(expiring, timeout=2.0)
+        assert rejected == {"t": "pair.reject"}
+        expired_cancel = recv_until(
+            host,
+            lambda frame: (
+                frame.get("t") == "pair.cancel" and frame.get("peer") == expiring_request["peer"]
+            ),
+        )
+        assert expired_cancel == {"t": "pair.cancel", "peer": expiring_request["peer"]}
+        host.close()

@@ -45,8 +45,9 @@ HostStore("/data/edge.sqlite").put(host_id, host_pubkey_b64url)
 ## TURN secret rotation
 
 Run `edge/scripts/rotate_turn.sh --selfhost`, update `TURN_SECRET` in `edge/selfhost/.env`, and
-recreate coturn (`docker compose -f edge/selfhost/compose.yaml up -d --force-recreate coturn`).
-Previously issued TURN credentials expire within their 1 h TTL.
+recreate coturn and the edge, which signs credentials with the same secret
+(`docker compose -f edge/selfhost/compose.yaml up -d --force-recreate coturn edge`). coturn refuses
+previously issued credentials at once; clients fetch new ones when they reconnect.
 
 ## TLS notes
 

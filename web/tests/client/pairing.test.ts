@@ -43,6 +43,7 @@ type Pairing = {
     expectedFp?: string;
     expectedHostId?: string;
     allowPlainWs?: boolean;
+    edgeUrl?: string;
   }) => Promise<HostProfile>;
 };
 
@@ -227,6 +228,37 @@ test("a LAN ws:// URL is refused before any socket opens", async () => {
   const error = await pairDevice({
     url: "ws://192.168.1.20:8787/ws",
     ticket: "ABCD2345",
+    deviceName: "Phone",
+    store,
+  }).then(
+    () => null,
+    (reason: unknown) => reason,
+  );
+  expect(error).toBeInstanceOf(DirectUrlRefused as ErrorClass);
+  expect((error as { reason?: string }).reason).toBe("not_private");
+  expect(dialled).toEqual([]);
+  expect(await store.list()).toEqual([]);
+});
+
+test("a refused plain ws:// short code with an edge URL shows the direct rule", async () => {
+  const { pairDevice } = await load<Pairing>(pairingPath);
+  const { DirectUrlRefused } =
+    await load<Record<string, ErrorClass>>(errorsPath);
+  const dialled: string[] = [];
+  vi.stubGlobal(
+    "WebSocket",
+    class {
+      constructor(url: string) {
+        dialled.push(url);
+        throw new Error("must not dial");
+      }
+    },
+  );
+  const store = await memoryStore();
+  const error = await pairDevice({
+    url: "ws://192.168.1.20:8787/ws",
+    ticket: "ABCD2345",
+    edgeUrl: "https://edge.example",
     deviceName: "Phone",
     store,
   }).then(

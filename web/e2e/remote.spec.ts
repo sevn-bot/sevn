@@ -188,3 +188,69 @@ test.describe("remote access over the edge", () => {
     ).toBeVisible({ timeout: 30_000 });
   });
 });
+
+test.describe("remote pairing over the self-hosted edge", () => {
+  test.setTimeout(120_000);
+  let stack: RemoteStack | undefined;
+  let botId = "";
+
+  test.beforeAll(async () => {
+    const started = await startRemoteStack("remote-selfhost", {
+      edge: "selfhost",
+    });
+    stack = started;
+    const bot = probe(started.host, "bots.create", {
+      name: "Self-hosted edge bot",
+      op_id: "op_0080_selfhost_bot",
+    }) as { id?: string };
+    botId = bot.id ?? "";
+    expect(botId).toBeTruthy();
+  });
+
+  test.afterAll(async () => {
+    await stack?.stop();
+    stack = undefined;
+  });
+
+  test("pairs over the self-hosted edge with no direct path, then chats", async ({
+    page,
+  }) => {
+    if (stack === undefined) {
+      throw new Error("remote stack did not start");
+    }
+    const ticket = probe(stack.host, "pairing.start", {
+      scope: "member",
+      op_id: "op_0080_selfhost_pair",
+    }) as { qr_uri?: string };
+    expect(ticket.qr_uri).toBeTruthy();
+    const link = new URL(ticket.qr_uri ?? "");
+    expect(link.searchParams.get("e")).toBe(stack.edgeUrl);
+    expect(link.searchParams.get("d")).toBeNull();
+    await page.goto(`${stack.spaUrl}/pairing`);
+    await page
+      .getByLabel("Pairing link (paste or scan)")
+      .fill(ticket.qr_uri ?? "");
+    await page.getByRole("button", { name: "Pair" }).click();
+    await expect(page.getByText(/^Paired with /)).toBeVisible({
+      timeout: 20_000,
+    });
+    await page.goto(`${stack.spaUrl}/`);
+    const botButton = page.getByRole("button", {
+      name: "Self-hosted edge bot",
+    });
+    await expect(botButton).toBeVisible({ timeout: 30_000 });
+    await botButton.click();
+    const message = page.getByRole("textbox", { name: "Message" });
+    await message.fill("hello over the self-hosted edge");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(
+      page.getByText("echo: hello over the self-hosted edge", {
+        exact: true,
+      }),
+    ).toBeVisible({ timeout: 30_000 });
+    const listed = JSON.stringify(
+      probe(stack.host, "messages.list", { bot_id: botId }),
+    );
+    expect(listed).toContain("hello over the self-hosted edge");
+  });
+});
