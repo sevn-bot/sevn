@@ -24,13 +24,11 @@ from support.chat import (
 from support.memory import handshake
 from support.retrieval import seed_memory, seed_message
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2")
-
 _TAG = "<sevn_history_excerpts>"
 _RECENT = {"context.history": ("recent", 0.99)}
 _DETAIL = "the greenhouse vent opens at 23 degrees"
 _ASK = "at which temperature does the greenhouse vent open"
-_CHAT = [f"chatter{index} zebra{index}" for index in range(8)]
+_CHAT = [f"chatter{index} zebra{index}" for index in range(5)]
 
 
 def _arm(host: Any, script: Any = None) -> None:
@@ -147,7 +145,8 @@ async def test_trim_injects_matching_older_message(
         _arm(host)
         bot_id = await _bot(client)
         seed_memory(tmp_path, bot_id, "answer in French", tier="pinned")
-        turns = await _lane(client, tmp_path, bot_id, _with_detail())
+        later = ["quokka", "wombat", "numbat"]
+        turns = await _lane(client, tmp_path, bot_id, [*_with_detail(), *later])
         assert _events(tmp_path) == []
         _jev(_RECENT)
         asked = await _say(client, tmp_path, bot_id, _ASK, turns[0]["agent"])
@@ -206,6 +205,32 @@ async def test_compacted_lane_injects(
         assert _TAG not in _prompt()
         await _say(client, tmp_path, bot_id, _ASK, turns[0]["agent"])
         assert _block(_prompt()) == [f"{_message(tmp_path, turns[0])}\tuser\t{_DETAIL}"]
+
+
+async def test_a_real_compaction_opens_the_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    from pydantic_ai.models.function import FunctionModel
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4]])
+        lane = turns[0]["agent"]
+        monkeypatch.setattr(FunctionModel, "context_window", 10)
+        await _say(client, tmp_path, bot_id, "quokka", lane)
+        # That turn summarized the lane while it ran, so only the next one knows.
+        assert _events(tmp_path) == []
+        assert _DETAIL not in str(model_request_payloads()[-1])
+        await _say(client, tmp_path, bot_id, "greenhouse vent", lane)
+        assert _block(_prompt()) == [f"{_message(tmp_path, turns[0])}\tuser\t{_DETAIL}"]
+        # The archive stays whole, so a later full turn compacts it again.
+        (row,) = fetch_all(
+            tmp_path,
+            "SELECT model_messages FROM turns WHERE agent_id = ? ORDER BY started_at DESC LIMIT 1",
+            (lane,),
+        )
+        assert len(json.loads(row["model_messages"])) == 14
 
 
 @pytest.mark.parametrize(("profile", "last"), [("recent", 3), ("summary", 5)])

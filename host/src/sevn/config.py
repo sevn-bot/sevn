@@ -186,6 +186,14 @@ class MemorySettings(BaseModel):
     """Words a memory must share with the message, or all of them in a shorter message."""
     recall_fallback_k: int = Field(default=3, ge=0)
     """How many of the newest recall memories a message without usable words adds."""
+    history_recall: bool = True
+    """Add excerpts of matching older messages once a lane's older turns left the window."""
+    history_recall_scope: Literal["thread", "bot"] = "thread"
+    """``bot`` also takes them from the bot's other lanes."""
+    history_recall_top_k: int = Field(default=4, ge=0, le=20)
+    """The most excerpts one turn adds."""
+    history_recall_budget: int = Field(default=2048, ge=0)
+    """The most bytes one turn's excerpt lines take. One that does not fit is left out."""
 
 
 class DecisionsSettings(BaseModel):

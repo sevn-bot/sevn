@@ -58,6 +58,7 @@ from sevn.runtime.compaction import Compaction
 from sevn.runtime.context_selection import turn_profile
 from sevn.runtime.errors import TurnError
 from sevn.runtime.events import ApprovalCall, RuntimeEvent
+from sevn.runtime.history_recall import retain_excerpts, with_excerpts
 from sevn.runtime.models import resolve_model
 from sevn.runtime.usage import (
     begin_side_responses,
@@ -172,20 +173,20 @@ class PydanticAIRuntime:
             # Rebase each shortened turn so subsequent diffs have a visible baseline.
             memory_mode = "full"
         # A resumed approval sends no new prompt: its block is already in history.
-        prompt = (
-            await with_memories(
+        prompt, excerpts = turn.text, ()
+        if deferred is None:
+            excerpted, excerpts = await with_excerpts(bot.id, turn)
+            prompt = await with_memories(
                 bot.id,
                 turn.agent.id,
-                turn.text,
+                excerpted,
                 prior=bool(turn.message_history),
                 history=turn.message_history or [],
                 mode=memory_mode,
-                query=turn.query,
+                # Never the excerpts: they would choose the memories.
+                query=turn.text if turn.query is None else turn.query,
                 on_recall=turn.report_recall,
             )
-            if deferred is None
-            else turn.text
-        )
         snapshot = memory_snapshot(bot.id, turn.agent.id)
         task = asyncio.current_task()
         if task is not None:
@@ -202,6 +203,7 @@ class PydanticAIRuntime:
                     yield RuntimeEvent(kind="text_delta", text=text)
                 messages = _dump_messages(result.all_messages())
                 retain_snapshot(messages, snapshot)
+                retain_excerpts(messages, excerpts)
                 yield RuntimeEvent(
                     kind="turn_finished",
                     text=text,
@@ -227,6 +229,7 @@ class PydanticAIRuntime:
                         if mapped is not None:
                             if deferred is None and mapped.model_messages is not None:
                                 retain_snapshot(mapped.model_messages, snapshot)
+                                retain_excerpts(mapped.model_messages, excerpts)
                             yield mapped
                 finally:
                     _live_runs.pop(turn.agent.id, None)

@@ -21,6 +21,11 @@ from sevn.runtime.events import RuntimeEvent
 from sevn.store.models import Event
 
 
+async def was_compacted(agent_id: str) -> bool:
+    """Whether a turn of this lane had its older messages summarized."""
+    return bool(await _compactions(agent_id))
+
+
 async def context_sample(
     hub: Hub,
     bot_id: str,
@@ -30,14 +35,7 @@ async def context_sample(
     window: int | None,
     compacted: bool,
 ) -> None:
-    async with open_session() as session:
-        previous = await session.scalar(
-            select(Event)
-            .where(Event.type == "turn.context", Event.entity == agent_id)
-            .order_by(Event.seq.desc())
-            .limit(1)
-        )
-    markers = ContextUsage.model_validate(previous.payload).compactions if previous else []
+    markers = await _compactions(agent_id)
     if compacted and turn_id not in markers:
         markers = [*markers[-99:], turn_id]
     sample = ContextUsage(
@@ -48,6 +46,18 @@ async def context_sample(
         compactions=markers,
     )
     await hub.emit("turn.context", agent_id, {"bot_id": bot_id, **sample.model_dump()})
+
+
+async def _compactions(agent_id: str) -> list[str]:
+    """The lane's compacted turns, from its newest context event."""
+    async with open_session() as session:
+        latest = await session.scalar(
+            select(Event)
+            .where(Event.type == "turn.context", Event.entity == agent_id)
+            .order_by(Event.seq.desc())
+            .limit(1)
+        )
+    return ContextUsage.model_validate(latest.payload).compactions if latest else []
 
 
 async def recall_sample(
