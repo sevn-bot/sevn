@@ -12,21 +12,35 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
+/// Capture one frame of a new virtual desktop. `-noreset` matters: Xvfb otherwise resets when
+/// its last client leaves, and a capture that connects again at that moment is refused.
+#[cfg(target_os = "linux")]
+fn capture_virtual_desktop(screen: &str) -> std::process::Output {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let mut xvfb = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-noreset", "-screen", "0", screen])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Xvfb");
+    let mut number = String::new();
+    let ready = BufReader::new(xvfb.stdout.take().expect("Xvfb stdout")).read_line(&mut number);
+    let output = Command::new(env!("CARGO_BIN_EXE_sevn-link"))
+        .args(["selftest", "capture-once", "--screen-source", "desktop"])
+        .env("DISPLAY", format!(":{}", number.trim()))
+        .output();
+    let _ = xvfb.kill();
+    let _ = xvfb.wait();
+    ready.expect("display number");
+    output.expect("run capture selftest")
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn x11_capture_frame_size() {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sevn-link"));
-    command.args(["selftest", "capture-once", "--screen-source", "desktop"]);
-    let output = if std::env::var_os("DISPLAY").is_some() {
-        command.output().expect("run capture selftest")
-    } else {
-        Command::new("xvfb-run")
-            .arg("-a")
-            .arg(env!("CARGO_BIN_EXE_sevn-link"))
-            .args(["selftest", "capture-once", "--screen-source", "desktop"])
-            .output()
-            .expect("run capture selftest under xvfb")
-    };
+    let output = capture_virtual_desktop("1280x1024x24");
     assert!(
         output.status.success(),
         "x11 capture selftest failed: {}",
@@ -432,19 +446,7 @@ fn capture_jpeg_selftest_returns_a_decodable_jpeg() {
 #[cfg(target_os = "linux")]
 #[test]
 fn x11_capture_crops_odd_desktop_to_even_frame() {
-    let output = Command::new("xvfb-run")
-        .args([
-            "-a",
-            "-s",
-            "-screen 0 1365x768x24",
-            env!("CARGO_BIN_EXE_sevn-link"),
-            "selftest",
-            "capture-once",
-            "--screen-source",
-            "desktop",
-        ])
-        .output()
-        .expect("run odd-sized x11 capture under xvfb");
+    let output = capture_virtual_desktop("1365x768x24");
     assert!(
         output.status.success(),
         "odd x11 capture selftest failed: {}",

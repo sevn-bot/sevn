@@ -11,7 +11,9 @@ if [ "${SEVN_DISPLAY:-}" = "1" ]; then
     if [ -f "$lock" ] && ! kill -0 "$(tr -d ' ' <"$lock")" 2>/dev/null; then
         rm -f "$lock" /tmp/.X11-unix/X99
     fi
-    Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+    # Without -noreset it resets whenever its last client leaves, which wipes the screen and
+    # can refuse the next screen capture.
+    Xvfb :99 -noreset -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
     export DISPLAY=:99
     # Wait briefly for the socket so the first browser launch finds the screen.
     tries=0

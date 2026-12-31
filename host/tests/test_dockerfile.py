@@ -374,7 +374,9 @@ def test_entrypoint_starts_xvfb_when_sevn_display_is_set(tmp_path: Path) -> None
     try:
         assert "display=:99" in out
         assert record.is_file(), "Xvfb was not started"
-        assert record.read_text(encoding="utf-8").split()[0] == ":99"
+        args = record.read_text(encoding="utf-8").split()
+        assert args[0] == ":99"
+        assert "-noreset" in args, "a reset when the last client leaves can refuse a capture"
     finally:
         pid_file = record.with_name(record.name + ".pid")
         if pid_file.is_file():

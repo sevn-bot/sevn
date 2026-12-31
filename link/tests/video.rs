@@ -298,7 +298,7 @@ async fn a_desktop_that_goes_away_reports_the_view_as_lost() {
     use std::io::{BufRead, BufReader};
 
     let mut xvfb = Command::new("Xvfb")
-        .args(["-displayfd", "1", "-screen", "0", "640x480x24"])
+        .args(["-displayfd", "1", "-noreset", "-screen", "0", "640x480x24"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
