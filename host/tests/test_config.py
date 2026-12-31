@@ -38,3 +38,45 @@ def test_invalid_config_names_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     with pytest.raises(ConfigError) as exc:
         Settings.load()
     assert "protocol.session_queue_limit" in str(exc.value)
+
+
+@pytest.mark.xfail(strict=False, reason="green after W2")
+def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SEVN_HOME", str(tmp_path))
+    from sevn.config import Settings
+
+    memory = Settings.load().memory
+    assert memory.model_dump() == {
+        "pinned_budget": 4096,
+        "recall_mode": "retrieved",
+        "recall_whole_budget": 4096,
+        "recall_top_k": 5,
+        "recall_turn_budget": 1024,
+        "recall_min_terms": 2,
+        "recall_fallback_k": 3,
+    }
+
+
+@pytest.mark.xfail(strict=False, reason="green after W2")
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ('recall_mode = "some"', "recall_mode"),
+        ("recall_whole_budget = -1", "recall_whole_budget"),
+        ("recall_top_k = -1", "recall_top_k"),
+        ("recall_turn_budget = -1", "recall_turn_budget"),
+        ("recall_min_terms = 0", "recall_min_terms"),
+        ("recall_fallback_k = -1", "recall_fallback_k"),
+    ],
+)
+def test_invalid_recall_setting_names_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, key: str
+) -> None:
+    monkeypatch.setenv("SEVN_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(f"[memory]\n{line}\n", encoding="utf-8")
+    from sevn.config import Settings
+    from sevn.errors import ConfigError
+
+    with pytest.raises(ConfigError) as exc:
+        Settings.load()
+    assert f"memory.{key}" in str(exc.value)
