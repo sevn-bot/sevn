@@ -8691,6 +8691,9 @@
     "turn.finished": {
       "durable": true
     },
+    "turn.recall": {
+      "durable": true
+    },
     "turn.started": {
       "durable": true
     },

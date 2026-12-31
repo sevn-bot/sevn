@@ -6,9 +6,16 @@ from typing import cast
 
 from sqlalchemy import select
 
-from sevn.contracts.panel import ContextUsage, HistoryParams, HistoryResult, ToolAction
+from sevn.contracts.panel import (
+    ContextUsage,
+    HistoryParams,
+    HistoryResult,
+    RecallUsage,
+    ToolAction,
+)
 from sevn.domain.session import open_session
 from sevn.log import redact_string
+from sevn.memory.recall import RecallReport
 from sevn.protocol.hub import Hub
 from sevn.runtime.events import RuntimeEvent
 from sevn.store.models import Event
@@ -41,6 +48,25 @@ async def context_sample(
         compactions=markers,
     )
     await hub.emit("turn.context", agent_id, {"bot_id": bot_id, **sample.model_dump()})
+
+
+async def recall_sample(
+    hub: Hub, bot_id: str, agent_id: str, turn_id: str, report: RecallReport
+) -> None:
+    """Record which stored rows a prompt gained. Ids and sizes only: never the text or the query."""
+    usage = RecallUsage(
+        bot_id=bot_id,
+        agent_id=agent_id,
+        turn_id=turn_id,
+        source=report.source,
+        mode=report.mode,
+        injected=list(report.injected),
+        skipped=list(report.skipped),
+        candidates=report.candidates,
+        budget_bytes=report.budget_bytes,
+        used_bytes=report.used_bytes,
+    )
+    await hub.emit("turn.recall", agent_id, usage.model_dump())
 
 
 async def record_action(
