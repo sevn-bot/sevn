@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -14,18 +13,19 @@ from fakes.models import function_model
 from support.canary import canary, model_request_payloads, reset_model_requests
 from support.chat import (
     connected,
-    db_path,
     fetch_all,
     load_modules,
     mint_id,
     ok,
     poll_rows,
     request,
+    write_row,
 )
 from support.memory import handshake
 from support.retrieval import seed_memory, seed_message
 
 _TAG = "<sevn_history_excerpts>"
+_ROLES = ("user", "assistant")
 _RECENT = {"context.history": ("recent", 0.99)}
 _DETAIL = "the greenhouse vent opens at 23 degrees"
 _ASK = "at which temperature does the greenhouse vent open"
@@ -101,24 +101,15 @@ def _with_detail(position: int = 1) -> list[str]:
     return texts
 
 
-async def _mark_compacted(host: Any, bot_id: str, turn: dict[str, str]) -> None:
-    from sevn.runtime.activity import context_sample
+def _small_window(monkeypatch: pytest.MonkeyPatch, tokens: int | None = 10) -> None:
+    """Give the scripted model a context window that any lane of four turns exceeds."""
+    from pydantic_ai.models.function import FunctionModel
 
-    await context_sample(host.hub, bot_id, turn["agent"], turn["turn"], 100, 120, True)
-
-
-async def _write(home: Path, sql: str, args: tuple[object, ...] = ()) -> None:
-    """Run ``sql`` off the loop: the host in this process may still hold the write lock."""
-
-    def run() -> None:
-        with sqlite3.connect(db_path(home)) as connection:
-            connection.execute(sql, args)
-
-    await asyncio.to_thread(run)
+    monkeypatch.setattr(FunctionModel, "context_window", tokens)
 
 
 async def _seed(home: Path, turn: dict[str, str], text: str, minute: int = 0) -> str:
-    """Store one more message with ``turn``, off the loop like ``_write``."""
+    """Store one more message with ``turn``, off the loop like ``write_row``."""
     return await asyncio.to_thread(
         seed_message,
         home,
@@ -216,45 +207,141 @@ async def test_no_gap_injects_nothing_and_emits_nothing(
         assert _TAG in _prompt()
 
 
-async def test_compacted_lane_injects(
+async def test_a_compacted_request_injects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
 ) -> None:
     async with connected(tmp_path, monkeypatch) as (host, client):
         _arm(host)
         bot_id = await _bot(client)
-        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:3]])
-        other = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:3]])
-        await _mark_compacted(host, bot_id, turns[-1])
-        await _say(client, tmp_path, bot_id, _ASK, other[0]["agent"])
-        assert _TAG not in _prompt()
-        await _say(client, tmp_path, bot_id, _ASK, turns[0]["agent"])
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4]])
+        lane = turns[0]["agent"]
+        _small_window(monkeypatch)
+        asked = await _say(client, tmp_path, bot_id, _ASK, lane)
         assert _block(_prompt()) == [f"{_message(tmp_path, turns[0])}\tuser\t{_DETAIL}"]
+        # The archive stays whole and holds what the model was sent.
+        (row,) = fetch_all(
+            tmp_path, "SELECT model_messages FROM turns WHERE id = ?", (asked["turn"],)
+        )
+        archive = json.loads(row["model_messages"])
+        assert len(archive) == 12
+        assert archive[-2]["parts"][0]["content"] == _prompt()
 
 
-async def test_a_real_compaction_opens_the_gap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+@pytest.mark.parametrize("why", ["larger window", "no window", "summary failed"])
+async def test_a_lane_compacted_before_injects_nothing_when_it_is_sent_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None, why: str
 ) -> None:
-    from pydantic_ai.models.function import FunctionModel
+    from sevn.runtime import compaction
+    from sevn.runtime.errors import ModelError
 
     async with connected(tmp_path, monkeypatch) as (host, client):
         _arm(host)
         bot_id = await _bot(client)
         turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4]])
         lane = turns[0]["agent"]
-        monkeypatch.setattr(FunctionModel, "context_window", 10)
+        _small_window(monkeypatch)
         await _say(client, tmp_path, bot_id, "quokka", lane)
-        # That turn summarized the lane while it ran, so only the next one knows.
-        assert _events(tmp_path) == []
-        assert _DETAIL not in str(model_request_payloads()[-1])
-        await _say(client, tmp_path, bot_id, "greenhouse vent", lane)
-        assert _block(_prompt()) == [f"{_message(tmp_path, turns[0])}\tuser\t{_DETAIL}"]
-        # The archive stays whole, so a later full turn compacts it again.
-        (row,) = fetch_all(
-            tmp_path,
-            "SELECT model_messages FROM turns WHERE agent_id = ? ORDER BY started_at DESC LIMIT 1",
-            (lane,),
+        assert len(_events(tmp_path)) == 1
+        if why == "summary failed":
+
+            async def broken() -> object:
+                raise ModelError("no cheap model for compaction")
+
+            monkeypatch.setattr(compaction, "_cheap_model", broken)
+        else:
+            _small_window(monkeypatch, 1_000_000 if why == "larger window" else None)
+        await _say(client, tmp_path, bot_id, _ASK, lane)
+        assert _DETAIL in str(model_request_payloads()[-1]["messages"])
+        assert _TAG not in _prompt()
+        assert len(_events(tmp_path)) == 1
+
+
+async def test_a_turn_cut_in_two_yields_only_the_half_that_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    """Six kept messages: this prompt, two whole turns, and the reply of a third."""
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host, [{"kind": "text", "text": "narwhal reply"}])
+        bot_id = await _bot(client)
+        texts = [f"narwhal question{index}" for index in range(5)]
+        turns = await _lane(client, tmp_path, bot_id, texts)
+        _small_window(monkeypatch)
+        await _say(client, tmp_path, bot_id, "narwhal", turns[0]["agent"])
+        assert "narwhal question2" not in str(
+            [message for message in model_request_payloads()[-1]["messages"][:-1]]
         )
-        assert len(json.loads(row["model_messages"])) == 14
+        sent = {line.split("\t")[0] for line in _block(_prompt())}
+        gone = {_message(tmp_path, turn, role) for turn in turns[:2] for role in _ROLES}
+        # At most four are sent; none may be one the model still has.
+        assert sent <= {*gone, _message(tmp_path, turns[2])}
+        event = _events(tmp_path)[-1]
+        assert event["candidates"] == 5
+
+
+async def test_a_dropped_turn_is_searched_when_a_newer_one_used_many_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, ["quokka", _DETAIL])
+        lane = turns[0]["agent"]
+        call = [{"kind": "tool", "name": "memory.search", "args": {"query": "zebra"}}]
+        _arm(host, [call, call, call, [{"kind": "text", "text": "done"}]])
+        long = await _say(client, tmp_path, bot_id, "wombat greenhouse", lane)
+        (row,) = fetch_all(
+            tmp_path, "SELECT model_messages FROM turns WHERE id = ?", (long["turn"],)
+        )
+        assert len(json.loads(row["model_messages"])) == 12
+        _arm(host)
+        _small_window(monkeypatch)
+        await _say(client, tmp_path, bot_id, "greenhouse", lane)
+        # One turn fills the window, and even its own prompt is gone.
+        assert set(_events(tmp_path)[-1]["injected"]) == {
+            _message(tmp_path, turns[1]),
+            _message(tmp_path, long),
+        }
+
+
+async def test_a_lane_stored_without_turn_names_waits_for_new_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, _with_detail())
+        await write_row(
+            tmp_path,
+            "UPDATE turns SET model_messages = replace(model_messages, 'sevn_turn', 'other')",
+        )
+        lane = turns[0]["agent"]
+        _jev(_RECENT)
+        await _say(client, tmp_path, bot_id, _ASK, lane)
+        assert [event["mode"] for event in _events(tmp_path)] == ["none"]
+        await _say(client, tmp_path, bot_id, "quokka", lane)
+        await _say(client, tmp_path, bot_id, "wombat", lane)
+        await _say(client, tmp_path, bot_id, "greenhouse vent", lane)
+        assert _message(tmp_path, turns[1]) in _events(tmp_path)[-1]["injected"]
+
+
+async def test_a_summarized_prompt_does_not_block_its_excerpts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    """The archive keeps a compacted prompt, but the model no longer sees it."""
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4]])
+        lane = turns[0]["agent"]
+        wanted = _message(tmp_path, turns[0])
+        _small_window(monkeypatch)
+        await _say(client, tmp_path, bot_id, "greenhouse", lane)
+        await _say(client, tmp_path, bot_id, "greenhouse", lane)
+        assert [event["injected"] for event in _events(tmp_path)] == [[wanted], []]
+        await _say(client, tmp_path, bot_id, "quokka", lane)
+        await _say(client, tmp_path, bot_id, "wombat", lane)
+        await _say(client, tmp_path, bot_id, "the vent", lane)
+        assert _events(tmp_path)[-1]["injected"] == [wanted]
 
 
 @pytest.mark.parametrize("mode", ["retrieved", "all"])
@@ -266,15 +353,15 @@ async def test_a_compacted_memory_prompt_blocks_its_excerpts_only_while_it_is_ke
     async with connected(tmp_path, monkeypatch) as (host, client):
         _arm(host)
         bot_id = await _bot(client)
-        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:2]])
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4]])
         lane = turns[0]["agent"]
         wanted = _message(tmp_path, turns[0])
-        await _mark_compacted(host, bot_id, turns[-1])
+        _small_window(monkeypatch)
         # New to the lane, so the prompt with the excerpt carries a memory block as well.
         await asyncio.to_thread(seed_memory, tmp_path, bot_id, "answer in French", tier="pinned")
         await _say(client, tmp_path, bot_id, "greenhouse", lane)
         assert "answer in French" in _prompt() and _TAG in _prompt()
-        for text in ("quokka", "wombat", "the vent"):
+        for text in ("quokka", "wombat", "numbat", "the vent"):
             await _say(client, tmp_path, bot_id, text, lane)
         again = [wanted] if mode == "retrieved" else []
         assert _events(tmp_path)[-1]["injected"] == again
@@ -284,20 +371,17 @@ async def test_excerpts_do_not_reach_the_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
 ) -> None:
     """A summary carries no label, so untrusted excerpts would come back as plain text."""
-    from pydantic_ai.models.function import FunctionModel
-
     async with connected(tmp_path, monkeypatch) as (host, client):
         _arm(host)
         bot_id = await _bot(client)
-        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:3]])
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4]])
         lane = turns[0]["agent"]
         await asyncio.to_thread(seed_memory, tmp_path, bot_id, "answer in French", tier="pinned")
-        await _mark_compacted(host, bot_id, turns[-1])
+        _small_window(monkeypatch)
         await _say(client, tmp_path, bot_id, "about greenhouse things", lane)
         assert _TAG in _prompt()
         for text in ("quokka", "wombat", "numbat"):
             await _say(client, tmp_path, bot_id, text, lane)
-        monkeypatch.setattr(FunctionModel, "context_window", 10)
         reset_model_requests()
         await _say(client, tmp_path, bot_id, "bilby", lane)
         summary = str(model_request_payloads()[0]["messages"])
@@ -317,7 +401,7 @@ async def test_recent_turns_and_hidden_messages_are_excluded(
         bot_id = await _bot(client)
         texts = [f"greenhouse{index} vent note" for index in range(6)]
         turns = await _lane(client, tmp_path, bot_id, texts)
-        await _write(
+        await write_row(
             tmp_path, "UPDATE messages SET hidden = 1 WHERE turn_id = ?", (turns[0]["turn"],)
         )
         _jev({"context.history": (profile, 0.99)})
@@ -334,7 +418,7 @@ async def test_messages_of_a_failed_turn_in_the_recent_stretch_are_excluded(
         _arm(host)
         bot_id = await _bot(client)
         turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4], "vent rattles"])
-        await _write(
+        await write_row(
             tmp_path,
             "UPDATE turns SET status = 'cancelled', model_messages = NULL WHERE id = ?",
             (turns[-1]["turn"],),
@@ -448,25 +532,6 @@ async def test_ids_in_window_not_repeated(
             await _say(client, tmp_path, bot_id, text, lane)
         await _say(client, tmp_path, bot_id, "vent greenhouse", lane)
         assert wanted in _events(tmp_path)[-1]["injected"]
-
-
-async def test_a_summarized_prompt_does_not_block_its_excerpts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
-) -> None:
-    """The archive keeps a compacted prompt, but the model no longer sees it."""
-    async with connected(tmp_path, monkeypatch) as (host, client):
-        _arm(host)
-        bot_id = await _bot(client)
-        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:2]])
-        lane = turns[0]["agent"]
-        wanted = _message(tmp_path, turns[0])
-        await _mark_compacted(host, bot_id, turns[-1])
-        await _say(client, tmp_path, bot_id, "greenhouse", lane)
-        await _say(client, tmp_path, bot_id, "greenhouse", lane)
-        assert [event["injected"] for event in _events(tmp_path)] == [[wanted], []]
-        await _say(client, tmp_path, bot_id, "quokka", lane)
-        await _say(client, tmp_path, bot_id, "the vent", lane)
-        assert _events(tmp_path)[-1]["injected"] == [wanted]
 
 
 async def test_block_is_labelled_and_flagged_text_is_wrapped(
@@ -583,8 +648,8 @@ async def test_selection_error_does_not_fail_the_turn(
         bot_id = await _bot(client)
         turns = await _lane(client, tmp_path, bot_id, _with_detail())
         for name in ("insert", "update", "delete"):
-            await _write(tmp_path, f"DROP TRIGGER messages_fts_{name}")
-        await _write(tmp_path, "DROP TABLE messages_fts")
+            await write_row(tmp_path, f"DROP TRIGGER messages_fts_{name}")
+        await write_row(tmp_path, "DROP TABLE messages_fts")
         _jev(_RECENT)
         with canary() as probe:
             await _say(client, tmp_path, bot_id, "greenhouse vent", turns[0]["agent"])

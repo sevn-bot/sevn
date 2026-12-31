@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from pydantic_ai.tools import RunContext
 
 _KEEP = 6
+type OnWindow = Callable[[Sequence[ModelMessage], Sequence[ModelMessage]], Awaitable[None]]
 
 
 @dataclass
@@ -46,6 +47,8 @@ class Compaction(AbstractCapability[Any]):
     compacted: bool = False
     memories: str | None = None
     """The block that replaces older memory prompts. ``None`` keeps those prompts whole."""
+    on_window: OnWindow | None = None
+    """Told the lane's messages and those this request keeps, compacted or not."""
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -57,10 +60,18 @@ class Compaction(AbstractCapability[Any]):
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
         _ = ctx
+        messages = list(request_context.messages)
+        await self._compact(messages, request_context)
+        if self.on_window is not None:
+            await self.on_window(messages, request_context.messages)
+        return request_context
+
+    async def _compact(
+        self, messages: list[ModelMessage], request_context: ModelRequestContext
+    ) -> None:
         window = request_context.model.context_window
         if window is None:
-            return request_context
-        messages = list(request_context.messages)
+            return
         try:
             compacted = await compact_messages(
                 messages,
@@ -70,10 +81,9 @@ class Compaction(AbstractCapability[Any]):
             )
         except (ModelError, ModelAPIError, HTTPError, OSError):
             logger.warning("compaction skipped: summary model unavailable")
-            return request_context
+            return
         self.compacted = self.compacted or compacted != messages
         request_context.messages = compacted
-        return request_context
 
     async def after_model_request(
         self, ctx: RunContext[Any], *, request_context: ModelRequestContext, response: ModelResponse

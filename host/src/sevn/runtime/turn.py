@@ -478,6 +478,7 @@ class TurnRunner:
             report_context=sample,
             query=job.text,
             report_recall=recalled,
+            history_trimmed=len(selected or []) < len(history or []),
         )
         parts: list[str] = []
         tool_calls: dict[str, deque[str]] = defaultdict(deque)
