@@ -91,7 +91,8 @@ def test_empty_and_punctuation_only_give_none(query: str) -> None:
         ("Straße", "die straße"),
         ("STRAẞE", "die Straße"),
         ("ΟΔΟΣ", "η οδος"),
-        ("МОСКВА", "москва"),  # noqa: RUF001
+        # "Moscow" in Russian, upper then lower case. Escaped: some letters look Latin.
+        ("\u041c\u041e\u0421\u041a\u0412\u0410", "\u043c\u043e\u0441\u043a\u0432\u0430"),
     ],
 )
 def test_folding_agrees_with_the_index(query: str, stored: str) -> None:
