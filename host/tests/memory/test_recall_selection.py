@@ -10,8 +10,6 @@ import pytest
 from support.botcore import arm_configured, upgrade_home
 from support.retrieval import seed_memory
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2")
-
 
 async def _bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     from sevn.domain.bots import BotService

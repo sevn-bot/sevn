@@ -40,7 +40,6 @@ def test_invalid_config_names_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "protocol.session_queue_limit" in str(exc.value)
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SEVN_HOME", str(tmp_path))
     from sevn.config import Settings
@@ -57,7 +56,6 @@ def test_recall_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     }
 
 
-@pytest.mark.xfail(strict=False, reason="green after W2")
 @pytest.mark.parametrize(
     ("line", "key"),
     [

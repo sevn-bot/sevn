@@ -11,8 +11,6 @@ from support.botcore import arm_configured, secrets_toml, upgrade_home
 from support.chat import db_path
 from support.retrieval import seed_memory
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W2")
-
 _AGENT = "agent_lane"
 _ORCHID = "water the orchid on Mondays"
 _TULIP = "plant the tulip bulbs in October"
