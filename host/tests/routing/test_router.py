@@ -658,7 +658,14 @@ async def test_context_selection_applies_to_one_turn_and_preserves_archive(tmp_p
             third, fourth = model_request_payloads()[-2:]
             assert "Release checklist" in str(third["instructions"])
             assert "Sibling marker" not in str(third["instructions"])
-            assert "old-marker" not in str(third["messages"])
+            prompts = [
+                part["content"]
+                for message in third["messages"]
+                for part in message["parts"]
+                if part["part_kind"] == "user-prompt"
+            ]
+            # The old prompt itself is gone. An excerpt may quote it, before the new text.
+            assert not any(prompt.endswith("old-marker") for prompt in prompts)
             assert "latest-marker" in str(third["messages"])
             assert "old-marker" in str(fourth["messages"])
             assert "short-marker" in str(fourth["messages"])

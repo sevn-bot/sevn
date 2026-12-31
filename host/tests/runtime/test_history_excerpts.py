@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -104,6 +105,29 @@ async def _mark_compacted(host: Any, bot_id: str, turn: dict[str, str]) -> None:
     from sevn.runtime.activity import context_sample
 
     await context_sample(host.hub, bot_id, turn["agent"], turn["turn"], 100, 120, True)
+
+
+async def _write(home: Path, sql: str, args: tuple[object, ...] = ()) -> None:
+    """Run ``sql`` off the loop: the host in this process may still hold the write lock."""
+
+    def run() -> None:
+        with sqlite3.connect(db_path(home)) as connection:
+            connection.execute(sql, args)
+
+    await asyncio.to_thread(run)
+
+
+async def _seed(home: Path, turn: dict[str, str], text: str, minute: int = 0) -> str:
+    """Store one more message with ``turn``, off the loop like ``_write``."""
+    return await asyncio.to_thread(
+        seed_message,
+        home,
+        text=text,
+        minute=minute,
+        thread_id=turn["thread"],
+        agent_id=turn["agent"],
+        turn_id=turn["turn"],
+    )
 
 
 def _message(home: Path, turn: dict[str, str], role: str = "user") -> str:
@@ -233,6 +257,57 @@ async def test_a_real_compaction_opens_the_gap(
         assert len(json.loads(row["model_messages"])) == 14
 
 
+@pytest.mark.parametrize("mode", ["retrieved", "all"])
+async def test_a_compacted_memory_prompt_blocks_its_excerpts_only_while_it_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None, mode: str
+) -> None:
+    """Folded, the prompt loses its excerpts too. With every memory sent, it stays whole."""
+    monkeypatch.setenv("SEVN_MEMORY__RECALL_MODE", mode)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:2]])
+        lane = turns[0]["agent"]
+        wanted = _message(tmp_path, turns[0])
+        await _mark_compacted(host, bot_id, turns[-1])
+        # New to the lane, so the prompt with the excerpt carries a memory block as well.
+        await asyncio.to_thread(seed_memory, tmp_path, bot_id, "answer in French", tier="pinned")
+        await _say(client, tmp_path, bot_id, "greenhouse", lane)
+        assert "answer in French" in _prompt() and _TAG in _prompt()
+        for text in ("quokka", "wombat", "the vent"):
+            await _say(client, tmp_path, bot_id, text, lane)
+        again = [wanted] if mode == "retrieved" else []
+        assert _events(tmp_path)[-1]["injected"] == again
+
+
+async def test_excerpts_do_not_reach_the_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    """A summary carries no label, so untrusted excerpts would come back as plain text."""
+    from pydantic_ai.models.function import FunctionModel
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:3]])
+        lane = turns[0]["agent"]
+        await asyncio.to_thread(seed_memory, tmp_path, bot_id, "answer in French", tier="pinned")
+        await _mark_compacted(host, bot_id, turns[-1])
+        await _say(client, tmp_path, bot_id, "about greenhouse things", lane)
+        assert _TAG in _prompt()
+        for text in ("quokka", "wombat", "numbat"):
+            await _say(client, tmp_path, bot_id, text, lane)
+        monkeypatch.setattr(FunctionModel, "context_window", 10)
+        reset_model_requests()
+        await _say(client, tmp_path, bot_id, "bilby", lane)
+        summary = str(model_request_payloads()[0]["messages"])
+        assert "Summarize the earlier conversation" in summary
+        assert "about greenhouse things" in summary
+        assert _TAG not in summary and "French" not in summary
+        # The original message is summarized once, as itself.
+        assert summary.count(_DETAIL) == 1
+
+
 @pytest.mark.parametrize(("profile", "last"), [("recent", 3), ("summary", 5)])
 async def test_recent_turns_and_hidden_messages_are_excluded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None, profile: str, last: int
@@ -242,10 +317,9 @@ async def test_recent_turns_and_hidden_messages_are_excluded(
         bot_id = await _bot(client)
         texts = [f"greenhouse{index} vent note" for index in range(6)]
         turns = await _lane(client, tmp_path, bot_id, texts)
-        with sqlite3.connect(db_path(tmp_path)) as connection:
-            connection.execute(
-                "UPDATE messages SET hidden = 1 WHERE turn_id = ?", (turns[0]["turn"],)
-            )
+        await _write(
+            tmp_path, "UPDATE messages SET hidden = 1 WHERE turn_id = ?", (turns[0]["turn"],)
+        )
         _jev({"context.history": (profile, 0.99)})
         await _say(client, tmp_path, bot_id, "vent note", turns[0]["agent"])
         sent = {line.split("\t")[0] for line in _block(_prompt())}
@@ -260,11 +334,11 @@ async def test_messages_of_a_failed_turn_in_the_recent_stretch_are_excluded(
         _arm(host)
         bot_id = await _bot(client)
         turns = await _lane(client, tmp_path, bot_id, [_DETAIL, *_CHAT[:4], "vent rattles"])
-        with sqlite3.connect(db_path(tmp_path)) as connection:
-            connection.execute(
-                "UPDATE turns SET status = 'cancelled', model_messages = NULL WHERE id = ?",
-                (turns[-1]["turn"],),
-            )
+        await _write(
+            tmp_path,
+            "UPDATE turns SET status = 'cancelled', model_messages = NULL WHERE id = ?",
+            (turns[-1]["turn"],),
+        )
         _jev(_RECENT)
         await _say(client, tmp_path, bot_id, "vent", turns[0]["agent"])
         assert _block(_prompt()) == [f"{_message(tmp_path, turns[0])}\tuser\t{_DETAIL}"]
@@ -277,25 +351,18 @@ async def test_budget_and_top_k(
         _arm(host)
         bot_id = await _bot(client)
         turns = await _lane(client, tmp_path, bot_id, _CHAT)
-        place = {
-            "thread_id": turns[0]["thread"],
-            "agent_id": turns[0]["agent"],
-            "turn_id": turns[0]["turn"],
-        }
         for index in range(6):
-            seed_message(tmp_path, text=f"walrus{index} walrus", minute=index, **place)
+            await _seed(tmp_path, turns[0], f"walrus{index} walrus", index)
         _jev(_RECENT)
         await _say(client, tmp_path, bot_id, "walrus", turns[0]["agent"])
         assert len(_block(_prompt())) == 4
         assert _events(tmp_path)[-1]["skipped"] == []
         # Words without a length limit: two of these fit into 2,048 bytes, not three.
         long = [
-            seed_message(tmp_path, text=f"heron {'x' * 850}{index}", minute=index, **place)
+            await _seed(tmp_path, turns[0], f"heron {'x' * 850}{index}", index)
             for index in range(3)
         ]
-        tiny = seed_message(
-            tmp_path, text="heron " + " ".join("nest" for _ in range(40)), minute=9, **place
-        )
+        tiny = await _seed(tmp_path, turns[0], "heron " + " ".join("nest" for _ in range(40)), 9)
         await _say(client, tmp_path, bot_id, "heron", turns[0]["agent"])
         event = _events(tmp_path)[-1]
         lines = _block(_prompt())
@@ -515,11 +582,9 @@ async def test_selection_error_does_not_fail_the_turn(
         _arm(host)
         bot_id = await _bot(client)
         turns = await _lane(client, tmp_path, bot_id, _with_detail())
-        with sqlite3.connect(db_path(tmp_path)) as connection:
-            connection.executescript(
-                "DROP TRIGGER messages_fts_insert; DROP TRIGGER messages_fts_update; "
-                "DROP TRIGGER messages_fts_delete; DROP TABLE messages_fts;"
-            )
+        for name in ("insert", "update", "delete"):
+            await _write(tmp_path, f"DROP TRIGGER messages_fts_{name}")
+        await _write(tmp_path, "DROP TABLE messages_fts")
         _jev(_RECENT)
         with canary() as probe:
             await _say(client, tmp_path, bot_id, "greenhouse vent", turns[0]["agent"])
@@ -576,13 +641,7 @@ async def test_recall_event_source_history_holds_ids_only(
             second, _session = host.open()
             await handshake(second, host.token)
             probe.watch(second)
-            old = seed_message(
-                tmp_path,
-                text=f"the narwhal gate code is {probe.value}",
-                thread_id=turns[0]["thread"],
-                agent_id=turns[0]["agent"],
-                turn_id=turns[0]["turn"],
-            )
+            old = await _seed(tmp_path, turns[0], f"the narwhal gate code is {probe.value}")
             _jev(_RECENT)
             await _say(client, tmp_path, bot_id, "narwhal please", turns[0]["agent"])
             (line,) = _block(_prompt())

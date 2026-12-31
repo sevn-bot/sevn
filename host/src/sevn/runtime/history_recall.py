@@ -15,7 +15,7 @@ from sevn.decisions.base import object_dict
 from sevn.decisions.registry import begin_inbound, end_inbound, screen_inbound
 from sevn.domain.session import open_session
 from sevn.log import logger
-from sevn.memory.context import carries_memories, retain_metadata
+from sevn.memory.context import carries_memories, retain_metadata, retained_snapshot
 from sevn.memory.recall import RecallReport
 from sevn.runtime.base import HistoryGap, TurnContext
 from sevn.runtime.context_selection import starts_turn
@@ -32,6 +32,7 @@ _HEAD = (
     "history.read returns a full message by id.",
 )
 _TAIL = "</sevn_history_excerpts>"
+_START, _END = "\n".join(_HEAD) + "\n", f"\n{_TAIL}\n\n"
 # The tags a prompt gives a meaning. A quoted one must not close or open a block.
 _TAG = re.compile(r"<(?=\s*/?\s*(?:sevn_|untrusted_content))", re.IGNORECASE)
 
@@ -46,7 +47,11 @@ async def with_excerpts(bot_id: str, turn: TurnContext) -> tuple[str, tuple[str,
     gap = turn.history_gap
     if gap is None or not settings.history_recall:
         return turn.text, ()
-    seen = excerpted_ids(turn.message_history or [], gap.kept_turns)
+    history = turn.message_history or []
+    # Compaction folds the older prompts that carry memories, unless every memory is sent or
+    # what the lane was shown is unknown.
+    folding = settings.recall_mode != "all" and retained_snapshot(history) is not None
+    seen = excerpted_ids(history, gap.kept_turns, folding=folding)
     query = turn.text if turn.query is None else turn.query
     async with open_session() as session:
         lines, report = await select_excerpts(
@@ -129,11 +134,18 @@ async def render_excerpts(lines: Sequence[str]) -> str:
     return "\n".join((*_HEAD, screened, _TAIL))
 
 
-def excerpted_ids(history: Sequence[object], kept_turns: int) -> set[str]:
+def without_excerpts(text: str) -> str:
+    """A prompt without its excerpt block. The user's own text and the memory block stay."""
+    before, start, rest = text.partition(_START)
+    _lines, end, after = rest.partition(_END)
+    return before + after if start and end else text
+
+
+def excerpted_ids(history: Sequence[object], kept_turns: int, *, folding: bool) -> set[str]:
     """Ids already excerpted in a prompt the model still has.
 
-    Those are the last ``kept_turns`` prompts and, after a compaction, any older one that is
-    kept whole because it carries memories.
+    Those are the last ``kept_turns`` prompts. Unless compaction is ``folding`` them, older
+    prompts that carry memories are kept whole, so theirs count as well.
     """
     found: set[str] = set()
     prompts = 0
@@ -142,7 +154,7 @@ def excerpted_ids(history: Sequence[object], kept_turns: int) -> set[str]:
             continue
         prompts += 1
         message = object_dict(raw) or {}
-        if prompts > kept_turns and not _carries_memories(message):
+        if prompts > kept_turns and (folding or not _carries_memories(message)):
             continue
         ids = (object_dict(message.get("metadata")) or {}).get(_KEY)
         if isinstance(ids, list):

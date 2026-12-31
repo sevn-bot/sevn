@@ -24,6 +24,7 @@ from pydantic_ai.models import Model, ModelRequestParameters
 from sevn.log import logger
 from sevn.memory.context import carries_memories, is_full_block, without_memories
 from sevn.runtime.errors import ModelError
+from sevn.runtime.history_recall import without_excerpts
 from sevn.runtime.models import cheapest_configured_model, model_override_active, resolve_model
 from sevn.runtime.usage import record_side_response
 
@@ -202,10 +203,14 @@ def _estimate_tokens(messages: Sequence[ModelMessage]) -> int:
 
 
 async def _summarize(messages: Sequence[ModelMessage], *, bare: bool) -> str:
+    """Summarize what was said. Excerpts are left out: the summary would drop their label.
+
+    ``bare`` leaves out the memory blocks as well, which are sent again as one.
+    """
     model = await _cheap_model()
     lines = ["Summarize the earlier conversation in one short message."]
     for message in messages:
-        text = _message_text(message, bare=bare)
+        text = _message_text(message, _said if bare else without_excerpts)
         if text != "":
             lines.append(text)
     response = await model.request(
@@ -231,13 +236,17 @@ async def _cheap_model() -> Model:
     return await asyncio.to_thread(resolve_model, cheap)
 
 
-def _message_text(message: ModelMessage, *, bare: bool = False) -> str:
-    """The message's text parts; ``bare`` leaves out the memory block of a user prompt."""
+def _said(prompt: str) -> str:
+    return without_excerpts(without_memories(prompt))
+
+
+def _message_text(message: ModelMessage, prompt: Callable[[str], str] = str) -> str:
+    """The message's text parts, with ``prompt`` applied to those of a user prompt."""
     chunks: list[str] = []
     for part in message.parts:
         content = getattr(part, "content", None)
-        if bare and isinstance(part, UserPromptPart) and isinstance(content, str):
-            content = without_memories(content)
+        if isinstance(part, UserPromptPart) and isinstance(content, str):
+            content = prompt(content)
         if isinstance(content, str) and content != "":
             chunks.append(content)
     return "\n".join(chunks)
