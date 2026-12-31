@@ -19,7 +19,7 @@ from typing import Final, cast
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
-from sevn.computer import caps
+from sevn.computer import caps, control
 from sevn.computer.action_log import begin, finish
 from sevn.computer.cua_daemon import CuaDaemon, driver_env, examine, run_driver
 from sevn.computer.cua_install import Driver, missing_message, resolve_driver
@@ -333,6 +333,7 @@ async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> Actio
     if in_case(agent_id):
         raise ComputerError("disabled", not_run(tool))
     _, settings = await require_enabled(bot_id)
+    control.require_not_paused(bot_id)
     offered = (await catalog(settings, agent_id)).get(tool)
     if offered is None:
         raise ComputerError("unknown_tool", f"{tool} is not an available computer tool")
@@ -343,6 +344,12 @@ async def run_action(bot_id: str, agent_id: str, tool: str, args: Args) -> Actio
         client = await _client(host, agent_id)
         action_id = await begin(bot_id, agent_id, tool, args, memory)
         status = "interrupted"
+        try:
+            # The user may have taken control while the call was being prepared.
+            control.require_not_paused(bot_id)
+        except ComputerError:
+            await asyncio.shield(finish(action_id, status, args, memory))
+            raise
         try:
             async with asyncio.timeout(_CALL_S):
                 result = await client.call_tool(tool, shape_args(tool, args, accepted))

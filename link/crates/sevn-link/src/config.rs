@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::screen::CaptureSource;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EdgeConfig {
     pub url: String,
@@ -15,6 +17,7 @@ pub struct EdgeConfig {
 pub struct Config {
     pub sock: PathBuf,
     pub log_json: bool,
+    pub screen_source: CaptureSource,
     pub edge: Option<EdgeConfig>,
 }
 
@@ -24,6 +27,8 @@ pub enum ConfigError {
     MissingSock,
     #[error("unknown argument: {0}")]
     UnknownArgument(String),
+    #[error("unknown screen source: {0}")]
+    InvalidScreenSource(String),
     #[error("--edge-url, --host-id and --host-key-file must be given together")]
     IncompleteEdge,
     #[error("cannot read host key file: {0}")]
@@ -36,6 +41,7 @@ impl Config {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, ConfigError> {
         let mut sock: Option<PathBuf> = None;
         let mut log_json = false;
+        let mut screen_source = CaptureSource::default_for_platform();
         let mut edge_url: Option<String> = None;
         let mut host_id: Option<String> = None;
         let mut host_key_file: Option<PathBuf> = None;
@@ -45,6 +51,11 @@ impl Config {
                 "--sock" => {
                     let value = iter.next().ok_or(ConfigError::MissingSock)?;
                     sock = Some(PathBuf::from(value));
+                }
+                "--screen-source" => {
+                    let value = iter.next().ok_or(ConfigError::MissingSock)?;
+                    screen_source = CaptureSource::from_name(&value)
+                        .ok_or(ConfigError::InvalidScreenSource(value))?;
                 }
                 "--log-json" => log_json = true,
                 "--edge-url" => {
@@ -61,6 +72,11 @@ impl Config {
                 other if other.starts_with("--sock=") => {
                     sock = Some(PathBuf::from(&other["--sock=".len()..]));
                 }
+                other if other.starts_with("--screen-source=") => {
+                    let value = &other["--screen-source=".len()..];
+                    screen_source = CaptureSource::from_name(value)
+                        .ok_or_else(|| ConfigError::InvalidScreenSource(value.to_owned()))?;
+                }
                 other => return Err(ConfigError::UnknownArgument(other.to_owned())),
             }
         }
@@ -76,6 +92,7 @@ impl Config {
         Ok(Self {
             sock: sock.ok_or(ConfigError::MissingSock)?,
             log_json,
+            screen_source,
             edge,
         })
     }

@@ -18,6 +18,10 @@ type ComputerCode = Literal[
     "approval_denied",
     "unknown_tool",
     "action_failed",
+    "paused_by_user",
+    "invalid_params",
+    "not_found",
+    "not_interactive",
 ]
 
 

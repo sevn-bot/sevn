@@ -7,6 +7,7 @@ import {
 } from "react";
 import { useOpenBrowserView } from "../browser/openView.ts";
 import { go } from "../routes.ts";
+import { PanelOpenContext } from "./panelOpen.ts";
 
 function panelPreference(path: string, fallback: boolean): boolean {
   try {
@@ -57,7 +58,7 @@ export function Shell({
     setPanelOpen(true);
     if (mobile) setSidebarOpen(false);
   }, [mobile]);
-  useOpenBrowserView(showPanel);
+  useOpenBrowserView(useCallback(() => showPanel(), [showPanel]));
 
   useEffect(() => {
     const update = () => {
@@ -194,7 +195,9 @@ export function Shell({
         className="shell-panel"
         hidden={!panelOpen}
       >
-        {panel}
+        <PanelOpenContext.Provider value={panelOpen}>
+          {panel}
+        </PanelOpenContext.Provider>
       </aside>
     </div>
   );

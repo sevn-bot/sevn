@@ -875,6 +875,7 @@ async fn edge_peer_allocates_turn_and_answers_with_relay_candidate() {
         json!({"kind": "offer", "sdp": offer_sdp}),
         cmd_rx,
         event_tx,
+        Some(sevn_link::screen::CaptureSource::Disabled),
         Some(credentials),
     );
     let answer = tokio::time::timeout(std::time::Duration::from_secs(8), async {
@@ -1794,6 +1795,192 @@ async fn edge_host_waits_for_hello_ok_before_sending_queued_frames() {
         .expect("server task");
     task.abort();
     let _keep_out = out_tx;
+}
+
+#[tokio::test]
+async fn edge_relay_peer_negotiates_video_track_and_attaches_screen() {
+    use sevn_link::peer::{PeerCommand, PeerEvent, spawn};
+    use sevn_link::screen::{CaptureSource, TestPattern};
+    use sevn_link::signal::media;
+    use str0m::Rtc;
+    use str0m::channel::{ChannelConfig, Reliability};
+    use str0m::media::{Direction, MediaKind};
+    use tokio::sync::mpsc;
+
+    let (addr, allocations) = spawn_fake_turn_server().await;
+    let credentials = TurnCredentials::from_json(&json!({
+        "urls": [format!("turn:{}:{}?transport=udp", addr.ip(), addr.port())],
+        "username": "1:host_edge:host",
+        "credential": "cred",
+        "ttl": 3600
+    }))
+    .expect("credentials");
+
+    let mut host_rtc = media::configure(Rtc::builder()).build(std::time::Instant::now());
+    let mut change = host_rtc.sdp_api();
+    for (id, label) in [(0_u16, "rpc"), (1, "events"), (2, "files")] {
+        change.add_channel_with_config(ChannelConfig {
+            label: label.to_owned(),
+            ordered: true,
+            reliability: Reliability::Reliable,
+            negotiated: Some(id),
+            protocol: String::new(),
+        });
+    }
+    change.add_media(
+        MediaKind::Video,
+        Direction::RecvOnly,
+        Some("sevn".to_owned()),
+        Some("screen".to_owned()),
+        None,
+    );
+    let (host_offer, _pending) = change.apply().expect("host offer with video");
+    let offer_sdp = host_offer.to_sdp_string();
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<PeerCommand>(8);
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let task = spawn(
+        "edge_screen".into(),
+        json!({"kind": "offer", "sdp": offer_sdp}),
+        cmd_rx,
+        event_tx,
+        Some(CaptureSource::TestPattern(TestPattern::default())),
+        Some(credentials),
+    );
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let envelope = event_rx.recv().await.expect("peer event");
+            if let PeerEvent::Signal(value) = envelope.event
+                && value["kind"] == "answer"
+            {
+                break value;
+            }
+        }
+    })
+    .await
+    .expect("answer timeout");
+    let sdp = answer["sdp"].as_str().expect("answer sdp");
+    assert!(sdp.contains("m=video"), "answer lacks video m-line: {sdp}");
+    assert!(
+        sdp.to_ascii_lowercase().contains("h264"),
+        "answer lacks H264 codec: {sdp}"
+    );
+    assert!(allocations.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+
+    cmd_tx
+        .send(PeerCommand::Screen {
+            attach: true,
+            request_id: Some("attach-1".into()),
+        })
+        .await
+        .expect("screen command");
+    let attached = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let envelope = event_rx.recv().await.expect("peer event");
+            if let PeerEvent::Screen { request_id, error } = envelope.event
+                && request_id == "attach-1"
+            {
+                break error;
+            }
+        }
+    })
+    .await
+    .expect("attach response timeout");
+    assert_eq!(attached, None, "screen attach failed: {attached:?}");
+
+    let _ = cmd_tx
+        .send(PeerCommand::Screen {
+            attach: false,
+            request_id: None,
+        })
+        .await;
+    let _ = cmd_tx
+        .send(PeerCommand::Close {
+            code: 1000,
+            reason: "done".into(),
+        })
+        .await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn edge_relay_peer_reports_screen_capture_failure_reason() {
+    use sevn_link::peer::{PeerCommand, PeerEvent, spawn};
+    use sevn_link::screen::CaptureSource;
+    use str0m::Rtc;
+    use str0m::channel::{ChannelConfig, Reliability};
+    use tokio::sync::mpsc;
+
+    let (addr, _allocations) = spawn_fake_turn_server().await;
+    let credentials = TurnCredentials::from_json(&json!({
+        "urls": [format!("turn:{}:{}?transport=udp", addr.ip(), addr.port())],
+        "username": "1:host_edge:host",
+        "credential": "cred",
+        "ttl": 3600
+    }))
+    .expect("credentials");
+    let mut host_rtc = Rtc::builder()
+        .clear_codecs()
+        .build(std::time::Instant::now());
+    let mut change = host_rtc.sdp_api();
+    for (id, label) in [(0_u16, "rpc"), (1, "events"), (2, "files")] {
+        change.add_channel_with_config(ChannelConfig {
+            label: label.to_owned(),
+            ordered: true,
+            reliability: Reliability::Reliable,
+            negotiated: Some(id),
+            protocol: String::new(),
+        });
+    }
+    let (host_offer, _pending) = change.apply().expect("host offer");
+    let offer_sdp = host_offer.to_sdp_string();
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<PeerCommand>(8);
+    let (event_tx, mut event_rx) = mpsc::channel(16);
+    let task = spawn(
+        "edge_screen_fail".into(),
+        json!({"kind": "offer", "sdp": offer_sdp}),
+        cmd_rx,
+        event_tx,
+        Some(CaptureSource::Disabled),
+        Some(credentials),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let envelope = event_rx.recv().await.expect("peer event");
+            if let PeerEvent::Signal(value) = envelope.event
+                && value["kind"] == "answer"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("answer timeout");
+
+    cmd_tx
+        .send(PeerCommand::Screen {
+            attach: true,
+            request_id: Some("attach-fail".into()),
+        })
+        .await
+        .expect("screen command");
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let envelope = event_rx.recv().await.expect("peer event");
+            if let PeerEvent::Screen { request_id, error } = envelope.event
+                && request_id == "attach-fail"
+            {
+                break error;
+            }
+        }
+    })
+    .await
+    .expect("attach response timeout")
+    .expect("capture failure reason");
+    assert_eq!(error.0, "not_available");
+    assert!(error.1.contains("unavailable"), "{}", error.1);
+    task.abort();
 }
 
 #[tokio::test]

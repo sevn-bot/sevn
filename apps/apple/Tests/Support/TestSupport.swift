@@ -20,18 +20,29 @@ actor FakeConnection: Connection {
     private var connects = 0
     private var connectErrors: [Error] = []
     private var terminalErrorValue: ConnectionError?
+    private var liveVideoReason: String?
+    private var operationLog: [String] = []
+    private var holdingEvents = false
+    private var heldEvents: [(seq: Int, kind: String, data: JSONObject)] = []
+    private var updatesBlocked = false
+    private var updatesWaiters: [CheckedContinuation<Void, Never>] = []
+    private var updatesWaiting = false
+    private var connectBlocked = false
+    private var connectWaiters: [CheckedContinuation<Void, Never>] = []
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
     init(
         welcomeHostSeq: Int = 0,
         welcomeOnConnect: Bool = true,
+        liveVideoUnavailableReason: String? = nil,
         handler: @escaping Handler = { method, _ in
             throw ProtocolRPCError(code: "method_not_found", message: "method not found: \(method)")
         }
     ) {
         self.welcomeHostSeq = welcomeHostSeq
         self.welcomeOnConnect = welcomeOnConnect
+        self.liveVideoReason = liveVideoUnavailableReason
         self.handler = handler
     }
 
@@ -42,6 +53,7 @@ actor FakeConnection: Connection {
     var requests: [RecordedRequest] { recorded }
     var lastSeqValue: Int { seq }
     var connectCount: Int { connects }
+    var operations: [String] { operationLog }
 
     func failNextConnect(_ error: Error) {
         connectErrors.append(error)
@@ -51,8 +63,16 @@ actor FakeConnection: Connection {
         terminalErrorValue = error
     }
 
+    func setLiveVideoUnavailableReason(_ reason: String?) {
+        liveVideoReason = reason
+    }
+
     func connect() async throws {
         connects += 1
+        operationLog.append("connect:\(seq)")
+        if connectBlocked {
+            await withCheckedContinuation { connectWaiters.append($0) }
+        }
         if !connectErrors.isEmpty {
             throw connectErrors.removeFirst()
         }
@@ -93,6 +113,17 @@ actor FakeConnection: Connection {
     }
 
     func updates() async -> AsyncStream<ConnectionUpdate> {
+        if updatesBlocked {
+            updatesWaiting = true
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if updatesBlocked {
+                    updatesWaiters.append(continuation)
+                } else {
+                    continuation.resume()
+                }
+            }
+            updatesWaiting = false
+        }
         let id = UUID()
         return AsyncStream { continuation in
             continuations[id] = continuation
@@ -115,7 +146,52 @@ actor FakeConnection: Connection {
         emit(.status(status))
     }
 
+    var isWaitingForUpdates: Bool { updatesWaiting }
+
+    func blockUpdates() {
+        updatesBlocked = true
+    }
+
+    func releaseUpdates() {
+        updatesBlocked = false
+        let waiters = updatesWaiters
+        updatesWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    func blockConnect() {
+        connectBlocked = true
+    }
+
+    func releaseConnect() {
+        connectBlocked = false
+        let waiters = connectWaiters
+        connectWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    func setHoldingEvents(_ hold: Bool) {
+        holdingEvents = hold
+    }
+
+    func releaseHeldEvents() {
+        holdingEvents = false
+        let queued = heldEvents
+        heldEvents.removeAll()
+        for event in queued {
+            emit(.frame(.evt(Evt(d: event.data, k: event.kind, s: event.seq))))
+        }
+    }
+
     func emitEvent(seq: Int, kind: String, data: JSONObject) {
+        if holdingEvents {
+            heldEvents.append((seq, kind, data))
+            return
+        }
         emit(.frame(.evt(Evt(d: data, k: kind, s: seq))))
     }
 
@@ -130,11 +206,17 @@ actor FakeConnection: Connection {
     }
 
     func setLastSeq(_ seq: Int) async {
+        operationLog.append("setLastSeq:\(seq)")
         self.seq = seq
     }
 
     func resetLastSeq(to seq: Int) async {
+        operationLog.append("resetLastSeq:\(seq)")
         self.seq = seq
+    }
+
+    func liveVideoUnavailableReason() async -> String? {
+        liveVideoReason
     }
 }
 

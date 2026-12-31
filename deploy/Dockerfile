@@ -45,6 +45,13 @@ FROM rust:1.98.1-slim-bookworm AS link
 
 WORKDIR /src
 
+# openh264-sys2 builds the bundled H.264 encoder with a C++ compiler.
+# libX11 is loaded at run time only when X11 capture is used, so it is not a
+# link-time dependency of sevn-link.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends g++=4:12.2.0-3 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY link link
 RUN cargo build --release --locked --manifest-path link/Cargo.toml --bin sevn-link
 

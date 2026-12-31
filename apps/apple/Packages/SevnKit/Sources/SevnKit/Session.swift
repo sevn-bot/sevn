@@ -59,7 +59,15 @@ public final class Session: ObservableObject {
     @Published public private(set) var secretReceipts: [String: String] = [:]
     @Published public private(set) var notifications: [SevnNotification] = []
     @Published public private(set) var waitingQuestions: [FleetWaiting] = []
+    /// Latest ``computer.action`` event payload per bot (plan 0075 D7).
+    @Published public private(set) var computerActivity: [String: JSONObject] = [:]
+    /// Open ``screen.session`` payloads by session id (plan 0075 D6 indicator).
+    @Published public private(set) var screenSessions: [String: JSONObject] = [:]
     public var onNotification: ((SevnNotification) -> Void)?
+
+    public var computerActivityPublisher: AnyPublisher<[String: JSONObject], Never> {
+        $computerActivity.eraseToAnyPublisher()
+    }
 
     private let clock: () -> Date
     private let replayTimeout: Duration
@@ -67,11 +75,13 @@ public final class Session: ObservableObject {
 
     private var updateTask: Task<Void, Never>?
     private var started = false
+    private var startsInProgress = 0
     private var syncing = false
     private var syncEpoch = 0
     private var syncAbortReason: String?
     private var pendingRefresh = false
-    private var welcomeCount = 0
+    /// Bumped by every welcome: a new one means the host dropped this client's screen views.
+    @Published public private(set) var welcomeCount = 0
     private var firstWelcomeProcessed = false
     private var welcomeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var welcomeAborted = false
@@ -136,11 +146,15 @@ public final class Session: ObservableObject {
         lastSeq = (try? eventLog.lastSeq()) ?? 0
         streaming = [:]
         waitingQuestions = []
+        computerActivity = [:]
+        screenSessions = [:]
     }
 
     // MARK: - Lifecycle
 
     public func start() async throws {
+        startsInProgress += 1
+        defer { startsInProgress -= 1 }
         if !started {
             started = true
             welcomeAborted = false
@@ -238,6 +252,8 @@ public final class Session: ObservableObject {
             replayBarrier = nil
             barrier.continuation.resume(throwing: SyncAbortedError(reason: "stopped"))
         }
+        computerActivity = [:]
+        screenSessions = [:]
         await connection.close()
         status = .closed
     }
@@ -248,8 +264,12 @@ public final class Session: ObservableObject {
             status = next
             if next == .connected {
                 lastError = nil
-            } else if syncing {
-                abortActiveSync(reason: "connection \(next.rawValue)")
+            } else {
+                screenSessions = [:]
+                computerActivity = [:]
+                if syncing {
+                    abortActiveSync(reason: "connection \(next.rawValue)")
+                }
             }
             if started && firstWelcomeProcessed,
                let fallback = Self.terminalStatusMessage(next) {
@@ -280,6 +300,8 @@ public final class Session: ObservableObject {
         switch frame {
         case .welcome(let welcome):
             let isFirst = !firstWelcomeProcessed
+            screenSessions = [:]
+            computerActivity = [:]
             if syncing {
                 abortActiveSync(reason: "new welcome")
                 pendingRefresh = true
@@ -297,7 +319,8 @@ public final class Session: ObservableObject {
             }
             welcomeCount += 1
             status = .connected
-            if !isFirst && !syncing {
+            // A running start() syncs after the first welcome itself; a failed one never will.
+            if (!isFirst || startsInProgress == 0) && !syncing {
                 Task { @MainActor [weak self] in
                     try? await self?.refreshAndSync()
                 }
@@ -529,12 +552,30 @@ public final class Session: ObservableObject {
             if let info = try? await calls.systemInfo() {
                 try ensureSyncActive(epoch)
                 hostInfo = info
+                // Events only report changes; this restores the indicator for views that
+                // were already open. Buffered events apply on top of it.
+                screenSessions = Self.activeScreenSessions(info)
             }
         } catch {
             await endEventBufferingAndFlush(epoch: epoch)
             throw error
         }
         await endEventBufferingAndFlush(epoch: epoch)
+    }
+
+    private static func activeScreenSessions(_ info: SystemInfoResult) -> [String: JSONObject] {
+        var active: [String: JSONObject] = [:]
+        for item in info.screen_sessions {
+            active[item.session_id] = [
+                "session_id": .string(item.session_id),
+                "bot_id": .string(item.bot_id),
+                "source": .string(item.source.rawValue),
+                "mode": .string(item.mode.rawValue),
+                "control": .bool(item.control),
+                "open": .bool(true),
+            ]
+        }
+        return active
     }
 
     /// Re-read `user.ask` questions from `fleet.overview` (pending.list returns only approvals).
@@ -570,6 +611,8 @@ public final class Session: ObservableObject {
                     surfaceVersions = [:]
                     streaming = [:]
                     waitingQuestions = []
+                    computerActivity = [:]
+                    screenSessions = [:]
                     bufferedEvents.removeAll()
                     bufferedSeqs.removeAll()
                     lastSeq = 0
@@ -606,6 +649,8 @@ public final class Session: ObservableObject {
                 surfaceVersions = [:]
                 streaming = [:]
                 waitingQuestions = []
+                computerActivity = [:]
+                screenSessions = [:]
                 lastSeq = reset
                 bufferedEvents.removeAll { $0.seq <= reset }
                 bufferedSeqs = bufferedSeqs.filter { $0 > reset }
@@ -923,6 +968,18 @@ public final class Session: ObservableObject {
             if let name = data["name"]?.stringValue {
                 let status = data["status"]?.stringValue ?? "saved"
                 secretReceipts[name] = status
+            }
+        case "computer.action":
+            if let botID = data["bot_id"]?.stringValue {
+                computerActivity[botID] = data
+            }
+        case "screen.session":
+            if let sessionID = data["session_id"]?.stringValue {
+                if data["open"]?.boolValue == false {
+                    screenSessions.removeValue(forKey: sessionID)
+                } else {
+                    screenSessions[sessionID] = data
+                }
             }
         case "notify":
             let notification = SevnNotification(

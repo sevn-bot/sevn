@@ -14,6 +14,7 @@ import {
   openConnection,
   type ProtocolEvent,
   type ScreencastHandler,
+  type ScreenVideoHandler,
 } from "./connection.ts";
 import { DirectUrlRefused } from "./errors.ts";
 import { platform } from "./platform.ts";
@@ -58,6 +59,8 @@ type Entry = {
   ticks: { kind: string; handler: TickHandler }[];
   /** Screencast subscriptions; re-attached when the host reconnects. */
   screencasts: { handler: ScreencastHandler; off: (() => void) | null }[];
+  /** Screen-video subscriptions; re-attached when the host reconnects. */
+  screenVideos: { handler: ScreenVideoHandler; off: (() => void) | null }[];
 };
 
 /** Statuses the client never leaves on its own: the user has to act (re-pair, fix the URL). */
@@ -82,6 +85,7 @@ export function createHosts(options: {
       lastSeq: 0,
       ticks: [],
       screencasts: [],
+      screenVideos: [],
     });
   }
   const handlers: HostEventHandler[] = [];
@@ -172,6 +176,9 @@ export function createHosts(options: {
     for (const viewer of entry.screencasts) {
       viewer.off = connection.onScreencast(viewer.handler);
     }
+    for (const viewer of entry.screenVideos) {
+      viewer.off = connection.onScreenVideo?.(viewer.handler) ?? null;
+    }
     connection.onStatus((next) => {
       if (entry.connection === connection) {
         setStatus(entry, next);
@@ -194,6 +201,14 @@ export function createHosts(options: {
     });
   }
 
+  function clearScreenVideos(entry: Entry): void {
+    for (const viewer of entry.screenVideos) {
+      viewer.off?.();
+      viewer.off = null;
+      viewer.handler(null);
+    }
+  }
+
   function suspend(entry: Entry): void {
     const connection = entry.connection;
     if (connection === null || FINAL.has(entry.status)) {
@@ -204,6 +219,7 @@ export function createHosts(options: {
       viewer.off?.();
       viewer.off = null;
     }
+    clearScreenVideos(entry);
     setStatus(entry, "idle");
     connection.close();
   }
@@ -239,6 +255,9 @@ export function createHosts(options: {
       speak: (messageId) =>
         entries.get(hostId)?.connection?.speak(messageId) ??
         Promise.reject(new Error("not connected")),
+      enableScreenVideo: () =>
+        entries.get(hostId)?.connection?.enableScreenVideo?.() ??
+        Promise.resolve(),
       onScreencast: (handler) => {
         const entry = entries.get(hostId);
         if (entry === undefined) {
@@ -253,6 +272,25 @@ export function createHosts(options: {
           const index = entry.screencasts.indexOf(viewer);
           if (index >= 0) {
             entry.screencasts.splice(index, 1);
+          }
+          viewer.off?.();
+          viewer.off = null;
+        };
+      },
+      onScreenVideo: (handler) => {
+        const entry = entries.get(hostId);
+        if (entry === undefined) {
+          return () => undefined;
+        }
+        const viewer = {
+          handler,
+          off: entry.connection?.onScreenVideo?.(handler) ?? null,
+        };
+        entry.screenVideos.push(viewer);
+        return () => {
+          const index = entry.screenVideos.indexOf(viewer);
+          if (index >= 0) {
+            entry.screenVideos.splice(index, 1);
           }
           viewer.off?.();
           viewer.off = null;
@@ -328,6 +366,7 @@ export function createHosts(options: {
           viewer.off?.();
           viewer.off = null;
         }
+        clearScreenVideos(entry);
         setStatus(entry, "idle");
         connection?.close();
       }

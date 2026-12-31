@@ -61,6 +61,9 @@ final class TestHost: @unchecked Sendable {
             }
             environment["SEVN_LINK__BINARY"] = binary.path
             environment["SEVN_LINK__ENABLED"] = "1"
+        } else {
+            environment.removeValue(forKey: "SEVN_LINK__BINARY")
+            environment["SEVN_LINK__ENABLED"] = "0"
         }
         process.environment = environment
         process.standardOutput = logHandle

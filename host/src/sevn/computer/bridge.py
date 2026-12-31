@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from mcp import types
 
+from sevn.computer import control
 from sevn.computer.approvals import require_approval
 from sevn.computer.errors import ComputerError
 from sevn.computer.gateway import require_enabled, run_action
@@ -36,6 +37,7 @@ async def call_bridged(deps: TurnDeps, name: str, args: Args) -> tuple[list[obje
     memory = memory_for(deps.agent_id)
     try:
         bot, _ = await require_enabled(deps.bot_id)
+        control.require_not_paused(bot.id)
         reason = risk(name, args, memory)
         if reason is not None and asks(bot):
             await require_approval(deps.turn_id, deps.agent_id, name, args, reason)

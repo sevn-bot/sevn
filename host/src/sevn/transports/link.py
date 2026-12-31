@@ -67,6 +67,15 @@ class LinkSignallingError(LinkError):
     """A signalling call had no matching connection or timed out."""
 
 
+class ScreenAttachError(LinkError):
+    """The sidecar or capture backend refused to start screen video."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(message)
+
+
 def _frame_bytes(kind: int, payload: dict[str, object]) -> bytes:
     body = bytes((kind,)) + json.dumps(payload, separators=(",", ":")).encode("utf-8")
     if len(body) > MAX_FRAME_BYTES:
@@ -96,6 +105,11 @@ async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, dict[str, obje
     if not isinstance(payload, dict):
         raise LinkError("frame payload is not an object")
     return kind, cast("dict[str, object]", payload)
+
+
+def binary_path(settings: Settings) -> Path | None:
+    """The configured or managed sevn-link binary for screenshot/capture probes."""
+    return _resolve_binary(settings, Paths.from_env())
 
 
 def _resolve_binary(settings: Settings, paths: Paths) -> Path | None:
@@ -268,6 +282,7 @@ class LinkSupervisor:
         self._stopping = False
         self._supervise_task: asyncio.Task[None] | None = None
         self._offers: dict[str, _PendingOffer] = {}
+        self._screen_requests: dict[str, asyncio.Future[dict[str, object]]] = {}
         self._connections: dict[str, _ConnectionRecord] = {}
         self._edge_url = settings.edge.url
         self._edge_key_path: Path | None = (
@@ -277,6 +292,7 @@ class LinkSupervisor:
         self._metrics: dict[str, dict[str, object]] = {}
         self._client_tasks: set[asyncio.Task[None]] = set()
         self._edge_tasks: set[asyncio.Task[None]] = set()
+        self._screen_tasks: set[asyncio.Task[None]] = set()
         self._pending_edge_pairs: dict[str, _PendingEdgePair] = {}
         self._edge_pair_steps: set[asyncio.Task[Any]] = set()
 
@@ -497,6 +513,7 @@ class LinkSupervisor:
             with suppress(asyncio.CancelledError):
                 await task
         self._edge_tasks.clear()
+        await asyncio.gather(*self._screen_tasks, return_exceptions=True)
         await asyncio.gather(*self._edge_pair_steps, return_exceptions=True)
         await self._drain_pending_edge_pairs()
         self._connections.clear()
@@ -547,6 +564,10 @@ class LinkSupervisor:
                 str(self.socket_path),
                 "--log-json",
             ]
+            if self.settings.screen.enabled is False:
+                args.extend(["--screen-source", "none"])
+            elif self.settings.screen.test_pattern:
+                args.extend(["--screen-source", "test-pattern"])
             if self._edge_url is not None and self._edge_key_path is not None:
                 args.extend(
                     [
@@ -678,6 +699,18 @@ class LinkSupervisor:
                 if not offer.future.done():
                     offer.future.set_exception(LinkUnavailable("sevn-link disconnected"))
             self._offers.clear()
+            for waiter in list(self._screen_requests.values()):
+                if not waiter.done():
+                    waiter.set_result(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "link_unavailable",
+                                "message": "sevn-link disconnected",
+                            },
+                        }
+                    )
+            self._screen_requests.clear()
             for record in list(self._connections.values()):
                 record.connection.feed_close(1006, "link gone")
             self._metrics.clear()
@@ -748,6 +781,87 @@ class LinkSupervisor:
             payload["sdp_mline_index"] = sdp_mline_index
         await self._send_frame(KIND_SIGNAL, {"conn_id": conn_id, "json": payload})
 
+    async def screen_attach(self, session: Session, attach: bool) -> None:
+        """Tell sevn-link that an owner-scoped screen session wants frames (plan 0075 D3).
+
+        Attaching waits for the sidecar's capture-start response and raises
+        :class:`ScreenAttachError` when capture cannot start (permission, asleep
+        display, unsupported source or a dead peer).
+        """
+        if session.scope != "owner":
+            if attach:
+                raise ScreenAttachError("forbidden", "screen access requires the owner scope")
+            return
+        if self.settings.screen.enabled is False:
+            if attach:
+                raise ScreenAttachError("not_available", "screen capture is turned off")
+            return
+        conn_id = self._session_conn.get(id(session))
+        if conn_id is None:
+            conn_id = next(
+                (cid for cid, record in self._connections.items() if record.session is session),
+                None,
+            )
+        if conn_id is None:
+            if attach:
+                raise ScreenAttachError(
+                    "not_available", "screen video requires an active sevn-link connection"
+                )
+            return
+        if not attach:
+            with suppress(LinkError):
+                await self._send_frame(
+                    KIND_SIGNAL,
+                    {
+                        "conn_id": conn_id,
+                        "json": {"kind": "screen", "attach": False},
+                    },
+                )
+            return
+        request_id = f"screen_{secrets.token_hex(8)}"
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[dict[str, object]] = loop.create_future()
+        self._screen_requests[request_id] = future
+        try:
+            try:
+                await self._send_frame(
+                    KIND_SIGNAL,
+                    {
+                        "conn_id": conn_id,
+                        "json": {
+                            "kind": "screen",
+                            "attach": True,
+                            "request_id": request_id,
+                        },
+                    },
+                )
+            except (LinkError, OSError) as exc:
+                raise ScreenAttachError(
+                    "link_unavailable", f"screen video link is unavailable: {exc}"
+                ) from exc
+            try:
+                body = await asyncio.wait_for(future, timeout=10.0)
+            except TimeoutError as exc:
+                raise ScreenAttachError(
+                    "not_available", "screen capture did not start in time"
+                ) from exc
+        finally:
+            self._screen_requests.pop(request_id, None)
+        if body.get("ok") is True:
+            return
+        code = "not_available"
+        message = "could not start screen capture"
+        error = body.get("error")
+        if isinstance(error, dict):
+            detail = cast("dict[str, object]", error)
+            raw_code = detail.get("code")
+            raw_message = detail.get("message")
+            if isinstance(raw_code, str) and raw_code:
+                code = raw_code
+            if isinstance(raw_message, str) and raw_message:
+                message = raw_message
+        raise ScreenAttachError(code, message)
+
     async def close_session(self, session: Session) -> None:
         conn_id = self._session_conn.get(id(session))
         if conn_id is None:
@@ -799,6 +913,21 @@ class LinkSupervisor:
             KIND_CONN_CLOSE, {"conn_id": conn_id, "code": code, "reason": reason}
         )
 
+    def _on_screen_lost(self, conn_id: str, body: dict[str, object]) -> None:
+        """End the connection's video views: nothing is captured for them any more."""
+        record = self._connections.get(conn_id)
+        if record is None:
+            return
+        error = body.get("error")
+        detail = cast("dict[str, object]", error) if isinstance(error, dict) else {}
+        logger.warning("screen capture lost: {message}", message=str(detail.get("message", "")))
+        from sevn.computer import screen as screen_service
+
+        # Closing a view writes to the sidecar and the database, so the read loop goes on.
+        task = asyncio.create_task(screen_service.end_video_sessions(record.session))
+        self._screen_tasks.add(task)
+        task.add_done_callback(self._screen_tasks.discard)
+
     async def _dispatch(self, kind: int, payload: dict[str, object]) -> None:
         conn_id = str(payload.get("conn_id", ""))
         if kind == KIND_SIGNAL:
@@ -816,6 +945,14 @@ class LinkSupervisor:
                     return
                 candidates = [str(item) for item in cast("list[object]", raw_candidates)]
                 offer.future.set_result({"answer_sdp": sdp, "candidates": candidates})
+            elif body.get("kind") == "screen":
+                request_id = body.get("request_id")
+                if isinstance(request_id, str):
+                    waiter = self._screen_requests.pop(request_id, None)
+                    if waiter is not None and not waiter.done():
+                        waiter.set_result(body)
+                elif body.get("lost") is True:
+                    self._on_screen_lost(conn_id, body)
             return
         if kind == KIND_CONN_OPEN:
             await self._on_conn_open(conn_id, payload)
@@ -998,6 +1135,7 @@ class LinkSupervisor:
             owner_id=id(offer.session),
         )
         self._connections[conn_id] = record
+        self._session_conn[id(adopted)] = conn_id
         adopted.on_close(lambda: self._forget_connection(conn_id))
         record.task = asyncio.create_task(adopted.run_adopted())
 
@@ -1028,6 +1166,7 @@ class LinkSupervisor:
         )
         record = _ConnectionRecord(connection=connection, session=session, owner_id=0)
         self._connections[conn_id] = record
+        self._session_conn[id(session)] = conn_id
         session.on_close(lambda: self._forget_connection(conn_id))
         record.task = asyncio.create_task(session.run())
 

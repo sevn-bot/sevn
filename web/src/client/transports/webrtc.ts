@@ -20,6 +20,9 @@ export type LinkUpgradeOptions = {
   onRpcText: (text: string) => void;
   onEventsText: (text: string) => void;
   onFilesBinary?: (data: ArrayBuffer) => void;
+  onVideoTrack?: (stream: MediaStream) => void;
+  /** Add the recvonly screen-video transceiver (only when a screen is being viewed). */
+  withVideo?: boolean;
   onOpen: () => void;
   onFallback: (reason: string) => void;
   iceTimeoutMs?: number;
@@ -51,6 +54,34 @@ function messageText(data: unknown): string {
   return String(data);
 }
 
+function attachVideoReceiver(
+  pc: RTCPeerConnection,
+  withVideo: boolean | undefined,
+  onVideoTrack: ((stream: MediaStream) => void) | undefined,
+): void {
+  const transceiverPc = pc as RTCPeerConnection & {
+    addTransceiver?: (
+      kind: string,
+      init?: {
+        direction?: "recvonly" | "sendonly" | "sendrecv" | "inactive";
+      },
+    ) => unknown;
+  };
+  if (
+    withVideo === true &&
+    typeof transceiverPc.addTransceiver === "function"
+  ) {
+    transceiverPc.addTransceiver("video", { direction: "recvonly" });
+  }
+  pc.ontrack = (event: RTCTrackEvent) => {
+    if (event.track.kind !== "video" || onVideoTrack === undefined) {
+      return;
+    }
+    const stream = event.streams[0] ?? new MediaStream([event.track]);
+    onVideoTrack(stream);
+  };
+}
+
 export class WebRtcTransport {
   private readonly options: LinkUpgradeOptions;
   private readonly pc: RTCPeerConnection;
@@ -71,6 +102,7 @@ export class WebRtcTransport {
     this.pc.ondatachannel = (event: RTCDataChannelEvent) => {
       this.acceptDynamicChannel(event.channel);
     };
+    attachVideoReceiver(this.pc, options.withVideo, options.onVideoTrack);
     this.channels = new Map();
     for (let index = 0; index < LABELS.length; index += 1) {
       const label = LABELS[index];
@@ -295,13 +327,21 @@ export class WebRtcTransport {
     if (this.closed) {
       return;
     }
+    this.closeLocal();
+    void this.options.call("link.close", {}).catch(() => undefined);
+  }
+
+  /** Tear down the peer locally without sending `link.close` (renegotiating a new link). */
+  closeLocal(): void {
+    if (this.closed) {
+      return;
+    }
     this.closed = true;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
     this.teardown();
-    void this.options.call("link.close", {}).catch(() => undefined);
   }
 }
 
@@ -354,6 +394,8 @@ export type EdgeTransportOptions = {
   caps?: () => Promise<string[]>;
   onFrame: (channel: "rpc" | "events", text: string) => void;
   onBinary?: (data: ArrayBuffer) => void;
+  onVideoTrack?: (stream: MediaStream) => void;
+  withVideo?: boolean;
   onOpen: () => void;
   onFallback: (reason: string) => void;
   PeerConnection?: typeof RTCPeerConnection;
@@ -403,6 +445,7 @@ export class EdgeWebRtcTransport {
       // D6: remote edge connections are relay-only; never leak host/srflx candidates.
       iceTransportPolicy: options.iceTransportPolicy ?? "relay",
     });
+    attachVideoReceiver(this.pc, options.withVideo, options.onVideoTrack);
     this.channels = new Map();
     this.pc.ondatachannel = (event: RTCDataChannelEvent) => {
       this.acceptDynamicChannel(event.channel);

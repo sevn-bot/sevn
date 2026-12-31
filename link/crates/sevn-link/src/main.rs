@@ -1,7 +1,7 @@
 //! `sevn-link` binary entry point.
 
-use sevn_link::bridge;
 use sevn_link::config::Config;
+use sevn_link::{bridge, selftest};
 use tracing_subscriber::EnvFilter;
 
 fn init_logging(json: bool) {
@@ -22,7 +22,15 @@ fn init_logging(json: bool) {
 
 #[tokio::main]
 async fn main() {
-    let config = match Config::parse(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("selftest") {
+        if let Err(err) = selftest::run(&args[1..]) {
+            eprintln!("sevn-link selftest: {err}");
+            std::process::exit(2);
+        }
+        return;
+    }
+    let config = match Config::parse(args) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("sevn-link: {err}");

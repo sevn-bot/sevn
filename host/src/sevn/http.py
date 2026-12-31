@@ -48,6 +48,7 @@ import sevn.api.pairing as pairing_api
 import sevn.api.pending as pending_api
 import sevn.api.push as push_api
 import sevn.api.routines as routine_api
+import sevn.api.screen as screen_api
 import sevn.api.shares as share_api
 import sevn.api.skills as skill_api
 import sevn.api.voice as voice_api
@@ -58,6 +59,7 @@ from sevn import __version__, control
 from sevn.api.hooks import hooks_router
 from sevn.browser.lifecycle import close_all as close_browsers
 from sevn.computer.gateway import close_computer
+from sevn.computer.screen import close_orphaned_sessions
 from sevn.config import HttpSettings, Settings
 from sevn.contracts.errors import ProtocolError
 from sevn.domain.agents import expire_agents
@@ -153,6 +155,13 @@ _REGISTERED = (
     browser_api.browser_view_close,
     browser_api.browser_input,
     browser_api.browser_assist_done,
+    screen_api.screen_sources,
+    screen_api.screen_open,
+    screen_api.screen_control,
+    screen_api.screen_close,
+    screen_api.screen_snapshot,
+    screen_api.screen_input,
+    screen_api.screen_stop_bot,
     share_api.shares_create,
     share_api.shares_list,
     share_api.shares_revoke,
@@ -414,6 +423,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     retention = asyncio.create_task(_retain_loop(outbox, oplog))
     try:
         state.hub = Hub(outbox, oplog)
+        await close_orphaned_sessions(state.hub)
         await recover_interrupted(state.hub)
         recovered = await recover()
         worker = bind(state.hub)

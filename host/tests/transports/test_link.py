@@ -580,6 +580,71 @@ async def test_reused_session_id_still_closes_its_link(
     assert frames[-1] == KIND_CONN_CLOSE
 
 
+async def test_screen_attach_round_trips_capture_start_result(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.protocol.session import Session
+    from sevn.transports.link import KIND_SIGNAL, LinkSupervisor, ScreenAttachError
+
+    sent: list[dict[str, object]] = []
+    outcomes: list[dict[str, object]] = []
+
+    async def record(self: LinkSupervisor, kind: int, payload: dict[str, object]) -> None:
+        assert kind == KIND_SIGNAL
+        signal = payload["json"]
+        assert isinstance(signal, dict)
+        body = dict(signal)
+        sent.append(body)
+        if body.get("attach") is True:
+            request_id = body["request_id"]
+            assert isinstance(request_id, str)
+            await self._dispatch(
+                KIND_SIGNAL,
+                {
+                    "conn_id": payload["conn_id"],
+                    "json": {
+                        "kind": "screen",
+                        "request_id": request_id,
+                        **outcomes.pop(0),
+                    },
+                },
+            )
+
+    monkeypatch.setenv("SEVN_HOME", str(home))
+    monkeypatch.setattr(LinkSupervisor, "ready", property(lambda self: True))
+    monkeypatch.setattr(LinkSupervisor, "_send_frame", record)
+    hub: Any = None
+    supervisor: Any = LinkSupervisor(paths=Paths.from_env(), hub=hub, settings=Settings())
+    session: Any = Session.for_test(scope="owner")
+    supervisor._session_conn[id(session)] = "conn-screen"
+
+    outcomes.append({"ok": True})
+    await supervisor.screen_attach(session, True)
+    assert sent[-1]["kind"] == "screen" and sent[-1]["attach"] is True
+    assert isinstance(sent[-1]["request_id"], str)
+    assert supervisor._screen_requests == {}
+
+    outcomes.append(
+        {
+            "ok": False,
+            "error": {
+                "code": "needs_permission",
+                "message": "Screen Recording permission is needed to view this Mac",
+            },
+        }
+    )
+    with pytest.raises(ScreenAttachError) as caught:
+        await supervisor.screen_attach(session, True)
+    assert caught.value.code == "needs_permission"
+    assert caught.value.message == "Screen Recording permission is needed to view this Mac"
+    assert supervisor._screen_requests == {}
+
+    await supervisor.screen_attach(session, False)
+    assert sent[-1] == {"kind": "screen", "attach": False}
+
+
 async def test_link_is_not_ready_before_the_sidecar_hello(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

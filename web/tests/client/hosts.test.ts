@@ -39,6 +39,9 @@ type Hosts = {
   ) => Promise<unknown>;
   client: (hostId: string) => {
     onScreencast: (handler: (frame: Frame) => void) => () => void;
+    onScreenVideo?: (
+      handler: (stream: MediaStream | null) => void,
+    ) => () => void;
     onStatus: (handler: (status: string) => void) => () => void;
   };
 };
@@ -289,6 +292,47 @@ test("an edge profile with a direct URL dials the direct path first", async () =
     expect(dialled[0]).toBe(directUrl);
     expect(dialled.some((url) => url.includes("edge.example"))).toBe(false);
   } finally {
+    hosts.stop();
+  }
+});
+
+test("paired host client exposes screen video subscription across start/stop", async () => {
+  const mock = await stubSockets();
+  const { a } = await twoHosts(mock);
+  const { createHosts } = await loadHosts();
+  const hosts = createHosts({ profiles: [a] });
+  const client = hosts.client("host_a");
+  expect(typeof client.onScreenVideo).toBe("function");
+  expect(typeof client.enableScreenVideo).toBe("function");
+  const received: Array<MediaStream | null> = [];
+  const off = client.onScreenVideo?.((stream) => received.push(stream));
+  await client.enableScreenVideo?.();
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_a") === "connected");
+    off?.();
+  } finally {
+    hosts.stop();
+  }
+  expect(Array.isArray(received)).toBe(true);
+});
+
+test("paired host screen video subscribers receive null when hosts stop", async () => {
+  const mock = await stubSockets();
+  const { a } = await twoHosts(mock);
+  const { createHosts } = await loadHosts();
+  const hosts = createHosts({ profiles: [a] });
+  const client = hosts.client("host_a");
+  const received: Array<MediaStream | null> = [];
+  const off = client.onScreenVideo?.((stream) => received.push(stream));
+  hosts.start();
+  try {
+    await until(() => hosts.status("host_a") === "connected");
+    hosts.stop();
+    await until(() => received.includes(null));
+    expect(received.at(-1)).toBeNull();
+  } finally {
+    off?.();
     hosts.stop();
   }
 });

@@ -239,6 +239,74 @@ final class LinkConnectionTests: XCTestCase {
         XCTAssertTrue(first.keyframe)
     }
 
+    func testScreenMediaDeliversFramesOnEveryStart() async throws {
+        let fixture = try videoFixture()
+        let video = LinkVideo()
+        defer { video.close() }
+        let media = LinkScreenMedia(video: video)
+        let frameDuration = 1_000_000 / UInt64(fixture.fps)
+
+        for pass in 0..<2 {
+            let received = expectation(description: "decoded frame on start \(pass)")
+            let count = TestBox(0)
+            let owner = UUID()
+            media.start(owner: owner) { _ in
+                let seen = count.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if seen == 1 { received.fulfill() }
+            }
+            var timestamp: UInt64 = 0
+            for frame in fixture.frames {
+                let data = try XCTUnwrap(Data(base64Encoded: frame.nal_units))
+                video.onFrame(nalUnits: data, timestampUs: timestamp, keyframe: frame.keyframe)
+                timestamp += frameDuration
+            }
+            await fulfillment(of: [received], timeout: 15)
+            media.stop(owner: owner)
+        }
+    }
+
+    func testScreenMediaStopKeepsAnotherOwnersStream() async throws {
+        let fixture = try videoFixture()
+        let video = LinkVideo()
+        defer { video.close() }
+        let media = LinkScreenMedia(video: video)
+        let firstOwner = UUID()
+        let secondOwner = UUID()
+        let firstFrame = try XCTUnwrap(fixture.frames.first)
+        let firstData = try XCTUnwrap(Data(base64Encoded: firstFrame.nal_units))
+        let firstSeen = expectation(description: "first owner frame")
+        let secondStarted = expectation(description: "second owner frame")
+        let secondAfterStop = expectation(description: "second owner frame after first stops")
+        let firstCount = TestBox(0)
+        let secondCount = TestBox(0)
+        media.start(owner: firstOwner) { _ in
+            let seen = firstCount.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if seen == 1 { firstSeen.fulfill() }
+        }
+        video.onFrame(nalUnits: firstData, timestampUs: 0, keyframe: firstFrame.keyframe)
+        await fulfillment(of: [firstSeen], timeout: 15)
+        media.start(owner: secondOwner) { _ in
+            let seen = secondCount.withLock { value -> Int in
+                value += 1
+                return value
+            }
+            if seen == 1 { secondStarted.fulfill() }
+            if seen == 2 { secondAfterStop.fulfill() }
+        }
+        video.onFrame(nalUnits: firstData, timestampUs: 33_333, keyframe: firstFrame.keyframe)
+        await fulfillment(of: [secondStarted], timeout: 15)
+        media.stop(owner: firstOwner)
+        video.onFrame(nalUnits: firstData, timestampUs: 66_666, keyframe: firstFrame.keyframe)
+        await fulfillment(of: [secondAfterStop], timeout: 15)
+        XCTAssertGreaterThanOrEqual(secondCount.withLock { $0 }, 2)
+    }
+
     private struct DecodeStats {
         var count = 0
         var width = 0

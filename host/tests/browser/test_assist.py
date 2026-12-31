@@ -179,11 +179,43 @@ async def test_assist_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             [{"type": "mouseMoved", "x": 12, "y": 34}],
         ),
         (
+            {"type": "move", "x": 12, "y": 34, "button": 2},
+            "Input.dispatchMouseEvent",
+            [
+                {
+                    "type": "mouseMoved",
+                    "x": 12,
+                    "y": 34,
+                    "button": "right",
+                    "buttons": 2,
+                }
+            ],
+        ),
+        (
+            {"type": "key", "key": "Delete"},
+            "Input.dispatchKeyEvent",
+            [{"type": "keyDown", "key": "Delete"}, {"type": "keyUp", "key": "Delete"}],
+        ),
+        (
             {"type": "click", "x": 10, "y": 20},
             "Input.dispatchMouseEvent",
             [
                 {"type": "mousePressed", "x": 10, "y": 20, "button": "left", "clickCount": 1},
                 {"type": "mouseReleased", "x": 10, "y": 20, "button": "left", "clickCount": 1},
+            ],
+        ),
+        (
+            {"type": "down", "x": 10, "y": 20, "button": 0, "clickCount": 2},
+            "Input.dispatchMouseEvent",
+            [
+                {"type": "mousePressed", "x": 10, "y": 20, "button": "left", "clickCount": 2},
+            ],
+        ),
+        (
+            {"type": "up", "x": 10, "y": 20, "button": 0, "clickCount": 3},
+            "Input.dispatchMouseEvent",
+            [
+                {"type": "mouseReleased", "x": 10, "y": 20, "button": "left", "clickCount": 3},
             ],
         ),
         (
@@ -227,6 +259,8 @@ async def test_input_events_dispatch_to_cdp(
         {"type": "teleport", "x": 1, "y": 1},
         {"type": "click"},
         {"type": "click", "x": "1", "y": 2},
+        {"type": "down", "x": 1, "y": 2, "clickCount": 4},
+        {"type": "up", "x": 1, "y": 2, "clickCount": "2"},
         {"type": "key"},
         {"type": "text", "text": 5},
     ],
@@ -278,3 +312,18 @@ async def test_assist_tool_is_registered_deferred(
     [browser] = [item for item in toolsets_for(bot) if item.name == "browser"]
     assert {"browser.assist", "browser.fill_secret"} <= browser.deferred
     assert set(browser_tools(bot.id, "agent_unused")) >= {"browser.assist", "browser.fill_secret"}
+
+
+async def test_screen_text_and_paste_support_64k(fake_cdp: FakeCDPServer) -> None:
+    from sevn.browser.assist import dispatch_input
+    from sevn.browser.cdp import CDPConnection, CDPSession
+
+    payload = "x" * (64 * 1024)
+    conn = await CDPConnection.connect(fake_cdp.ws_url)
+    try:
+        await dispatch_input(CDPSession(conn, "S1"), {"type": "text", "text": payload})
+        sent = fake_cdp.sent("Input.insertText")
+        assert len(sent) == 1
+        assert len(sent[0]["params"]["text"]) == 64 * 1024
+    finally:
+        await conn.close()

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import secrets
 import time
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,8 +19,8 @@ from sevn.identity import handshake
 from sevn.protocol.hub import Hub
 from sevn.routines.webhooks import MAX_BODY, WebhookError
 from sevn.transports import edge
-from support.memory import memory_host
-from support.pairing import b64u, new_device, owner_client, pair_device
+from support.memory import memory_host, recv_frame, send_frame
+from support.pairing import b64u, call, new_device, op_id, owner_client, pair_device
 
 
 async def _paired(
@@ -398,6 +400,255 @@ async def test_link_supervisor_rejects_unsigned_peer_hello(
         ]
     finally:
         await stack.aclose()
+
+
+@asynccontextmanager
+async def _edge_client(host: Any, device: Any) -> AsyncIterator[tuple[Any, Any]]:
+    from sevn.protocol.session import Session
+    from sevn.transports.memory import pair
+
+    client_fp = handshake.dtls_fingerprint(b"client-edge-cert")
+    host_fp = handshake.dtls_fingerprint(b"host-edge-cert")
+    client, server = pair()
+    session = Session(
+        server,
+        host.hub,
+        token="",
+        queue_limit=host.queue_limit,
+        loopback=False,
+        allowed_hosts=(),
+        dtls_fingerprints=(client_fp, host_fp),
+    )
+    task = asyncio.create_task(session.run())
+    try:
+        await send_frame(
+            client,
+            {
+                "t": "hello",
+                "proto": [1, 1],
+                "client": "web",
+                "device": device.id,
+                "last_seq": 0,
+                "caps": [],
+            },
+        )
+        challenge = await recv_frame(client)
+        assert challenge["t"] == "challenge", challenge
+        nonce = handshake.unb64u(challenge["nonce"])
+        auth = handshake.sign_dtls_auth(device.key, nonce, host_fp, client_fp)
+        await send_frame(client, {"t": "auth", "device_sig": auth})
+        welcome = await recv_frame(client)
+        assert welcome["t"] == "welcome", welcome
+        yield client, session
+    finally:
+        await session.close(1000, "done")
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+@asynccontextmanager
+async def _screen_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    # Linux calls its screen "desktop"; these tests ask for the Mac's "host".
+    monkeypatch.setattr("sevn.computer.screen.host_platform", lambda: "darwin")
+    stack = AsyncExitStack()
+    host = await stack.enter_async_context(
+        memory_host(tmp_path, monkeypatch, config_extra="[screen]\ntest_pattern = true\n")
+    )
+    try:
+        yield host
+    finally:
+        await stack.aclose()
+
+
+@pytest.mark.parametrize("scope", ["member", "read_only"])
+async def test_edge_device_without_owner_scope_is_refused_screen_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    async with _screen_host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        created = await call(
+            owner,
+            "bots.create",
+            {"name": f"Edge {scope}", "op_id": op_id()},
+        )
+        bot = created["r"]
+        device = await pair_device(host, owner, scope=scope)
+        async with _edge_client(host, device) as (client, session):
+            assert session.scope == scope
+            for method, params in (
+                (
+                    "screen.open",
+                    {"bot_id": bot["id"], "source": "host", "mode": "control"},
+                ),
+                ("screen.snapshot", {"bot_id": bot["id"], "source": "host"}),
+                ("screen.control", {"session_id": "scr_missing", "on": True}),
+                (
+                    "screen.input",
+                    {
+                        "session_id": "scr_missing",
+                        "event": {"t": "move", "x": 0.5, "y": 0.5},
+                    },
+                ),
+                ("screen.close", {"session_id": "scr_missing"}),
+            ):
+                response = await call(client, method, params)
+                assert response["e"]["code"] == "forbidden", (method, response)
+
+
+async def test_edge_owner_screen_session_ends_on_close_and_device_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import indicator
+    from sevn.computer import screen as screen_service
+    from sevn.computer.control import is_paused
+    from sevn.transports import link as link_transport
+
+    class StubLink:
+        enabled = True
+
+        async def screen_attach(self, session: object, attach: bool) -> None:
+            return None
+
+    monkeypatch.setattr(link_transport, "active", lambda: StubLink())
+    async with _screen_host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        created = await call(
+            owner,
+            "bots.create",
+            {"name": "Edge owner screen", "op_id": op_id()},
+        )
+        bot = created["r"]
+        device = await pair_device(host, owner, scope="owner")
+        async with _edge_client(host, device) as (client, session):
+            assert session.scope == "owner"
+            opened = await call(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "host", "mode": "control"},
+            )
+            session_id = opened["r"]["session_id"]
+            assert session_id in screen_service._sessions
+            assert is_paused(bot["id"]) is True
+            assert any(item["session_id"] == session_id for item in indicator.active())
+
+            closed = await call(client, "screen.close", {"session_id": session_id})
+            assert closed["r"]["closed"] is True
+            assert session_id not in screen_service._sessions
+            assert is_paused(bot["id"]) is False
+            assert not any(item["session_id"] == session_id for item in indicator.active())
+
+            reopened = await call(
+                client,
+                "screen.open",
+                {"bot_id": bot["id"], "source": "host", "mode": "control"},
+            )
+            second = reopened["r"]["session_id"]
+            assert second in screen_service._sessions
+            assert is_paused(bot["id"]) is True
+            revoked = await call(
+                owner,
+                "devices.revoke",
+                {"id": device.id, "op_id": op_id()},
+            )
+            assert revoked["r"]["revoked_at"] is not None
+            assert second not in screen_service._sessions
+            assert is_paused(bot["id"]) is False
+            assert not any(item["session_id"] == second for item in indicator.active())
+
+
+async def test_edge_owner_screen_attach_reports_capture_failure_and_round_trips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.computer import screen as screen_service
+    from sevn.config import Settings
+    from sevn.paths import Paths
+    from sevn.transports import link as link_transport
+
+    async with _screen_host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        created = await call(
+            owner,
+            "bots.create",
+            {"name": "Edge attach", "op_id": op_id()},
+        )
+        bot = created["r"]
+        device = await pair_device(host, owner, scope="owner")
+        supervisor = link_transport.LinkSupervisor(
+            paths=Paths.from_env(), hub=host.hub, settings=Settings()
+        )
+        supervisor.enabled = True
+        sent: list[tuple[int, dict[str, object]]] = []
+        fail_attach = True
+
+        async def fake_send(kind: int, payload: dict[str, object]) -> None:
+            sent.append((kind, payload))
+            body = payload.get("json")
+            if isinstance(body, dict) and body.get("kind") == "screen":
+                if body.get("attach") is True:
+                    if fail_attach:
+                        await supervisor._dispatch(
+                            link_transport.KIND_SIGNAL,
+                            {
+                                "conn_id": payload["conn_id"],
+                                "json": {
+                                    "kind": "screen",
+                                    "request_id": body["request_id"],
+                                    "ok": False,
+                                    "error": {
+                                        "code": "not_available",
+                                        "message": "the display is asleep",
+                                    },
+                                },
+                            },
+                        )
+                    else:
+                        await supervisor._dispatch(
+                            link_transport.KIND_SIGNAL,
+                            {
+                                "conn_id": payload["conn_id"],
+                                "json": {
+                                    "kind": "screen",
+                                    "request_id": body["request_id"],
+                                    "ok": True,
+                                },
+                            },
+                        )
+
+        monkeypatch.setattr(supervisor, "_send_frame", fake_send)
+        previous = link_transport.active()
+        link_transport.set_active(supervisor)
+        try:
+            async with _edge_client(host, device) as (client, session):
+                conn_id = "edge_peer_screen"
+                supervisor._session_conn[id(session)] = conn_id
+                failed = await call(
+                    client,
+                    "screen.open",
+                    {"bot_id": bot["id"], "source": "host", "mode": "view"},
+                )
+                assert failed["e"]["code"] == "not_available"
+                assert failed["e"]["message"] == "the display is asleep"
+                assert screen_service._sessions == {}
+                assert sent and isinstance(sent[0][1]["json"], dict)
+                assert sent[0][1]["conn_id"] == conn_id
+
+                fail_attach = False
+                opened = await call(
+                    client,
+                    "screen.open",
+                    {"bot_id": bot["id"], "source": "host", "mode": "view"},
+                )
+                session_id = opened["r"]["session_id"]
+                closed = await call(client, "screen.close", {"session_id": session_id})
+                assert closed["r"]["closed"] is True
+                assert any(
+                    isinstance(payload.get("json"), dict) and payload["json"].get("attach") is False
+                    for _, payload in sent
+                )
+        finally:
+            link_transport.set_active(previous)
+            await host.hub.close_device(device.id)
 
 
 async def test_link_supervisor_pair_hello_returns_sealed_response(

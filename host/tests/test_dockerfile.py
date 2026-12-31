@@ -116,6 +116,9 @@ def test_image_builds_and_installs_sevn_link_sidecar(name: str) -> None:
     assert any(
         "cargo build --release --locked" in line and "--bin sevn-link" in line for line in lines
     ), lines
+    link_packages = _installed_packages(lines)
+    assert "g++=4:12.2.0-3" in link_packages, lines
+    assert "libx11-dev" not in link_packages, lines
     _from, final = _final(text)
     copies = [line for line in final if re.match(r"(?i)^COPY\s+(--\S+\s+)*--from=link\b", line)]
     assert copies == [
@@ -371,7 +374,9 @@ def test_entrypoint_starts_xvfb_when_sevn_display_is_set(tmp_path: Path) -> None
     try:
         assert "display=:99" in out
         assert record.is_file(), "Xvfb was not started"
-        assert record.read_text(encoding="utf-8").split()[0] == ":99"
+        args = record.read_text(encoding="utf-8").split()
+        assert args[0] == ":99"
+        assert "-noreset" in args, "a reset when the last client leaves can refuse a capture"
     finally:
         pid_file = record.with_name(record.name + ".pid")
         if pid_file.is_file():

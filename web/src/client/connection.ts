@@ -36,6 +36,7 @@ const EDGE_UNREACHABLE_REASONS = new Set([
 ]);
 const SYNC_LIMIT = 200;
 const EVENT_BUFFER_CAP = 500;
+const SCREEN_VIDEO_DRAIN_MS = 10_000;
 export type MethodName = keyof typeof methods;
 
 type RuntimeName =
@@ -721,6 +722,17 @@ export type MethodParams = PanelParams & {
   "browser.view.close": { view_id: string };
   "browser.input": { bot_id: string } & BrowserInputEvent;
   "browser.assist.done": { assist_id: string; op_id?: string };
+  "screen.sources": { bot_id: string };
+  "screen.open": {
+    bot_id: string;
+    source: ScreenSourceName;
+    mode?: "view" | "control";
+  };
+  "screen.control": { session_id: string; on: boolean };
+  "screen.close": { session_id: string };
+  "screen.snapshot": { bot_id: string; source?: ScreenSourceName };
+  "screen.input": { session_id: string; event: Record<string, unknown> };
+  "screen.stop_bot": { bot_id: string; session_id?: string };
   "routines.list": { bot_id?: string; include_cancelled?: boolean };
   "routines.create": {
     bot_id: string;
@@ -894,6 +906,30 @@ export type MethodResult = PanelMethods & {
   "browser.view.close": { closed: boolean };
   "browser.input": { ok: boolean };
   "browser.assist.done": { done: boolean };
+  "screen.sources": { sources: ScreenSourceInfo[] };
+  "screen.open": {
+    session_id: string;
+    signal: {
+      kind: "screen";
+      session_id: string;
+      source: ScreenSourceName;
+      mode: "view" | "control";
+    };
+  };
+  "screen.control": { ok: boolean; control: boolean; paused: boolean };
+  "screen.close": { closed: boolean };
+  "screen.snapshot": {
+    mime: string;
+    data: string;
+    width: number;
+    height: number;
+  };
+  "screen.input": { ok: boolean };
+  "screen.stop_bot": {
+    turn_id?: string | null;
+    status: string;
+    cancelled: boolean;
+  };
   "routines.list": { routines: Routine[] };
   "routines.create": Routine & { secret?: string | null };
   "routines.update": Routine;
@@ -946,6 +982,16 @@ export type ProtocolEvent = {
   d: Record<string, unknown>;
 };
 
+export type ScreenVideoHandler = (stream: MediaStream | null) => void;
+export type ScreenSourceName = "host" | "browser" | "desktop";
+export type ScreenSourceInfo = {
+  source: ScreenSourceName;
+  available: boolean;
+  status: "available" | "needs_permission" | "unavailable";
+  control: boolean;
+  reason?: string | null;
+};
+
 type VoiceMethods = {
   transcribe: (
     botId: string,
@@ -960,6 +1006,10 @@ export type ClientStatus = Status | "idle" | "refused";
 export type Connection = VoiceMethods & {
   /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
   onScreencast: (handler: ScreencastHandler) => () => void;
+  /** WebRTC screen video tracks (plan 0075 D7). Returns an unsubscribe. */
+  onScreenVideo: (handler: ScreenVideoHandler) => () => void;
+  /** Negotiate the screen video track on the WebRTC link before `screen.open`. */
+  enableScreenVideo?: () => Promise<void>;
   call: <M extends MethodName>(
     method: M,
     params: MethodParams[M],
@@ -985,6 +1035,10 @@ export type Connection = VoiceMethods & {
 export type HostClient = VoiceMethods & {
   /** Screencast frames of a bot's browser view (plan 0060 D5). Returns an unsubscribe. */
   onScreencast?: (handler: ScreencastHandler) => () => void;
+  /** Screen video track updates from sevn-link (plan 0075 D7). */
+  onScreenVideo?: (handler: ScreenVideoHandler) => () => void;
+  /** Negotiate the screen video track on this host's WebRTC link (plan 0075 D7). */
+  enableScreenVideo?: () => Promise<void>;
   /** Connection status changes for this host; called once with the current status. */
   onStatus?: (handler: (status: ClientStatus) => void) => () => void;
   call: <M extends MethodName>(
@@ -1033,6 +1087,8 @@ export type ConnectOptions = {
   transport?: "auto" | "ws";
   /** Test override for the 5 s ICE fallback (0065 D7). */
   iceTimeoutMs?: number;
+  /** Test override for how long a screen-video switch waits for old-link work to drain. */
+  screenVideoDrainMs?: number;
   /** Called from the first status on, so a refusal before `welcome` is seen too. */
   onStatus?: (status: Status) => void;
 };
@@ -1049,6 +1105,8 @@ type EventHandler = (event: ProtocolEvent) => void;
 const tickListeners: Array<{ kind: string; handler: TickHandler }> = [];
 const eventListeners: EventHandler[] = [];
 const screencastListeners: ScreencastHandler[] = [];
+const screenVideoListeners: ScreenVideoHandler[] = [];
+let replayedScreenVideo: MediaStream | null = null;
 const statusListeners: Array<(status: Status | "idle") => void> = [];
 
 let active: Connection | null = null;
@@ -1107,6 +1165,25 @@ export function onScreencast(handler: ScreencastHandler): () => void {
   };
 }
 
+/** Screen video tracks from the serving host's WebRTC link, across reconnects. */
+export function onScreenVideo(handler: ScreenVideoHandler): () => void {
+  screenVideoListeners.push(handler);
+  if (replayedScreenVideo !== null) {
+    handler(replayedScreenVideo);
+  }
+  return () => {
+    const index = screenVideoListeners.indexOf(handler);
+    if (index >= 0) {
+      screenVideoListeners.splice(index, 1);
+    }
+  };
+}
+
+/** Negotiate screen video on the serving host's WebRTC link before opening a screen. */
+export function enableScreenVideo(): Promise<void> {
+  return active?.enableScreenVideo?.() ?? Promise.resolve();
+}
+
 export function onEvent(handler: EventHandler): () => void {
   eventListeners.push(handler);
   active?.onEvent(handler);
@@ -1122,6 +1199,10 @@ export function onEvent(handler: EventHandler): () => void {
 function attachListeners(connection: Connection): void {
   connection.onScreencast((frame) => {
     for (const handler of [...screencastListeners]) handler(frame);
+  });
+  connection.onScreenVideo((stream) => {
+    replayedScreenVideo = stream;
+    for (const handler of [...screenVideoListeners]) handler(stream);
   });
   for (const entry of tickListeners) {
     connection.onTick(entry.kind, entry.handler);
@@ -1179,6 +1260,7 @@ function edgeSocket(
   edge: EdgeConnectOptions,
   device: DeviceAuth,
   lastSeq: number,
+  onVideoTrack: (stream: MediaStream) => void,
 ): WebSocket {
   const listeners = new Map<string, SocketListener[]>();
   const emit = (type: string, event: Record<string, unknown>): void => {
@@ -1208,6 +1290,8 @@ function edgeSocket(
     onBinary: (data) => {
       emit("message", { data });
     },
+    withVideo: true,
+    onVideoTrack,
     onOpen: () => {
       if (readyState === 0) {
         authenticated = true;
@@ -1309,16 +1393,29 @@ function start(
   let capsVersion = 0;
   let linkTransport: WebRtcTransport | null = null;
   let linkActive = false;
+  let usingEdgeTransport = false;
   let linkAttempted = false;
   let linkAllowed = false;
   let linkRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let screenVideoWanted = false;
+  let linkTransportHasVideo = false;
+  let linkDraining = false;
+  const linkDrainWaiters: Array<() => void> = [];
+  let screenVideoSwitch: Promise<void> | null = null;
+  const activeDeviceCalls = new Map<string, "link" | "ws">();
+  let linkWaiters: Array<{
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }> = [];
   const deviceCalls = deviceLink((params) => request("device.upload", params));
   let nextId = 1;
   const buffered = new Map<number, ProtocolEvent>();
   let pending = new Map<string, Pending>();
   const voice = new VoiceFrames();
   const screencast = new ScreencastFrames();
+  let latestScreenVideo: MediaStream | null = null;
   const eventHandlers: Array<(event: ProtocolEvent) => void> = [];
+  const screenVideoHandlers: ScreenVideoHandler[] = [];
   const statusHandlers: Array<(next: Status) => void> =
     options.onStatus === undefined ? [] : [options.onStatus];
   // D6: a paired device trusts a socket only once its challenge verified against the pinned
@@ -1345,6 +1442,64 @@ function start(
     },
     onScreencast(handler) {
       return screencast.subscribe(handler);
+    },
+    onScreenVideo(handler) {
+      screenVideoHandlers.push(handler);
+      if (latestScreenVideo !== null) handler(latestScreenVideo);
+      return () => {
+        const index = screenVideoHandlers.indexOf(handler);
+        if (index >= 0) screenVideoHandlers.splice(index, 1);
+      };
+    },
+    async enableScreenVideo() {
+      if (stopped || status !== "connected") {
+        throw new Error("not connected");
+      }
+      if (!linkAllowed) {
+        throw new Error(
+          "Screen video requires the sevn-link transport on the host",
+        );
+      }
+      if (usingEdgeTransport) {
+        screenVideoWanted = true;
+        return;
+      }
+      if ((options.transport ?? "auto") !== "auto") {
+        throw new Error("Screen video requires the WebRTC transport");
+      }
+      if (
+        linkActive &&
+        !linkDraining &&
+        linkTransport?.isOpen === true &&
+        linkTransportHasVideo
+      ) {
+        return;
+      }
+      if (screenVideoSwitch !== null) {
+        await screenVideoSwitch;
+        return;
+      }
+      const attempt = switchToScreenVideo();
+      screenVideoSwitch = attempt;
+      try {
+        await attempt;
+      } catch (error) {
+        if (
+          !(
+            linkActive &&
+            !linkDraining &&
+            linkTransport?.isOpen === true &&
+            linkTransportHasVideo
+          )
+        ) {
+          screenVideoWanted = false;
+        }
+        throw error;
+      } finally {
+        if (screenVideoSwitch === attempt) {
+          screenVideoSwitch = null;
+        }
+      }
     },
     async transcribe(botId, audio, agentId) {
       const current = socket;
@@ -1397,6 +1552,7 @@ function start(
     },
     close() {
       stopped = true;
+      settleLinkWaiters(new Error("closed"));
       stopCaps();
       if (linkRetryTimer !== undefined) {
         clearTimeout(linkRetryTimer);
@@ -1405,7 +1561,11 @@ function start(
       linkTransport?.close();
       linkTransport = null;
       linkActive = false;
+      linkTransportHasVideo = false;
+      linkDraining = false;
+      activeDeviceCalls.clear();
       deviceCalls.dropAll();
+      notifyLinkDrain();
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
@@ -1431,6 +1591,7 @@ function start(
       if (stopInflight === stop) {
         stopInflight = null;
       }
+      dropScreenVideo();
       fail(new Error("closed"));
     },
   };
@@ -1483,10 +1644,21 @@ function start(
     rejectReady(error);
   }
 
+  /**
+   * The peer connection is gone, so its video is too. A closed view keeps the stream: a
+   * link delivers its one video track once, and the next view on that link needs it.
+   */
+  function dropScreenVideo(): void {
+    if (latestScreenVideo === null) return;
+    latestScreenVideo = null;
+    for (const handler of [...screenVideoHandlers]) handler(null);
+  }
+
   /** Stop for good: a refusal the client must not retry. */
   function halt(error: Error, next: Status): void {
     stopped = true;
     stopCaps();
+    activeDeviceCalls.clear();
     deviceCalls.dropAll();
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -1507,6 +1679,7 @@ function start(
       current.close();
     }
     emitStatus(next);
+    dropScreenVideo();
     fail(error);
   }
 
@@ -1522,7 +1695,13 @@ function start(
     }
     try {
       if (edge !== undefined && device !== undefined) {
-        return { socket: edgeSocket(edge, device, lastSeq), direct: false };
+        return {
+          socket: edgeSocket(edge, device, lastSeq, (stream) => {
+            latestScreenVideo = stream;
+            for (const handler of [...screenVideoHandlers]) handler(stream);
+          }),
+          direct: false,
+        };
       }
       return { socket: new WebSocket(url), direct: false };
     } catch (error) {
@@ -1605,6 +1784,7 @@ function start(
       return;
     }
     const { socket: next, direct } = opened;
+    usingEdgeTransport = edge !== undefined && device !== undefined && !direct;
     socket = next;
     next.binaryType = "arraybuffer";
     if (connectTimer !== undefined) {
@@ -1793,11 +1973,7 @@ function start(
       }
       welcomed = true;
       void catchUp(lastSeq).catch(() => undefined);
-      if (
-        edge === undefined &&
-        Array.isArray(frame.caps) &&
-        frame.caps.includes("link")
-      ) {
+      if (Array.isArray(frame.caps) && frame.caps.includes("link")) {
         linkAllowed = true;
       }
       maybeStartLink();
@@ -1812,14 +1988,22 @@ function start(
     }
     if (frame.t === "device.call") {
       // D4: the answer goes back on the socket the call came in on.
+      const callId = typeof frame.call_id === "string" ? frame.call_id : null;
+      if (callId !== null) {
+        activeDeviceCalls.set(callId, "ws");
+      }
       deviceCalls.answer(frame, (text) => {
         if (socket === from && from.readyState === WebSocket.OPEN) {
           from.send(text);
         }
+        forgetActiveDeviceCall(callId);
       });
       return;
     }
     if (frame.t === "device.cancel") {
+      if (typeof frame.call_id === "string") {
+        forgetActiveDeviceCall(frame.call_id);
+      }
       deviceCalls.cancel(frame);
       return;
     }
@@ -1842,22 +2026,25 @@ function start(
       clearTimeout(connectTimer);
       connectTimer = undefined;
     }
-    if (linkRetryTimer !== undefined) {
-      clearTimeout(linkRetryTimer);
-      linkRetryTimer = undefined;
-    }
+    clearLinkRetry();
     if (linkTransport !== null) {
       linkTransport.close();
       linkTransport = null;
     }
+    linkTransportHasVideo = false;
+    linkDraining = false;
+    activeDeviceCalls.clear();
     if (linkActive) {
       linkActive = false;
       emitLocalEvent("transport.fallback", { reason: "ws_closed" });
     }
+    dropScreenVideo();
     linkAttempted = false;
     linkAllowed = false;
+    settleLinkWaiters(new Error("connection closed"));
     deviceCalls.dropAll();
     rejectPending(new Error("closed"));
+    notifyLinkDrain();
     if (stopped) {
       return;
     }
@@ -1896,7 +2083,18 @@ function start(
     params: MethodParams[M],
   ): Promise<MethodResult[M]> {
     const current = socket;
-    const useLink = linkActive && linkTransport?.isOpen === true;
+    const uploadParams: Record<string, unknown> | null = isRecord(params)
+      ? (params as Record<string, unknown>)
+      : null;
+    const uploadCallId = uploadParams?.call_id;
+    const boundToLink =
+      method === "device.upload" &&
+      typeof uploadCallId === "string" &&
+      activeDeviceCalls.get(uploadCallId) === "link";
+    const useLink =
+      (!linkDraining || boundToLink) &&
+      linkActive &&
+      linkTransport?.isOpen === true;
     if (
       !useLink &&
       (current === null || current.readyState !== WebSocket.OPEN)
@@ -1939,6 +2137,7 @@ function start(
       pending.delete(id);
       waiter.reject(error);
     }
+    notifyLinkDrain();
   }
 
   function emitLocalEvent(kind: string, data: Record<string, unknown>): void {
@@ -1976,18 +2175,223 @@ function start(
       return;
     }
     if (frame.t === "device.call") {
+      const callId = typeof frame.call_id === "string" ? frame.call_id : null;
+      if (callId !== null) {
+        activeDeviceCalls.set(callId, "link");
+      }
       deviceCalls.answer(frame, (reply) => {
         if (linkActive && linkTransport?.sendRpc(reply) === true) {
+          forgetActiveDeviceCall(callId);
           return;
         }
         if (socket !== null && socket.readyState === WebSocket.OPEN) {
           socket.send(reply);
         }
+        forgetActiveDeviceCall(callId);
       });
       return;
     }
     if (frame.t === "device.cancel") {
+      if (typeof frame.call_id === "string") {
+        forgetActiveDeviceCall(frame.call_id);
+      }
       deviceCalls.cancel(frame);
+    }
+  }
+
+  function settleLinkWaiters(error?: Error): void {
+    const waiters = linkWaiters;
+    linkWaiters = [];
+    for (const waiter of waiters) {
+      if (error === undefined) {
+        waiter.resolve();
+      } else {
+        waiter.reject(error);
+      }
+    }
+  }
+
+  function clearLinkRetry(): void {
+    if (linkRetryTimer !== undefined) {
+      clearTimeout(linkRetryTimer);
+      linkRetryTimer = undefined;
+    }
+  }
+
+  function forgetActiveDeviceCall(callId: string | null): void {
+    if (callId !== null && activeDeviceCalls.delete(callId)) {
+      notifyLinkDrain();
+    }
+  }
+
+  function clearLinkDeviceCalls(): void {
+    const active: string[] = [];
+    for (const [callId, side] of activeDeviceCalls) {
+      if (side === "link") {
+        active.push(callId);
+      }
+    }
+    if (active.length === 0) {
+      return;
+    }
+    for (const callId of active) {
+      activeDeviceCalls.delete(callId);
+    }
+    for (const callId of active) {
+      deviceCalls.cancel({ call_id: callId });
+    }
+    notifyLinkDrain();
+  }
+
+  function linkHasPendingWork(): boolean {
+    // A device call that came in over the WebSocket does not use the link.
+    if ([...activeDeviceCalls.values()].includes("link")) {
+      return true;
+    }
+    for (const waiter of pending.values()) {
+      if (waiter.transport === "link") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function notifyLinkDrain(): void {
+    for (const wake of [...linkDrainWaiters]) {
+      wake();
+    }
+  }
+
+  function waitForLinkDrain(timeoutMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!linkHasPendingWork()) {
+        resolve(true);
+        return;
+      }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (idle: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+        const index = linkDrainWaiters.indexOf(check);
+        if (index >= 0) {
+          linkDrainWaiters.splice(index, 1);
+        }
+        resolve(idle);
+      };
+      const check = () => {
+        if (!linkHasPendingWork()) {
+          finish(true);
+        }
+      };
+      timer = setTimeout(() => finish(false), Math.max(0, timeoutMs));
+      linkDrainWaiters.push(check);
+    });
+  }
+
+  function waitForLinkOpen(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      linkWaiters.push({ resolve, reject });
+    });
+  }
+
+  function screenVideoBusyError(): Error {
+    return new Error(
+      "Screen video needs to reconnect the WebRTC link, but it is still busy with active work. " +
+        "Your work is still running; try again in a moment.",
+    );
+  }
+
+  async function switchToScreenVideo(): Promise<void> {
+    clearLinkRetry();
+    if (
+      !linkActive &&
+      linkAttempted &&
+      linkTransport !== null &&
+      linkTransportHasVideo
+    ) {
+      await waitForLinkOpen();
+      if (!linkActive || !linkTransportHasVideo) {
+        throw new Error("Screen video transport is unavailable");
+      }
+      return;
+    }
+    const old = linkTransport;
+    const oldIsOpen = old !== null && linkActive && old.isOpen;
+    if (oldIsOpen && old !== null) {
+      linkDraining = true;
+      try {
+        const timeoutMs = options.screenVideoDrainMs ?? SCREEN_VIDEO_DRAIN_MS;
+        const deadline = Date.now() + Math.max(0, timeoutMs);
+        for (;;) {
+          if (stopped || status !== "connected") {
+            throw new Error(
+              stopped
+                ? "closed"
+                : "connection closed while preparing screen video",
+            );
+          }
+          if (linkTransport !== old || !linkActive || !old.isOpen) {
+            throw new Error(
+              "Screen video link changed while preparing the switch; try again",
+            );
+          }
+          if (!linkHasPendingWork()) {
+            break;
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            throw screenVideoBusyError();
+          }
+          await waitForLinkDrain(remaining);
+        }
+      } finally {
+        linkDraining = false;
+        notifyLinkDrain();
+      }
+    }
+    if (linkTransport !== null || linkAttempted) {
+      const oldTransport = linkTransport;
+      linkTransport = null;
+      linkActive = false;
+      linkTransportHasVideo = false;
+      linkAttempted = false;
+      linkDraining = false;
+      oldTransport?.closeLocal();
+      notifyLinkDrain();
+      await request("link.close", {}).catch(() => undefined);
+      if (stopped) {
+        throw new Error("closed");
+      }
+      if (status !== "connected") {
+        throw new Error("connection closed while preparing screen video");
+      }
+    }
+    if (stopped || status !== "connected") {
+      throw new Error(
+        stopped ? "closed" : "Screen video transport is unavailable",
+      );
+    }
+    if (!linkAllowed) {
+      throw new Error(
+        "Screen video requires the sevn-link transport on the host",
+      );
+    }
+    screenVideoWanted = true;
+    const opened = waitForLinkOpen();
+    linkAttempted = false;
+    maybeStartLink();
+    if (linkTransport === null) {
+      throw new Error("Screen video transport is unavailable");
+    }
+    await opened;
+    if (!linkActive || !linkTransportHasVideo) {
+      throw new Error("Screen video transport is unavailable");
     }
   }
 
@@ -2004,7 +2408,13 @@ function start(
     }
     linkRetryTimer = setTimeout(() => {
       linkRetryTimer = undefined;
-      if (stopped || !linkAllowed || status !== "connected") {
+      if (
+        stopped ||
+        !linkAllowed ||
+        status !== "connected" ||
+        linkActive ||
+        linkTransport !== null
+      ) {
         return;
       }
       linkAttempted = false;
@@ -2014,16 +2424,23 @@ function start(
 
   function maybeStartLink(): void {
     if (
-      edge !== undefined ||
+      usingEdgeTransport ||
+      (edge !== undefined && !screenVideoWanted) ||
       linkAttempted ||
+      linkActive ||
+      linkTransport !== null ||
+      linkDraining ||
       stopped ||
       !linkAllowed ||
       (options.transport ?? "auto") !== "auto"
     ) {
       return;
     }
+    clearLinkRetry();
     linkAttempted = true;
+    const withVideo = screenVideoWanted;
     const transport = new WebRtcTransport({
+      withVideo,
       call: async (method, params) => {
         if (method === "link.offer") {
           return (await request("link.offer", {
@@ -2048,18 +2465,34 @@ function start(
           voice.append(data);
         }
       },
+      onVideoTrack: (stream) => {
+        latestScreenVideo = stream;
+        for (const handler of [...screenVideoHandlers]) handler(stream);
+      },
       onOpen: () => {
         linkActive = true;
+        linkTransportHasVideo = withVideo;
         emitLocalEvent("transport.webrtc", { transport: "webrtc" });
+        settleLinkWaiters();
+        notifyLinkDrain();
       },
       onFallback: (reason) => {
         const wasActive = linkActive;
         linkActive = false;
         linkTransport = null;
+        linkTransportHasVideo = false;
+        linkDraining = false;
+        linkAttempted = false;
+        clearLinkDeviceCalls();
         rejectLinkPending(
           new ProtocolError("transport_fallback", "WebRTC link closed"),
         );
+        dropScreenVideo();
         emitLocalEvent("transport.fallback", { reason });
+        settleLinkWaiters(
+          new Error(`Screen video link unavailable: ${reason}`),
+        );
+        notifyLinkDrain();
         if (wasActive) {
           scheduleLinkRetry();
         }
@@ -2069,6 +2502,7 @@ function start(
         : { iceTimeoutMs: options.iceTimeoutMs }),
     });
     linkTransport = transport;
+    linkTransportHasVideo = withVideo;
     void transport.start();
   }
 
@@ -2082,6 +2516,7 @@ function start(
       return;
     }
     pending.delete(String(id));
+    notifyLinkDrain();
     if (isRecord(frame.e)) {
       const code = frame.e.code;
       const message = frame.e.message;
@@ -2208,6 +2643,7 @@ function start(
     for (const waiter of waiting.values()) {
       waiter.reject(error);
     }
+    notifyLinkDrain();
   }
 }
 

@@ -175,6 +175,18 @@ final class ConnectionTests: XCTestCase {
         return await connection.requests.contains(where: { $0.method == "sync.since" })
     }
 
+    private func waitUntilAsync(
+        timeout: TimeInterval = 4,
+        _ condition: @escaping @Sendable () async -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await condition()
+    }
+
     private func connected(
         server: FakeServer,
         token: String = "loopback-token"
@@ -2815,6 +2827,724 @@ final class ConnectionTests: XCTestCase {
         try await ConnectionConformance.run(connection: connection)
         await host.stop()
     }
+
+#if os(macOS)
+    private func fallbackProfile(_ host: TestHost) -> HostProfile {
+        HostProfile(
+            hostID: "fallback-\(UUID().uuidString)",
+            name: "Fallback Test",
+            url: host.websocketURL.absoluteString,
+            tokenSource: .tokenHome(host.home.path),
+            kind: .local
+        )
+    }
+
+    private func waitForStatus(
+        _ connection: any Connection,
+        _ expected: ConnectionStatus,
+        timeout: TimeInterval = 8
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await connection.status() == expected {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await connection.status() == expected
+    }
+
+    private func assertChatWorks(in session: Session) async throws {
+        let bot = try await session.createBot(name: "Fallback chat")
+        let sent = try await session.sendMessage(botID: bot.id, text: "hello over fallback")
+        XCTAssertFalse(sent.job_id.isEmpty, "chat message must reach the host over the fallback")
+        XCTAssertFalse(sent.agent_id.isEmpty)
+        let connected = await waitUntil {
+            session.status == .connected
+        }
+        XCTAssertTrue(connected, "app must stay connected after chat")
+    }
+
+    func testFallbackConnectionChatsWhenSevnLinkIsMissing() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let connection = FallbackConnection(
+            profile: fallbackProfile(host),
+            linkHandshakeTimeout: .milliseconds(150),
+            requestTimeout: .seconds(10)
+        )
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let started = await MainActor.run { session.status }
+        XCTAssertEqual(started, .connected)
+        try await assertChatWorks(in: session)
+        let connectionStatus = await connection.status()
+        XCTAssertEqual(connectionStatus, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionChatsWhenSevnLinkFailsToStart() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let primary = FakeConnection()
+        await primary.failNextConnect(ConnectionError.transport("sevn-link failed to start"))
+        let fallback = WebSocketConnection(
+            profile: fallbackProfile(host),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            requestTimeout: .seconds(10)
+        )
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let connects = await primary.connectCount
+        XCTAssertEqual(connects, 1)
+        let fallbackStatus = await fallback.status()
+        XCTAssertEqual(fallbackStatus, .connected)
+        try await assertChatWorks(in: session)
+        let connectionStatus = await connection.status()
+        XCTAssertEqual(connectionStatus, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionChatsAfterSevnLinkDrops() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let primary = FakeConnection(handler: snapshotHandler())
+        let fallback = WebSocketConnection(
+            profile: fallbackProfile(host),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            requestTimeout: .seconds(10)
+        )
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let started = await MainActor.run { session.status }
+        XCTAssertEqual(started, .connected)
+        await primary.emitStatus(.reconnecting)
+        let primaryClosed = await waitForStatus(primary, .closed)
+        XCTAssertTrue(primaryClosed, "link drop must switch away from the primary")
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected, "fallback WebSocket must connect after the link drops")
+        try await assertChatWorks(in: session)
+        let fallbackStatus = await fallback.status()
+        XCTAssertEqual(fallbackStatus, .connected)
+        let connectionStatus = await connection.status()
+        XCTAssertEqual(connectionStatus, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionChatsDuringFallbackAndReturnsToLinkForVideo() async throws {
+        let host = try await TestHost.start(link: false)
+        defer { Task { await host.stop() } }
+        let base = snapshotHandler()
+        let primary = FakeConnection(handler: base)
+        await primary.setHandler { method, params in
+            if method == "screen.open" {
+                return encodedObject(
+                    ScreenOpenResult(
+                        session_id: "scr_link",
+                        signal: ScreenSignal(mode: .view, session_id: "scr_link", source: .host)
+                    )
+                )
+            }
+            if method == "screen.close" {
+                return encodedObject(ScreenCloseResult(closed: true))
+            }
+            return try await base(method, params)
+        }
+        let fallback = WebSocketConnection(
+            profile: fallbackProfile(host),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 20,
+            requestTimeout: .seconds(10)
+        )
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 60,
+            retryMaxMillis: 120
+        )
+        defer { Task { await connection.close() } }
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run {
+            Session(connection: connection, eventLog: log)
+        }
+        try await session.start()
+        let initialReason = await connection.liveVideoUnavailableReason()
+        XCTAssertNil(initialReason, "live video is available on the link connection")
+        // Keep the first retry failing so the fallback stays active long enough to
+        // observe its reason and chat over it before the link succeeds.
+        await primary.failNextConnect(ConnectionError.transport("link still down"))
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected, "chat fallback connects after the link drops")
+        let fallbackReason = await connection.liveVideoUnavailableReason()
+        let reason = try XCTUnwrap(fallbackReason)
+        XCTAssertTrue(reason.lowercased().contains("video"), reason)
+        XCTAssertTrue(reason.lowercased().contains("fallback"), reason)
+        try await assertChatWorks(in: session)
+
+        let restored = await waitUntilAsync {
+            let count = await primary.connectCount
+            let reason = await connection.liveVideoUnavailableReason()
+            return count >= 3 && reason == nil
+        }
+        XCTAssertTrue(restored, "primary link returns after retries and clears the fallback")
+        let primaryOperations = await primary.operations
+        for (index, operation) in primaryOperations.enumerated() where operation.hasPrefix("connect:") {
+            if index == 0 { continue }
+            XCTAssertTrue(
+                primaryOperations[index - 1].hasPrefix("setLastSeq:"),
+                "primary connect must await setLastSeq first: \(primaryOperations)"
+            )
+        }
+        let before = await primary.requests.count
+        let opened = try await session.calls.screenOpen(
+            botID: "bot_1",
+            source: .host,
+            mode: .view
+        )
+        XCTAssertEqual(opened.session_id, "scr_link", "video opens again over the restored link")
+        let after = await primary.requests.count
+        XCTAssertGreaterThan(after, before)
+        let connected = await connection.status()
+        XCTAssertEqual(connected, .connected)
+        await session.stop()
+        await connection.close()
+        await host.stop()
+    }
+
+    func testFallbackConnectionCarriesSeqAndWaitsForStreamingAndRequests() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await fallback.setHandler { method, _ in
+            if method == "slow" {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                return ["ok": .bool(true)]
+            }
+            return [:]
+        }
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 150,
+            retryMaxMillis: 300
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.evt(let event)) = update {
+                    await collector.append(event.s)
+                }
+            }
+        }
+        try await connection.connect()
+        await primary.emitEvent(seq: 5, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawFive = await waitUntilAsync { await collector.seqs.contains(5) }
+        XCTAssertTrue(sawFive)
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected)
+        let firstFallbackOps = await fallback.operations
+        XCTAssertEqual(
+            Array(firstFallbackOps.suffix(2)),
+            ["setLastSeq:5", "connect:5"],
+            "fallback must await setLastSeq before connecting: \(firstFallbackOps)"
+        )
+        await fallback.emitEvent(seq: 7, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawSeven = await waitUntilAsync { await collector.seqs.contains(7) }
+        XCTAssertTrue(sawSeven)
+
+        // A streaming reply holds the link in fallback even after primary reconnects.
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("partial")]
+        )
+        let primaryReconnected = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(primaryReconnected)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let waitingOnStream = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(waitingOnStream, "must not switch while a reply is streaming")
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promotedAfterStream = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promotedAfterStream)
+        let primarySeqAfterPromotion = await primary.lastSeqValue
+        XCTAssertEqual(primarySeqAfterPromotion, 7, "promotion carries the latest seq")
+        let primaryOps = await primary.operations
+        XCTAssertTrue(
+            primaryOps.contains("setLastSeq:7"),
+            "promotion updates the primary cursor: \(primaryOps)"
+        )
+
+        // A second drop waits for an in-flight request to finish before returning.
+        await primary.emitStatus(.reconnecting)
+        let fallbackReconnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackReconnected)
+        let slow = Task { try await connection.request(method: "slow", params: [:]) }
+        let primaryReconnectedAgain = await waitUntilAsync { await primary.connectCount >= 3 }
+        XCTAssertTrue(primaryReconnectedAgain)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let waitingOnRequest = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(waitingOnRequest, "must not switch while a request is in flight")
+        let slowResult = try await slow.value
+        XCTAssertEqual(slowResult["ok"]?.boolValue, true)
+        let promotedAfterRequest = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promotedAfterRequest)
+        let fallbackOps = await fallback.operations
+        for (index, operation) in fallbackOps.enumerated() where operation.hasPrefix("connect:") {
+            XCTAssertTrue(
+                index > 0 && fallbackOps[index - 1].hasPrefix("setLastSeq:"),
+                "fallback connect must await setLastSeq first: \(fallbackOps)"
+            )
+        }
+        await primary.emitEvent(seq: 9, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawNine = await waitUntilAsync { await collector.seqs.contains(9) }
+        XCTAssertTrue(sawNine)
+        let seqs = await collector.seqs
+        XCTAssertEqual(seqs, [5, 7, 9], "events are neither lost nor repeated across switches")
+        pump.cancel()
+    }
+    func testFallbackConnectionDeliversSharedStandbyAndQueuedFallbackEventOnce() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 30,
+            retryMaxMillis: 60,
+            standbyEventLimit: 8
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.evt(let event)) = update {
+                    await collector.append(event.s)
+                }
+            }
+        }
+        try await connection.connect()
+        await primary.emitEvent(seq: 5, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawFive = await waitUntilAsync { await collector.seqs.contains(5) }
+        XCTAssertTrue(sawFive)
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("holding")]
+        )
+        let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(primaryStandby)
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        // The primary delivers event 7 while on standby, and the fallback has the
+        // same event queued but not yet handled when the switch happens.
+        await primary.emitEvent(seq: 7, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        await fallback.setHoldingEvents(true)
+        await fallback.emitEvent(seq: 7, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        try await Task.sleep(nanoseconds: 30_000_000)
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promoted = await waitUntilAsync {
+            let reason = await connection.liveVideoUnavailableReason()
+            if reason != nil { return false }
+            let seqs = await collector.seqs
+            return seqs.contains(7)
+        }
+        XCTAssertTrue(promoted)
+        await fallback.releaseHeldEvents()
+        try await Task.sleep(nanoseconds: 40_000_000)
+        let firstSeqs = await collector.seqs
+        XCTAssertEqual(firstSeqs, [5, 7], "the shared event must be received exactly once")
+
+        // If the fallback already delivered event 9 before promotion, the standby
+        // copy must not repeat it.
+        await fallback.setHoldingEvents(false)
+        await primary.emitStatus(.reconnecting)
+        let fallbackAgain = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackAgain)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("holding")]
+        )
+        let primaryStandbyAgain = await waitUntilAsync { await primary.connectCount >= 3 }
+        XCTAssertTrue(primaryStandbyAgain)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        await primary.emitEvent(seq: 9, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        await fallback.emitEvent(seq: 9, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawNine = await waitUntilAsync { await collector.seqs.contains(9) }
+        XCTAssertTrue(sawNine)
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promotedAgain = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promotedAgain)
+        try await Task.sleep(nanoseconds: 40_000_000)
+        let finalSeqs = await collector.seqs
+        XCTAssertEqual(finalSeqs, [5, 7, 9], "events must not repeat across the switch")
+        pump.cancel()
+    }
+
+    func testFallbackConnectionAbandonsStandbyAttemptWhenEventsOverflow() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 20,
+            retryMaxMillis: 40,
+            standbyEventLimit: 2
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.evt(let event)) = update {
+                    await collector.append(event.s)
+                }
+            }
+        }
+        try await connection.connect()
+        await primary.emitEvent(seq: 1, kind: "bot.updated", data: ["bot_id": .string("bot_1")])
+        let sawOne = await waitUntilAsync { await collector.seqs.contains(1) }
+        XCTAssertTrue(sawOne)
+
+        await primary.emitStatus(.reconnecting)
+        let fallbackConnected = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fallbackConnected)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("holding")]
+        )
+        let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(primaryStandby)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        for seq in 2...4 {
+            await primary.emitEvent(
+                seq: seq,
+                kind: "bot.updated",
+                data: ["bot_id": .string("bot_1")]
+            )
+        }
+        let retried = await waitUntilAsync { await primary.connectCount >= 3 }
+        XCTAssertTrue(retried, "overflow must abandon the standby attempt and retry")
+        let heldSeqs = await collector.seqs
+        XCTAssertEqual(heldSeqs, [1], "abandoned standby events must not be emitted")
+        await fallback.emitTick(
+            kind: "turn.finished",
+            data: ["agent_id": .string("agent_1")]
+        )
+        let promoted = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promoted)
+        pump.cancel()
+    }
+
+    func testFallbackConnectionReturnsToLinkAfterFallbackDropsDuringAReply() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 100
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        await primary.blockConnect()
+        await primary.emitStatus(.reconnecting)
+        let fellBack = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fellBack)
+        let connected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(connected)
+        await fallback.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("partial")]
+        )
+        await primary.releaseConnect()
+        let retried = await waitUntilAsync { await primary.connectCount >= 2 }
+        XCTAssertTrue(retried)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let waiting = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(waiting, "must not switch while a reply is streaming")
+        // The dropped connection never says that the reply ended.
+        await fallback.emitStatus(.reconnecting)
+        let promoted = await waitUntilAsync {
+            await connection.liveVideoUnavailableReason() == nil
+        }
+        XCTAssertTrue(promoted, "a reply lost with the fallback must not block the link")
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+    }
+
+    func testPromotedLinkDoesNotRepeatTextTheFallbackAlreadyDelivered() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 50
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.tick(let tick)) = update, let mark = tick.d["mark"]?.intValue {
+                    await collector.append(mark)
+                } else if case .frame(.evt(let event)) = update {
+                    await collector.append(-event.s)
+                }
+            }
+        }
+        defer { pump.cancel() }
+        func delta(_ mark: Int) -> JSONObject {
+            ["agent_id": .string("agent_1"), "text": .string("text"), "mark": .int(mark)]
+        }
+        let agent: JSONObject = ["agent_id": .string("agent_1")]
+        try await connection.connect()
+        await primary.blockConnect()
+        await primary.emitStatus(.reconnecting)
+        let fellBack = await waitForStatus(fallback, .connected)
+        XCTAssertTrue(fellBack)
+        await fallback.emitTick(kind: "turn.delta", data: delta(1))
+        await fallback.emitEvent(seq: 9, kind: "turn.finished", data: agent)
+        let delivered = await waitUntilAsync { await collector.seqs == [1, -9] }
+        XCTAssertTrue(delivered)
+        await primary.releaseConnect()
+        let promoted = await waitUntilAsync {
+            let connects = await primary.connectCount
+            let reason = await connection.liveVideoUnavailableReason()
+            return connects >= 2 && reason == nil
+        }
+        XCTAssertTrue(promoted)
+        // The link lags: its copy of the finished reply arrives only now.
+        await primary.emitTick(kind: "turn.delta", data: delta(2))
+        await primary.emitEvent(seq: 9, kind: "turn.finished", data: agent)
+        await primary.emitTick(kind: "turn.delta", data: delta(3))
+        let caughtUp = await waitUntilAsync { await collector.seqs.contains(3) }
+        XCTAssertTrue(caughtUp, "text after the last delivered event is new")
+        let marks = await collector.seqs
+        XCTAssertEqual(marks, [1, -9, -9, 3], "the event log drops the repeated event itself")
+    }
+
+    func testPromotedLinkThatStartedUpToDateDeliversTextAtOnce() async throws {
+        let primary = FakeConnection(welcomeHostSeq: 9)
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 50
+        )
+        defer { Task { await connection.close() } }
+        let updates = await connection.updates()
+        let collector = SequenceCollector()
+        let pump = Task {
+            for await update in updates {
+                if case .frame(.tick(let tick)) = update, let mark = tick.d["mark"]?.intValue {
+                    await collector.append(mark)
+                }
+            }
+        }
+        defer { pump.cancel() }
+        try await connection.connect()
+        await connection.setLastSeq(9)
+        await primary.emitStatus(.reconnecting)
+        let promoted = await waitUntilAsync {
+            let connects = await primary.connectCount
+            let reason = await connection.liveVideoUnavailableReason()
+            return connects >= 2 && reason == nil
+        }
+        XCTAssertTrue(promoted)
+        await primary.emitTick(
+            kind: "turn.delta",
+            data: ["agent_id": .string("agent_1"), "text": .string("text"), "mark": .int(1)]
+        )
+        let delivered = await waitUntilAsync { await collector.seqs == [1] }
+        XCTAssertTrue(delivered)
+    }
+
+    func testSessionSyncsWhenTheLinkRecoversAfterAFailedStart() async throws {
+        let primary = FakeConnection(handler: snapshotHandler())
+        await primary.failNextConnect(ConnectionError.transport("link down"))
+        let fallback = FakeConnection()
+        await fallback.failNextConnect(ConnectionError.transport("socket down"))
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 100,
+            retryMaxMillis: 100
+        )
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        do {
+            try await session.start()
+            XCTFail("start must fail while both connections are down")
+        } catch {
+            XCTAssertEqual(error as? ConnectionError, .transport("socket down"))
+        }
+        let synced = await waitUntilAsync {
+            await primary.requests.contains { $0.method == "sync.since" }
+        }
+        XCTAssertTrue(synced, "the first welcome after a failed start must load the state")
+        let status = await MainActor.run { session.status }
+        XCTAssertEqual(status, .connected)
+        await session.stop()
+    }
+
+    func testLateFallbackFailureDoesNotUndoTheRecoveredLink() async throws {
+        let primary = FakeConnection(handler: snapshotHandler())
+        await primary.failNextConnect(ConnectionError.transport("link down"))
+        let fallback = FakeConnection()
+        await fallback.failNextConnect(ConnectionError.transport("socket down"))
+        await fallback.blockConnect()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 50,
+            retryMaxMillis: 50
+        )
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        let starting = Task { try await session.start() }
+        let recovered = await waitForStatus(connection, .connected)
+        XCTAssertTrue(recovered)
+        await fallback.releaseConnect()
+        try await starting.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        let terminal = await connection.lastTerminalError()
+        XCTAssertNil(terminal)
+        let synced = await primary.requests.contains { $0.method == "sync.since" }
+        XCTAssertTrue(synced)
+        await session.stop()
+    }
+
+    func testFallbackConnectionReconnectsAfterClose() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        try await connection.connect()
+        let firstConnected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(firstConnected)
+        await connection.close()
+        let closed = await connection.status()
+        XCTAssertEqual(closed, .closed)
+        try await connection.connect()
+        let reconnected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(reconnected, "a closed fallback connection must reconnect")
+        let primaryConnects = await primary.connectCount
+        XCTAssertEqual(primaryConnects, 2)
+        let fallbackConnects = await fallback.connectCount
+        XCTAssertEqual(fallbackConnects, 0)
+        await connection.close()
+    }
+
+    func testFallbackConnectionCloseDuringSuspendedInitialConnectSkipsConnect() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await primary.blockUpdates()
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        let task = Task { try await connection.connect() }
+        let suspended = await waitUntilAsync { await primary.isWaitingForUpdates }
+        XCTAssertTrue(suspended, "initial connect must be suspended in startPump")
+        await connection.close()
+        await primary.releaseUpdates()
+        do {
+            try await task.value
+            XCTFail("connect must fail after close")
+        } catch {
+            XCTAssertEqual(error as? ConnectionError, .closed)
+        }
+        let primaryConnects = await primary.connectCount
+        let fallbackConnects = await fallback.connectCount
+        let status = await connection.status()
+        XCTAssertEqual(primaryConnects, 0, "closed connection must not start the primary")
+        XCTAssertEqual(fallbackConnects, 0, "closed connection must not start the fallback")
+        XCTAssertEqual(status, .closed)
+    }
+
+    func testFallbackConnectionCloseDuringSuspendedSwitchSkipsFallbackConnect() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await fallback.blockUpdates()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        let connected = await waitForStatus(connection, .connected)
+        XCTAssertTrue(connected)
+        await primary.emitStatus(.reconnecting)
+        let suspended = await waitUntilAsync { await fallback.isWaitingForUpdates }
+        XCTAssertTrue(suspended, "fallback switch must be suspended in startPump")
+        await connection.close()
+        await fallback.releaseUpdates()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let fallbackConnects = await fallback.connectCount
+        let status = await connection.status()
+        XCTAssertEqual(fallbackConnects, 0, "closed connection must not start the fallback")
+        XCTAssertEqual(status, .closed)
+    }
+#endif
 }
 
 actor ResyncOnce {
@@ -2833,6 +3563,16 @@ actor CallCounter {
     func next() -> Int {
         value += 1
         return value
+    }
+}
+
+actor SequenceCollector {
+    private var values: [Int] = []
+
+    var seqs: [Int] { values }
+
+    func append(_ value: Int) {
+        values.append(value)
     }
 }
 

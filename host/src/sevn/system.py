@@ -22,8 +22,10 @@ from pathlib import Path
 from sevn import __version__
 from sevn.api import secrets as secret_api
 from sevn.computer import caps as computer_caps
+from sevn.computer import indicator as screen_indicator
 from sevn.contracts.methods import (
     METHODS,
+    ActiveScreenSession,
     LinkConnStats,
     SyncSinceParams,
     SyncSinceResult,
@@ -102,6 +104,11 @@ async def system_info(ctx: Ctx, _params: SystemInfoParams) -> SystemInfoResult:
         ),
         host_pubkey_fp=identity.host_pubkey_fp,
         session_scope=ctx.scope,
+        screen_sessions=[
+            ActiveScreenSession.model_validate(item) for item in screen_indicator.active()
+        ]
+        if ctx.scope == "owner"
+        else [],
     )
 
 

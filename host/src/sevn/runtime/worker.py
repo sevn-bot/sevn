@@ -27,12 +27,7 @@ from sevn.runtime.runtimes.claude import ClaudeRuntime, installed_client
 from sevn.runtime.runtimes.codex import CodexRuntime
 from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
 from sevn.runtime.turn import RuntimeSelection, TurnRunner
-from sevn.runtime.turn_end import (
-    cancel_persisted_waiting,
-    persist_queued_cancel,
-    persist_running_cancel,
-    record_turn_failure,
-)
+from sevn.runtime.turn_end import cancel_persisted, record_turn_failure
 from sevn.store.db import utcnow
 from sevn.store.models import Agent as AgentRow
 from sevn.store.models import Job as JobRow
@@ -334,14 +329,10 @@ class Worker:
                         task.cancel()
                     with suppress(asyncio.CancelledError):
                         await task
-        changed = (
-            await cancel_persisted_waiting(self.hub, turn_id)
-            or await persist_queued_cancel(self.hub, turn_id)
-            or await persist_running_cancel(self.hub, turn_id)
-        )
-        if changed or live is not None:
+        status = await cancel_persisted(self.hub, turn_id)
+        if status == "cancelled" or live is not None:
             await self._release(live if live is not None else await _agent_for_turn(turn_id))
-        return "cancelled" if changed else await _turn_status(turn_id)
+        return status
 
     async def snapshot(self, turn_id: str) -> tuple[str, str]:
         status = await _turn_status(turn_id)
@@ -548,6 +539,22 @@ async def _cede() -> None:
     ready: asyncio.Future[None] = loop.create_future()
     loop.call_soon(ready.set_result, None)
     await ready
+
+
+async def cancel_turn(hub: Hub, turn_id: str) -> str:
+    """Cancel one turn, using the live worker when present and persisted paths otherwise."""
+    worker = current()
+    if worker is not None:
+        return await worker.cancel(turn_id)
+    async with open_session() as session:
+        turn = await session.get(TurnRow, turn_id)
+        if turn is None:
+            raise DomainError("not_found", "turn not found")
+        job_id = next(iter(turn.job_ids), None)
+    if job_id is not None:
+        async with job_lock(job_id):
+            return await cancel_persisted(hub, turn_id)
+    return await cancel_persisted(hub, turn_id)
 
 
 def bind(hub: Hub) -> Worker:

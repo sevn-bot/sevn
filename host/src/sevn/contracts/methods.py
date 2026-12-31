@@ -133,6 +133,22 @@ class LinkOkResult(BaseModel):
     ok: bool
 
 
+type ScreenSourceName = Literal["host", "browser", "desktop"]
+type ScreenMode = Literal["view", "control"]
+
+
+class ActiveScreenSession(BaseModel):
+    """A screen view that is open now, with the fields of a ``screen.session`` event."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    bot_id: str
+    source: ScreenSourceName
+    mode: ScreenMode
+    control: bool
+
+
 class SystemInfoResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -142,6 +158,8 @@ class SystemInfoResult(BaseModel):
     caps: SystemCaps
     host_pubkey_fp: str
     session_scope: Literal["owner", "member", "read_only"] = "read_only"
+    # Plan 0075 D6: owner-only, so a client that reconnects can show who is viewing.
+    screen_sessions: list[ActiveScreenSession] = Field(default_factory=list[ActiveScreenSession])
 
 
 class SystemPingParams(BaseModel):
@@ -535,6 +553,127 @@ class BrowserAssistDoneParams(BaseModel):
 
 class BrowserAssistDoneResult(BaseModel):
     done: bool
+
+
+type ScreenSourceStatus = Literal["available", "needs_permission", "unavailable"]
+
+
+class ScreenSourcesParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+
+
+class ScreenSourceInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: ScreenSourceName
+    available: bool
+    status: ScreenSourceStatus
+    control: bool
+    reason: str | None = None
+
+
+class ScreenSourcesResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sources: list[ScreenSourceInfo]
+
+
+class ScreenOpenParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    source: ScreenSourceName
+    mode: ScreenMode = "view"
+
+
+class ScreenSignal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["screen"] = "screen"
+    session_id: str
+    source: ScreenSourceName
+    mode: ScreenMode
+
+
+class ScreenOpenResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str
+    signal: ScreenSignal
+
+
+class ScreenControlParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=1, max_length=64)
+    on: bool
+
+
+class ScreenControlResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    control: bool
+    paused: bool
+
+
+class ScreenCloseParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=1, max_length=64)
+
+
+class ScreenCloseResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    closed: bool
+
+
+class ScreenSnapshotParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    source: ScreenSourceName = "host"
+
+
+class ScreenSnapshotResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mime: str
+    data: str
+    width: int
+    height: int
+
+
+class ScreenInputParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=1, max_length=64)
+    event: JsonObject
+
+
+class ScreenInputResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+
+
+class ScreenStopBotParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    session_id: str | None = Field(default=None, min_length=1, max_length=64)
+    op_id: str | None = None
+
+
+class ScreenStopBotResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str | None
+    status: str
+    cancelled: bool
 
 
 class TurnsCancelParams(BaseModel):
@@ -1086,5 +1225,12 @@ METHODS: dict[str, MethodSpec] = {
             BrowserAssistDoneResult,
             mutating=True,
         ),
+        _spec("screen.sources", ScreenSourcesParams, ScreenSourcesResult, mutating=False),
+        _spec("screen.open", ScreenOpenParams, ScreenOpenResult, mutating=False),
+        _spec("screen.control", ScreenControlParams, ScreenControlResult, mutating=False),
+        _spec("screen.close", ScreenCloseParams, ScreenCloseResult, mutating=False),
+        _spec("screen.snapshot", ScreenSnapshotParams, ScreenSnapshotResult, mutating=False),
+        _spec("screen.input", ScreenInputParams, ScreenInputResult, mutating=False),
+        _spec("screen.stop_bot", ScreenStopBotParams, ScreenStopBotResult, mutating=False),
     )
 }

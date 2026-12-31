@@ -6,11 +6,13 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use str0m::Candidate;
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
+use str0m::format::Codec;
+use str0m::media::{MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
 use tokio::net::UdpSocket;
@@ -18,8 +20,11 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::channels::{channel_for_text, closed_stream_label};
+use crate::encode::EncodeError;
+use crate::screen::{CaptureSource, ScreenError};
 use crate::signal::{self, Outcome};
 use crate::turn::{self, TurnCredentials, TurnSide};
+use crate::video_track::VideoTrack;
 
 pub(crate) struct TaskGuard(pub(crate) Vec<tokio::task::JoinHandle<()>>);
 
@@ -33,13 +38,29 @@ impl Drop for TaskGuard {
 
 const SCTP_BUFFER: usize = 4 * 1024 * 1024;
 const CLOSE_GRACE_MS: u64 = 200;
+/// Bound how many queued UDP packets one select wakeup may drain so a packet
+/// flood cannot starve commands or timers (and unbiased select keeps commands
+/// from starving inbound packets).
+const PACKET_BATCH: usize = 64;
 
 #[derive(Debug)]
 pub enum PeerCommand {
     Signal(Value),
-    Text { text: String },
-    Binary { channel: String, bytes: Vec<u8> },
-    Close { code: u16, reason: String },
+    Screen {
+        attach: bool,
+        request_id: Option<String>,
+    },
+    Text {
+        text: String,
+    },
+    Binary {
+        channel: String,
+        bytes: Vec<u8>,
+    },
+    Close {
+        code: u16,
+        reason: String,
+    },
 }
 
 #[derive(Debug)]
@@ -66,6 +87,15 @@ pub enum PeerEvent {
     Rtt {
         ms: f64,
     },
+    Screen {
+        request_id: String,
+        /// `(code, message)` when capture could not start.
+        error: Option<(String, String)>,
+    },
+    /// Capture ended while the viewer was attached: `(code, message)`.
+    ScreenLost {
+        error: (String, String),
+    },
 }
 
 struct ChannelState {
@@ -73,6 +103,72 @@ struct ChannelState {
     label: String,
     id: ChannelId,
     open: bool,
+}
+
+struct PeerVideo {
+    source: Option<CaptureSource>,
+    track: Option<VideoTrack>,
+    /// The answer accepted a video line. `mid` follows only once the peer is connected.
+    negotiated: bool,
+    mid: Option<Mid>,
+    want_viewer: bool,
+}
+
+impl PeerVideo {
+    fn new(source: Option<CaptureSource>) -> Self {
+        let source = source.filter(|source| !matches!(source, CaptureSource::Disabled));
+        Self {
+            source,
+            track: None,
+            negotiated: false,
+            mid: None,
+            want_viewer: false,
+        }
+    }
+
+    fn attach(&mut self, now: Instant) -> Result<(), ScreenError> {
+        if self.source.is_some() && !self.negotiated {
+            return Err(ScreenError::Capture(
+                "this connection was set up without screen video".to_owned(),
+            ));
+        }
+        if self.track.is_none() {
+            let Some(source) = self.source.clone() else {
+                return Err(ScreenError::Unsupported(
+                    "screen capture is unavailable".to_owned(),
+                ));
+            };
+            match VideoTrack::new(source) {
+                Ok(track) => self.track = Some(track),
+                Err(err) => {
+                    warn!(error = %err, "video encoder unavailable");
+                    return Err(ScreenError::Unsupported(
+                        "screen capture is unavailable".to_owned(),
+                    ));
+                }
+            }
+        }
+        let track = self
+            .track
+            .as_mut()
+            .ok_or_else(|| ScreenError::Unsupported("screen capture is unavailable".to_owned()))?;
+        track.attach_viewer(now)?;
+        self.want_viewer = true;
+        Ok(())
+    }
+
+    fn detach(&mut self) {
+        self.want_viewer = false;
+        if let Some(track) = self.track.as_mut() {
+            track.detach_viewer();
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.want_viewer
+            && self.mid.is_some()
+            && self.track.as_ref().is_some_and(VideoTrack::is_attached)
+    }
 }
 
 enum Outbound {
@@ -123,6 +219,7 @@ pub fn spawn(
     offer: Value,
     mut cmd_rx: mpsc::Receiver<PeerCommand>,
     event_tx: mpsc::Sender<PeerEnvelope>,
+    screen_source: Option<CaptureSource>,
     relay: Option<TurnCredentials>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -142,7 +239,7 @@ pub fn spawn(
                 }
             }
         });
-        if let Err(err) = run_peer(&offer, &mut cmd_rx, &inner_tx, relay).await {
+        if let Err(err) = run_peer(&offer, &mut cmd_rx, &inner_tx, screen_source, relay).await {
             warn!(conn_id = %conn_id, error = %err, "peer ended with error");
             let _ = inner_tx
                 .send(PeerEvent::Close {
@@ -160,12 +257,13 @@ async fn run_peer(
     initial: &Value,
     cmd_rx: &mut mpsc::Receiver<PeerCommand>,
     event_tx: &mpsc::Sender<PeerEvent>,
+    screen_source: Option<CaptureSource>,
     relay: Option<TurnCredentials>,
 ) -> Result<(), String> {
-    let mut rtc = Rtc::builder()
-        .set_sctp_max_buffered_amount(SCTP_BUFFER)
-        .clear_codecs()
-        .build(Instant::now());
+    let mut rtc =
+        signal::media::configure(Rtc::builder().set_sctp_max_buffered_amount(SCTP_BUFFER))
+            .build(Instant::now());
+    let mut video = PeerVideo::new(screen_source);
 
     let (mut net, candidates) = if let Some(credentials) = relay {
         let bringup = turn::allocate(&credentials, None)
@@ -217,6 +315,7 @@ async fn run_peer(
         initial,
         &candidates,
         &mut channels,
+        &mut video,
         event_tx,
     )
     .await?;
@@ -246,6 +345,7 @@ async fn run_peer(
                         &mut opened,
                         event_tx,
                         local_close,
+                        &mut video,
                     )
                     .await
                     {
@@ -263,7 +363,13 @@ async fn run_peer(
 
         // A write only queues the message in str0m; poll again to put it on the wire now
         // instead of after the idle timer.
-        if pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await? {
+        let progressed = pump_outbound(&mut rtc, &mut channels, &mut outbound, event_tx).await?;
+        if let Some(err) = pump_video(&mut rtc, &mut video) {
+            warn!(error = %err, "screen capture lost");
+            let error = (err.code().to_owned(), err.to_string());
+            let _ = event_tx.send(PeerEvent::ScreenLost { error }).await;
+        }
+        if progressed {
             continue;
         }
 
@@ -274,8 +380,11 @@ async fn run_peer(
         }
 
         let now = Instant::now();
-        let cap = close_deadline.unwrap_or(now + std::time::Duration::from_millis(200));
-        let wake = if outbound.is_empty() {
+        let mut cap = close_deadline.unwrap_or(now + Duration::from_millis(200));
+        if video.active() {
+            cap = cap.min(now + Duration::from_millis(10));
+        }
+        let mut wake = if outbound.is_empty() {
             next_timeout.map_or(cap, |at| at.min(cap))
         } else {
             next_timeout
@@ -284,32 +393,26 @@ async fn run_peer(
                 })
                 .min(cap)
         };
+        if wake <= now {
+            let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+            wake = now + Duration::from_millis(2);
+        }
 
         tokio::select! {
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
             input = next_input(&mut net) => {
-                match input {
-                    NetInput::Local { destination, data, source } => {
-                        if let Ok(message) = Receive::new(Protocol::Udp, source, destination, &data) {
-                            let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
-                        }
+                if handle_net_input(&mut net, &mut rtc, input).await? {
+                    if !local_close {
+                        let _ = event_tx
+                            .send(PeerEvent::Close {
+                                code: 1000,
+                                reason: "closed".into(),
+                            })
+                            .await;
                     }
-                    NetInput::Relay(data) => {
-                        take_relay(&mut net, &mut rtc, &data).await?;
-                    }
-                    NetInput::Closed => {
-                        if !local_close {
-                            let _ = event_tx
-                                .send(PeerEvent::Close {
-                                    code: 1000,
-                                    reason: "closed".into(),
-                                })
-                                .await;
-                        }
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
             }
             command = cmd_rx.recv() => {
@@ -326,7 +429,25 @@ async fn run_peer(
                         return Ok(());
                     }
                     Some(PeerCommand::Signal(value)) => {
-                        handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, event_tx).await?;
+                        handle_signal(&mut rtc, &mut net, &value, &candidates, &mut channels, &mut video, event_tx).await?;
+                    }
+                    Some(PeerCommand::Screen { attach, request_id }) => {
+                        let result = if attach {
+                            video.attach(Instant::now())
+                        } else {
+                            video.detach();
+                            Ok(())
+                        };
+                        if let Some(request_id) = request_id {
+                            let error = result
+                                .err()
+                                .map(|err| (err.code().to_owned(), err.to_string()));
+                            let _ = event_tx
+                                .send(PeerEvent::Screen { request_id, error })
+                                .await;
+                        } else if let Err(err) = result {
+                            debug!(error = %err, "screen attach failed");
+                        }
                     }
                     Some(PeerCommand::Text { text }) => {
                         outbound.push_back(Outbound::Text {
@@ -360,6 +481,7 @@ async fn run_peer(
                 }
             }
         }
+        tokio::task::yield_now().await;
     }
 }
 
@@ -390,6 +512,62 @@ async fn next_input(net: &mut PeerNet) -> NetInput {
                 }
             }
         }
+    }
+}
+
+async fn handle_net_input(
+    net: &mut PeerNet,
+    rtc: &mut Rtc,
+    input: NetInput,
+) -> Result<bool, String> {
+    match input {
+        NetInput::Local {
+            destination,
+            data,
+            source,
+        } => {
+            feed_local(rtc, destination, data, source);
+            if let PeerNet::Local(local) = net {
+                for _ in 1..PACKET_BATCH {
+                    let Ok((destination, data, source)) = local.packet_rx.try_recv() else {
+                        break;
+                    };
+                    feed_local(rtc, destination, data, source);
+                }
+            }
+            Ok(false)
+        }
+        NetInput::Relay(frame) => {
+            take_relay(net, rtc, &frame).await?;
+            for _ in 1..PACKET_BATCH {
+                let next = match net {
+                    PeerNet::Relay(relay) if relay.stream => relay.net_rx.try_recv().ok(),
+                    PeerNet::Relay(relay) => {
+                        let mut buf = vec![0_u8; 16 * 1024];
+                        match relay.sock.try_recv(&mut buf) {
+                            Ok(size) => {
+                                buf.truncate(size);
+                                Some(buf)
+                            }
+                            Err(_) => None,
+                        }
+                    }
+                    PeerNet::Local(_) => None,
+                };
+                let Some(frame) = next else {
+                    break;
+                };
+                take_relay(net, rtc, &frame).await?;
+            }
+            Ok(false)
+        }
+        NetInput::Closed => Ok(true),
+    }
+}
+
+fn feed_local(rtc: &mut Rtc, destination: SocketAddr, data: Vec<u8>, source: SocketAddr) {
+    if let Ok(message) = Receive::new(Protocol::Udp, source, destination, &data) {
+        let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
     }
 }
 
@@ -435,6 +613,7 @@ async fn handle_signal(
     value: &Value,
     candidates: &[String],
     channels: &mut Vec<ChannelState>,
+    video: &mut PeerVideo,
     event_tx: &mpsc::Sender<PeerEvent>,
 ) -> Result<(), String> {
     if let Ok(signal::PeerSignal::Candidate { candidate, .. }) = signal::parse_signal(value) {
@@ -457,6 +636,11 @@ async fn handle_signal(
                     open: false,
                 });
             }
+            // Port 0 marks a line that was refused.
+            video.negotiated = sdp.lines().any(|line| {
+                line.strip_prefix("m=video ")
+                    .is_some_and(|rest| !rest.starts_with("0 "))
+            });
             let _ = event_tx
                 .send(PeerEvent::Signal(json!({
                     "kind": "answer",
@@ -517,6 +701,7 @@ async fn on_event(
     opened: &mut bool,
     event_tx: &mpsc::Sender<PeerEvent>,
     local_close: bool,
+    video: &mut PeerVideo,
 ) -> Option<(u16, String)> {
     match event {
         Event::ChannelOpen(id, label) => {
@@ -588,6 +773,9 @@ async fn on_event(
                 return Some((1000, "closed".into()));
             }
         }
+        Event::MediaAdded(added) if added.kind == MediaKind::Video => {
+            video.mid = Some(added.mid);
+        }
         Event::IceConnectionStateChange(state) => {
             debug!(?state, "ice state");
         }
@@ -607,6 +795,56 @@ async fn on_event(
             }
         }
         _ => {}
+    }
+    None
+}
+
+fn h264_payload_type(rtc: &mut Rtc, mid: Mid) -> Option<Pt> {
+    let writer = rtc.writer(mid)?;
+    writer
+        .payload_params()
+        .find(|params| {
+            let spec = params.spec();
+            spec.codec == Codec::H264
+                && spec.format.profile_level_id == Some(signal::media::H264_PROFILE_LEVEL_ID)
+                && spec.format.packetization_mode == Some(1)
+        })
+        .map(|params| params.pt())
+}
+
+/// Send the next due frame. Returns why the view was lost when capture cannot go on.
+fn pump_video(rtc: &mut Rtc, video: &mut PeerVideo) -> Option<ScreenError> {
+    if !rtc.is_connected() {
+        return None;
+    }
+    let mid = video.mid?;
+    let track = video.track.as_mut()?;
+    let now = Instant::now();
+    let result = track.advance(now)?;
+    let frame = match result {
+        Ok(frame) => frame,
+        Err(err) => {
+            debug!(error = %err, "screen frame skipped");
+            let lost = track.is_lost(now, &err);
+            if !lost {
+                return None;
+            }
+            video.detach();
+            return Some(match err {
+                EncodeError::Capture(err) => err,
+                EncodeError::Encoder(_) => {
+                    ScreenError::Capture("the screen video could not be encoded".to_owned())
+                }
+            });
+        }
+    };
+    let pt = h264_payload_type(rtc, mid)?;
+    let timestamp = MediaTime::from_90khz(frame.timestamp_us * 90 / 1_000);
+    let writer = rtc.writer(mid)?;
+    let written = writer.write(pt, now, timestamp, frame.data);
+    track.defer(Instant::now() + crate::video_track::FRAME_INTERVAL);
+    if let Err(err) = written {
+        debug!(error = %err, "video write failed");
     }
     None
 }

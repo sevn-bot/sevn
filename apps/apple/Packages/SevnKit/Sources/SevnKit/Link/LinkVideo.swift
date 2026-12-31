@@ -21,7 +21,7 @@ public struct LinkVideoFrame: @unchecked Sendable {
 ///
 /// `onFrame` is called on the Rust-owned thread and only enqueues the access unit; all
 /// parsing and `VTDecompressionSession` calls run in order on a private serial queue.
-/// `onDecodedFrame` and `frames` deliver decoded pixel buffers on that queue.
+/// `onDecodedFrame` and each stream from `newFrameStream()` deliver decoded pixel buffers on that queue.
 public final class LinkVideo: VideoListener, @unchecked Sendable {
     public typealias FrameHandler = @Sendable (LinkVideoFrame) -> Void
 
@@ -45,35 +45,63 @@ public final class LinkVideo: VideoListener, @unchecked Sendable {
     private let queue = DispatchQueue(label: "bot.sevn.link.video")
     private let state = DecoderState()
     private let handler: FrameHandler?
-    private let frameContinuation: AsyncStream<LinkVideoFrame>.Continuation
-    public let frames: AsyncStream<LinkVideoFrame>
+    private let streamLock = NSLock()
+    private var streams: [UUID: AsyncStream<LinkVideoFrame>.Continuation] = [:]
 
     public init(onDecodedFrame: FrameHandler? = nil) {
         self.handler = onDecodedFrame
+    }
+
+    deinit {
+        Self.shutdown(queue: queue, state: state)
+        finishAllStreams()
+    }
+
+    public func close() {
+        Self.shutdown(queue: queue, state: state)
+        finishAllStreams()
+    }
+
+    /// A fresh decoded-frame stream for one screen-video start. Finish it with
+    /// ``finishFrameStream(_:)`` when that consumer stops.
+    public func newFrameStream() -> (stream: AsyncStream<LinkVideoFrame>, id: UUID) {
+        let id = UUID()
         let (stream, continuation) = AsyncStream.makeStream(
             of: LinkVideoFrame.self,
             bufferingPolicy: .bufferingNewest(1)
         )
-        self.frames = stream
-        self.frameContinuation = continuation
+        streamLock.lock()
+        streams[id] = continuation
+        streamLock.unlock()
+        return (stream, id)
     }
 
-    deinit {
-        Self.shutdown(queue: queue, state: state, continuation: frameContinuation)
+    public func finishFrameStream(_ id: UUID) {
+        streamLock.lock()
+        let continuation = streams.removeValue(forKey: id)
+        streamLock.unlock()
+        continuation?.finish()
     }
 
-    public func close() {
-        Self.shutdown(queue: queue, state: state, continuation: frameContinuation)
+    private func finishAllStreams() {
+        streamLock.lock()
+        let active = Array(streams.values)
+        streams.removeAll()
+        streamLock.unlock()
+        for continuation in active {
+            continuation.finish()
+        }
     }
 
-    private static func shutdown(
-        queue: DispatchQueue,
-        state: DecoderState,
-        continuation: AsyncStream<LinkVideoFrame>.Continuation
-    ) {
+    private func activeStreams() -> [AsyncStream<LinkVideoFrame>.Continuation] {
+        streamLock.lock()
+        defer { streamLock.unlock() }
+        return Array(streams.values)
+    }
+
+    private static func shutdown(queue: DispatchQueue, state: DecoderState) {
         queue.async {
             state.invalidate()
-            continuation.finish()
         }
     }
 
@@ -226,7 +254,9 @@ public final class LinkVideo: VideoListener, @unchecked Sendable {
             keyframe: keyframe
         )
         handler?(frame)
-        frameContinuation.yield(frame)
+        for continuation in activeStreams() {
+            continuation.yield(frame)
+        }
     }
 
     private static func annexBUnits(_ data: [UInt8]) -> [[UInt8]] {

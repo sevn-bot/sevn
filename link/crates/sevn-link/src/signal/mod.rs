@@ -11,6 +11,7 @@ use thiserror::Error;
 
 pub mod edge;
 pub mod local;
+pub mod media;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

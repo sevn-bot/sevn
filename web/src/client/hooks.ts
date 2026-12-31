@@ -2,11 +2,13 @@ import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect } from "react";
 import {
   call,
+  enableScreenVideo,
   type HostClient,
   type MethodName,
   type MethodParams,
   onEvent,
   onScreencast,
+  onScreenVideo,
   onStatus,
   onTick,
   type ProtocolEvent,
@@ -17,7 +19,9 @@ import {
 /** The serving host: the app's module-level connection. */
 export const servingHostClient: HostClient = {
   call,
+  enableScreenVideo,
   onEvent,
+  onScreenVideo,
   onScreencast,
   onStatus,
   onTick,

@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::edge_host::{EdgeEvent, run_edge_socket};
 use crate::metrics::{ConnMetrics, MetricsReport};
 use crate::peer::{PeerCommand, PeerEnvelope, PeerEvent};
+use crate::screen::CaptureSource;
 use crate::turn::TurnCredentials;
 
 const METRICS_EVERY: Duration = Duration::from_secs(10);
@@ -58,6 +59,7 @@ struct Bridge {
     edge_turn: HashMap<String, TurnCredentials>,
     pending: HashMap<String, PendingControl>,
     control_seq: u64,
+    screen_source: CaptureSource,
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(
@@ -97,6 +99,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
 
 /// Connect to the host socket, exchange `hello`, and serve frames until disconnect.
 pub async fn run(config: Config) -> Result<(), BridgeError> {
+    let screen_source = config.screen_source.clone();
     let stream = UnixStream::connect(&config.sock).await?;
     let (mut reader, mut writer) = stream.into_split();
     write_frame(
@@ -152,6 +155,7 @@ pub async fn run(config: Config) -> Result<(), BridgeError> {
         edge_turn: HashMap::new(),
         pending: HashMap::new(),
         control_seq: 0,
+        screen_source,
     };
     let mut ticker = tokio::time::interval(METRICS_EVERY);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -274,14 +278,50 @@ impl Bridge {
                 conn_id,
                 json: value,
             } => {
-                if self.edge_peers.contains_key(&conn_id) {
-                    return Ok(());
-                }
                 let kind = value
                     .get("kind")
                     .and_then(|item| item.as_str())
                     .unwrap_or("")
                     .to_owned();
+                if kind == "screen" {
+                    let attach = value
+                        .get("attach")
+                        .and_then(|item| item.as_bool())
+                        .unwrap_or(false);
+                    let request_id = value
+                        .get("request_id")
+                        .and_then(|item| item.as_str())
+                        .map(str::to_owned);
+                    let delivered = if let Some(tx) = self.peers.get(&conn_id) {
+                        tx.send(PeerCommand::Screen {
+                            attach,
+                            request_id: request_id.clone(),
+                        })
+                        .await
+                        .is_ok()
+                    } else {
+                        false
+                    };
+                    if !delivered && let Some(request_id) = request_id {
+                        // Not through `event_tx`: this task drains it, so a full queue would
+                        // block the whole bridge.
+                        self.handle_event(PeerEnvelope {
+                            conn_id,
+                            event: PeerEvent::Screen {
+                                request_id,
+                                error: Some((
+                                    "link_unavailable".to_owned(),
+                                    "the screen video link is not connected".to_owned(),
+                                )),
+                            },
+                        })
+                        .await?;
+                    }
+                    return Ok(());
+                }
+                if self.edge_peers.contains_key(&conn_id) {
+                    return Ok(());
+                }
                 if let Some(tx) = self.peers.get(&conn_id) {
                     let command = if kind == "close" {
                         PeerCommand::Close {
@@ -301,7 +341,14 @@ impl Bridge {
                     let (cmd_tx, cmd_rx) = mpsc::channel(64);
                     self.peers.insert(conn_id.clone(), cmd_tx);
                     self.metrics.insert(conn_id.clone(), conn_metrics(&conn_id));
-                    crate::peer::spawn(conn_id, value, cmd_rx, self.event_tx.clone(), None);
+                    crate::peer::spawn(
+                        conn_id,
+                        value,
+                        cmd_rx,
+                        self.event_tx.clone(),
+                        Some(self.screen_source.clone()),
+                        None,
+                    );
                 }
             }
             Frame::ConnText { conn_id, text } => {
@@ -637,6 +684,7 @@ impl Bridge {
                                 offer,
                                 cmd_rx,
                                 self.event_tx.clone(),
+                                Some(self.screen_source.clone()),
                                 Some(turn),
                             );
                         } else if signal_type == "candidate" {
@@ -779,6 +827,27 @@ impl Bridge {
                 if let Some(item) = self.metrics.get_mut(&conn_id) {
                     item.rtt_ms = Some(ms);
                 }
+            }
+            PeerEvent::Screen { request_id, error } => {
+                let mut json = json!({
+                    "kind": "screen",
+                    "request_id": request_id,
+                    "ok": error.is_none(),
+                });
+                if let Some((code, message)) = error {
+                    json["error"] = json!({"code": code, "message": message});
+                }
+                self.write(&Frame::Signal { conn_id, json }).await?;
+            }
+            PeerEvent::ScreenLost {
+                error: (code, message),
+            } => {
+                let json = json!({
+                    "kind": "screen",
+                    "lost": true,
+                    "error": {"code": code, "message": message},
+                });
+                self.write(&Frame::Signal { conn_id, json }).await?;
             }
         }
         Ok(())
