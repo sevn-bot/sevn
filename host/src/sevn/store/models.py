@@ -203,7 +203,10 @@ class Turn(Base):
     failover_reason: Mapped[str | None] = mapped_column(String)
     model: Mapped[str] = mapped_column(String, nullable=False)
     usage: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
-    model_messages: Mapped[list[object] | None] = mapped_column(JSON, nullable=True)
+    # none_as_null: a turn without an archive stores SQL NULL, not JSON "null".
+    model_messages: Mapped[list[object] | None] = mapped_column(
+        JSON(none_as_null=True), nullable=True
+    )
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
