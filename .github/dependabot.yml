@@ -13,6 +13,10 @@ updates:
     schedule: {interval: weekly}
     target-branch: test
     groups:
+      # Keep the tightly coupled AI packages together before the catch-all.
+      pydantic-ai:
+        patterns: ["pydantic-ai-slim", "pydantic-evals", "pydantic-graph"]
+        update-types: [minor, patch]
       uv-routine:
         patterns: ["*"]
         update-types: [minor, patch]
