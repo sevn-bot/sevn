@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Dependabot: propose only minor, patch and security updates. Major versions are upgraded by hand.
 - CI: give the browser tests up to 5 minutes, stop stuck host and browser test jobs early, and print where a host test is stuck after 5 minutes.
 - CI: run the Apple jobs on `test` again. The workflow pinned two artifact actions to commits that do not exist.
 - Docker images: pin the C++ compiler that builds `sevn-link`.
