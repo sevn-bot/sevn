@@ -63,22 +63,30 @@ async def _bot(client: Any, name: str = "Nimbus") -> str:
     return str(ok((await request(client, "bots.create", params))[0])["id"])
 
 
-async def _say(
-    client: Any, home: Path, bot_id: str, text: str, agent_id: str | None = None
-) -> dict[str, str]:
-    """Send one message, wait for its turn, and return the lane and the turn."""
+async def _post(client: Any, bot_id: str, text: str, agent_id: str | None) -> dict[str, Any]:
     params: dict[str, Any] = {"bot_id": bot_id, "text": text, "op_id": mint_id("op_")}
     if agent_id is None:
         params["new_agent"] = True
     else:
         params["agent_id"] = agent_id
-    job = ok((await request(client, "messages.send", params))[0])
+    return ok((await request(client, "messages.send", params))[0])
+
+
+async def _job_done(home: Path, job: dict[str, Any]) -> None:
     await poll_rows(
         home,
         "SELECT status FROM jobs WHERE id = ?",
         (str(job["job_id"]),),
         lambda rows: bool(rows) and rows[0]["status"] == "done",
     )
+
+
+async def _say(
+    client: Any, home: Path, bot_id: str, text: str, agent_id: str | None = None
+) -> dict[str, str]:
+    """Send one message, wait for its turn, and return the lane and the turn."""
+    job = await _post(client, bot_id, text, agent_id)
+    await _job_done(home, job)
     (turn,) = fetch_all(
         home,
         "SELECT id, thread_id FROM turns WHERE agent_id = ? ORDER BY started_at DESC LIMIT 1",
@@ -301,6 +309,48 @@ async def test_a_dropped_turn_is_searched_when_a_newer_one_used_many_messages(
             _message(tmp_path, turns[1]),
             _message(tmp_path, long),
         }
+
+
+async def test_a_window_that_starts_at_a_steering_message_still_injects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    """``summary`` history keeps the last user prompt, and that can be a steering message."""
+    from sevn.runtime.models import use_model
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, [_DETAIL, "quokka"])
+        lane = turns[0]["agent"]
+        pause, recorded = asyncio.Event(), asyncio.Event()
+        use_model(
+            function_model([{"kind": "text", "text": "done"}], pause=pause, recorded=recorded)
+        )
+        job = await _post(client, bot_id, "vent question", lane)
+        await asyncio.wait_for(recorded.wait(), 10)
+        _jev({"message.intent": ("steer", 0.95), "delivery.mode": ("steer", 0.92)})
+        await _post(client, bot_id, "about the wombat vent", lane)
+        pause.set()
+        await _job_done(tmp_path, job)
+        (row,) = fetch_all(
+            tmp_path,
+            "SELECT id, model_messages FROM turns WHERE model_messages LIKE '[%' "
+            "ORDER BY started_at DESC LIMIT 1",
+        )
+        assert "about the wombat vent" in row["model_messages"]
+        # The steering message's own turn row stores JSON null, which the next turn takes
+        # for the lane's archive. That loses the history before any window is chosen.
+        await write_row(
+            tmp_path, "UPDATE turns SET model_messages = NULL WHERE model_messages = 'null'"
+        )
+        _arm(host)
+        _jev({"context.history": ("summary", 0.99)})
+        await _say(client, tmp_path, bot_id, "greenhouse vent", lane)
+        prompts = str(model_request_payloads()[-1]["messages"][:-1])
+        assert "wombat" in prompts and "vent question" not in prompts
+        # Both older messages have left the window. The steering message has not.
+        asked = _message(tmp_path, {"turn": row["id"]})
+        assert set(_events(tmp_path)[-1]["injected"]) == {_message(tmp_path, turns[0]), asked}
 
 
 async def test_a_lane_stored_without_turn_names_waits_for_new_turns(
@@ -657,6 +707,31 @@ async def test_selection_error_does_not_fail_the_turn(
         assert _TAG not in _prompt() and _prompt().endswith("\n\ngreenhouse vent")
         (event,) = _events(tmp_path)
         assert (event["mode"], event["injected"]) == ("error", [])
+
+
+async def test_a_screening_service_that_hangs_does_not_hold_the_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loaded: None
+) -> None:
+    from sevn.decisions.jev import use_client
+    from sevn.runtime import history_recall
+
+    class Stuck(FakeJev):
+        async def system_one(self, state: Any, questions: Any, **extra: Any) -> Any:
+            if "inbound.injection" in questions:
+                await asyncio.sleep(3600)
+            return await super().system_one(state, questions, **extra)
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        _arm(host)
+        bot_id = await _bot(client)
+        turns = await _lane(client, tmp_path, bot_id, _with_detail())
+        use_client(Stuck(answers=_RECENT))
+        monkeypatch.setattr(history_recall, "_SCREEN_TIMEOUT_S", 0.05, raising=False)
+        await _say(client, tmp_path, bot_id, "greenhouse vent", turns[0]["agent"])
+        # Unscreened text is not sent instead.
+        assert _TAG not in _prompt()
+        (event,) = _events(tmp_path)
+        assert (event["mode"], event["injected"], event["used_bytes"]) == ("error", [], 0)
 
 
 async def test_resumed_approval_retrieves_nothing(
