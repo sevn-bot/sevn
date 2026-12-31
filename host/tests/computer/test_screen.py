@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -2310,8 +2311,7 @@ def test_mac_keys_follow_the_host_layout(
     cg = MagicMock()
     cg.CGEventCreateKeyboardEvent.side_effect = lambda _source, code, down: (code, down)
     monkeypatch.setattr(control.ctypes, "CDLL", lambda _path: cg)
-    monkeypatch.setattr(control, "active_layout", lambda _max_age: layouts[layout])
-    control._inject_macos({"t": "key", **event}, 0.0, 0.0, 100, 100)
+    control._inject_macos({"t": "key", **event}, 0.0, 0.0, 100, 100, layouts[layout])
 
     code, flags, text = expected
     assert [call.args[1] for call in cg.CGEventPost.call_args_list] == [(code, True), (code, False)]
@@ -2325,7 +2325,7 @@ def test_mac_keys_follow_the_host_layout(
     assert typed == (set() if text is None else {text})
 
 
-def test_mac_shortcuts_follow_a_layout_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mac_shortcuts_follow_a_layout_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
     from sevn.computer import control, mac_layout
@@ -2333,56 +2333,62 @@ def test_mac_shortcuts_follow_a_layout_switch(monkeypatch: pytest.MonkeyPatch) -
     now = [100.0]
     active = [{"a": mac_layout.MacKey(0, False)}]
     cg = MagicMock()
+
+    async def read() -> mac_layout.Layout:
+        return active[0]
+
+    monkeypatch.setattr(control.sys, "platform", "darwin")
     monkeypatch.setattr(control.ctypes, "CDLL", lambda _path: cg)
     monkeypatch.setattr(mac_layout, "_cached", None)
-    monkeypatch.setattr(mac_layout.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(mac_layout, "_read_in_process", lambda: active[0])
+    monkeypatch.setattr(mac_layout, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(mac_layout, "_read_in_process", read)
 
-    def pressed(event: dict[str, object]) -> int:
-        control._inject_macos({"t": "key", "key": "a", **event}, 0.0, 0.0, 100, 100)
+    async def pressed(event: dict[str, object]) -> int:
+        await control.inject_input("bot", "host", {"t": "key", "key": "a", **event}, 100, 100)
         return cg.CGEventCreateKeyboardEvent.call_args.args[1]
 
-    assert pressed({}) == 0
+    assert await pressed({}) == 0
     active[0] = {"a": mac_layout.MacKey(12, False)}
     now[0] += 1
-    assert pressed({"mods": ["meta"]}) == 12, "Cmd+A right after switching to French"
+    assert await pressed({"mods": ["meta"]}) == 12, "Cmd+A right after switching to French"
 
 
-def test_mac_layout_is_cached_briefly_and_optional(monkeypatch: pytest.MonkeyPatch) -> None:
-    import subprocess
-
+async def test_mac_layout_is_cached_briefly_and_optional(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     from sevn.computer import mac_layout
 
     now = [100.0]
-    outputs: list[bytes | Exception] = [
-        b'{"a": [12, false]}',
-        subprocess.TimeoutExpired("layout", 2),
-        b"not json",
-    ]
-    environments: list[object] = []
-
-    def run(argv: list[str], **options: Any) -> object:
-        environments.append(options["env"])
-        output = outputs.pop(0)
-        if isinstance(output, Exception):
-            raise output
-        return subprocess.CompletedProcess(argv, 0, output, b"")
-
+    helper = tmp_path / "helper.py"
+    ran = tmp_path / "ran"
+    monkeypatch.setenv("SEVN_TEST_PRIVATE", "private")
     monkeypatch.setattr(mac_layout, "_cached", None)
+    monkeypatch.setattr(mac_layout, "__file__", str(helper))
+    monkeypatch.setattr(mac_layout, "_TIMEOUT_SECONDS", 5.0)
     monkeypatch.setattr(mac_layout.sys, "platform", "darwin")
-    monkeypatch.setattr(mac_layout.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(mac_layout.subprocess, "run", run)
+    monkeypatch.setattr(mac_layout, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    helper.write_text(
+        f"import os\nopen({str(ran)!r}, 'a').write('x')\n"
+        "assert 'SEVN_TEST_PRIVATE' not in os.environ\n"
+        "print('{\"a\": [12, false]}')\n",
+        encoding="utf-8",
+    )
     for _ in range(2):
-        assert mac_layout.active_layout(5) == {"a": (12, False)}
-    assert len(outputs) == 2, "the second lookup is cached"
-    for _ in range(2):
-        now[0] += 6
-        assert mac_layout.active_layout(5) == {}
-    assert all(set(env) == {"HOME"} for env in environments), "no host secrets are passed on"
+        assert await mac_layout.active_layout(5) == {"a": (12, False)}
+    assert ran.read_text(encoding="utf-8") == "x", "the second lookup is cached"
+
+    helper.write_text("print('not json')", encoding="utf-8")
+    now[0] += 6
+    assert await mac_layout.active_layout(5) == {}
+
+    helper.write_text("import time\ntime.sleep(60)", encoding="utf-8")
+    monkeypatch.setattr(mac_layout, "_TIMEOUT_SECONDS", 0.2)
+    now[0] += 6
+    assert await mac_layout.active_layout(5) == {}
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="reads macOS keyboard layouts")
-def test_mac_layout_reads_real_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mac_layout_reads_real_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
     from sevn.computer import mac_layout
 
     french = mac_layout.read_layout("com.apple.keylayout.French")
@@ -2391,7 +2397,9 @@ def test_mac_layout_reads_real_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mac_layout.read_layout("com.apple.keylayout.US")["a"] == (0, False)
     assert mac_layout.read_layout("com.apple.keylayout.none") == {}
     monkeypatch.setattr(mac_layout, "_cached", None)
-    assert mac_layout.active_layout(0) == mac_layout.read_layout(), "read by a separate process"
+    assert await mac_layout.active_layout(0) == mac_layout.read_layout(), (
+        "read by a separate process"
+    )
 
 
 def test_x11_injection_maps_drags_buttons_and_forward_delete(

@@ -7,12 +7,12 @@ away from its main thread. Run as a script, this file prints the layout as JSON.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ctypes
 import json
 import os
-import subprocess
 import sys
-import threading
 import time
 from collections.abc import Mapping
 from typing import Final, NamedTuple, cast
@@ -36,38 +36,49 @@ class MacKey(NamedTuple):
     shift: bool
 
 
-_lock = threading.Lock()
-_cached: tuple[float, Mapping[str, MacKey]] | None = None
+Layout = Mapping[str, MacKey]
+
+_cached: tuple[float, Layout] | None = None
 
 
-def active_layout(max_age: float) -> Mapping[str, MacKey]:
+async def active_layout(max_age: float) -> Layout:
     """Characters of the active layout and their keys; empty when it cannot be read.
 
     A layout read up to ``max_age`` seconds ago is reused.
     """
     global _cached
-    with _lock:
-        now = time.monotonic()
-        if _cached is None or now - _cached[0] >= max_age:
-            _cached = (now, _read_in_process())
-        return _cached[1]
+    now = time.monotonic()
+    if _cached is None or now - _cached[0] >= max_age:
+        _cached = (now, await _read_in_process())
+    return _cached[1]
 
 
-def _read_in_process() -> Mapping[str, MacKey]:
+async def _read_in_process() -> Layout:
     if sys.platform != "darwin":
         return {}
     try:
-        completed = subprocess.run(  # noqa: S603 — this file with our own interpreter, no shell
-            [sys.executable, "-I", __file__],
-            capture_output=True,
-            check=True,
-            timeout=_TIMEOUT_SECONDS,
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            __file__,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
             env={"HOME": os.environ.get("HOME", "/")},
         )
-        raw = cast("dict[str, tuple[int, bool]]", json.loads(completed.stdout))
-        return {char: MacKey(int(code), bool(shift)) for char, (code, shift) in raw.items()}
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except OSError:
         return {}
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), _TIMEOUT_SECONDS)
+        raw = cast("dict[str, tuple[int, bool]]", json.loads(output))
+    except (TimeoutError, ValueError):
+        return {}
+    finally:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+    return {char: MacKey(int(code), bool(shift)) for char, (code, shift) in raw.items()}
 
 
 def read_layout(layout_id: str | None = None) -> dict[str, MacKey]:
