@@ -1,12 +1,13 @@
 # Evals
 
-Evals score what your bots do. There are three kinds:
+Evals score what your bots do. There are four kinds:
 
 - **Offline agent evals** run the cases of a dataset on a bot and grade each reply.
 - **Online evals** grade a sample of the turns your bots finish in normal use.
 - **Decision evals** replay labelled messages through the router and measure how often it picks the right route.
+- **Retrieval evals** ask labelled questions of invented memories and conversations and measure how well memory and history search answer them. They call no model.
 
-All three store their scores in the host database, write or share the same reports, and export through the same path to Logfire and Datadog.
+All four store their scores in the host database, write or share the same reports, and export through the same path to Logfire and Datadog.
 
 Evals are off by default. While they are off, no command runs a case and no turn is sampled. Turn them on in `$SEVN_HOME/config.toml`:
 
@@ -150,6 +151,76 @@ sevn evals run steer_vs_queue
 The first command replays every file in `host/evals/decisions/`. The second replays one file, named without `.jsonl`. Both need a source checkout.
 
 The report keeps separate numbers for intent and target accuracy, for steer or queue (precision, recall, a confusion matrix and an always-queue baseline), and for context selection. Context numbers measure which sources were picked, not whether the reply got better. `judge-jev` also grades the replay when it is installed.
+
+### Retrieval evals
+
+```bash
+sevn evals run retrieval
+```
+
+The command loads each dataset into a scratch database under `$SEVN_HOME/evals/work/`, deletes it afterwards, and never reads your bots' memories or messages. It prints one row per class of query, four gates and the report path. It exits with 1 when the `safety` gate fails, 2 when a dataset is refused or none is found, and 0 otherwise.
+
+Three selections are scored:
+
+| Name | What it is |
+|---|---|
+| `ranked` | The search behind `memory.search` and `history.search`: any word matches, the most relevant row first |
+| `legacy` | The search it replaced: the whole query as one phrase, the oldest row first |
+| `recall_turn` | The recall memories one turn adds to the prompt for that message, with the default `recall_*` settings. Memory datasets only |
+
+| Metric | Meaning |
+|---|---|
+| `recall@5` | The share of the relevant rows among the first five results |
+| `ndcg@10` | From 0 to 1, how close the first ten results are to the best possible order. The answer counts twice as much as a related row, and a row counts less the lower it stands |
+| `hit` | The share of turns whose prompt holds the answer, as a pinned memory or a selected one |
+
+A query without an answer scores 1 when nothing is returned and 0 otherwise. `overall` is the mean over all queries, `with an answer` leaves those queries out.
+
+| Class | The query |
+|---|---|
+| `keyword` | is one distinctive word |
+| `multi` | has several words that stand apart in the row |
+| `phrase` | stands in the row as it is |
+| `fold` | differs from the row in case or accents |
+| `operators` | holds search operators such as `"`, `*`, `:` or `NEAR` |
+| `paraphrase` | asks for the row in other words and shares none with it, so word search cannot find the answer |
+| `negative` | has no answer |
+| `cross_bot` | has its answer in another bot's rows only, so anything returned is a leak |
+
+#### Gates
+
+| Gate | Passes when |
+|---|---|
+| `ranked_beats_legacy` | `ranked` has at least the `recall@5` of `legacy` in every class, and a higher overall `ndcg@10` |
+| `safety` | no search failed, no other bot's row was returned, and `operators` and `cross_bot` have a `recall@5` of 1 |
+| `recall_default` | at least 0.80 of the turns with a labelled answer hold it. If not, set `memory.recall_mode = "all"` |
+| `embeddings_trigger` | `triggered` when, on the bundled datasets and on yours, the overall `recall@5` is below 0.80 or that of `paraphrase` is below 0.50. `not evaluated` until your own datasets hold at least 50 queries with an answer |
+
+A gate reports. It never changes a setting. sevn has no embeddings: `triggered` only says that word search is weak enough to consider them. An embedding model would have to run on the host, because memories and messages do not leave it.
+
+On the bundled datasets `ranked_beats_legacy` fails. A question without an answer still shares common words with some rows, and `ranked` returns those, where `legacy` returned nothing. `ranked` is at least as good in every other class.
+
+#### Your own retrieval dataset
+
+Put a YAML file in `$SEVN_HOME/evals/datasets/retrieval/`. Describe the kind of thing your bots store in invented text: a file that holds a secret the host knows is refused.
+
+```yaml
+corpus:
+  memories:
+    - {id: boiler, bot: home, age: 30, text: "Boiler pressure stays between 1.0 and 1.5 bar."}
+    - {id: service, bot: home, age: 90, tier: pinned, text: "The boiler was serviced in March."}
+queries:
+  - {id: q1, class: multi, bot: home, text: "what should the boiler pressure be", relevant: {boiler: 2, service: 1}}
+  - {id: q2, class: negative, bot: home, text: "blood type", relevant: {}}
+```
+
+| Field | Meaning |
+|---|---|
+| `corpus.memories` | Rows with `id`, `bot`, `text`, `age` in days, and `tier` (`recall` or `pinned`, by default `recall`) |
+| `corpus.messages` | In place of memories: rows with `id`, `bot`, `thread`, `role`, `text`, and `order`, their place in time |
+| `queries` | `id`, `class`, the asking `bot`, `text`, and `relevant`: row ids with grade 2 (the answer) or 1 (related) |
+
+Ids are letters, digits, `_`, `.` and `-`, because reports show them. Reports and exports never hold the text. A bot whose recall memories total at most 4 KB gets all of them every turn, so use a larger corpus to measure `recall_turn`.
 
 ## Online sampling
 

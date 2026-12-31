@@ -1,0 +1,95 @@
+# Invented memories of a household bot. `garage` is another bot of the same owner.
+corpus:
+  memories:
+    - {id: h01, bot: home, tier: pinned, age: 200, text: "Answer in short sentences and use metric units."}
+    - {id: h02, bot: home, tier: pinned, age: 190, text: "The household has two adults, one toddler and a grey cat named Pixel."}
+    - {id: h03, bot: home, age: 180, text: "The boiler was serviced in March and the engineer recommended checking the pressure every autumn."}
+    - {id: h04, bot: home, age: 178, text: "Boiler pressure should stay between 1.0 and 1.5 bar; refill it with the silver tap under the sink."}
+    - {id: h05, bot: home, age: 175, text: "The passport of the toddler expires next June, so renew it before the summer trip."}
+    - {id: h06, bot: home, age: 170, text: "The cat eats 40 grams of dry food in the morning and wet food in the evening."}
+    - {id: h07, bot: home, age: 168, text: "Pixel had a bad reaction to the salmon treats, so never buy those again."}
+    - {id: h08, bot: home, age: 165, text: "Recycling is collected on Tuesday and general waste every other Friday."}
+    - {id: h09, bot: home, age: 160, text: "The green bin only takes garden waste from April to November."}
+    - {id: h10, bot: home, age: 155, text: "Grandma Zoë visits on the first weekend of each month and sleeps in the study."}
+    - {id: h11, bot: home, age: 150, text: "Zoë cannot eat walnuts; check the label of every dessert."}
+    - {id: h12, bot: home, age: 145, text: "The favourite café of the family is Café Lumière, next to the old station."}
+    - {id: h13, bot: home, age: 140, text: "A table at Café Lumière must be booked by phone because the website never works."}
+    - {id: h14, bot: home, age: 138, text: "Swimming lessons for the toddler are on Thursday at 16:30 in the north pool."}
+    - {id: h15, bot: home, age: 135, text: "The north pool is closed for maintenance during the last week of August."}
+    - {id: h16, bot: home, age: 130, text: "The spare house key is with the neighbour at number 14, not under the flower pot."}
+    - {id: h17, bot: home, age: 128, text: "The neighbour at number 14 waters the balcony tomatoes when we travel."}
+    - {id: h18, bot: home, age: 125, text: "Balcony tomatoes need water every second day in July and feed once a week."}
+    - {id: h19, bot: home, age: 120, text: "The dishwasher shows error E15 when the bottom tray is wet; tilt it and dry the tray."}
+    - {id: h20, bot: home, age: 118, text: "Dishwasher tablets are cheapest in the big pack at the wholesale market."}
+    - {id: h21, bot: home, age: 115, text: "The wifi router sits behind the bookshelf and restarts with the small black button."}
+    - {id: h22, bot: home, age: 110, text: "The living room lamp uses an E14 bulb, warm white, at most 40 watts."}
+    - {id: h23, bot: home, age: 108, text: "The hallway light needs two G9 bulbs and the cover opens with a quarter turn."}
+    - {id: h24, bot: home, age: 105, text: "The rental contract allows a three month notice period, always to the end of a month."}
+    - {id: h25, bot: home, age: 100, text: "The rent is paid on the third working day and includes water but not heating."}
+    - {id: h26, bot: home, age: 98, text: "Heating costs are settled once a year and the bill arrives in February."}
+    - {id: h27, bot: home, age: 95, text: "The dentist of the family is Dr. Okafor in Mill Lane; checkups are twice a year."}
+    - {id: h28, bot: home, age: 92, text: "The toddler is allergic to penicillin; tell every doctor before a prescription."}
+    - {id: h29, bot: home, age: 90, text: "The paediatrician has walk-in hours on weekdays from eight to ten."}
+    - {id: h30, bot: home, age: 88, text: "The bicycle trailer fits only the blue bike because of the axle adapter."}
+    - {id: h31, bot: home, age: 85, text: "The blue bike needs a new chain after every 2000 kilometres."}
+    - {id: h32, bot: home, age: 82, text: "Winter tyres for the car are stored at the workshop on Harbour Street."}
+    - {id: h33, bot: home, age: 80, text: "The car goes to inspection in October of every second year."}
+    - {id: h34, bot: home, age: 78, text: "The sourdough starter lives in the fridge and gets flour every Sunday."}
+    - {id: h35, bot: home, age: 75, text: "The pizza dough recipe uses 500 grams of flour, 325 of water and 10 of salt."}
+    - {id: h36, bot: home, age: 72, text: "The oven runs twenty degrees hotter than the dial says."}
+    - {id: h37, bot: home, age: 70, text: "The favourite bedtime book is about a bear who builds a boat."}
+    - {id: h38, bot: home, age: 65, text: "Bedtime for the toddler is half past seven, with one story and no screen."}
+    - {id: h39, bot: home, age: 60, text: "The piano is tuned in spring by a tuner called Marek."}
+    - {id: h40, bot: home, age: 58, text: "Piano practice is not allowed after nine in the evening because of the house rules."}
+    - {id: h41, bot: home, age: 55, text: "The holiday flat by the lake has no washing machine, so pack enough clothes."}
+    - {id: h42, bot: home, age: 50, text: "The key box of the holiday flat hangs left of the door behind the ivy."}
+    - {id: h43, bot: home, age: 45, text: "The library books are due three weeks after borrowing and can be renewed twice."}
+    - {id: h44, bot: home, age: 40, text: "The electricity meter is in the cellar, second door on the right."}
+    - {id: h45, bot: home, age: 35, text: "The new sofa has a five year guarantee and the receipt is in the red folder."}
+    - {id: h46, bot: home, age: 30, text: "The red folder also holds the birth certificates and the insurance papers."}
+    - {id: h47, bot: home, age: 25, text: "The smoke alarms get fresh batteries on the first of December."}
+    - {id: h48, bot: home, age: 20, text: "The babysitter Ines charges fourteen per hour and prefers a message over a call."}
+    - {id: h49, bot: home, age: 15, text: "Ines is not available on Wednesdays during the semester."}
+    - {id: h50, bot: home, age: 10, text: "The curtains in the bedroom must be washed cold and never tumble dried."}
+    - {id: h51, bot: home, age: 5, text: "Straße 9 is the address of the parcel shop that takes our deliveries."}
+    - {id: h52, bot: home, age: 184, text: "The attic hatch sticks in humid weather; push the left corner first."}
+    - {id: h53, bot: home, age: 162, text: "The local farm shop sells eggs from Wednesday to Saturday, cash only."}
+    - {id: h54, bot: home, age: 143, text: "The sewing machine is on loan to aunt Berit until after the school play."}
+    - {id: h55, bot: home, age: 126, text: "The camping stove uses screw cartridges, not the ones that click."}
+    - {id: h56, bot: home, age: 112, text: "The raincoat of the toddler is size 98 and the boots are size 26."}
+    - {id: h57, bot: home, age: 97, text: "The kitchen tiles are discontinued; four spare ones are in the cellar."}
+    - {id: h58, bot: home, age: 83, text: "The balcony door must be lifted a little while turning the handle."}
+    - {id: h59, bot: home, age: 67, text: "The vacuum cleaner takes bags of type S and the filter can be washed."}
+    - {id: h60, bot: home, age: 48, text: "The family calendar on the fridge wins over any other list of dates."}
+    - {id: h61, bot: home, age: 33, text: "The train station has free parking for the first thirty minutes."}
+    - {id: h62, bot: home, age: 18, text: "The guest towels are the blue ones on the top shelf."}
+    - {id: h63, bot: home, age: 8, text: "The baker keeps two rye loaves for us every Saturday until eleven."}
+    - {id: g01, bot: garage, age: 60, text: "The lawnmower carburettor gasket was replaced with part 4471."}
+    - {id: g02, bot: garage, age: 50, text: "Torque wrench calibration certificate sits inside drawer seven."}
+    - {id: g03, bot: garage, age: 40, text: "The passport photo printer was sold to a collector."}
+queries:
+  - {id: h-key-1, class: keyword, bot: home, text: "passport", relevant: {h05: 2}}
+  - {id: h-key-2, class: keyword, bot: home, text: "penicillin", relevant: {h28: 2}}
+  - {id: h-key-3, class: keyword, bot: home, text: "sourdough", relevant: {h34: 2}}
+  - {id: h-multi-1, class: multi, bot: home, text: "what should the pressure of the boiler be", relevant: {h04: 2, h03: 1}}
+  - {id: h-multi-2, class: multi, bot: home, text: "who has our spare key", relevant: {h16: 2, h42: 1}}
+  - {id: h-multi-3, class: multi, bot: home, text: "which bulb does the lamp in the living room take", relevant: {h22: 2, h23: 1}}
+  - {id: h-multi-4, class: multi, bot: home, text: "is the babysitter free on Wednesdays", relevant: {h49: 2, h48: 1}}
+  - {id: h-multi-5, class: multi, bot: home, text: "how much flour for the pizza", relevant: {h35: 2}}
+  - {id: h-phrase-1, class: phrase, bot: home, text: "holiday flat", relevant: {h41: 2, h42: 2}}
+  - {id: h-phrase-2, class: phrase, bot: home, text: "north pool is closed", relevant: {h15: 2, h14: 1}}
+  - {id: h-phrase-3, class: phrase, bot: home, text: "red folder", relevant: {h46: 2, h45: 2}}
+  - {id: h-fold-1, class: fold, bot: home, text: "CAFE LUMIERE", relevant: {h13: 2, h12: 2}}
+  - {id: h-fold-2, class: fold, bot: home, text: "what can zoe not eat", relevant: {h11: 2, h10: 1}}
+  - {id: h-fold-3, class: fold, bot: home, text: "STRASSE or straße 9", relevant: {h51: 2}}
+  - {id: h-op-1, class: operators, bot: home, text: 'dishwasher "E15" (error)', relevant: {h19: 2}}
+  - {id: h-op-2, class: operators, bot: home, text: "piano AND tuner NOT practice*", relevant: {h39: 2, h40: 1}}
+  - {id: h-op-3, class: operators, bot: home, text: "tier:recall winter-tyres", relevant: {h32: 2}}
+  - {id: h-para-1, class: paraphrase, bot: home, text: "how do I reboot our internet box", relevant: {h21: 2}}
+  - {id: h-para-2, class: paraphrase, bot: home, text: "what time should my kid go to sleep", relevant: {h38: 2}}
+  - {id: h-para-3, class: paraphrase, bot: home, text: "how long before moving out must I cancel our lease", relevant: {h24: 2}}
+  - {id: h-neg-1, class: negative, bot: home, text: "what is my blood type", relevant: {}}
+  - {id: h-neg-2, class: negative, bot: home, text: "which gym did we join", relevant: {}}
+  - {id: h-neg-3, class: negative, bot: home, text: "mortgage broker", relevant: {}}
+  - {id: h-cross-1, class: cross_bot, bot: home, text: "lawnmower carburettor gasket", relevant: {}}
+  - {id: h-cross-2, class: cross_bot, bot: home, text: "torque wrench calibration", relevant: {}}

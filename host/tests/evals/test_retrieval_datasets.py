@@ -16,8 +16,6 @@ from support.chat import connected, load_modules, ok, request
 from support.evals import runs
 from support.repo import repo_root
 
-pytestmark = pytest.mark.xfail(strict=False, reason="green after W4")
-
 _BUNDLED = repo_root() / "host" / "evals" / "retrieval"
 _TINY = repo_root() / "host" / "tests" / "fixtures" / "retrieval" / "tiny.yaml"
 _CLASSES = {
@@ -287,3 +285,5 @@ async def test_runs_method_lists_the_run(
         await asyncio.to_thread(retrieval.run_retrieval, [retrieval.load_retrieval_dataset(_TINY)])
         listed = ok((await request(client, "evals.runs", {}))[0])["runs"]
         assert [(row["kind"], row["suite"]) for row in listed] == [("offline", "retrieval")]
+        # The ranked ids of every query stay in the report: a page of runs must fit a frame.
+        assert set(listed[0]["summary"]) == {"cases", "score", "overall", "gates"}

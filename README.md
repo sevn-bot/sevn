@@ -314,7 +314,7 @@ The host exports OpenTelemetry traces, logs and metrics to Logfire, a Datadog Ag
 
 ## Evals
 
-Evals are off until you set `decisions.evals_on = true`. `sevn evals run agents --bot <bot_id>` then runs YAML datasets on a bot and grades the replies with fixed checks, an LLM judge or `judge-jev`. The host also scores a small sample of finished turns in the background, within an hourly cap and a daily judge budget. `sevn evals run decisions` replays labelled messages through the router.
+Evals are off until you set `decisions.evals_on = true`. `sevn evals run agents --bot <bot_id>` then runs YAML datasets on a bot and grades the replies with fixed checks, an LLM judge or `judge-jev`. The host also scores a small sample of finished turns in the background, within an hourly cap and a daily judge budget. `sevn evals run decisions` replays labelled messages through the router. `sevn evals run retrieval` scores memory and history search on invented datasets with Recall@5 and nDCG@10, without a model.
 
 Scores are stored on the host, shown under a bot's **Details**, written as JSON and Markdown reports, and exported to Logfire and Datadog when an exporter is on. Do not chat with a bot while an agent eval runs on it: your message could be routed into an eval case. Datasets, evaluators, keys and export are described in [docs/evals.md](docs/evals.md).
 

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- After a compaction or a trimmed history, add short excerpts of matching earlier messages to the turn. They are screened, labelled as untrusted data and switched off with `memory.history_recall = false`. Add `sevn evals run retrieval`, which scores memory and history search with Recall@5 and nDCG@10.
 - Send only the recall memories that fit the current message once a bot's recall memories exceed `memory.recall_whole_budget` (4 KB), and record their ids in a `turn.recall` event. Pinned memories are sent as before. `memory.recall_mode = "all"` keeps the previous behaviour.
 - Memory and history search match any word of the query, rank by relevance instead of age, and return bounded results. `memory.search` results are now scored for prompt injection, like `history.search` results.
 - Run CI in parallel jobs. Pull requests to `test` get lint, type checks and the tests of the components they change. Every push to `test` or `main` runs the full set, including the browser, Arch Linux, container image and Apple jobs. The clean-system installer and Linux desktop app jobs run only for `main`. A check fails pull requests into `main` that come from any branch but `test`.
