@@ -397,6 +397,69 @@ final class ComputerTests: XCTestCase {
         XCTAssertEqual(events.map { $0["click_count"]?.intValue }, [2, 2])
     }
 
+    func testControlPointerReleasesHeldButtonsWhenTheWindowLosesFocus() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
+        let view = ScreenControlView()
+        view.frame = NSRect(x: 0, y: 0, width: 100, height: 100)
+        view.enabled = true
+        var events: [JSONObject] = []
+        view.onInput = { events.append($0) }
+        window.contentView = view
+        func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type,
+                    location: NSPoint(x: x, y: 25),
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+        }
+        func loseFocus() {
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        }
+        func sent() -> [String] {
+            defer { events.removeAll() }
+            return events.map {
+                "\($0["t"]?.stringValue ?? ""):\($0["button"]?.intValue ?? -1)"
+                    + "@\($0["x"]?.doubleValue ?? -1),\($0["y"]?.doubleValue ?? -1)"
+            }
+        }
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 50))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 75))
+        view.rightMouseDown(with: try mouse(.rightMouseDown, x: 75))
+        loseFocus()
+        XCTAssertEqual(
+            sent(),
+            ["down:0@0.5,0.75", "move:0@0.75,0.75", "down:2@0.75,0.75",
+             "up:0@0.75,0.75", "up:2@0.75,0.75"]
+        )
+        // A late button event and another loss of focus must not release twice.
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 75))
+        loseFocus()
+        XCTAssertEqual(sent(), [])
+        // The host releases buttons when control ends, so nothing is left to send then.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 50))
+        view.enabled = false
+        loseFocus()
+        XCTAssertEqual(sent(), ["down:0@0.5,0.75"])
+        view.enabled = true
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 50))
+        window.contentView = nil
+        XCTAssertEqual(sent(), ["down:0@0.5,0.75", "up:0@0.5,0.75"])
+    }
+
     func testControlPointerUsesFittedVideoRectAndIgnoresLetterbox() throws {
         let view = ScreenControlView()
         view.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
@@ -795,6 +858,42 @@ final class ComputerTests: XCTestCase {
         XCTAssertEqual(closes.first?.params["session_id"]?.stringValue, "scr_late")
         XCTAssertFalse(model.expanded)
         XCTAssertNil(model.sessionID)
+        XCTAssertFalse(media.started)
+        await session.stop()
+    }
+
+    func testReconnectWhileExpandInFlightClosesTheOpenedSession() async throws {
+        let bot = sampleBot()
+        let base = sourcesHandler()
+        let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (session, connection, directory) = try await makeSession(
+            bots: [bot],
+            override: { method, params in
+                if method == "screen.open" {
+                    startedContinuation.yield()
+                    var iterator = release.makeAsyncIterator()
+                    _ = await iterator.next()
+                }
+                return try await base(method, params)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = MockScreenMedia()
+        let model = ComputerModel(session: session, botID: bot.id, media: media)
+        await model.loadSources()
+        let welcomes = session.welcomeCount
+        let expanding = Task { await model.expand() }
+        var iterator = started.makeAsyncIterator()
+        _ = await iterator.next()
+        await connection.emit(.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        let reconnected = await waitUntil { session.welcomeCount > welcomes }
+        XCTAssertTrue(reconnected)
+        releaseContinuation.yield()
+        await expanding.value
+        let closes = await connection.requests.filter { $0.method == "screen.close" }
+        XCTAssertEqual(closes.map { $0.params["session_id"]?.stringValue }, ["scr_1"])
+        assertViewEnded(model, "disconnected")
         XCTAssertFalse(media.started)
         await session.stop()
     }

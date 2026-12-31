@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Computer window in the macOS app: release held mouse buttons when the window loses focus, and close a view on the host when the connection changes while the view is opening.
 - Computer panel: Caps Lock no longer adds Shift to a shortcut on a Linux host, the bot browser is reported as unavailable on a restricted host instead of never loading, its preview works when screen capture is turned off, and the web client keeps a Browser tab for paired hosts that do not have the Computer panel yet.
 - Computer panel: typing and shortcuts on a macOS host follow its active keyboard layout. On a French layout `a` used to type `q`, and Cmd+A was sent as Cmd+Q. Shortcuts notice a layout switch right away, and reading the layout never blocks the host.
 - Computer panel: the macOS app types capital letters, symbols and Option characters correctly on a Linux host; "Stop Sharing" on macOS stays in force when the display sleeps or changes at that moment; a Linux desktop that disappears during a capture no longer ends `sevn-link`; and the view falls back to software encoding, or ends with a message, when the video encoder fails.

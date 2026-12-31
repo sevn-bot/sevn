@@ -235,6 +235,8 @@ public final class ComputerModel: ObservableObject {
             }
             guard session.status == .connected, session.welcomeCount == welcome else {
                 setError(Self.disconnectedMessage)
+                // The host may have opened it after the reconnect, and nothing here shows it.
+                try? await closeHostSession(opened.session_id)
                 return
             }
             sessionID = opened.session_id

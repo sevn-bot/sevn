@@ -165,19 +165,53 @@ public struct ScreenControlSurface: NSViewRepresentable {
 }
 
 public final class ScreenControlView: NSView {
-    var enabled = false
+    var enabled = false {
+        // The host releases held buttons itself when control ends.
+        didSet { if !enabled { pressedButtons.removeAll() } }
+    }
     var controlOn = false
     var videoAspectRatio: CGFloat?
     var onInput: ((JSONObject) -> Void)?
     /// Pixels in one line of an ordinary mouse wheel, the value browsers use on macOS.
     private static let pixelsPerWheelLine = 40.0
     private var pressedButtons = Set<Int>()
+    private var lastPoint = (x: 0.0, y: 0.0)
 
     override public var acceptsFirstResponder: Bool { true }
 
+    override public func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        releaseButtons()
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSWindow.didResignKeyNotification,
+            object: nil
+        )
+    }
+
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.acceptsMouseMovedEvents = true
+        guard let window else { return }
+        window.acceptsMouseMovedEvents = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(windowLostFocus),
+            name: NSWindow.didResignKeyNotification,
+            object: window
+        )
+    }
+
+    @objc private func windowLostFocus(_: Notification) {
+        releaseButtons()
+    }
+
+    /// AppKit may never report the button going up once another window has the focus.
+    private func releaseButtons() {
+        let held = pressedButtons.sorted()
+        pressedButtons.removeAll()
+        for button in held {
+            send("up", x: lastPoint.x, y: lastPoint.y, button: button, clickCount: 1)
+        }
     }
 
     private func fittedRect(in bounds: CGRect) -> CGRect {
@@ -268,6 +302,7 @@ public final class ScreenControlView: NSView {
         let button = domButton(for: event)
         guard let (x, y) = normalized(event) else { return }
         pressedButtons.insert(button)
+        lastPoint = (x, y)
         send("down", x: x, y: y, button: button, clickCount: event.clickCount)
     }
 
@@ -284,6 +319,7 @@ public final class ScreenControlView: NSView {
         let button = domButton(for: event)
         guard pressedButtons.contains(button) else { return }
         guard let (x, y) = normalized(event, clamp: true) else { return }
+        lastPoint = (x, y)
         send("move", x: x, y: y, button: button)
     }
 
