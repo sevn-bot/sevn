@@ -205,7 +205,8 @@ async def test_a_handoff_is_searched_with_the_request_alone(
         _arm(host)
         bot_id = await _bot(client, tmp_path)
         orchid = seed_memory(tmp_path, bot_id, "water the orchid on Mondays", minute=99)
-        job = await _send(client, bot_id, "hello there")
+        # The packet repeats the lane's history: more words than a search reads.
+        job = await _send(client, bot_id, " ".join(f"chatter{n}" for n in range(30)))
         await _done(tmp_path, job)
         with sqlite3.connect(db_path(tmp_path)) as connection:
             connection.execute("UPDATE agents SET runtime_transfer_pending = 1")
