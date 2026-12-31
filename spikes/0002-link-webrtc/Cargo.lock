@@ -1123,7 +1123,7 @@ dependencies = [
  "rtc-shared",
  "rtc-turn",
  "rustls",
- "sansio",
+ "sansio 2.0.0",
  "serde_json",
  "signal",
  "str0m",
@@ -1449,7 +1449,7 @@ dependencies = [
  "rtc-stun",
  "rtc-turn",
  "rustls",
- "sansio",
+ "sansio 1.0.1",
  "serde",
  "serde_json",
  "unicase",
@@ -1487,7 +1487,7 @@ dependencies = [
  "log",
  "rtc-sctp",
  "rtc-shared",
- "sansio",
+ "sansio 1.0.1",
 ]
 
 [[package]]
@@ -1523,7 +1523,7 @@ dependencies = [
  "rtc-mdns",
  "rtc-shared",
  "rtc-stun",
- "sansio",
+ "sansio 1.0.1",
  "serde",
  "url",
  "uuid",
@@ -1540,7 +1540,7 @@ dependencies = [
  "rtc-rtcp",
  "rtc-rtp",
  "rtc-shared",
- "sansio",
+ "sansio 1.0.1",
 ]
 
 [[package]]
@@ -1552,7 +1552,7 @@ dependencies = [
  "bytes",
  "log",
  "rtc-shared",
- "sansio",
+ "sansio 1.0.1",
  "socket2",
 ]
 
@@ -1664,7 +1664,7 @@ dependencies = [
  "rand 0.10.3",
  "rtc-crypto",
  "rtc-shared",
- "sansio",
+ "sansio 1.0.1",
  "url",
 ]
 
@@ -1679,7 +1679,7 @@ dependencies = [
  "rtc-crypto",
  "rtc-shared",
  "rtc-stun",
- "sansio",
+ "sansio 1.0.1",
 ]
 
 [[package]]
@@ -1754,6 +1754,12 @@ name = "sansio"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c62751faa8bc286982334a082fe125184a29fc89d17775766e4f891b7d726980"
+
+[[package]]
+name = "sansio"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfa97e56708d5a84a3fdc995ff2a437ca2e693f50d3d2324260dffc063bef972"
 
 [[package]]
 name = "sctp-proto"
