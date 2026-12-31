@@ -184,3 +184,44 @@ async def test_database_error_returns_no_rows(
     with sqlite3.connect(tmp_path / "sevn.db") as connection:
         connection.execute("DROP TABLE memories_fts")
     assert await _texts(bot_id, "fern") == []
+
+
+async def test_question_without_an_answer_finds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bot_id = await _bot(tmp_path, monkeypatch)
+    for text in (
+        "The ladder is in the garage and it is not ours.",
+        "We did the paperwork for the allotment and what is left is the fee.",
+        "Der Rasenmäher ist im Schuppen und die Leiter ist kaputt.",
+    ):
+        seed_memory(tmp_path, bot_id, text)
+    for query in (
+        "what is the shoe size of my niece",
+        "did we ever hire the plumber",
+        "wo ist die",
+    ):
+        assert await _texts(bot_id, query) == []
+    assert await _tool(bot_id)("what is the shoe size of my niece") == ""
+
+
+async def test_one_rare_word_among_common_ones_finds_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bot_id = await _bot(tmp_path, monkeypatch)
+    ladder = "The ladder is in the garage."
+    seed_memory(tmp_path, bot_id, ladder)
+    # The only row there is: a small store must not lose it.
+    assert await _texts(bot_id, "where is the ladder") == [ladder]
+    for index in range(30):
+        seed_memory(tmp_path, bot_id, f"This is what we did with the shelf number {index}.")
+    assert await _texts(bot_id, "do you know where we left the LADDER?") == [ladder]
+
+
+async def test_a_word_in_every_row_still_finds_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bot_id = await _bot(tmp_path, monkeypatch)
+    for index in range(4):
+        seed_memory(tmp_path, bot_id, f"The heron survey, part {index}.")
+    assert len(await _texts(bot_id, "what about the heron")) == 4

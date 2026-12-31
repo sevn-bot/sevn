@@ -164,7 +164,7 @@ Three selections are scored:
 
 | Name | What it is |
 |---|---|
-| `ranked` | The search behind `memory.search` and `history.search`: any word matches, the most relevant row first |
+| `ranked` | The search behind `memory.search` and `history.search`: any word but a function word such as "what" matches, the most relevant row first |
 | `legacy` | The search it replaced: the whole query as one phrase, the oldest row first |
 | `recall_turn` | The recall memories one turn adds to the prompt for that message, with the default `recall_*` settings. Memory datasets only |
 
@@ -198,7 +198,7 @@ A query without an answer scores 1 when nothing is returned and 0 otherwise. `ov
 
 A gate reports. It never changes a setting. sevn has no embeddings: `triggered` only says that word search is weak enough to consider them. An embedding model would have to run on the host, because memories and messages do not leave it.
 
-On the bundled datasets `ranked_beats_legacy` fails. A question without an answer still shares common words with some rows, and `ranked` returns those, where `legacy` returned nothing. `ranked` is at least as good in every other class.
+On the bundled datasets `ranked_beats_legacy` fails on one `negative` query. "what is my blood type" shares the word "type" with a memory about vacuum cleaner bags, and `ranked` returns it, where `legacy` returned nothing. Word search cannot tell this from a question whose answer also shares a single word with it, such as "is the babysitter free on Wednesdays". `ranked` is at least as good in every other class.
 
 #### Your own retrieval dataset
 

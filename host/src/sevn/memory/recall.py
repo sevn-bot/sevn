@@ -20,7 +20,7 @@ from sevn.memory.store import (
     search_recall,
     tier_sizes,
 )
-from sevn.store.fts import terms
+from sevn.store.fts import telling_terms, terms
 
 _CANDIDATES = 50
 
@@ -97,6 +97,8 @@ async def _select(
             session, bot_id, settings.recall_fallback_k, excluding=shown_ids
         )
         return _fill("fallback", newest, len(newest), settings.recall_fallback_k, settings)
+    if not telling_terms(text):
+        return RecallReport(mode="none", budget_bytes=settings.recall_turn_budget)
     needed = min(settings.recall_min_terms, len(wanted))
     hits = await search_recall(
         session, bot_id, text, wanted, _CANDIDATES, needed=needed, excluding=shown_ids

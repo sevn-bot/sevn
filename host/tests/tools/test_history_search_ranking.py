@@ -258,3 +258,23 @@ def test_core_takes_the_session_first() -> None:
         assert core is not None, f"no {name}"
         names = list(inspect.signature(core).parameters)
         assert names[:4] == ["session", "bot_id", "query", "limit"]
+
+
+async def test_question_without_an_answer_finds_nothing(lane: Lane) -> None:
+    lane.say("Do you know what the time is?")
+    lane.say("We did that before the call, and it is done.")
+    assert await _ids(lane.bot_id, "did we buy the accordion") == []
+    assert await lane.tool()("what is the accordion for") == ""
+    wanted = lane.say("The accordion is at my aunt's place.")
+    assert await _ids(lane.bot_id, "what did we do with the accordion") == [wanted]
+
+
+async def test_redacted_excerpt_starts_at_a_telling_word(
+    lane: Lane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.tools import history
+
+    monkeypatch.setattr(history, "redact_text", lambda text: text.replace("hush", "[redacted]"))
+    lane.say("the hush " + "the filler " * 200 + "accordion lesson")
+    (hit,) = await _core(lane.bot_id, "where is the accordion")
+    assert "accordion lesson" in hit.text

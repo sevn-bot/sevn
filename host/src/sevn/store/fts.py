@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from sevn.store.common_words import COMMON_WORDS
+
 MIN_TERM_CHARS = 2
 MAX_TERMS = 16
 _TERM = re.compile(r"[^\W_]+")
@@ -26,8 +28,16 @@ def terms(text: str) -> list[str]:
     return list(found)
 
 
+def telling_terms(text: str) -> list[str]:
+    """The terms of ``text`` that say what it is about: all but the function words."""
+    return [term for term in terms(text) if term not in COMMON_WORDS]
+
+
 def match_query(text: str) -> str | None:
-    """The FTS5 expression for ``text``: any term matches, the whole phrase ranks higher.
+    """The FTS5 expression for ``text``: any telling term matches, the whole phrase ranks higher.
+
+    A row that shares only function words with ``text`` does not match, unless ``text`` has no
+    other words: then the row must hold them as a phrase.
 
     Terms hold letters and digits only and are always quoted, so no operator, column
     filter or prefix star in ``text`` reaches SQLite. ``None`` when no term is left:
@@ -36,7 +46,7 @@ def match_query(text: str) -> str | None:
     found = terms(text)
     if not found:
         return None
-    branches = found if len(found) == 1 else [*found, " ".join(found)]
+    branches = dict.fromkeys([*telling_terms(text), " ".join(found)])
     return " OR ".join(f'"{branch}"' for branch in branches)
 
 
