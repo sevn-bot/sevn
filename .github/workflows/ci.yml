@@ -36,8 +36,8 @@ jobs:
         with:
           filters: |
             ci:
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/release*.yml'
+              - '.github/workflows/**'
+              - '.github/scripts/**'
             host:
               - 'host/**'
               - 'README.md'
@@ -47,6 +47,7 @@ jobs:
               - '**/pyproject.toml'
               - 'uv.lock'
               - 'Makefile'
+              - '.github/scripts/**'
               - '.github/workflows/**'
               - 'contracts/**'
               - 'deploy/**'
@@ -101,36 +102,7 @@ jobs:
         id: plan
         env:
           CHANGED: ${{ steps.filter.outputs.changes }}
-        shell: python
-        run: |
-          import json, os
-
-          push = os.environ["GITHUB_EVENT_NAME"] == "push"
-          changed = set() if push else set(json.loads(os.environ["CHANGED"]))
-          main = os.environ.get("GITHUB_BASE_REF") == "main"
-          full = "ci" in changed
-          shared = push or full
-          required = ["changes", "lint-typecheck"]
-          for component in ("host", "web", "link", "edge"):
-              if shared or component in changed:
-                  required.append("test-" + component)
-          if shared or main and changed.intersection({"host", "web", "link", "edge"}):
-              required.append("e2e")
-          if shared or main and changed.intersection({"host", "web"}):
-              required.append("build-web")
-          if shared or main and "host" in changed:
-              required.append("host-arch")
-          if shared or main and "deploy" in changed:
-              required.append("images")
-          if shared or main and "apple" in changed:
-              required.extend(["apple-xcframework", "apple-test-macos", "apple-test-link-ios",
-                               "apple-build-macos", "apple-build-ios"])
-          if full or main or os.environ["GITHUB_REF"] == "refs/heads/main":
-              required.append("install-sh")
-              if full or push or "linux-app" in changed:
-                  required.extend(["linux-app", "linux-app-smoke"])
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              print("required=" + json.dumps(required), file=out)
+        run: python3 -I .github/scripts/ci_gate.py plan
 
   lint-typecheck:
     runs-on: ubuntu-latest
@@ -739,7 +711,7 @@ jobs:
         run: make build-xcframework
 
       - name: Upload XCFramework
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -758,7 +730,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -812,7 +784,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -853,7 +825,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -876,7 +848,7 @@ jobs:
           persist-credentials: false
 
       - name: Download XCFramework
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sevnlink-xcframework
           path: apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework
@@ -891,7 +863,9 @@ jobs:
     name: CI gate
     if: always()
     runs-on: ubuntu-latest
-    permissions: {}
+    timeout-minutes: 5
+    permissions:
+      contents: read
     needs:
       - changes
       - lint-typecheck
@@ -912,17 +886,14 @@ jobs:
       - apple-build-macos
       - apple-build-ios
     steps:
+      - name: Checkout CI gate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/ci_gate.py
+          sparse-checkout-cone-mode: false
+
       - name: Check every required result
         env:
           RESULTS: ${{ toJSON(needs) }}
-        shell: python
-        run: |
-          import json, os
-
-          jobs = json.loads(os.environ["RESULTS"])
-          required = set(json.loads(jobs["changes"]["outputs"]["required"]))
-          for name in sorted(required | jobs.keys()):
-              result = jobs.get(name, {}).get("result", "missing")
-              if result == "success" or (result == "skipped" and name not in required):
-                  continue
-              raise SystemExit(f"{name}: {result}")
+        run: python3 -I .github/scripts/ci_gate.py check
