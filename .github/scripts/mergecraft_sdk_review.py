@@ -231,7 +231,7 @@ def _review(args: argparse.Namespace) -> int:
             max_turns=MAX_TURNS,
         )
     except Exception as exc:  # noqa: BLE001 - any SDK or API failure means no review
-        report |= {"status": "error", "reason": f"{type(exc).__name__}: {exc}"[:2000]}
+        report |= {"status": "error", "reason": f"{type(exc).__name__} during review"}
         out.write_text(json.dumps(report, indent=2))
         print(f"::error title=mergeCraft backup::review failed: {report['reason']}")
         return 1
@@ -350,7 +350,7 @@ def _post(args: argparse.Namespace) -> int:
         },
     )
     print(f"Posted backup review: {title} ({conclusion}).")
-    return 0 if report.get("status") in {"reviewed", "skipped"} else 1
+    return 0 if conclusion in {"success", "neutral"} else 1
 
 
 def main() -> int:

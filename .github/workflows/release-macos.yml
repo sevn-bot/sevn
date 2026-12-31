@@ -1,8 +1,8 @@
 name: release-macos
 
 # Plan 0070 D11: manual dispatch only. Signs, notarizes, staples and packages Sevn.app
-# using repository secrets held by the operator; uploads the DMG as a workflow artifact
-# (not a public release until the operator decides).
+# using the protected macos-signing environment. The DMG artifact is publicly
+# downloadable for one day. Approve only builds suitable for distribution.
 on:
   workflow_dispatch:
 
@@ -11,8 +11,23 @@ permissions:
 
 jobs:
   release-macos:
+    if: github.ref == 'refs/heads/main'
+    environment: macos-signing
+    permissions:
+      contents: read
+      actions: read
     runs-on: macos-15
     steps:
+      - name: Require a protected release environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/macos-signing" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true and
+              any(.protection_rules[]; .type == "required_reviewers" and
+                (.reviewers | length) > 0)' >/dev/null
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -104,6 +119,7 @@ jobs:
             echo "MACOS_CERT_P12 and MACOS_CERT_PASSWORD are required" >&2
             exit 1
           fi
+          umask 077
           keychain="$RUNNER_TEMP/signing.keychain-db"
           printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p "$MACOS_CERT_PASSWORD" "$keychain"
@@ -132,6 +148,7 @@ jobs:
           fi
           app=apps/apple/build/Build/Products/Release/Sevn.app
           apps/apple/scripts/sign.sh "$app"
+          umask 077
           printf '%s' "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
           chmod 600 "$RUNNER_TEMP/notary.p8"
           SEVN_NOTARY_KEY_ID="$NOTARY_KEY_ID" \
@@ -151,6 +168,7 @@ jobs:
           name: Sevn-macos-dmg
           path: ${{ runner.temp }}/Sevn.dmg
           if-no-files-found: error
+          retention-days: 1
 
       - name: Clean up the temporary keychain
         if: always()

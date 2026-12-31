@@ -32,6 +32,7 @@ WORKDIR /src/web
 RUN npm install -g pnpm@11.8.0
 
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+COPY web/patches ./patches
 RUN pnpm install --frozen-lockfile
 
 COPY web/tsconfig.json web/tsconfig.app.json web/tsconfig.node.json web/vite.config.ts web/index.html ./

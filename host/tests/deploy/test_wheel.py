@@ -7,6 +7,8 @@ from the working tree with ``uv build`` offline and needs the SPA in
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import re
 import shutil
@@ -19,6 +21,10 @@ import pytest
 from support.repo import repo_root
 
 _ROOT = repo_root()
+_SPEC = importlib.util.spec_from_file_location("ci_gate", _ROOT / ".github/scripts/ci_gate.py")
+assert _SPEC and _SPEC.loader
+ci_gate = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ci_gate)
 
 
 def _yaml(path: Path) -> dict[str, Any]:
@@ -157,40 +163,95 @@ def test_ci_runs_on_push_and_pull_request_to_main_and_test() -> None:
     }
 
 
-def test_ci_runs_every_shared_job_on_pushes_and_filters_pull_requests() -> None:
-    conditions = {
-        name: " ".join(str(job.get("if", "")).split()) for name, job in _ci()["jobs"].items()
+def test_ci_policy_files_run_the_full_matrix() -> None:
+    yaml = pytest.importorskip("yaml")
+    steps = _ci()["jobs"]["changes"]["steps"]
+    filters = yaml.safe_load(steps[1]["with"]["filters"])
+    for name in ("ci", "host"):
+        assert {".github/scripts/**", ".github/workflows/**"} <= set(filters[name])
+
+
+def test_ci_runs_every_shared_job_on_pushes_and_filters_pull_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = _ci()["jobs"]
+    gate = jobs["gate"]
+    assert gate["name"] == "CI gate"
+    assert gate["if"] == "always()"
+    all_jobs = set(jobs) - {"gate"}
+    assert set(gate["needs"]) == all_jobs
+    baseline = {"changes", "lint-typecheck"}
+    for job in all_jobs - baseline:
+        assert jobs[job]["if"] == f"contains(fromJSON(needs.changes.outputs.required), '{job}')"
+
+    def plan(event: str, branch: str, *changes: str) -> set[str]:
+        output = tmp_path / "output"
+        output.write_text("", encoding="utf-8")
+        monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+        monkeypatch.setenv("GITHUB_REF_NAME", branch if event == "push" else "42/merge")
+        monkeypatch.setenv("GITHUB_BASE_REF", branch if event == "pull_request" else "")
+        monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+        monkeypatch.setenv("CHANGED", json.dumps(changes))
+        assert jobs["changes"]["steps"][-1]["run"] == "python3 -I .github/scripts/ci_gate.py plan"
+        ci_gate.main("plan")
+        return set(json.loads(output.read_text().removeprefix("required=")))
+
+    assert plan("push", "main") == all_jobs
+    assert plan("push", "test") == all_jobs - {"install-sh", "linux-app", "linux-app-smoke"}
+    assert plan("pull_request", "test", "ci") == all_jobs
+    assert plan("pull_request", "test", "host", "web") == baseline | {"test-host", "test-web"}
+    assert plan("pull_request", "main", "edge") == baseline | {"install-sh", "test-edge", "e2e"}
+    assert plan("pull_request", "main", "apple") == baseline | {"install-sh"} | {
+        job for job in jobs if job.startswith("apple-")
     }
 
-    def changed(*filters: str) -> str:
-        return " || ".join(f"needs.changes.outputs.{name} == 'true'" for name in filters)
 
-    push = "github.event_name == 'push'"
-    main = "github.ref == 'refs/heads/main'"
-    apple = f"{push} || (github.base_ref == 'main' && {changed('apple')})"
-    linux_app = f"{main} || (github.base_ref == 'main' && {changed('linux-app')})"
-    assert conditions == {
-        "changes": "",
-        "lint-typecheck": "",
-        "test-host": f"{push} || {changed('host')}",
-        "test-web": f"{push} || {changed('web')}",
-        "test-link": f"{push} || {changed('link')}",
-        "test-edge": f"{push} || {changed('edge')}",
-        "e2e": (
-            f"{push} || (github.base_ref == 'main' && ({changed('host', 'web', 'link', 'edge')}))"
-        ),
-        "build-web": f"{push} || (github.base_ref == 'main' && ({changed('host', 'web')}))",
-        "host-arch": f"{push} || (github.base_ref == 'main' && {changed('host')})",
-        "images": f"{push} || (github.base_ref == 'main' && {changed('deploy')})",
-        "apple-xcframework": apple,
-        "apple-test-macos": apple,
-        "apple-test-link-ios": apple,
-        "apple-build-macos": apple,
-        "apple-build-ios": apple,
-        "install-sh": f"{main} || github.base_ref == 'main'",
-        "linux-app": linux_app,
-        "linux-app-smoke": linux_app,
+def test_gate_rejects_skipped_required_jobs_and_any_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = _ci()["jobs"]["gate"]["steps"][-1]
+    assert step["run"] == "python3 -I .github/scripts/ci_gate.py check"
+    jobs = {
+        "changes": {
+            "result": "success",
+            "outputs": {"required": '["changes","lint-typecheck","test-host"]'},
+        },
+        "lint-typecheck": {"result": "success"},
+        "test-host": {"result": "success"},
+        "test-edge": {"result": "skipped"},
     }
+    monkeypatch.setenv("RESULTS", json.dumps(jobs))
+    ci_gate.main("check")
+    for job, result in (
+        ("test-edge", "failure"),
+        ("test-host", "skipped"),
+        ("changes", "cancelled"),
+    ):
+        failed = {**jobs, job: {**jobs[job], "result": result}}
+        with pytest.raises(ValueError, match=f"{job}: {result}"):
+            ci_gate.check_results(failed)
+    del jobs["test-host"]
+    with pytest.raises(ValueError, match="test-host: missing"):
+        ci_gate.check_results(jobs)
+    jobs["changes"]["outputs"] = {"required": "[]"}
+    with pytest.raises(ValueError, match="Incomplete CI plan"):
+        ci_gate.check_results(jobs)
+    with pytest.raises(KeyError):
+        ci_gate.check_results({})
+
+
+def test_release_trust_boundaries() -> None:
+    workflows = _ROOT / ".github" / "workflows"
+    jobs = _yaml(workflows / "release.yml")["jobs"]
+    assert jobs["wheel"]["permissions"]["contents"] == "read"
+    assert "git merge-base --is-ancestor HEAD origin/main" in _steps_text(jobs["wheel"])
+    assert "branch=main&event=push&head_sha=" in _steps_text(jobs["wheel"])
+    assert jobs["publish"]["needs"] == "wheel"
+    assert jobs["publish"]["environment"] == "release"
+    assert "--clobber" not in _steps_text(jobs["publish"])
+    macos = _yaml(workflows / "release-macos.yml")["jobs"]["release-macos"]
+    assert macos["environment"] == "macos-signing"
+    assert macos["if"] == "github.ref == 'refs/heads/main'"
 
 
 def test_edge_job_installs_python_for_the_selfhost_tests() -> None:

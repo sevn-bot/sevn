@@ -51,7 +51,7 @@ def _leak_labels(text: str, *, names: tuple[str, ...]) -> list[str]:
             labels.append(pattern.pattern)
     if _PYTEST_ACCOUNT.search(text):
         labels.append("pytest-of-<account>")
-    if any(name in text for name in names):
+    if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in names):
         labels.append("account name")
     return labels
 
@@ -86,6 +86,8 @@ def test_scrub_patterns_match_known_leaks() -> None:
     assert "account name" in _leak_labels("T/pytest-of-example/", names=("example",))
     assert _leak_labels("dir/example/file", names=("example",)) == ["account name"]
     assert _leak_labels("pytest-of-<USER>/", names=("example",)) == []
+    assert _leak_labels("agent_message_chunk item/agentMessage/delta", names=("agent",)) == []
+    assert _leak_labels('{"user": "agent"}', names=("agent",)) == ["account name"]
     assert _account_names()
 
 

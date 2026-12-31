@@ -7,6 +7,15 @@
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.mobileprovision
 
 # Python
 __pycache__/
@@ -31,6 +40,10 @@ host/src/sevn/_web/
 
 # Local databases
 *.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
 
 # Local-only notes and plans
 .ignorelocal/

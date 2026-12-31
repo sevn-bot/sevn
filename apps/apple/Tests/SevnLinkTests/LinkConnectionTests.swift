@@ -21,6 +21,21 @@ private struct LinkTestHost: @unchecked Sendable {
     let token: String
     let stop: @Sendable () async -> Void
 
+    // A hosted simulator can stall beyond the production 10 s during either handshake.
+    #if targetEnvironment(simulator)
+    static let setupTimeout: Duration = .seconds(60)
+    #else
+    static let setupTimeout: Duration = .seconds(10)
+    #endif
+
+    func connectSignaling() async throws -> WebSocketConnection {
+        let signaling = WebSocketConnection(
+            url: websocketURL, token: token, handshakeTimeout: Self.setupTimeout
+        )
+        try await signaling.connect()
+        return signaling
+    }
+
     static func start() async throws -> LinkTestHost {
         #if os(macOS)
         let host = try await TestHost.start(link: true)
@@ -84,11 +99,10 @@ final class LinkConnectionTests: XCTestCase {
     private func openLink(
         _ host: LinkTestHost,
         video: LinkVideo? = nil,
-        handshakeTimeout: Duration = .seconds(10),
+        handshakeTimeout: Duration = LinkTestHost.setupTimeout,
         requestTimeout: Duration = .seconds(30)
     ) async throws -> (WebSocketConnection, LinkConnection) {
-        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
-        try await signaling.connect()
+        let signaling = try await host.connectSignaling()
         let link = LinkConnection(
             signaling: signaling,
             video: video,
@@ -427,8 +441,7 @@ final class LinkConnectionTests: XCTestCase {
 
     func testSessionStartsAndStopsRepeatedly() async throws {
         let host = try await LinkTestHost.start()
-        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
-        try await signaling.connect()
+        let signaling = try await host.connectSignaling()
         // Hosted simulators can stall for longer than the 10 s product default.
         let link = LinkConnection(signaling: signaling, handshakeTimeout: .seconds(60))
         let (log, directory) = try temporaryEventLog()
@@ -546,8 +559,7 @@ final class LinkConnectionTests: XCTestCase {
 
     func testFailedProbeFailsAllHandshakeWaiters() async throws {
         let host = try await LinkTestHost.start()
-        let signaling = WebSocketConnection(url: host.websocketURL, token: host.token)
-        try await signaling.connect()
+        let signaling = try await host.connectSignaling()
         defer {
             Task {
                 await signaling.close()

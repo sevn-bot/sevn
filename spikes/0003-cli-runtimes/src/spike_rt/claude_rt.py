@@ -32,9 +32,9 @@ from claude_agent_sdk.types import ContentBlock, ConversationResetMessage, RateL
 
 from spike_rt.events import RuntimeEvent, map_native_event
 from spike_rt.mcp_server import BoundServer, echo_server
-from spike_rt.transcripts import scrub
+from spike_rt.transcripts import CAPTURE_DIR, scrub
 
-_FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "claude"
+_FIXTURE_DIR = CAPTURE_DIR / "claude"
 _SYSTEM_APPEND = (
     "sevn tools: when the user asks you to call sevn_echo, call that MCP tool exactly "
     "once and pass the text argument exactly as they wrote it. Do not simulate the call "

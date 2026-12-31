@@ -32,7 +32,10 @@ with it. Verdict for Cursor is `no-go`.
 
 Native messages are reduced to a small JSON object and passed through
 `map_native_event`. `ignored` events keep a `native_type` that is listed for
-that runtime. Unknown types are dropped from fixtures.
+that runtime. The checked-in JSONL fixtures are synthetic examples of
+the recorded event types. Live adapters write captures only under the ignored
+`.ignorelocal/evidence/0003-spike-cli-runtimes/captures/` directory. Keep those
+captures private even after scrubbing.
 
 | Native | RuntimeEvent |
 | --- | --- |

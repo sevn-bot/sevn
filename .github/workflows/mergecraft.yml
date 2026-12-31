@@ -12,8 +12,7 @@
 # The pin is the v0.1.0a7 release commit; its action.yml pins the signed reviewer
 # image by digest. Bump it with docs/upgrade.md in alexhawat/mergeCraft.
 #
-# Trigger is pull_request, not pull_request_target. This job is not a required
-# ruleset, and pull_request keeps repository secrets out of fork runs. The
+# The pull_request event keeps repository secrets out of fork runs. The
 # credential is passed only for workflow_dispatch and same-repo pull requests.
 # push and shell stay disabled: a review must not run pull-request scripts or
 # push commits.
@@ -21,10 +20,7 @@ name: mergeCraft
 
 on:
   pull_request:
-    types: [opened, ready_for_review, synchronize]
-    paths-ignore:
-      - 'host/evals/**/*.jsonl'
-      - 'CHANGELOG.md'
+    types: [opened, reopened, ready_for_review, synchronize, edited]
   workflow_dispatch:
     inputs:
       prompt:
@@ -41,6 +37,7 @@ concurrency:
 
 jobs:
   mergecraft:
+    name: mergecraft review
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     # Room for the 40-minute review plus the 30-minute backup: the action's
@@ -67,6 +64,20 @@ jobs:
           persist-credentials: false
           # The backup review diffs the pull request against its base commit.
           fetch-depth: 0
+
+      # Never execute the PR's copy with provider or GitHub credentials.
+      - name: Extract the trusted backup reviewer
+        if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          path=.github/scripts/mergecraft_sdk_review.py
+          # Before the first promotion main has no reviewer. Use the reviewed
+          # test commit in that case, never the incoming pull request.
+          if ! git cat-file -e "$BASE:$path"; then
+            BASE=74a61184fabd00daad9ced4a80a52daa66923994
+          fi
+          git show "$BASE:$path" > "$RUNNER_TEMP/reviewer.py"
 
       - name: Run mergeCraft
         id: review_opencode_go
@@ -127,7 +138,7 @@ jobs:
       - name: Install mergeCraft's Agents SDK integration
         if: steps.decide.outputs.need == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP}/mergecraft-sdk"
+          python3 -I -m venv "${RUNNER_TEMP}/mergecraft-sdk"
           "${RUNNER_TEMP}/mergecraft-sdk/bin/pip" install --quiet 'mergecraft-action[agents]==0.1.0a7'
 
       # Sees OPENAI_API_KEY but no GitHub token; the post step below is the reverse.
@@ -147,7 +158,7 @@ jobs:
         run: |
           # The script reads the base and head commits from git objects, not the
           # working tree, which the first review leaves root-owned and changed.
-          "${RUNNER_TEMP}/mergecraft-sdk/bin/python" .github/scripts/mergecraft_sdk_review.py review \
+          "${RUNNER_TEMP}/mergecraft-sdk/bin/python" -I "$RUNNER_TEMP/reviewer.py" review \
             --base "${BASE_SHA}" --head "${HEAD_SHA}" --pr "${PR_NUMBER}" --title "${PR_TITLE}" \
             --out "${RUNNER_TEMP}/mergecraft-sdk-report.json"
 
@@ -158,8 +169,16 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          python3 .github/scripts/mergecraft_sdk_review.py post \
+          python3 -I "$RUNNER_TEMP/reviewer.py" post \
             --report "${RUNNER_TEMP}/mergecraft-sdk-report.json" --pr "${PR_NUMBER}" --head-sha "${HEAD_SHA}"
+
+      # Also enforce the verdict when the base branch still has the old post
+      # command which exits successfully after posting blocking findings.
+      - name: Enforce backup findings
+        if: steps.decide.outputs.need == 'true'
+        run: |
+          jq -e '(.status == "reviewed" and (.findings | all(.severity != "Critical" and .severity != "Major")))
+            or (.status == "skipped" and .changed_files == 0)' "$RUNNER_TEMP/mergecraft-sdk-report.json"
 
       - name: Fail when no run produced a review
         if: steps.review_opencode_go.outcome == 'failure' && steps.decide.outputs.need != 'true'
@@ -167,6 +186,31 @@ jobs:
           echo "::error title=mergeCraft::The OpenCode Go review failed and the OpenAI backup did not run (no OPENAI_API_KEY secret, not a pull request, or the failed run had already posted a verdict)."
           exit 1
 
-      - name: Skip review without a reviewer credential
+      - name: Require an affirmative primary decision or an explicit ignored-files result
+        if: github.event_name == 'pull_request' && steps.review_opencode_go.outcome == 'success'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').reviewed_head_sha }}
+          DECISION: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').decision.verdict }}
+          TIER: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').triage.tier }}
+          RECOGNIZER: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').triage.recognizer }}
+        run: |
+          if [[ "$DECISION" == success && "$REVIEWED_HEAD" == "$EXPECTED_HEAD" ]]; then exit 0; fi
+          if [[ "$DECISION" == neutral && "$TIER" == skip && "$RECOGNIZER" == ignorePaths ]]; then exit 0; fi
+          echo "::error::No approving mergeCraft decision."
+          exit 1
+
+      - name: Require maintainer approval when provider secrets are unavailable
         if: env.HAS_OPENCODE_GO != 'true' && env.HAS_OPENAI != 'true'
-        run: echo "::notice title=mergeCraft::No same-repo OpenCode Go or OpenAI credential for this run, so review was skipped."
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PR" ]]; then echo "::error::No reviewer credentials"; exit 1; fi
+          gh api --paginate --slurp "/repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" |
+            jq -e --arg head "$HEAD_SHA" '
+              [ .[][] | select(.user.login == "alexhawat" and .state != "COMMENTED") ]
+              | last | .state == "APPROVED" and .commit_id == $head' ||
+            { echo "::error::Obtain maintainer approval of this commit and rerun the job."; exit 1; }
