@@ -140,8 +140,15 @@ async def test_brief_covers_decisions_finished_routines_and_trouble(
         daily = await RoutineService().create(
             atlas, name="Price scan", schedule="0 */6 * * *", timezone="UTC", text="Scan."
         )
+        # A yearly routine that is never due today: its month is about half a year away,
+        # so the test does not depend on the date it runs (1 January is tomorrow once a year).
+        far = now + timedelta(days=180)
         weekly = await RoutineService().create(
-            atlas, name="Weekly", schedule="0 0 1 1 *", timezone="UTC", text="Once a year."
+            atlas,
+            name="Weekly",
+            schedule=f"0 0 1 {far.month} *",
+            timezone="UTC",
+            text="Once a year.",
         )
         starved = await RoutineService().create(
             nimbus, name="Starved", schedule="0 * * * *", timezone="UTC", text="Hourly."
