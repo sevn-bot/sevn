@@ -92,8 +92,10 @@ export function PairingPage({
     setEdgeUrl(link.edge_url ?? "");
     setScanned(link);
     if (target === "" && link.edge_url == null) {
-      const typed = socketAddress(url.trim());
+      // The link itself may have been pasted into the address field.
+      const typed = isPairLink(url) ? "" : socketAddress(url.trim());
       if (typed === "") {
+        setUrl("");
         setFailure({
           kind: "other",
           message:
@@ -133,7 +135,7 @@ export function PairingPage({
   function parsePastedLink(): PairLink | "invalid" | null {
     for (const candidate of [linkText, url, code]) {
       const text = candidate.trim();
-      if (!text.startsWith("sevn://pair?")) {
+      if (!isPairLink(text)) {
         continue;
       }
       try {
@@ -232,6 +234,10 @@ export function PairingPage({
             autoComplete="off"
             value={code}
             onChange={(event) => {
+              // A typed code is for another pairing, so the link's own edge goes with it.
+              if (scanned !== null && edgeUrl === scanned.edge_url) {
+                setEdgeUrl("");
+              }
               setScanned(null);
               setCode(event.target.value);
             }}
@@ -391,6 +397,10 @@ function describe(error: unknown): Failure {
     kind: "other",
     message: error instanceof Error ? error.message : "pairing failed",
   };
+}
+
+function isPairLink(input: string): boolean {
+  return input.trim().startsWith("sevn://pair?");
 }
 
 /** A host address with no path dials the host's `/ws` endpoint. */

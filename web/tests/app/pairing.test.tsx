@@ -274,6 +274,77 @@ test("a pasted link without any URL asks for the host address", async () => {
   await testing.screen.findByText(/Enter the host address here/);
 });
 
+test("a link without any URL pasted into the host address field asks for the address", async () => {
+  const testing = await import("@testing-library/react");
+  const pair = vi.fn((_input: Record<string, unknown>) =>
+    Promise.resolve({ host_id: "host_linux", name: "Typed host" }),
+  );
+  const PairingPage = await loadComponent(pagePath, "PairingPage");
+  testing.render(createElement(PairingPage, { pair }));
+  const address = await testing.screen.findByLabelText("Host address");
+  testing.fireEvent.change(address, {
+    target: { value: "sevn://pair?h=host_linux&k=fp_linux&t=ticket_no_url" },
+  });
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText(/Enter the host address here/);
+  expect(pair).not.toHaveBeenCalled();
+  expect((address as HTMLInputElement).value).toBe("");
+  testing.fireEvent.change(address, {
+    target: { value: "wss://linux.tailnet.ts.net" },
+  });
+  (await testing.screen.findByRole("button", { name: "Pair" })).click();
+  await testing.screen.findByText("Paired with Typed host");
+  expect(pair.mock.calls[0]?.[0]).toMatchObject({
+    url: "wss://linux.tailnet.ts.net/ws",
+    code: "ticket_no_url",
+    expectedFp: "fp_linux",
+    expectedHostId: "host_linux",
+  });
+});
+
+test.each([
+  { typedEdge: null, edge: undefined },
+  { typedEdge: "https://edge2.example", edge: "https://edge2.example" },
+])(
+  "a short code typed after a failed link drops the link's edge (typed edge: $typedEdge)",
+  async ({ typedEdge, edge }) => {
+    const testing = await import("@testing-library/react");
+    const pair = vi
+      .fn((_input: Record<string, unknown>) =>
+        Promise.resolve({ host_id: "host_other", name: "Other host" }),
+      )
+      .mockRejectedValueOnce(new Error("simulated failure"));
+    const PairingPage = await loadComponent(pagePath, "PairingPage");
+    testing.render(createElement(PairingPage, { pair }));
+    testing.fireEvent.change(
+      await testing.screen.findByLabelText("Pairing link (paste or scan)"),
+      {
+        target: {
+          value:
+            "sevn://pair?h=host_edge&k=fp_edge&t=ticket_retry&d=wss%3A%2F%2Fhost.example%2Fws&e=https%3A%2F%2Fedge.example",
+        },
+      },
+    );
+    (await testing.screen.findByRole("button", { name: "Pair" })).click();
+    await testing.screen.findByText(/simulated failure/);
+    if (typedEdge !== null) {
+      testing.fireEvent.change(
+        await testing.screen.findByLabelText("Edge URL (optional)"),
+        { target: { value: typedEdge } },
+      );
+    }
+    await fill("wss://other.example/ws", "k7m2-q9xr");
+    await testing.screen.findByText("Paired with Other host");
+    const retry = pair.mock.calls[1]?.[0];
+    expect(retry).toMatchObject({
+      url: "wss://other.example/ws",
+      code: "K7M2Q9XR",
+    });
+    expect(retry?.edgeUrl).toBe(edge);
+    expect(retry).not.toHaveProperty("expectedHostId");
+  },
+);
+
 test("editing fields after a failed pasted link retries with the edits", async () => {
   const testing = await import("@testing-library/react");
   const calls: Array<Record<string, unknown>> = [];
