@@ -616,6 +616,47 @@ async def test_bot_cap_queues_new_agent_job(
         _clear()
 
 
+async def test_a_steered_turn_leaves_the_history_to_the_next_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The steering message has a finished turn of its own, but no archive."""
+    from sevn.runtime.worker import bind
+    from support.canary import model_request_payloads
+
+    reset_model_requests()
+    pause, recorded = asyncio.Event(), asyncio.Event()
+    load_modules("sevn.api.bots", "sevn.api.messages")
+    fresh = {"message.intent": ("new_request", 0.95), "message.target_agent": ("none", 0.9)}
+    _install([fresh], pause=pause, recorded=recorded)
+    try:
+        async with connected(tmp_path, monkeypatch) as (host, client):
+            bind(host.hub)
+            bot = await _create_bot(client)
+            first = await _send(client, bot["id"], "draft-marker the note")
+            await asyncio.wait_for(recorded.wait(), 10)
+            _clear()
+            _install([{"message.intent": ("steer", 0.95), "delivery.mode": ("steer", 0.92)}])
+            steer = await _send(
+                client, bot["id"], "steer-marker add a date", agent_id=first["agent_id"]
+            )
+            await _assert_consumed_turn_done(tmp_path, client, steer["job_id"])
+            pause.set()
+            _install([fresh])
+            last = await _send(client, bot["id"], "third-marker", agent_id=first["agent_id"])
+            await poll_rows(
+                tmp_path,
+                "SELECT status FROM jobs WHERE id = ?",
+                (last["job_id"],),
+                lambda rows: bool(rows) and rows[0]["status"] == "done",
+            )
+            sent = str(model_request_payloads()[-1]["messages"])
+            assert "third-marker" in sent
+            assert "draft-marker" in sent and "steer-marker" in sent
+    finally:
+        pause.set()
+        _clear()
+
+
 async def test_context_selection_applies_to_one_turn_and_preserves_archive(tmp_path, monkeypatch):
     from sevn.decisions.jev import use_client
     from sevn.domain.agents import AgentService
