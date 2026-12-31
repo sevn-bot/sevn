@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from sevn.decisions.base import redact_text
+from sevn.decisions.registry import screen_inbound
 from sevn.domain.errors import DomainError
 from sevn.memory.store import MemoryStore
+from sevn.store.fts import clip
 from sevn.tools.registry import TurnDeps, register_toolset
+
+_MAX_LIMIT = 20
+_MAX_TEXT_BYTES = 1000
 
 
 def memory_toolset(deps: TurnDeps) -> dict[str, object]:
@@ -23,11 +29,15 @@ def memory_toolset(deps: TurnDeps) -> dict[str, object]:
         return f"{record.id}\t{record.tier}\trevision {record.revision}"
 
     async def search(query: str, limit: int = 5) -> str:
-        """Find committed memories: id, tier, revision, text. ``limit`` caps the hits."""
-        found = await store.search(deps.bot_id, query, limit=limit)
-        return "\n".join(
-            f"{item.id}\t{item.tier}\trevision {item.revision}\t{item.text}" for item in found
-        )
+        """Find committed memories: id, tier, revision, text. ``limit`` caps the hits (1-20)."""
+        found = await store.search(deps.bot_id, query, limit=min(max(limit, 1), _MAX_LIMIT))
+        lines: list[str] = []
+        for item in found:
+            # Redact before the cut, so that it cannot leave part of a secret behind.
+            body = clip(redact_text(item.text), _MAX_TEXT_BYTES)
+            lines.append(f"{item.id}\t{item.tier}\trevision {item.revision}\t{body}")
+        # A memory may have been saved from a page or a mail: untrusted data.
+        return await screen_inbound("\n".join(lines))
 
     async def forget(id: str) -> str:
         """Forget a memory at the end of this turn."""

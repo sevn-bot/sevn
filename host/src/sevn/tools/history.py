@@ -2,37 +2,51 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Collection
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sevn.decisions.base import redact_text
 from sevn.decisions.registry import screen_inbound
 from sevn.domain.errors import DomainError
 from sevn.domain.session import open_session
+from sevn.store.fts import clip, match_query, terms
 from sevn.store.models import Message, Thread
 from sevn.tools.registry import TurnDeps, register_toolset
 
 _LIMIT = 20
+_MAX_LIMIT = 50
+_SNIPPET_TOKENS = 32
+# A token has no length limit, so a snippet is also bounded in bytes.
+_MAX_HIT_BYTES = 1000
+_WORD = re.compile(r"[^\W_]+")
 _SEARCH = text(
-    "SELECT messages.id AS message_id, messages_fts.text AS body "
+    "SELECT messages.id AS message_id, messages.role AS role, messages_fts.text AS body, "
+    "snippet(messages_fts, 1, '', '', '…', :tokens) AS excerpt "
     "FROM messages_fts "
     "JOIN messages ON messages.id = messages_fts.id "
     "JOIN threads ON threads.id = messages.thread_id "
     "WHERE threads.bot_id = :bot_id AND messages_fts MATCH :query "
-    "ORDER BY messages.created_at, messages.id "
+    "AND (:thread_id IS NULL OR messages.thread_id = :thread_id) "
+    "AND messages.turn_id NOT IN :excluded_turns "
+    "AND (:include_hidden OR NOT messages.hidden) "
+    "ORDER BY bm25(messages_fts), messages.created_at DESC, messages.id "
     "LIMIT :limit"
-)
+).bindparams(bindparam("excluded_turns", expanding=True))
 
 
 class HistoryHit(BaseModel):
-    """One UI message matched by ``history.search``."""
+    """One UI message matched by ``history.search``. ``text`` is an excerpt of it."""
 
     model_config = ConfigDict(extra="forbid")
 
     message_id: str
+    role: str
     text: str
 
 
@@ -45,26 +59,62 @@ class HistoryPage(BaseModel):
     cursor: str
 
 
-async def search(bot_id: str, query: str, *, limit: int = _LIMIT) -> list[HistoryHit]:
-    """Committed UI messages for ``bot_id`` whose text matches ``query``."""
-    match = _match_query(query)
+async def search_messages(
+    session: AsyncSession,
+    bot_id: str,
+    query: str,
+    limit: int,
+    *,
+    thread_id: str | None = None,
+    exclude_turn_ids: Collection[str] = (),
+    include_hidden: bool = True,
+    snippet_tokens: int = _SNIPPET_TOKENS,
+) -> list[HistoryHit]:
+    """``bot_id``'s UI messages that hold any word of ``query``, as redacted excerpts.
+
+    The most relevant come first, the newest first among equals. ``snippet_tokens`` is
+    1 to 64, the range SQLite accepts. A database error is raised: the caller decides
+    what an unavailable search means.
+    """
+    match = match_query(query)
     if match is None:
         return []
+    result = await session.execute(
+        _SEARCH,
+        {
+            "bot_id": bot_id,
+            "query": match,
+            "limit": limit,
+            "thread_id": thread_id,
+            "excluded_turns": list(exclude_turn_ids),
+            "include_hidden": include_hidden,
+            "tokens": snippet_tokens,
+        },
+    )
+    hits: list[HistoryHit] = []
+    for row in result.mappings():
+        body = _text_cell(row["body"])
+        excerpt = _text_cell(row["excerpt"])
+        # SQLite cuts the raw text, so its snippet may hold a piece of a secret that
+        # redaction no longer knows. Such a message is redacted whole, then cut here.
+        redacted = redact_text(body)
+        if redacted != body:
+            excerpt = _excerpt(redacted, query, snippet_tokens)
+        hits.append(
+            HistoryHit(
+                message_id=_text_cell(row["message_id"]),
+                role=_text_cell(row["role"]),
+                text=clip(excerpt, _MAX_HIT_BYTES),
+            )
+        )
+    return hits
+
+
+async def search(bot_id: str, query: str, *, limit: int = _LIMIT) -> list[HistoryHit]:
+    """Stored UI messages for ``bot_id`` that match ``query``, best first."""
     try:
         async with open_session() as session:
-            result = await session.execute(
-                _SEARCH,
-                {"bot_id": bot_id, "query": match, "limit": limit},
-            )
-            hits: list[HistoryHit] = []
-            for row in result.mappings():
-                hits.append(
-                    HistoryHit(
-                        message_id=_text_cell(row["message_id"]),
-                        text=_text_cell(row["body"]),
-                    )
-                )
-            return hits
+            return await search_messages(session, bot_id, query, limit)
     except OperationalError:
         return []
 
@@ -96,8 +146,11 @@ def history_toolset(deps: TurnDeps) -> dict[str, object]:
     """Deferred history tools bound to one bot."""
 
     async def search_history(query: str, limit: int = _LIMIT) -> str:
-        """Search this bot's stored UI messages."""
-        found = await search(deps.bot_id, query, limit=limit)
+        """Search this bot's stored UI messages: id, excerpt. ``limit`` caps the hits (1-50).
+
+        ``history.read`` returns a whole message by id.
+        """
+        found = await search(deps.bot_id, query, limit=min(max(limit, 1), _MAX_LIMIT))
         # Stored messages include tool output and pasted text: untrusted data.
         return await screen_inbound("\n".join(f"{hit.message_id}\t{hit.text}" for hit in found))
 
@@ -116,11 +169,16 @@ def history_toolset(deps: TurnDeps) -> dict[str, object]:
     return {"history.search": search_history, "history.read": read_history}
 
 
-def _match_query(query: str) -> str | None:
-    stripped = query.strip()
-    if stripped == "":
-        return None
-    return '"' + stripped.replace('"', '""') + '"'
+def _excerpt(body: str, query: str, tokens: int) -> str:
+    """At most ``tokens`` words of ``body`` from just before the first word of ``query``."""
+    words = list(_WORD.finditer(body))
+    wanted = set(terms(query))
+    hit = next((i for i, word in enumerate(words) if wanted & set(terms(word.group()))), 0)
+    first = max(0, min(hit - tokens // 4, len(words) - tokens))
+    last = first + tokens
+    start = 0 if first == 0 else words[first].start()
+    end = len(body) if last >= len(words) else words[last - 1].end()
+    return ("…" if start > 0 else "") + body[start:end] + ("…" if end < len(body) else "")
 
 
 def _parts_text(parts: list[object]) -> str:
