@@ -60,3 +60,16 @@ def test_policy_is_idempotent_and_preserves_custom_rules(monkeypatch):
     assert policy.check_rules(False)
     assert writes.count("PUT") == 1
     assert policy.matches(state["/rulesets/2"], policy.rulesets(True)[1])
+
+
+def test_release_jobs_check_for_environment_protection_before_use():
+    for filename, job, name in (
+        ("release.yml", "wheel", "release"),
+        ("release-macos.yml", "release-macos", "macos-signing"),
+    ):
+        workflow = yaml.safe_load((GITHUB / "workflows" / filename).read_text())
+        first = workflow["jobs"][job]["steps"][0]["run"]
+        assert f"/environments/{name}" in first
+        assert "required_reviewers" in first
+        assert "custom_branch_policies" in first
+        assert "jq -e" in first
