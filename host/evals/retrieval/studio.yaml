@@ -1,0 +1,95 @@
+# Invented memories of a bot that helps a small software studio. `finance` is another bot.
+corpus:
+  memories:
+    - {id: s01, bot: studio, tier: pinned, age: 300, text: "Write commit messages in English and keep the subject under 60 characters."}
+    - {id: s02, bot: studio, tier: pinned, age: 290, text: "Never deploy on a Friday afternoon."}
+    - {id: s03, bot: studio, age: 280, text: "The staging server is rebuilt every night at two, so data on it does not survive."}
+    - {id: s04, bot: studio, age: 275, text: "The production database runs PostgreSQL 16 with a read replica in the second region."}
+    - {id: s05, bot: studio, age: 270, text: "Backups of the production database are kept for 35 days and tested on the first Monday."}
+    - {id: s06, bot: studio, age: 265, text: "The payment webhook retries for three days, so handlers must be idempotent."}
+    - {id: s07, bot: studio, age: 260, text: "The Heron project uses tabs, every other repository uses four spaces."}
+    - {id: s08, bot: studio, age: 255, text: "The Heron mobile client supports Android 10 and later."}
+    - {id: s09, bot: studio, age: 250, text: "Heron release notes are written by Tomás and reviewed by the support team."}
+    - {id: s10, bot: studio, age: 245, text: "Tomás is on parental leave until the end of February."}
+    - {id: s11, bot: studio, age: 240, text: "The design system lives in the package ui-kit and is versioned separately."}
+    - {id: s12, bot: studio, age: 235, text: "Buttons in ui-kit have three sizes; never add a fourth without asking design."}
+    - {id: s13, bot: studio, age: 230, text: "The customer Bluefin wants invoices as PDF and as an XML attachment."}
+    - {id: s14, bot: studio, age: 225, text: "Bluefin signs off every release in writing before it goes live."}
+    - {id: s15, bot: studio, age: 220, text: "The Bluefin contract allows four hours of downtime per quarter."}
+    - {id: s16, bot: studio, age: 215, text: "The on-call rotation changes on Wednesday at noon."}
+    - {id: s17, bot: studio, age: 210, text: "When on-call, acknowledge a page within ten minutes and open an incident channel."}
+    - {id: s18, bot: studio, age: 205, text: "Incident reports are due two working days after the incident is closed."}
+    - {id: s19, bot: studio, age: 200, text: "The flaky test in the search suite depends on the time zone of the runner."}
+    - {id: s20, bot: studio, age: 195, text: "Integration tests need the environment variable TEST_REGION set to north."}
+    - {id: s21, bot: studio, age: 190, text: "The search index is rebuilt with the command make reindex and takes about forty minutes."}
+    - {id: s22, bot: studio, age: 185, text: "Search results are cached for five minutes at the gateway."}
+    - {id: s23, bot: studio, age: 180, text: "The API gateway rejects bodies larger than 8 megabytes."}
+    - {id: s24, bot: studio, age: 175, text: "Rate limits are 100 requests per minute for free accounts and 1000 for paid ones."}
+    - {id: s25, bot: studio, age: 170, text: "Feature flags are removed at the latest two releases after they reach everyone."}
+    - {id: s26, bot: studio, age: 165, text: "The flag new_editor is on for internal users only."}
+    - {id: s27, bot: studio, age: 160, text: "The editor saves a draft every ten seconds and keeps the last twenty versions."}
+    - {id: s28, bot: studio, age: 155, text: "Translations are handled by an agency in Porto and take five working days."}
+    - {id: s29, bot: studio, age: 150, text: "The German translation must use the formal address."}
+    - {id: s30, bot: studio, age: 145, text: "The style guide forbids exclamation marks in error messages."}
+    - {id: s31, bot: studio, age: 140, text: "Error messages must say what happened and what the user can do next."}
+    - {id: s32, bot: studio, age: 135, text: "The résumé import feature was dropped because nobody used it."}
+    - {id: s33, bot: studio, age: 130, text: "Candidates get an answer within one week after an interview."}
+    - {id: s34, bot: studio, age: 125, text: "The interview task takes ninety minutes and may be done in any language."}
+    - {id: s35, bot: studio, age: 120, text: "New colleagues get the grey laptop with 32 gigabytes of memory by default."}
+    - {id: s36, bot: studio, age: 115, text: "The monthly demo is on the last Thursday at three and is recorded."}
+    - {id: s37, bot: studio, age: 110, text: "The recording of the demo is deleted after ninety days."}
+    - {id: s38, bot: studio, age: 105, text: "The logging library drops debug lines in production unless LOG_LEVEL is set."}
+    - {id: s39, bot: studio, age: 100, text: "Personal data must never be written to a log line, not even hashed."}
+    - {id: s40, bot: studio, age: 95, text: "The image service resizes pictures to at most 2048 pixels on the long edge."}
+    - {id: s41, bot: studio, age: 90, text: "Uploaded pictures are scanned for malware before they become public."}
+    - {id: s42, bot: studio, age: 85, text: "The certificate for the wildcard domain renews itself in the first week of May."}
+    - {id: s43, bot: studio, age: 80, text: "DNS changes go through a pull request in the repository named zones."}
+    - {id: s44, bot: studio, age: 75, text: "The build cache is shared and can be cleared with the button in the pipeline settings."}
+    - {id: s45, bot: studio, age: 70, text: "A full pipeline takes eighteen minutes, a docs change only two."}
+    - {id: s46, bot: studio, age: 60, text: "The team decided against a monorepo in the spring review."}
+    - {id: s47, bot: studio, age: 50, text: "The support desk answers within one working day and speaks French and Dutch."}
+    - {id: s48, bot: studio, age: 40, text: "The status page is updated by whoever is on-call, first within fifteen minutes."}
+    - {id: s49, bot: studio, age: 20, text: "Quarterly planning starts with a list of what we will stop doing."}
+    - {id: s50, bot: studio, age: 10, text: "The office plant next to the printer is plastic, do not water it."}
+    - {id: s51, bot: studio, age: 278, text: "The meeting room named Attic has no screen; bring the portable one."}
+    - {id: s52, bot: studio, age: 258, text: "Expense claims go through the form on the intranet before the 25th."}
+    - {id: s53, bot: studio, age: 238, text: "The chart library is pinned because the next version changes all axis colours."}
+    - {id: s54, bot: studio, age: 218, text: "Old browsers are supported for two years after their last update."}
+    - {id: s55, bot: studio, age: 198, text: "The partner Osprey sends its data as CSV with a semicolon between the columns."}
+    - {id: s56, bot: studio, age: 178, text: "Osprey files arrive before six in the morning and are imported at seven."}
+    - {id: s57, bot: studio, age: 158, text: "The font licence covers the website and the app but not printed material."}
+    - {id: s58, bot: studio, age: 138, text: "Screenshots for the manual are taken in a window of 1280 by 800 pixels."}
+    - {id: s59, bot: studio, age: 118, text: "The accessibility check runs on every pull request and blocks on contrast errors."}
+    - {id: s60, bot: studio, age: 98, text: "The mail sender allows 500 messages per hour on the current plan."}
+    - {id: s61, bot: studio, age: 78, text: "The team lunch is on Tuesday and the vegetarian place is preferred."}
+    - {id: s62, bot: studio, age: 58, text: "Archived repositories stay readable and are never deleted."}
+    - {id: s63, bot: studio, age: 38, text: "The coffee machine is descaled on the first Friday of the month."}
+    - {id: f01, bot: finance, age: 60, text: "Depreciation schedule spreadsheet uses straight-line amortisation."}
+    - {id: f02, bot: finance, age: 50, text: "Payroll advisor Quillfeather charges flat fees."}
+    - {id: f03, bot: finance, age: 40, text: "The Bluefin invoice of last spring was paid twice."}
+queries:
+  - {id: s-key-1, class: keyword, bot: studio, text: "monorepo", relevant: {s46: 2}}
+  - {id: s-key-2, class: keyword, bot: studio, text: "malware", relevant: {s41: 2}}
+  - {id: s-key-3, class: keyword, bot: studio, text: "reindex", relevant: {s21: 2}}
+  - {id: s-multi-1, class: multi, bot: studio, text: "how long do we keep backups of the database", relevant: {s05: 2, s04: 1}}
+  - {id: s-multi-2, class: multi, bot: studio, text: "which Android version does Heron support", relevant: {s08: 2}}
+  - {id: s-multi-3, class: multi, bot: studio, text: "how many requests can a free account make per minute", relevant: {s24: 2}}
+  - {id: s-multi-4, class: multi, bot: studio, text: "when does the on-call rotation switch", relevant: {s16: 2, s17: 1}}
+  - {id: s-multi-5, class: multi, bot: studio, text: "how does Bluefin want its invoices", relevant: {s13: 2}}
+  - {id: s-phrase-1, class: phrase, bot: studio, text: "error messages", relevant: {s31: 2, s30: 2}}
+  - {id: s-phrase-2, class: phrase, bot: studio, text: "production database", relevant: {s04: 2, s05: 2}}
+  - {id: s-phrase-3, class: phrase, bot: studio, text: "four hours of downtime", relevant: {s15: 2}}
+  - {id: s-fold-1, class: fold, bot: studio, text: "resume import", relevant: {s32: 2}}
+  - {id: s-fold-2, class: fold, bot: studio, text: "WHEN IS TOMAS BACK FROM LEAVE", relevant: {s10: 2, s09: 1}}
+  - {id: s-op-1, class: operators, bot: studio, text: 'ui-kit AND (buttons OR "sizes")', relevant: {s12: 2, s11: 1}}
+  - {id: s-op-2, class: operators, bot: studio, text: "NEAR(staging server, 5)", relevant: {s03: 2}}
+  - {id: s-op-3, class: operators, bot: studio, text: "TEST_REGION: *north*", relevant: {s20: 2}}
+  - {id: s-op-4, class: operators, bot: studio, text: '^wildcard + certificate "', relevant: {s42: 2}}
+  - {id: s-para-1, class: paraphrase, bot: studio, text: "what is our largest allowed upload payload", relevant: {s23: 2}}
+  - {id: s-para-2, class: paraphrase, bot: studio, text: "how soon should applicants hear back from us", relevant: {s33: 2}}
+  - {id: s-para-3, class: paraphrase, bot: studio, text: "who localises our strings", relevant: {s28: 2, s29: 1}}
+  - {id: s-neg-1, class: negative, bot: studio, text: "what is the wifi password for guests", relevant: {}}
+  - {id: s-neg-2, class: negative, bot: studio, text: "did we pick a caterer yet", relevant: {}}
+  - {id: s-neg-3, class: negative, bot: studio, text: "kubernetes autoscaling", relevant: {}}
+  - {id: s-cross-1, class: cross_bot, bot: studio, text: "depreciation schedule spreadsheet", relevant: {}}
+  - {id: s-cross-2, class: cross_bot, bot: studio, text: "payroll advisor Quillfeather", relevant: {}}

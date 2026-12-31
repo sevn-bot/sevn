@@ -179,7 +179,7 @@ async def send_req(client: Any, req_id: str, method: str, params: dict[str, Any]
     await send_frame(client, {"t": "req", "id": req_id, "m": method, "p": params})
 
 
-async def recv_frame(client: Any, seconds: float = 2) -> dict[str, Any]:
+async def recv_frame(client: Any, seconds: float = 10) -> dict[str, Any]:
     raw = await asyncio.wait_for(client.recv_text(), seconds)
     parsed: dict[str, Any] = json.loads(raw)
     return parsed

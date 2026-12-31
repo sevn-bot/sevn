@@ -112,16 +112,7 @@ class DatasetRef:
 
 def load_dataset(path: Path) -> AgentDataset:
     """Read, scan and validate one dataset file. Raises ``DatasetError``."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        raise DatasetError("invalid_dataset", f"cannot read dataset {path}") from exc
-    if contains_secret(text):
-        raise DatasetError(
-            "secret_in_dataset",
-            f"dataset {path} holds a secret value; store it as a secret and refer to it",
-        )
-    data = _parse(path, text)
+    data = read_dataset(path)
     online = data.pop(_ONLINE_KEY, False)
     if not isinstance(online, bool):
         raise DatasetError("invalid_dataset", f"invalid dataset {path}: online must be a boolean")
@@ -131,10 +122,29 @@ def load_dataset(path: Path) -> AgentDataset:
             data, custom_evaluator_types=EVALUATORS, default_name=path.stem
         )
     except ValidationError as exc:
-        raise DatasetError("invalid_dataset", f"invalid dataset {path}: {_first(exc)}") from exc
+        raise invalid_dataset(path, exc) from exc
     except (ValueError, ExceptionGroup) as exc:
         raise DatasetError("invalid_dataset", f"invalid dataset {path}: bad evaluator") from exc
     return AgentDataset(name=path.stem, path=path, online=online, dataset=dataset)
+
+
+def read_dataset(path: Path) -> dict[str, object]:
+    """The mapping in a dataset file. One that holds a secret is refused before it is parsed."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise DatasetError("invalid_dataset", f"cannot read dataset {path}") from exc
+    if contains_secret(text):
+        raise DatasetError(
+            "secret_in_dataset",
+            f"dataset {path} holds a secret value; store it as a secret and refer to it",
+        )
+    return _parse(path, text)
+
+
+def invalid_dataset(path: Path, exc: ValidationError) -> DatasetError:
+    """What is wrong with ``path``: the first error's place and rule, never the value."""
+    return DatasetError("invalid_dataset", f"invalid dataset {path}: {_first(exc)}")
 
 
 def _parse(path: Path, text: str) -> dict[str, object]:
@@ -188,11 +198,11 @@ def _first(exc: ValidationError) -> str:
 # --- locations ------------------------------------------------------------------------
 
 
-def bundled_root() -> Path | None:
-    """``host/evals/agents`` of the source checkout, or ``None`` outside one."""
+def bundled_root(suite: str = "agents") -> Path | None:
+    """``host/evals/<suite>`` of the source checkout, or ``None`` outside one."""
     here = Path(__file__).resolve()
     for parent in here.parents:
-        candidate = parent / "host" / "evals" / "agents"
+        candidate = parent / "host" / "evals" / suite
         if (parent / "host" / "src" / "sevn").is_dir() and candidate.is_dir():
             return candidate
     return None
@@ -222,7 +232,8 @@ def discover(*, bot_id: str | None = None, skill: str | None = None) -> list[Dat
     return found
 
 
-def _files(folder: Path) -> list[Path]:
+def dataset_files(folder: Path) -> list[Path]:
+    """The YAML files of ``folder`` by name; none when it does not exist."""
     if not folder.is_dir():
         return []
     return sorted(path for path in folder.glob(f"*{_SUFFIX}") if path.is_file())
@@ -232,7 +243,7 @@ def _bundled_refs() -> list[DatasetRef]:
     root = bundled_root()
     if root is None:
         return []
-    return [DatasetRef(path, "bundled", path.stem, None) for path in _files(root)]
+    return [DatasetRef(path, "bundled", path.stem, None) for path in dataset_files(root)]
 
 
 def _bot_refs(*, only: str | None) -> list[DatasetRef]:
@@ -244,7 +255,7 @@ def _bot_refs(*, only: str | None) -> list[DatasetRef]:
     return [
         DatasetRef(path, "bot", path.stem, folder.name)
         for folder in folders
-        for path in _files(folder)
+        for path in dataset_files(folder)
     ]
 
 
@@ -260,7 +271,7 @@ def _skill_refs(*, only: str | None) -> list[DatasetRef]:
             if folder.is_dir():
                 found.extend(
                     DatasetRef(path, "skill", path.stem, folder.name)
-                    for path in _files(folder / "evals")
+                    for path in dataset_files(folder / "evals")
                 )
     return found
 
@@ -279,7 +290,10 @@ __all__ = [
     "DatasetRef",
     "bots_root",
     "bundled_root",
+    "dataset_files",
     "discover",
+    "invalid_dataset",
     "load_dataset",
+    "read_dataset",
     "skill_roots",
 ]

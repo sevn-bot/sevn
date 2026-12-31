@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.computer.approvals import end_turn as end_computer_turn
@@ -478,6 +478,7 @@ class TurnRunner:
             report_context=sample,
             query=job.text,
             report_recall=recalled,
+            history_trimmed=len(selected or []) < len(history or []),
         )
         parts: list[str] = []
         tool_calls: dict[str, deque[str]] = defaultdict(deque)
@@ -898,17 +899,15 @@ async def _job_profile(session: AsyncSession, job: JobRow) -> ContextProfile:
 
 
 async def _previous_messages(agent_id: str) -> list[object] | None:
-    """History for a new turn. A waiting turn still ends on an open tool call.
-
-    A finished turn can hold no archive: a steering message or a lock notice never ran
-    a model. Older hosts stored JSON "null" for those, which SQL counts as not null.
-    """
+    """History for a new turn. A waiting turn still ends on an open tool call."""
     async with open_session() as session:
         row = await session.scalar(
             select(TurnRow)
             .where(TurnRow.agent_id == agent_id)
             .where(TurnRow.status == "done")
-            .where(func.json_type(TurnRow.model_messages) == "array")
+            # Skips turns without an archive: SQL NULL, or JSON null from older hosts. A
+            # steering message has such a turn, newer than the one it steered.
+            .where(type_coerce(TurnRow.model_messages, String) != "null")
             .order_by(TurnRow.started_at.desc())
             .limit(1)
         )

@@ -24,6 +24,7 @@ from pydantic_ai.models import Model, ModelRequestParameters
 from sevn.log import logger
 from sevn.memory.context import carries_memories, is_full_block, without_memories
 from sevn.runtime.errors import ModelError
+from sevn.runtime.history_recall import without_excerpts
 from sevn.runtime.models import cheapest_configured_model, model_override_active, resolve_model
 from sevn.runtime.usage import record_side_response
 
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from pydantic_ai.tools import RunContext
 
 _KEEP = 6
+type OnWindow = Callable[[Sequence[ModelMessage], Sequence[ModelMessage]], Awaitable[None]]
 
 
 @dataclass
@@ -45,6 +47,8 @@ class Compaction(AbstractCapability[Any]):
     compacted: bool = False
     memories: str | None = None
     """The block that replaces older memory prompts. ``None`` keeps those prompts whole."""
+    on_window: OnWindow | None = None
+    """Told the lane's messages and those this request keeps, compacted or not."""
 
     @classmethod
     def get_serialization_name(cls) -> str | None:
@@ -56,10 +60,18 @@ class Compaction(AbstractCapability[Any]):
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
         _ = ctx
+        messages = list(request_context.messages)
+        await self._compact(messages, request_context)
+        if self.on_window is not None:
+            await self.on_window(messages, request_context.messages)
+        return request_context
+
+    async def _compact(
+        self, messages: list[ModelMessage], request_context: ModelRequestContext
+    ) -> None:
         window = request_context.model.context_window
         if window is None:
-            return request_context
-        messages = list(request_context.messages)
+            return
         try:
             compacted = await compact_messages(
                 messages,
@@ -69,10 +81,9 @@ class Compaction(AbstractCapability[Any]):
             )
         except (ModelError, ModelAPIError, HTTPError, OSError):
             logger.warning("compaction skipped: summary model unavailable")
-            return request_context
+            return
         self.compacted = self.compacted or compacted != messages
         request_context.messages = compacted
-        return request_context
 
     async def after_model_request(
         self, ctx: RunContext[Any], *, request_context: ModelRequestContext, response: ModelResponse
@@ -202,10 +213,14 @@ def _estimate_tokens(messages: Sequence[ModelMessage]) -> int:
 
 
 async def _summarize(messages: Sequence[ModelMessage], *, bare: bool) -> str:
+    """Summarize what was said. Excerpts are left out: the summary would drop their label.
+
+    ``bare`` leaves out the memory blocks as well, which are sent again as one.
+    """
     model = await _cheap_model()
     lines = ["Summarize the earlier conversation in one short message."]
     for message in messages:
-        text = _message_text(message, bare=bare)
+        text = _message_text(message, _said if bare else without_excerpts)
         if text != "":
             lines.append(text)
     response = await model.request(
@@ -231,13 +246,17 @@ async def _cheap_model() -> Model:
     return await asyncio.to_thread(resolve_model, cheap)
 
 
-def _message_text(message: ModelMessage, *, bare: bool = False) -> str:
-    """The message's text parts; ``bare`` leaves out the memory block of a user prompt."""
+def _said(prompt: str) -> str:
+    return without_excerpts(without_memories(prompt))
+
+
+def _message_text(message: ModelMessage, prompt: Callable[[str], str] = str) -> str:
+    """The message's text parts, with ``prompt`` applied to those of a user prompt."""
     chunks: list[str] = []
     for part in message.parts:
         content = getattr(part, "content", None)
-        if bare and isinstance(part, UserPromptPart) and isinstance(content, str):
-            content = without_memories(content)
+        if isinstance(part, UserPromptPart) and isinstance(content, str):
+            content = prompt(content)
         if isinstance(content, str) and content != "":
             chunks.append(content)
     return "\n".join(chunks)

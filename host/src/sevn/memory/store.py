@@ -100,7 +100,7 @@ _SEARCH_RECALL = text(
 async def search_memories(
     session: AsyncSession, bot_id: str, query: str, limit: int
 ) -> list[MemoryRecord]:
-    """``bot_id``'s committed memories that hold any word of ``query``.
+    """``bot_id``'s committed memories that match ``query`` (see ``fts.match_query``).
 
     The most relevant come first, the newest first among equals. A database error is
     raised: the caller decides what an unavailable search means.

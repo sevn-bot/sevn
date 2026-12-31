@@ -180,7 +180,8 @@ async def test_pinned_memory_reaches_every_turn_of_a_lane(
         ]
         if index in (4, 5):
             if history_mode != "full":
-                assert "turn-marker-0" not in str(prompts)
+                # The old prompt itself is gone. An excerpt may quote it, before the new text.
+                assert not any(prompt.endswith("turn-marker-0") for prompt in prompts)
             if memory_mode == "skip":
                 assert "<sevn_memories>" not in prompts[-1]
                 continue
