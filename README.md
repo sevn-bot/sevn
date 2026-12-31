@@ -235,6 +235,8 @@ The route then runs. A new request starts an agent. Chit-chat starts an agent wi
 
 A bot stores memories in two tiers, `pinned` and `recall`, and searches them with FTS5. The agent can save, search, forget, and pin. Pinned text shares one budget, `memory.pinned_budget` (default 4 KB). The bot settings list memories and can edit, pin, unpin, and delete them.
 
+`memory.search` and `history.search` match a row that holds any word of the query, whatever its case or accents. Words of one character are ignored, and the first 16 are used. The most relevant rows come first, a row that holds the query as a phrase ranks higher, and the newest wins a tie. `memory.search` returns at most 20 memories (default 5) and cuts a text at 1,000 bytes. `history.search` returns at most 50 messages (default 20) as short excerpts, and `history.read` returns the whole message. Both only search the bot's own rows, replace known secrets, and score the result for prompt injection before the bot sees it.
+
 The memory block is added to the user turn and labelled untrusted data. Later turns receive a diff of what changed. Writes from a turn are staged and committed only when that turn succeeds. A failed or cancelled turn keeps none of them. Writes for one bot are serialized. The bot cannot change a tier whose origin is the user (`memory_locked`).
 
 The host does not save a memory on its own. After a successful turn, a jev score of at least 0.8 that the user stated a durable fact or preference adds a one-line hint on that agent's next turn to consider `memory.save`.
