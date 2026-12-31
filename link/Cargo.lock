@@ -2029,7 +2029,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-screen-capture-kit",
  "openh264",
- "rand_core 0.6.4",
+ "rand_core 0.10.1",
  "rtc-shared",
  "rtc-turn",
  "rustls",
