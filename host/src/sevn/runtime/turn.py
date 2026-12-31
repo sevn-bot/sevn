@@ -905,8 +905,8 @@ async def _previous_messages(agent_id: str) -> list[object] | None:
             select(TurnRow)
             .where(TurnRow.agent_id == agent_id)
             .where(TurnRow.status == "done")
-            # A turn without an archive stores JSON null, which is not SQL NULL. A steering
-            # message has such a turn, newer than the one it steered.
+            # Skips turns without an archive: SQL NULL, or JSON null from older hosts. A
+            # steering message has such a turn, newer than the one it steered.
             .where(type_coerce(TurnRow.model_messages, String) != "null")
             .order_by(TurnRow.started_at.desc())
             .limit(1)
