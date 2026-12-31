@@ -2,4 +2,13 @@ allowBuilds:
   edgedriver: false
   esbuild: false
   geckodriver: false
-  usocket: false
+overrides:
+  # D-Bus tests use a filesystem socket. Drop the unused abstract-socket
+  # addon and its obsolete node-gyp, request and tar dependency chain.
+  dbus-next>usocket: '-'
+  dbus-next>xml2js: 0.6.2
+  glob@<15.0.14: 15.0.20
+  minimatch@<11.0.25: 11.0.31
+  css-what@<8.1.0: 8.1.0
+  domutils@<4.1.0: 4.1.2
+  parse5@<8.1.1: 8.1.1

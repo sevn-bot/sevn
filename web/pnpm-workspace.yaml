@@ -4,3 +4,14 @@ allowBuilds:
 onlyBuiltDependencies:
   - esbuild
   - workerd
+# Miniflare 4 pins old versions. Keep the v4 test harness API with patched dependencies.
+overrides:
+  ws@<8.23.4: 8.23.4
+  miniflare@4>sharp: 0.35.6
+  miniflare@4>undici: 7.30.5
+  '@a2ui/react>zod': 4.6.7
+  '@a2ui/web_core>zod': 4.6.7
+# A2UI 0.13 reads v3 schema internals. Use the v3 entry point and
+# bound array validation until A2UI supports the native v4 API.
+patchedDependencies:
+  zod@4.6.7: patches/zod-a2ui.patch
