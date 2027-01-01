@@ -33,9 +33,11 @@ def parse_idle(text: str) -> float:
 
 
 def idle_percent() -> float:
-    command = ["/usr/bin/top", "-l", "2", "-s", "5", "-n", "0"]
-    done = subprocess.run(  # noqa: S603 — fixed macOS top argv, no shell
-        command, capture_output=True, text=True, check=False
+    done = subprocess.run(
+        ["/usr/bin/top", "-l", "2", "-s", "5", "-n", "0"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     return parse_idle(done.stdout)
 
