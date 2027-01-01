@@ -36,7 +36,9 @@ _MAX_PREVIEW = 1024 * 1024
 _PRIVATE = {".git", ".sevn", ".sevn-git-backup", ".env"}
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_BYTES = _MAX_UPLOAD_BYTES
-MAX_CHUNK_BYTES = 512 * 1024
+# Base64 inflates one chunk by 4/3; 128 KiB stays under the 256 KiB SCTP message
+# cap that sevn-link advertises, while still moving 25 MiB in 200 requests.
+MAX_CHUNK_BYTES = 128 * 1024
 MAX_UPLOADS_PER_DEVICE = 4
 MAX_PENDING_BYTES_PER_DEVICE = 64 * 1024 * 1024
 UPLOAD_TTL_SECONDS = 10 * 60

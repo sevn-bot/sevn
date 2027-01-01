@@ -237,7 +237,10 @@ final class LinkConnectionTests: XCTestCase {
             opId: "op_link_begin"
         )
         let uploadID = try XCTUnwrap(begin["upload_id"]?.stringValue)
-        let chunkSize = 512 * 1024
+        let chunkSize = try XCTUnwrap(begin["chunk_size"]?.intValue)
+        XCTAssertGreaterThan(chunkSize, 0)
+        XCTAssertLessThanOrEqual(chunkSize, ShareExtensionService.chunkBytes)
+        XCTAssertEqual(total % chunkSize, 0, "the test chunks must divide 25 MiB evenly")
         let chunk = Data((0..<chunkSize).map { UInt8(($0 * 31 + 7) % 251) })
         let encoded = chunk.base64EncodedString()
         let chunkCount = total / chunkSize

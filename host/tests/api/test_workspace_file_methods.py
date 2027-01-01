@@ -447,7 +447,7 @@ async def _owner_call(client: object, method: str, params: dict[str, object]) ->
 def test_files_chunked_upload_twenty_five_mib_over_real_websocket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A 25 MiB share is uploaded in 512 KiB chunks; every frame fits the real /ws cap."""
+    """A 25 MiB share is uploaded in host-sized chunks that fit /ws and sevn-link."""
     import base64
     import hashlib
 
@@ -459,8 +459,8 @@ def test_files_chunked_upload_twenty_five_mib_over_real_websocket(
         assert "r" in frame, frame
         return frame["r"]
 
-    chunk = bytes((index * 31 + 7) % 251 for index in range(512 * 1024))
-    total_chunks = 50
+    chunk = bytes((index * 31 + 7) % 251 for index in range(128 * 1024))
+    total_chunks = 200
     assert len(chunk) * total_chunks == 25 * 1024 * 1024
     monkeypatch.setenv("SEVN_WORKSPACES", str(tmp_path / "workspaces"))
     with running_app(tmp_path, monkeypatch) as (_app, token, client):
@@ -482,7 +482,7 @@ def test_files_chunked_upload_twenty_five_mib_over_real_websocket(
                     "data": base64.b64encode(chunk).decode("ascii"),
                     "op_id": f"op_chunk_{index}",
                 }
-                assert json_dumps_size(params) < 1024 * 1024
+                assert json_dumps_size(params) < 256 * 1024
                 result = ok_rpc(ws, "files.upload_append", **params)
                 assert result["received"] == (index + 1) * len(chunk)
             finished = ok_rpc(ws, "files.upload_finish", upload_id=upload_id)
