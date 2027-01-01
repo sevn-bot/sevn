@@ -99,7 +99,11 @@ async def transfer_for(agent: AgentRecord, bot: BotRecord, turn_id: str) -> str:
             await session.scalars(
                 select(Message)
                 .join(Turn, Turn.id == Message.turn_id)
-                .where(Message.thread_id == agent.thread_id, finished_before(turn_id))
+                .where(
+                    Message.thread_id == agent.thread_id,
+                    Message.hidden.is_(False),
+                    finished_before(turn_id),
+                )
                 .order_by(joined.desc(), Message.created_at.desc(), Message.id.desc())
                 .limit(250)
             )

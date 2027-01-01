@@ -476,7 +476,7 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     throw new Error("fake APNs server has no port");
   }
   env = await createEdgeEnv({
-    APNS_BASE_URL: `http://127.0.0.1:${address.port}`,
+    APNS_BASE_URL: `http://127.0.0.1:${address.port}///`,
     APNS_KEY_P8: pem,
     APNS_KEY_ID: "key123",
     APNS_TEAM_ID: "team123",

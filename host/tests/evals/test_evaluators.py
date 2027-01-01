@@ -354,7 +354,7 @@ def _one_call(log: Path) -> dict[str, Any]:
 async def test_judge_jev_gets_the_stored_key_in_its_environment_only(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    from fakes.fake_judge_jev import key_hash
+    from fakes.fake_judge_jev import matches_key
     from sevn.log import logger
 
     key = secrets.token_urlsafe(32)
@@ -371,7 +371,7 @@ async def test_judge_jev_gets_the_stored_key_in_its_environment_only(
         logger.complete()
         logger.remove(sink)
     recorded = _one_call(log)
-    assert recorded["key_sha256"] == key_hash(key)
+    assert matches_key(recorded, key)
     assert _INHERITED not in recorded["env_names"], "only the sandbox allow-list is inherited"
     assert "PATH" in recorded["env_names"]
     assert recorded["files"], "the payload file was recorded"
@@ -390,7 +390,7 @@ async def test_judge_jev_runs_without_a_key_when_none_is_stored(
     log = _jev_on_path(tmp_path, monkeypatch)
     with loguru_warnings() as records:
         assert await _judge(caller) == "pass"
-    assert _one_call(log)["key_sha256"] is None
+    assert _one_call(log)["key_proof"] is None
     assert records == [], "no key is a normal setup"
 
 
@@ -412,7 +412,7 @@ async def test_judge_jev_survives_a_failing_secret_store(
     log = _jev_on_path(tmp_path, monkeypatch)
     with loguru_warnings() as records:
         assert await _judge(caller) == "pass"
-    assert _one_call(log)["key_sha256"] is None
+    assert _one_call(log)["key_proof"] is None
     (record,) = records
     assert str(error) not in f"{record['message']}{record['extra']}{record['exception']}"
 
@@ -421,14 +421,14 @@ async def test_judge_jev_survives_a_failing_secret_store(
 async def test_an_environment_key_wins_over_the_stored_one(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    from fakes.fake_judge_jev import key_hash
+    from fakes.fake_judge_jev import matches_key
 
     stored, exported = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     store_secret(_JEV_KEY, stored)
     monkeypatch.setenv("TYPESAFE_API_KEY", exported)
     log = _jev_on_path(tmp_path, monkeypatch)
     assert await _judge(caller) == "pass"
-    assert _one_call(log)["key_sha256"] == key_hash(exported)
+    assert matches_key(_one_call(log), exported)
 
 
 # --- judge-jev's environment is the sandbox allow-list (WV F1, d06b1b3) ------------------
@@ -441,7 +441,7 @@ _HOST_SECRETS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LOGFIRE_TOKEN", "SEVN_S
 async def test_judge_jev_gets_the_allow_list_and_the_jev_key_only(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, source: str
 ) -> None:
-    from fakes.fake_judge_jev import key_hash
+    from fakes.fake_judge_jev import matches_key
     from sevn.decisions import jev
 
     planted = {name: secrets.token_urlsafe(24) for name in _HOST_SECRETS}
@@ -468,5 +468,5 @@ async def test_judge_jev_gets_the_allow_list_and_the_jev_key_only(
     text = log.read_text(encoding="utf-8")
     assert all(value not in text for value in planted.values())
     expected = {"environment": exported, "stored": stored, "failing_store": None}[source]
-    assert recorded["key_sha256"] == (None if expected is None else key_hash(expected))
+    assert matches_key(recorded, expected)
     assert len(records) == (1 if source == "failing_store" else 0)

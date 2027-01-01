@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DeviceScope, HostProfile } from "../client/connection.ts";
-import { createQueryClient } from "../client/hooks.ts";
+import { createQueryClient, servingHostClient } from "../client/hooks.ts";
 import {
   type Connection,
   cancelConnect,
@@ -32,11 +32,7 @@ import {
   useMultiHost,
 } from "./hosts/useHosts.ts";
 import { showHostNotification } from "./notify.ts";
-import {
-  OAuthCallback,
-  oauthCallbackPath,
-  oauthHost,
-} from "./oauth/OAuthCallback.tsx";
+import { OAuthCallback, oauthCallbackPath } from "./oauth/OAuthCallback.tsx";
 import {
   type PairedHost,
   type PairInput,
@@ -336,21 +332,13 @@ function OwnerApp() {
   }
 
   if (path === oauthCallbackPath) {
-    const callbackHost = oauthHost();
-    if (callbackHost !== null && callbackHost !== hostId) {
-      const client = multiHost.client(callbackHost);
-      return client === null ? (
-        <p role="status">Connecting to the MCP host…</p>
-      ) : (
-        <HostClientProvider client={client}>
-          <OAuthCallback />
-        </HostClientProvider>
-      );
-    }
-    return status === "connected" ? (
-      <OAuthCallback />
-    ) : (
-      <p role="status">Connecting to the MCP host…</p>
+    return (
+      <OAuthCallback
+        clientFor={(target) => {
+          if (target && target !== hostId) return multiHost.client(target);
+          return status === "connected" ? servingHostClient : null;
+        }}
+      />
     );
   }
 

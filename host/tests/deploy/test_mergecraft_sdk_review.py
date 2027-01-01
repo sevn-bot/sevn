@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import io
 import json
 import os
 import subprocess
@@ -12,6 +11,7 @@ import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -264,17 +264,14 @@ def test_any_other_failure_still_ends_in_a_failed_check(
 
 
 def test_token_goes_to_github_over_https_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    sent: list[Any] = []
-
-    def urlopen(request: Any, timeout: int) -> io.BytesIO:
-        sent.append(request)
-        return io.BytesIO(b"{}")
-
-    monkeypatch.setattr(review.urllib.request, "urlopen", urlopen)
+    connection = Mock()
+    connection.return_value.getresponse.return_value.status = 201
+    monkeypatch.setattr(review, "HTTPSConnection", connection)
     monkeypatch.setenv("GITHUB_TOKEN", "token")
     monkeypatch.setenv("GITHUB_API_URL", "file:///etc")
     review._github("POST", "/repos/example/repo/check-runs", {"name": "mergecraft"})
-    (request,) = sent
-    assert request.full_url == "https://api.github.com/repos/example/repo/check-runs"
-    assert request.get_method() == "POST"
-    assert json.loads(request.data) == {"name": "mergecraft"}
+    connection.assert_called_once_with("api.github.com", timeout=30)
+    (request,) = connection.return_value.request.call_args_list
+    assert request.args == ("POST", "/repos/example/repo/check-runs")
+    assert json.loads(request.kwargs["body"]) == {"name": "mergecraft"}
+    assert request.kwargs["headers"]["Authorization"] == "Bearer token"

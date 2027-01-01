@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import pytest
@@ -18,8 +20,15 @@ def arm_configured(
     from support.chat import arm_home
 
     if toml_text is not None:
+        # Test configuration can select the age backend. Credentials belong
+        # exclusively in that backend, including for disposable test homes.
+        settings = tomllib.loads(toml_text)
+        if settings.get("secrets", {}) not in ({}, {"backend": "age-file"}):
+            raise ValueError("Only the age-file backend selector belongs in test config")
         home.mkdir(parents=True, exist_ok=True)
-        (home / "config.toml").write_text(toml_text, encoding="utf-8")
+        with NamedTemporaryFile("w", dir=home, encoding="utf-8", delete=False) as config:
+            config.write(toml_text)
+        Path(config.name).replace(home / "config.toml")
     arm_home(monkeypatch, home)
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
 
@@ -66,8 +75,6 @@ def set_provider_key(value: str = "test-provider-key") -> None:
     open_backend(Settings.load(), Paths.from_env()).set("provider/anthropic", value)
 
 
-_SECRETS = '[secrets]\nbackend = "age-file"\n'
-
-
 def secrets_toml(extra: str = "") -> str:
-    return _SECRETS + extra
+    """Select a backend without including any key material."""
+    return '[secrets]\nbackend = "age-file"\n' + extra

@@ -23,3 +23,21 @@ This targets only `sevn-bot/sevn`. It protects `test` and `main`, restricts vers
 - With no provider credentials, an independent approval of the current commit from @alexhawat is required. Rerun the review job after approval. For maintainer-authored PRs, configure a provider before enforcing this gate.
 - Move the five Apple credentials listed in the [README](README.md) to `macos-signing` and remove repository-level copies after verification. Require review for the `main` branch on that environment and for `v*` tags on `release`. A macOS artifact is public for one day. Only approve builds intended for distribution. Before tagging a release, set the intended host version and verify the exact main commit passed CI.
 - Review collaborators, apps, deploy keys, webhooks, secret scope and alert backlogs in GitHub settings. Remove stale access after establishing ownership. Check CodeQL results and the scheduled security sweep. Avoid overlapping default and advanced CodeQL setups.
+
+## TURN interoperability review
+
+The self-hosted edge issues short-lived credentials for coturn's TURN REST API.
+That protocol authenticates the expiring username with HMAC-SHA1. The host and
+device identifiers in the username support attribution and are visible to the
+relay. Use opaque IDs, keep the shared secret private, and rotate it at both the
+edge and relay if exposed. The Python endpoint test compares the result with
+an independently computed MAC. Replacing the digest on one side would break
+authentication. See [coturn's shared secret configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf).
+
+The loopback-only browser test in `web/e2e/support/turn.ts` also implements the
+legacy STUN long-term key derivation (MD5) and MESSAGE-INTEGRITY (HMAC-SHA1)
+for clients without password algorithm negotiation. See [RFC 8489 section
+9.2.2](https://www.rfc-editor.org/rfc/rfc8489#section-9.2.2). Keep that test
+relay on loopback. Review scanner findings against these specific wire formats
+and reassess them when client and server algorithm support changes. These
+algorithms are unsuitable for new password storage or general-purpose hashes.

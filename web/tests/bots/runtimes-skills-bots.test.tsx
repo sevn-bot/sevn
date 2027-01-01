@@ -175,6 +175,12 @@ test("opens provider sign-in and displays the device code", async () => {
 });
 
 test("relays OAuth callback parameters and closes on success", async () => {
+  const { rememberOAuthHost } = await import(
+    "../../src/app/oauth/OAuthCallback.tsx"
+  );
+  const { servingHostClient } = await import("../../src/client/hooks.ts");
+  await rememberOAuthHost("host_b", "fixture-state");
+  const clientFor = vi.fn(() => servingHostClient);
   const close = vi.spyOn(window, "close").mockImplementation(() => {});
   window.history.replaceState(
     {},
@@ -185,7 +191,7 @@ test("relays OAuth callback parameters and closes on success", async () => {
     await view(
       "oauth/OAuthCallback",
       "OAuthCallback",
-      {},
+      { clientFor },
       { "mcp.oauth_complete": {} },
       async ({ waitFor }, harness) => {
         await waitFor(() => {
@@ -195,6 +201,8 @@ test("relays OAuth callback parameters and closes on success", async () => {
             state: "fixture-state",
             code: "fixture-code",
           });
+          expect(clientFor).toHaveBeenCalledWith("host_b");
+          expect(location.search).toBe("");
           expect(close).toHaveBeenCalledOnce();
         });
       },
