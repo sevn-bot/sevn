@@ -27,7 +27,6 @@ public final class IOSAppModel: ObservableObject {
     private var connections: [String: any Connection] = [:]
     private var sessionCancellables: [String: AnyCancellable] = [:]
     private var backgroundTask: Task<Void, Never>?
-    private var pendingPushOpen: (hostID: String, agentID: String)?
 
     private lazy var liveActivityController = IOSLiveActivityController { [weak self] deviceID, token in
         guard let self else { return }
@@ -249,7 +248,6 @@ public final class IOSAppModel: ObservableObject {
             return
         }
         pendingAgentLink = (hostID, agentID)
-        pendingPushOpen = (hostID, agentID)
         if let profile = profiles.first(where: { $0.hostID == hostID }) {
             Task { await openProfile(profile) }
         }

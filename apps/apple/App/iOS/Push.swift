@@ -56,35 +56,3 @@ public final class IOSPushDelegate: NSObject, UIApplicationDelegate, UNUserNotif
         }
     }
 }
-
-/// Registers the Live Activity token whenever ActivityKit yields a fresh one (D5).
-public final class IOSActivityTokenRegistrar: @unchecked Sendable {
-    private let lock = NSLock()
-    private var token: String?
-
-    public init() {}
-
-    public func update(_ token: String) {
-        lock.lock()
-        self.token = token
-        lock.unlock()
-    }
-
-    public var current: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return token
-    }
-
-    public func register(
-        deviceID: String,
-        connection: any Connection
-    ) async {
-        guard let token = current else { return }
-        let registrar = PushRegistrar(connection: connection)
-        _ = try? await registrar.registerActivityToken(
-            deviceID: deviceID,
-            activityToken: token
-        )
-    }
-}

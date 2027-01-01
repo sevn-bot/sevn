@@ -30,7 +30,11 @@ struct IOSRootView: View {
                 if let session = app.session {
                     Section("Active host") {
                         NavigationLink(session.hostName) {
-                            IOSSessionView(session: session)
+                            IOSSessionView(
+                                session: session,
+                                pendingAgentID: app.pendingAgentLink?.agentID
+                            )
+                            .id(app.pendingAgentLink?.agentID ?? "")
                         }
                     }
                 }
@@ -57,9 +61,11 @@ struct IOSRootView: View {
 struct IOSSessionView: View {
     @ObservedObject var session: Session
     @StateObject private var chat: ChatModel
+    let pendingAgentID: String?
 
-    init(session: Session) {
+    init(session: Session, pendingAgentID: String? = nil) {
         self.session = session
+        self.pendingAgentID = pendingAgentID
         _chat = StateObject(wrappedValue: ChatModel(session: session))
     }
 
@@ -69,6 +75,16 @@ struct IOSSessionView: View {
                 .tabItem { Label("Chat", systemImage: "bubble.left") }
             IOSBotPanel(session: session, chat: chat)
                 .tabItem { Label("Bot", systemImage: "slider.horizontal.3") }
+        }
+        .task(id: pendingAgentID) {
+            guard let agentID = pendingAgentID,
+                  let bot = session.agentsByBot.first(where: { _, agents in
+                      agents.contains(where: { $0.id == agentID })
+                  })?.key else {
+                return
+            }
+            chat.selectedBotID = bot
+            chat.selectedAgentID = agentID
         }
     }
 }
