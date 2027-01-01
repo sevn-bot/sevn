@@ -109,3 +109,65 @@ async def test_files_hides_private_names_regardless_of_case(
             error = error_body(frame)
             assert error["code"] == "path_outside_workspace"
             assert error["message"] == "path is outside the workspace"
+
+
+async def test_files_upload_stores_in_workspace_with_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    from sevn.api import files as files_api
+
+    load_modules("sevn.http")
+
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        created, _ = await request(
+            client, "bots.create", {"name": "Shares", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        workspace = Path(str(bot["workspace_path"]))
+        payload = base64.b64encode(b"shared text").decode("ascii")
+        frame, _ = await request(
+            client,
+            "files.upload",
+            {
+                "bot_id": bot["id"],
+                "name": "../../report.txt",
+                "mime": "text/plain",
+                "data": payload,
+                "op_id": mint_id("op_"),
+            },
+        )
+        result = ok(frame)
+        assert result["size"] == len(b"shared text")
+        assert result["attachment_id"].startswith("att_")
+        assert result["path"] == f"shared/{result['attachment_id']}/report.txt"
+        written = workspace / result["path"]
+        assert written.read_bytes() == b"shared text"
+
+        bad, _ = await request(
+            client,
+            "files.upload",
+            {
+                "bot_id": bot["id"],
+                "name": "x.txt",
+                "mime": "text/plain",
+                "data": "not base64!",
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert error_body(bad)["code"] == "invalid_params"
+
+        monkeypatch.setattr(files_api, "_MAX_UPLOAD_BYTES", 4)
+        too_big, _ = await request(
+            client,
+            "files.upload",
+            {
+                "bot_id": bot["id"],
+                "name": "x.txt",
+                "mime": "text/plain",
+                "data": base64.b64encode(b"12345").decode("ascii"),
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert error_body(too_big)["code"] == "file_too_large"
