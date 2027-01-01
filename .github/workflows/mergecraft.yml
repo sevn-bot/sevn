@@ -5,10 +5,11 @@
 # Backup: when that run fails without posting a verdict on a pull request (for
 # example, the Go plan's usage limit is reached), .github/scripts/
 # mergecraft_sdk_review.py reviews it through mergeCraft's OpenAI Agents SDK
-# integration on the runner. It defaults to OpenCode's free model through the
-# OpenCode inference API with the same OpenCode Go subscription key, which does
-# not count against the weekly usage limit; set MERGECRAFT_AGENTS_SDK_MODEL to
-# another free model to change it. Without the secret the backup is skipped.
+# integration on the runner, using OPENAI_API_KEY or OpenCode's free model with
+# the OpenCode Go subscription key. The reviewer script comes from the base
+# commit, so this workflow classifies provider quota exhaustion itself: when
+# every provider is out of quota it posts a neutral inconclusive check instead
+# of a failing one, because an external billing outage is not a PR defect.
 # The pin is the v0.1.0a7 release commit; its action.yml pins the signed reviewer
 # image by digest. Bump it with docs/upgrade.md in alexhawat/mergeCraft.
 #
@@ -215,6 +216,8 @@ jobs:
         id: sdk_review
         if: steps.decide.outputs.need == 'true'
         timeout-minutes: 30
+        # Let the post step classify provider quota exhaustion as inconclusive.
+        continue-on-error: true
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           # Reuses the subscription key for OpenCode's free model fallback.
@@ -237,12 +240,29 @@ jobs:
       - name: Post the backup review
         if: always() && steps.decide.outputs.need == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/mergecraft-sdk-report.json"
+          # The trusted reviewer is extracted from the base branch, so quota
+          # classification lives here. Only provider quota/billing exhaustion
+          # becomes neutral; any other failure still posts a failing check.
+          if jq -e '.status == "error" and (.reason | test("RateLimitError|Quota|InsufficientQuota|Billing"))' \
+            "$report" >/dev/null 2>&1; then
+            reason=$(jq -r '.reason' "$report")
+            echo "::warning title=mergeCraft backup::Model provider out of quota ($reason); posting an inconclusive check."
+            body=$(printf '## mergeCraft backup review (inconclusive)\n\nThe OpenCode Go review failed without posting a verdict, and the backup model provider is out of quota or rate-limited (`%s`). No review of this pull request was completed, so this check is neutral rather than a pass or a defect verdict.\n' "$reason")
+            payload=$(jq -n --arg sha "$HEAD_SHA" --arg body "$body" \
+              '{name: "mergecraft", head_sha: $sha, status: "completed", conclusion: "neutral", output: {title: "Backup review inconclusive", summary: $body}}')
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/check-runs" --input - <<< "$payload"
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$body"
+            exit 0
+          fi
           python3 -I "$RUNNER_TEMP/reviewer.py" post \
-            --report "${RUNNER_TEMP}/mergecraft-sdk-report.json" --pr "${PR_NUMBER}" --head-sha "${HEAD_SHA}"
+            --report "$report" --pr "${PR_NUMBER}" --head-sha "${HEAD_SHA}"
 
       # Also enforce the verdict when the base branch still has the old post
       # command which exits successfully after posting blocking findings.
@@ -250,7 +270,9 @@ jobs:
         if: steps.decide.outputs.need == 'true'
         run: |
           jq -e '(.status == "reviewed" and (.findings | all(.severity != "Critical" and .severity != "Major")))
-            or (.status == "skipped" and .changed_files == 0)' "$RUNNER_TEMP/mergecraft-sdk-report.json"
+            or (.status == "skipped" and .changed_files == 0)
+            or (.status == "error" and (.reason | test("RateLimitError|Quota|InsufficientQuota|Billing")))' \
+            "$RUNNER_TEMP/mergecraft-sdk-report.json"
 
       - name: Fail when no run produced a review
         if: steps.review_opencode_go.outcome == 'failure' && steps.decide.outputs.need != 'true'
