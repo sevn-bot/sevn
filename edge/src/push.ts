@@ -345,6 +345,14 @@ export async function apnsJwt(
   return token;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 /** Send one sealed envelope through APNs using the operator's key (D7). */
 export async function sendApns(
   env: EdgeEnv,
@@ -353,9 +361,8 @@ export async function sendApns(
   fetchImpl: typeof fetch = fetch,
   now = Math.floor(Date.now() / 1000),
 ): Promise<Response> {
-  const base = (env.APNS_BASE_URL ?? "https://api.push.apple.com").replace(
-    /\/+$/,
-    "",
+  const base = trimTrailingSlashes(
+    env.APNS_BASE_URL ?? "https://api.push.apple.com",
   );
   const jwt = await apnsJwt(env, now);
   return fetchImpl(`${base}/3/device/${encodeURIComponent(token)}`, {
@@ -388,9 +395,8 @@ export async function sendApnsLiveActivity(
   fetchImpl: typeof fetch = fetch,
   now = Math.floor(Date.now() / 1000),
 ): Promise<Response> {
-  const base = (env.APNS_BASE_URL ?? "https://api.push.apple.com").replace(
-    /\/+$/,
-    "",
+  const base = trimTrailingSlashes(
+    env.APNS_BASE_URL ?? "https://api.push.apple.com",
   );
   const jwt = await apnsJwt(env, now);
   return fetchImpl(`${base}/3/device/${encodeURIComponent(token)}`, {

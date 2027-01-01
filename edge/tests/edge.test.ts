@@ -1650,7 +1650,7 @@ test("live activity push validates state and sends APNs liveactivity headers", a
     APNS_KEY_ID: "key123",
     APNS_TEAM_ID: "team123",
     APNS_TOPIC: "bot.sevn.app",
-    APNS_BASE_URL: "https://api.push.apple.com",
+    APNS_BASE_URL: "https://api.push.apple.com///",
   };
   const response = await sendApnsLiveActivity(
     env as never,
