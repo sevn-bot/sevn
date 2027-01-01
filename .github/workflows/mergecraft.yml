@@ -134,39 +134,6 @@ jobs:
           # The backup review diffs the pull request against its base commit.
           fetch-depth: 0
 
-      - name: Diagnose provider endpoints (temporary)
-        continue-on-error: true
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GO_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
-        run: |
-          set -u
-          probe() {
-            label="$1"; shift
-            code=$(curl -sS -m 30 -o /tmp/body.json -w '%{http_code}' "$@" || echo ERR)
-            echo "=== $label HTTP $code"
-            head -c 700 /tmp/body.json 2>/dev/null || true
-            echo
-          }
-          chat() {
-            label="$1"; url="$2"; key="$3"; model="$4"
-            args=(-H "Authorization: Bearer $key" -H 'Content-Type: application/json' -H 'User-Agent: opencode/2.3.2' -H 'x-opencode-session: ses_diag')
-            probe "$label" "$url" "${args[@]}" -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4}"
-          }
-          probe openai-models https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
-          probe openai-terra https://api.openai.com/v1/responses -H "Authorization: Bearer $OPENAI_API_KEY" -H 'Content-Type: application/json' -d '{"model":"gpt-5.6-terra","input":"hi","max_output_tokens":16}'
-          probe openai-mini https://api.openai.com/v1/responses -H "Authorization: Bearer $OPENAI_API_KEY" -H 'Content-Type: application/json' -d '{"model":"gpt-5.4-mini","input":"hi","max_output_tokens":16}'
-          probe openai-nano https://api.openai.com/v1/responses -H "Authorization: Bearer $OPENAI_API_KEY" -H 'Content-Type: application/json' -d '{"model":"gpt-5.4-nano","input":"hi","max_output_tokens":16}'
-          probe go-usage https://opencode.ai/inference/go/v1/usage -H "Authorization: Bearer $GO_KEY"
-          chat go-iceman https://opencode.ai/inference/go/openai/v1/chat/completions "$GO_KEY" iceman-contributor-free
-          chat go-beam https://opencode.ai/inference/go/openai/v1/chat/completions "$GO_KEY" beam-contributor
-          chat go-paid https://opencode.ai/inference/go/openai/v1/chat/completions "$GO_KEY" deepseek-v4.1-flash
-          chat infer-ds-free https://opencode.ai/inference/openai/v1/chat/completions "$GO_KEY" deepseek-v4.1-flash-free
-          chat infer-ds-paid https://opencode.ai/inference/openai/v1/chat/completions "$GO_KEY" deepseek-v4.1-flash
-          chat infer-bigpickle https://opencode.ai/inference/openai/v1/chat/completions "$GO_KEY" big-pickle
-          chat infer-iceman https://opencode.ai/inference/openai/v1/chat/completions "$GO_KEY" iceman-free
-          chat zen-ds-free https://opencode.ai/zen/v1/chat/completions "$GO_KEY" deepseek-v4.1-flash-free
-
       # Never execute the PR's copy with provider or GitHub credentials.
       - name: Extract the trusted backup reviewer
         if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
