@@ -25,7 +25,6 @@ private final class ShareRecorder: @unchecked Sendable {
 
 final class ShareTests: XCTestCase {
     func testShareUploadsAndSends() async throws {
-        try redGate("W4")
         let recorder = ShareRecorder()
         let service = ShareExtensionService(
             upload: { bot, name, mime, data in
@@ -74,7 +73,6 @@ final class ShareTests: XCTestCase {
     }
 
     func testShareSizeLimit() async throws {
-        try redGate("W4")
         let recorder = ShareRecorder()
         let service = ShareExtensionService(
             upload: { bot, name, mime, data in

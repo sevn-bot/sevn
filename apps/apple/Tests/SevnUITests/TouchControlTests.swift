@@ -5,7 +5,6 @@ import XCTest
 
 final class TouchControlTests: XCTestCase {
     func testTapMapsToNormalizedClick() throws {
-        try redGate("W4")
         let events = TouchInputMapper.tap(
             at: CGPoint(x: 50, y: 25),
             in: CGSize(width: 100, height: 100)
@@ -36,7 +35,6 @@ final class TouchControlTests: XCTestCase {
     }
 
     func testTwoFingerScroll() throws {
-        try redGate("W4")
         let event = try XCTUnwrap(TouchInputMapper.twoFingerScroll(
             translation: CGSize(width: 12, height: 34),
             at: CGPoint(x: 25, y: 75),
@@ -59,7 +57,6 @@ final class TouchControlTests: XCTestCase {
     }
 
     func testKeyboardButtonSendsText() throws {
-        try redGate("W4")
         let text = try XCTUnwrap(TouchInputMapper.text("hello"))
         XCTAssertEqual(text["t"]?.stringValue, "text")
         XCTAssertEqual(text["text"]?.stringValue, "hello")
@@ -78,7 +75,6 @@ final class TouchControlTests: XCTestCase {
     }
 
     func testTrackpadRelativeMode() throws {
-        try redGate("W4")
         var state = TrackpadState()
         let first = try XCTUnwrap(state.move(deltaX: 0.1, deltaY: -0.2))
         XCTAssertEqual(first["t"]?.stringValue, "move")
@@ -99,7 +95,6 @@ final class TouchControlTests: XCTestCase {
     }
 
     func testControlRequiresOwner() throws {
-        try redGate("W4")
         XCTAssertFalse(TouchControlGate(scope: "member", controlEnabled: true).canControl)
         XCTAssertFalse(TouchControlGate(scope: "read_only", controlEnabled: true).canControl)
         XCTAssertFalse(TouchControlGate(scope: nil, controlEnabled: true).canControl)
