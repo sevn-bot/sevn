@@ -22,13 +22,26 @@ fi
 
 device="${SEVN_IOS_DEVICE:-}"
 if [ -z "$device" ]; then
-  if xcrun simctl list devices available | grep -q "iPhone 17"; then
+  if xcrun simctl list devices available | grep -q "iPhone 17 ("; then
     device="iPhone 17"
   else
     device="iPhone 16"
   fi
 fi
-if ! xcrun simctl list devices available | grep -q "$device ("; then
+# A name can match one device per installed runtime; take the newest so that the
+# simulator booted below is the one the tests run on.
+udid=$(xcrun simctl list devices available --json | python3 -I -c '
+import json, re, sys
+
+found = [
+    ([int(part) for part in re.findall(r"\d+", runtime.rsplit(".", 1)[-1])], item["udid"])
+    for runtime, items in json.load(sys.stdin)["devices"].items()
+    for item in items
+    if item["name"] == sys.argv[1]
+]
+print(max(found)[1] if found else "")
+' "$device")
+if [ -z "$udid" ]; then
   echo "no iOS Simulator device named $device is available" >&2
   exit 1
 fi
@@ -52,12 +65,19 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# DIAGNOSTIC: keep the link peer's debug log
+cat >"$home/sevn-link" <<EOF
+#!/bin/sh
+exec "$root/link/target/debug/sevn-link" "\$@" 2>"$home/link.log"
+EOF
+chmod +x "$home/sevn-link"
 SEVN_DEV=1 \
 SEVN_TEST_MODEL=echo \
 SEVN_HOME="$home" \
 SEVN_SECRETS__BACKEND=age-file \
 SEVN_LINK__ENABLED=1 \
-SEVN_LINK__BINARY="$root/link/target/debug/sevn-link" \
+RUST_LOG=sevn_link=debug \
+SEVN_LINK__BINARY="$home/sevn-link" \
   uv run sevn serve --home "$home" --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
 host_pid=$!
 
@@ -86,16 +106,48 @@ token=$(cat "$home/run/token")
 url="ws://127.0.0.1:$port/ws"
 run_marked="${SEVN_RUN_MARKED:-0}"
 
+derived="${SEVN_XCODE_IOS_DERIVED:-$root/link/target/xcode-ios-derived}"
+
+run_xcodebuild() {
+  xcodebuild "$@" \
+    -project "$root/apps/apple/Sevn.xcodeproj" \
+    -scheme Sevn-iOS \
+    -destination "platform=iOS Simulator,id=$udid" \
+    -derivedDataPath "$derived" \
+    -skipPackagePluginValidation -skipMacroValidation \
+    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+}
+
+# DIAGNOSTIC
+( while :; do
+    echo "== $(date -u +%T) $(sysctl -n vm.loadavg vm.swapusage | tr '\n' ' ')"
+    ps -Aceo pcpu,rss,comm -r | sed -n 2,7p
+    sleep 5
+  done ) >"$home/load.log" 2>&1 &
+load_pid=$!
+
+if [ "${SEVN_IOS_COLD:-0}" != 1 ]; then
+  echo "== $(date -u +%T) boot start"
+  xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
+  boot_pid=$!
+fi
+run_xcodebuild build-for-testing >"$home/build.log" 2>&1 || { tail -100 "$home/build.log"; exit 1; }
+echo "== $(date -u +%T) build done"
+if [ "${SEVN_IOS_COLD:-0}" != 1 ]; then
+  wait "$boot_pid" || { cat "$home/boot.log"; exit 1; }
+  echo "== $(date -u +%T) boot done"; cat "$home/boot.log"
+fi
+
+status=0
 TEST_RUNNER_SEVN_RUN_MARKED="$run_marked" \
 TEST_RUNNER_SEVN_LINK_TEST_HOST_URL="$url" \
 TEST_RUNNER_SEVN_LINK_TEST_HOST_TOKEN="$token" \
 SEVN_RUN_MARKED="$run_marked" \
 SEVN_LINK_TEST_HOST_URL="$url" \
 SEVN_LINK_TEST_HOST_TOKEN="$token" \
-  xcodebuild test \
-    -project "$root/apps/apple/Sevn.xcodeproj" \
-    -scheme Sevn-iOS \
-    -destination "platform=iOS Simulator,name=$device" \
-    -derivedDataPath "${SEVN_XCODE_IOS_DERIVED:-$root/link/target/xcode-ios-derived}" \
-    -skipPackagePluginValidation -skipMacroValidation \
-    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+  run_xcodebuild test-without-building || status=$?
+kill "$load_pid" || true
+echo "== HOST LOG"; cut -c1-400 "$log"
+echo "== LINK LOG"; grep -v "channel data" "$home/link.log" | cut -c1-400 | head -400
+echo "== LOAD LOG"; cat "$home/load.log"
+exit "$status"

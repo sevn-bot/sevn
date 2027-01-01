@@ -795,6 +795,11 @@ jobs:
     if: contains(fromJSON(needs.changes.outputs.required), 'apple-test-link-ios')
     runs-on: macos-15
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cold: ["1", "0"]
+        sample: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -829,6 +834,7 @@ jobs:
       - name: Test the SevnLink client on the iOS Simulator
         env:
           SEVN_XCFRAMEWORK_READY: "1"
+          SEVN_IOS_COLD: ${{ matrix.cold }}
         run: make test-link-ios
 
   apple-build-macos:

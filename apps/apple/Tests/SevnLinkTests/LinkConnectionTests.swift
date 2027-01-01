@@ -32,8 +32,17 @@ private struct LinkTestHost: @unchecked Sendable {
         let signaling = WebSocketConnection(
             url: websocketURL, token: token, handshakeTimeout: Self.setupTimeout
         )
-        try await signaling.connect()
+        try await Self.timed("signaling connect") { try await signaling.connect() }
         return signaling
+    }
+
+    /// Logs how long a setup phase took, also when it throws, so a CI timeout names the slow phase.
+    static func timed(_ label: String, _ body: () async throws -> Void) async rethrows {
+        let clock = ContinuousClock()
+        let began = clock.now
+        print("LinkConnectionTests: \(label) began at \(Date())")
+        defer { print("LinkConnectionTests: \(label) took \(clock.now - began)") }
+        try await body()
     }
 
     static func start() async throws -> LinkTestHost {
@@ -217,7 +226,7 @@ final class LinkConnectionTests: XCTestCase {
                 await host.stop()
             }
         }
-        try await ConnectionConformance.run(connection: link)
+        try await LinkTestHost.timed("conformance run") { try await ConnectionConformance.run(connection: link) }
         await link.close()
         await signaling.close()
         await host.stop()
@@ -402,7 +411,7 @@ final class LinkConnectionTests: XCTestCase {
                 await host.stop()
             }
         }
-        try await link.connect()
+        try await LinkTestHost.timed("first link connect") { try await link.connect() }
         let updates = await link.updates()
         let consumer = Task {
             var events = 0
