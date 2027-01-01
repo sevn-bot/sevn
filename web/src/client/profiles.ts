@@ -61,8 +61,7 @@ export const DEFAULT_PRIVATE_NETWORKS: readonly string[] = Object.freeze([
 ]);
 
 export type DirectUrlCheck =
-  | { ok: true }
-  | { ok: false; reason: DirectUrlReason };
+  { ok: true } | { ok: false; reason: DirectUrlReason };
 
 export type DirectUrlOptions = {
   private_networks?: readonly string[];
