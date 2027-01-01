@@ -22,14 +22,14 @@ fi
 
 device="${SEVN_IOS_DEVICE:-}"
 if [ -z "$device" ]; then
-  if xcrun simctl list devices available | grep -q "iPhone 17 ("; then
+  if xcrun simctl list devices available | grep -q "iPhone 17"; then
     device="iPhone 17"
   else
     device="iPhone 16"
   fi
 fi
-# A name can match one device per installed runtime; take the newest so that the
-# simulator booted below is the one the tests run on.
+# A name can match one device per installed runtime. Take the newest, and use its
+# id from here on, so the simulator booted below is the one the tests run on.
 udid=$(xcrun simctl list devices available --json | python3 -I -c '
 import json, re, sys
 
@@ -57,6 +57,10 @@ sock.close()
 PY
 )
 cleanup() {
+  if [ -n "${boot_pid:-}" ]; then
+    kill "$boot_pid" 2>/dev/null || true
+    wait "$boot_pid" 2>/dev/null || true
+  fi
   if [ -n "${host_pid:-}" ]; then
     kill "$host_pid" 2>/dev/null || true
     wait "$host_pid" 2>/dev/null || true
@@ -65,19 +69,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# DIAGNOSTIC: keep the link peer's debug log
-cat >"$home/sevn-link" <<EOF
-#!/bin/sh
-exec "$root/link/target/debug/sevn-link" "\$@" 2>"$home/link.log"
-EOF
-chmod +x "$home/sevn-link"
 SEVN_DEV=1 \
 SEVN_TEST_MODEL=echo \
 SEVN_HOME="$home" \
 SEVN_SECRETS__BACKEND=age-file \
 SEVN_LINK__ENABLED=1 \
-RUST_LOG=sevn_link=debug \
-SEVN_LINK__BINARY="$home/sevn-link" \
+SEVN_LINK__BINARY="$root/link/target/debug/sevn-link" \
   uv run sevn serve --home "$home" --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
 host_pid=$!
 
@@ -106,37 +103,54 @@ token=$(cat "$home/run/token")
 url="ws://127.0.0.1:$port/ws"
 run_marked="${SEVN_RUN_MARKED:-0}"
 
-derived="${SEVN_XCODE_IOS_DERIVED:-$root/link/target/xcode-ios-derived}"
-
 run_xcodebuild() {
   xcodebuild "$@" \
     -project "$root/apps/apple/Sevn.xcodeproj" \
     -scheme Sevn-iOS \
     -destination "platform=iOS Simulator,id=$udid" \
-    -derivedDataPath "$derived" \
+    -derivedDataPath "${SEVN_XCODE_IOS_DERIVED:-$root/link/target/xcode-ios-derived}" \
     -skipPackagePluginValidation -skipMacroValidation \
     CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 }
 
-# DIAGNOSTIC
-( while :; do
-    echo "== $(date -u +%T) $(sysctl -n vm.loadavg vm.swapusage | tr '\n' ' ')"
-    ps -Aceo pcpu,rss,comm -r | sed -n 2,7p
-    sleep 5
-  done ) >"$home/load.log" 2>&1 &
-load_pid=$!
+# The first boot of a simulator starts hundreds of system services. On a hosted
+# runner they leave no CPU for the tests, the host or sevn-link for about five
+# minutes, and a link handshake can then stall for over a minute. "Booted" comes
+# long before that ends, so wait until the machine has CPU to spare as well.
+settle_limit="${SEVN_IOS_SETTLE_SECONDS:-600}"
+wait_until_settled() {
+  began=$(date +%s)
+  calm=0
+  while [ "$calm" -lt 3 ]; do
+    # The first of the two samples covers the time since boot; only the last counts.
+    idle=$(top -l 2 -s 5 -n 0 | awk '/^CPU usage/ { value = int($7) } END { print value + 0 }')
+    waited=$(($(date +%s) - began))
+    echo "simulator settling: ${idle}% CPU idle after ${waited}s"
+    if [ "$idle" -ge 30 ]; then
+      calm=$((calm + 1))
+    else
+      calm=0
+    fi
+    if [ "$calm" -lt 3 ] && [ "$waited" -ge "$settle_limit" ]; then
+      echo "warning: still busy after ${waited}s; link tests may time out for lack of CPU" >&2
+      return 0
+    fi
+  done
+}
 
-if [ "${SEVN_IOS_COLD:-0}" != 1 ]; then
-  echo "== $(date -u +%T) boot start"
-  xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
-  boot_pid=$!
+# Boot while the tests compile, so most of the start-up work is done by then.
+xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
+boot_pid=$!
+run_xcodebuild build-for-testing
+booted=0
+wait "$boot_pid" || booted=$?
+boot_pid=
+if [ "$booted" -ne 0 ]; then
+  cat "$home/boot.log" >&2
+  echo "iOS Simulator $device ($udid) did not boot" >&2
+  exit 1
 fi
-run_xcodebuild build-for-testing >"$home/build.log" 2>&1 || { tail -100 "$home/build.log"; exit 1; }
-echo "== $(date -u +%T) build done"
-if [ "${SEVN_IOS_COLD:-0}" != 1 ]; then
-  wait "$boot_pid" || { cat "$home/boot.log"; exit 1; }
-  echo "== $(date -u +%T) boot done"; cat "$home/boot.log"
-fi
+wait_until_settled
 
 status=0
 TEST_RUNNER_SEVN_RUN_MARKED="$run_marked" \
@@ -146,8 +160,8 @@ SEVN_RUN_MARKED="$run_marked" \
 SEVN_LINK_TEST_HOST_URL="$url" \
 SEVN_LINK_TEST_HOST_TOKEN="$token" \
   run_xcodebuild test-without-building || status=$?
-kill "$load_pid" || true
-echo "== HOST LOG"; cut -c1-400 "$log"
-echo "== LINK LOG"; grep -v "channel data" "$home/link.log" | cut -c1-400 | head -400
-echo "== LOAD LOG"; cat "$home/load.log"
+if [ "$status" -ne 0 ]; then
+  echo "host log:" >&2
+  cat "$log" >&2 || true
+fi
 exit "$status"
