@@ -203,12 +203,13 @@ jobs:
           fi
           echo "need=${need}" >> "${GITHUB_OUTPUT}"
 
-      # The first run leaves a changed, root-owned checkout of the pull request and
-      # its provider login in the container home. The backup starts from neither.
+      # The first run leaves a changed, root-owned workspace and its provider login in
+      # the container home. The backup starts from neither.
       - name: Clear what the first review left
         if: steps.decide_go.outputs.need == 'true'
         run: |
           sudo find "${GITHUB_WORKSPACE:?}" -mindepth 1 -delete
+          sudo chown "$(id -u):$(id -g)" "${GITHUB_WORKSPACE}"
           sudo rm -rf "${RUNNER_TEMP:?}/_github_home"
 
       - name: Check out again for the backup
