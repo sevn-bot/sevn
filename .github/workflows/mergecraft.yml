@@ -2,8 +2,11 @@
 #
 # Reviewer: OpenCode Go subscription, model opencode-go/deepseek-v4.1-flash.
 # That is the primary rung in alexhawat/mergeCraft's own review workflow.
-# Backup: when that run fails without posting a verdict on a pull request (for
-# example, the Go plan's usage limit is reached), .github/scripts/
+# First backup: when that run fails without posting a verdict on a pull request
+# (for example, the Go plan's usage limit is reached), the same review runs again
+# on a second OpenCode Go subscription, the LLM_PROVIDER_10_API_KEY secret.
+# Without the secret it is skipped.
+# Last backup: when no OpenCode Go run posted a verdict, .github/scripts/
 # mergecraft_sdk_review.py reviews it through mergeCraft's OpenAI Agents SDK
 # integration on the runner, using the OPENAI_API_KEY secret with OpenAI's
 # regular API, not the Codex CLI. The model defaults to openai/gpt-5.6-terra;
@@ -109,9 +112,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
-    # Room for the 40-minute review plus the 30-minute backup: the action's
+    # Room for two 40-minute reviews plus the 30-minute backup: the action's
     # timeout must end before the job's, or it never posts its completion check.
-    timeout-minutes: 80
+    timeout-minutes: 120
     permissions:
       contents: read
       pull-requests: write
@@ -124,6 +127,7 @@ jobs:
       # Fork pull_request runs receive an empty secret. The same-repo clause
       # stays even if the trigger later changes.
       HAS_OPENCODE_GO: ${{ secrets.LLM_PROVIDER_9_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      HAS_OPENCODE_GO_BACKUP: ${{ secrets.LLM_PROVIDER_10_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
       HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -184,23 +188,79 @@ jobs:
       # model must not override a finished review. decision.verdict cannot tell: it
       # is derived from whatever was found before the run died. The packet itself
       # stays out of env, where a large pull request's exceeds the size limit.
-      - name: Decide whether the OpenAI backup reviews
-        id: decide
-        if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
+      - name: Decide whether the second OpenCode Go subscription reviews
+        id: decide_go
+        if: github.event_name == 'pull_request' && env.HAS_OPENCODE_GO_BACKUP == 'true'
         env:
           OUTCOME: ${{ steps.review_opencode_go.outcome }}
           VERDICT: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').agent_terminal_verdict }}
         run: |
           set -euo pipefail
           need=false
-          if [ "${OUTCOME}" = "skipped" ]; then
+          if [ "${OUTCOME}" = "skipped" ] || { [ "${OUTCOME}" = "failure" ] && [ -z "${VERDICT}" ]; }; then
             need=true
-            echo "::notice title=mergeCraft backup::No OpenCode Go credential for this run; reviewing with OpenAI."
-          elif [ "${OUTCOME}" = "failure" ] && [ -z "${VERDICT}" ]; then
+            echo "::notice title=mergeCraft backup::No verdict from the first OpenCode Go subscription; reviewing with the second."
+          fi
+          echo "need=${need}" >> "${GITHUB_OUTPUT}"
+
+      # The first run leaves a changed, root-owned workspace and its provider login in
+      # the container home. The backup starts from neither.
+      - name: Clear what the first review left
+        if: steps.decide_go.outputs.need == 'true'
+        run: |
+          sudo find "${GITHUB_WORKSPACE:?}" -mindepth 1 -delete
+          sudo chown "$(id -u):$(id -g)" "${GITHUB_WORKSPACE}"
+          sudo rm -rf "${RUNNER_TEMP:?}/_github_home"
+
+      - name: Check out again for the backup
+        if: steps.decide_go.outputs.need == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run mergeCraft on the second OpenCode Go subscription (backup)
+        id: review_opencode_go_backup
+        if: steps.decide_go.outputs.need == 'true'
+        continue-on-error: true
+        uses: alexhawat/mergeCraft@ca65b4c95c7afbbefa58033cea1b31b1197d0372 # v0.1.0a7
+        with:
+          prompt: >
+            ${{ github.event_name == 'pull_request'
+                && 'Review this pull request using the available repository and CI evidence. The runner is noninteractive. Do not request Web Search or user input. Record any evidence limitations and finish the review with a verdict.'
+                || github.event.inputs.prompt }}
+          model: opencode-go/deepseek-v4.1-flash
+          ignore_paths: |
+            host/evals/**/*.jsonl
+            CHANGELOG.md
+            apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift
+            apps/apple/Sevn.xcodeproj/project.pbxproj
+          model_pin: enabled
+          push: disabled
+          shell: disabled
+          status_checks: enabled
+          timeout: 40m
+        env:
+          MERGECRAFT_ACTION_SHA: ca65b4c95c7afbbefa58033cea1b31b1197d0372
+          LLM_PROVIDER_9: opencode-go
+          OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_10_API_KEY }}
+
+      # OpenAI reviews only when neither OpenCode Go run reached a verdict.
+      - name: Decide whether the OpenAI backup reviews
+        id: decide
+        if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
+        env:
+          OUTCOME: ${{ steps.review_opencode_go.outcome }}
+          VERDICT: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').agent_terminal_verdict }}
+          BACKUP_OUTCOME: ${{ steps.review_opencode_go_backup.outcome }}
+          BACKUP_VERDICT: ${{ fromJSON(steps.review_opencode_go_backup.outputs.evidence_packet || '{}').agent_terminal_verdict }}
+        run: |
+          set -euo pipefail
+          no_verdict() { [ "$1" = "skipped" ] || { [ "$1" = "failure" ] && [ -z "$2" ]; }; }
+          need=false
+          if no_verdict "${OUTCOME}" "${VERDICT}" && no_verdict "${BACKUP_OUTCOME}" "${BACKUP_VERDICT}"; then
             need=true
-            echo "::notice title=mergeCraft backup::OpenCode Go review failed before its verdict; reviewing with OpenAI."
-          elif [ "${OUTCOME}" = "failure" ]; then
-            echo "OpenCode Go posted a ${VERDICT} verdict before failing; not falling back."
+            echo "::notice title=mergeCraft backup::No OpenCode Go run reached a verdict; reviewing with OpenAI."
           fi
           echo "need=${need}" >> "${GITHUB_OUTPUT}"
 
@@ -250,19 +310,24 @@ jobs:
             or (.status == "skipped" and .changed_files == 0)' "$RUNNER_TEMP/mergecraft-sdk-report.json"
 
       - name: Fail when no run produced a review
-        if: steps.review_opencode_go.outcome == 'failure' && steps.decide.outputs.need != 'true'
+        if: >-
+          (steps.review_opencode_go.outcome == 'failure' || steps.review_opencode_go_backup.outcome == 'failure') &&
+          steps.review_opencode_go_backup.outcome != 'success' && steps.decide.outputs.need != 'true'
         run: |
-          echo "::error title=mergeCraft::The OpenCode Go review failed and the OpenAI backup did not run (no OPENAI_API_KEY secret, not a pull request, or the failed run had already posted a verdict)."
+          echo "::error title=mergeCraft::No OpenCode Go review succeeded and the OpenAI backup did not run (no OPENAI_API_KEY secret, not a pull request, or a failed run had already posted a verdict)."
           exit 1
 
-      - name: Require an affirmative primary decision or an explicit ignored-files result
-        if: github.event_name == 'pull_request' && steps.review_opencode_go.outcome == 'success'
+      # Reads the packet of the run that succeeded, never that of a run that died.
+      - name: Require an affirmative OpenCode Go decision or an explicit ignored-files result
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.review_opencode_go.outcome == 'success' || steps.review_opencode_go_backup.outcome == 'success')
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-          REVIEWED_HEAD: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').reviewed_head_sha }}
-          DECISION: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').decision.verdict }}
-          TIER: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').triage.tier }}
-          RECOGNIZER: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').triage.recognizer }}
+          REVIEWED_HEAD: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').reviewed_head_sha }}
+          DECISION: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').decision.verdict }}
+          TIER: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').triage.tier }}
+          RECOGNIZER: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').triage.recognizer }}
         run: |
           if [[ "$DECISION" == success && "$REVIEWED_HEAD" == "$EXPECTED_HEAD" ]]; then exit 0; fi
           if [[ "$DECISION" == neutral && "$TIER" == skip && "$RECOGNIZER" == ignorePaths ]]; then exit 0; fi
@@ -270,7 +335,7 @@ jobs:
           exit 1
 
       - name: Require maintainer approval when provider secrets are unavailable
-        if: env.HAS_OPENCODE_GO != 'true' && env.HAS_OPENAI != 'true'
+        if: env.HAS_OPENCODE_GO != 'true' && env.HAS_OPENCODE_GO_BACKUP != 'true' && env.HAS_OPENAI != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
