@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,23 @@ _SPEC.loader.exec_module(review)
 _CONTENT = "one\ntwo words\n\nlast, no newline"
 
 
+_ODD_NAMES = [
+    "évil.py",
+    "with space.py",
+    'quo"te.py',
+    "back\\slash.py",
+    "new\nline.py",
+    "carriage\rreturn.py",
+    "tab\there.py",
+    ":(exclude)a.py",
+]
+
+
+def _quoted(name: str) -> str:
+    """``name`` in the quoted form fast-import reads, which allows any byte."""
+    return '"' + "".join(f"\\{byte:03o}" for byte in os.fsencode(name)) + '"'
+
+
 class Repo:
     """A repository written with ``git fast-import``: commits only, nothing checked out."""
 
@@ -31,13 +49,18 @@ class Repo:
         root.mkdir()
         subprocess.run(["/usr/bin/git", "init", "-q"], cwd=root, check=True)
 
-    def commit(self, files: dict[str, bytes], parent: str | None = None) -> str:
-        """Commit ``files`` on top of ``parent`` and return the commit id."""
+    def commit(
+        self, files: dict[str, bytes], parent: str | None = None, delete: tuple[str, ...] = ()
+    ) -> str:
+        """Commit ``files`` on top of ``parent``, without ``delete``, and return the commit id."""
         stream = b"commit refs/heads/made\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n"
         if parent is not None:
             stream += f"from {parent}\n".encode()
+        for name in delete:
+            stream += f"D {_quoted(name)}\n".encode()
         for name, data in files.items():
-            stream += f"M 100644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n"
+            stream += f"M 100644 inline {_quoted(name)}\ndata {len(data)}\n".encode()
+            stream += data + b"\n"
         subprocess.run(
             ["/usr/bin/git", "fast-import", "--quiet", "--force"],
             cwd=self.root,
@@ -68,9 +91,39 @@ def test_changed_files_and_one_files_diff(repo: Repo) -> None:
         {"path": "a.py", "added": 1, "deleted": 1, "binary": False},
         {"path": "b.bin", "added": None, "deleted": None, "binary": True},
     ]
-    patch = review._git_diff(repo.root, base, head, ":(literal)a.py")
+    patch = review._file_diff(repo.root, base, head, "a.py")
     assert "-old\n+new\n" in patch
     assert "b.bin" not in patch
+
+
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_an_unusual_file_name_does_not_hide_the_change(repo: Repo, name: str) -> None:
+    base = repo.commit({"a.py": b"old\n", name: b"old\n"})
+    head = repo.commit({"a.py": b"new\n", name: b"hidden\n"}, base)
+    paths = [row["path"] for row in review._changed_files(repo.root, base, head)]
+    assert sorted(paths) == sorted(["a.py", name])
+    patch = review._file_diff(repo.root, base, head, name)
+    assert "-old\n+hidden\n" in patch
+    assert "+new" not in patch
+    assert review._head_file_lines(repo.root, head, name) == ["hidden"]
+
+
+def test_a_rename_is_a_deletion_and_an_addition(repo: Repo) -> None:
+    base = repo.commit({"old.py": b"same\n"})
+    head = repo.commit({"renommé.py": b"same\n"}, base, delete=("old.py",))
+    assert review._changed_files(repo.root, base, head) == [
+        {"path": "old.py", "added": 0, "deleted": 1, "binary": False},
+        {"path": "renommé.py", "added": 1, "deleted": 0, "binary": False},
+    ]
+    assert "-same\n" in review._file_diff(repo.root, base, head, "old.py")
+    assert "+same\n" in review._file_diff(repo.root, base, head, "renommé.py")
+
+
+def test_a_name_that_is_not_utf8_stops_the_review(repo: Repo) -> None:
+    base = repo.commit({"a.py": b"old\n"})
+    head = repo.commit({os.fsdecode(b"\xe9vil.py"): b"hidden\n"}, base)
+    with pytest.raises(UnicodeDecodeError):
+        review._changed_files(repo.root, base, head)
 
 
 def test_diff_starts_at_the_merge_base(repo: Repo) -> None:
@@ -96,7 +149,7 @@ def test_diff_runs_no_program_from_git_config(repo: Repo, tmp_path: Path) -> Non
     with (repo.root / ".git/config").open("a", encoding="utf-8") as config:
         config.write(f'[diff]\n\texternal = "touch {marker}; :"\n')
         config.write(f'[diff "evil"]\n\ttextconv = "touch {marker}; cat"\n')
-    assert "-old\n+new\n" in review._git_diff(repo.root, base, head, ":(literal)a.py")
+    assert "-old\n+new\n" in review._file_diff(repo.root, base, head, "a.py")
     assert not marker.exists()
 
 
@@ -120,7 +173,11 @@ def test_reads_a_file_at_head_not_in_the_worktree(repo: Repo, name: str) -> None
         ("../etc/passwd", "is not a repository-relative path"),
         ("/etc/passwd", "is not a repository-relative path"),
         ("", "is not a repository-relative path"),
-        ("absent.py\nHEAD:src/a.py", "is not a repository-relative path"),
+        # One request per call: neither a newline nor a NUL may start a second one, and the
+        # echo of an unknown path may not pass for the reply to a known one.
+        ("absent.py\nmade:src/a.py", "does not exist"),
+        ("absent.py\0made:src/a.py", "is not a repository-relative path"),
+        ("x blob 5\nhello", "does not exist"),
     ],
 )
 def test_unreadable_paths_are_errors(repo: Repo, path: str, error: str) -> None:
@@ -135,6 +192,10 @@ def test_unreadable_paths_are_errors(repo: Repo, path: str, error: str) -> None:
     result = review._head_file_lines(repo.root, head, path)
     assert isinstance(result, str)
     assert error in result
+
+
+def test_a_line_break_in_a_name_stays_in_its_table_cell() -> None:
+    assert review._md_cell("a\r\nb|c") == "a  b\\|c"
 
 
 # --- model failures ----------------------------------------------------------

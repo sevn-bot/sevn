@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -70,8 +71,12 @@ Rules:
 """
 
 
-def _git_diff(root: Path, base: str, head: str, *pathspecs: str, numstat: bool = False) -> str:
-    """Return ``git diff base...head`` for ``pathspecs``, as a patch or as line counts."""
+def _git_diff(root: Path, base: str, head: str, *pathspecs: str, numstat: bool = False) -> bytes:
+    """Return ``git diff base...head`` for ``pathspecs``, as a patch or as line counts.
+
+    Line counts come as NUL-terminated records, where git writes each path as it is. Without
+    ``-z`` it quotes unusual names, and a quoted name matches no file in the later calls.
+    """
     argv = [
         "/usr/bin/git",  # absolute, so PATH cannot pick another program
         "diff",
@@ -79,7 +84,7 @@ def _git_diff(root: Path, base: str, head: str, *pathspecs: str, numstat: bool =
         # Never start a diff or textconv program named in the repository's git config.
         "--no-ext-diff",
         "--no-textconv",
-        *(["--numstat"] if numstat else []),
+        *(["--numstat", "-z"] if numstat else []),
         "--end-of-options",
         f"{base}...{head}",
         "--",
@@ -89,7 +94,7 @@ def _git_diff(root: Path, base: str, head: str, *pathspecs: str, numstat: bool =
     # above and there is no shell; the variable parts come after --end-of-options or --, where
     # git reads them only as a revision range and as paths.
     result = subprocess.run(  # noqa: S603 - fixed program and options; see above
-        argv, cwd=root, check=True, capture_output=True, text=True
+        argv, cwd=root, check=True, capture_output=True
     )
     return result.stdout
 
@@ -97,8 +102,10 @@ def _git_diff(root: Path, base: str, head: str, *pathspecs: str, numstat: bool =
 def _changed_files(root: Path, base: str, head: str) -> list[dict[str, Any]]:
     out = _git_diff(root, base, head, ".", *IGNORE_PATHSPECS, numstat=True)
     rows: list[dict[str, Any]] = []
-    for line in out.splitlines():
-        added, deleted, path = line.split("\t", 2)
+    # A name that is not UTF-8 raises here. That fails the review, where skipping the file would
+    # hide it.
+    for record in out.decode().split("\0")[:-1]:
+        added, deleted, path = record.split("\t", 2)
         rows.append(
             {
                 "path": path,
@@ -110,6 +117,12 @@ def _changed_files(root: Path, base: str, head: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _file_diff(root: Path, base: str, head: str, path: str) -> str:
+    """Return one changed file's patch, with every line ending written as a newline."""
+    patch = _git_diff(root, base, head, f":(literal){path}").decode()
+    return patch.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _head_file_lines(root: Path, head: str, path: str) -> list[str] | str:
     """Return a file's lines at ``head``, read from git objects, or an error string.
 
@@ -118,25 +131,27 @@ def _head_file_lines(root: Path, head: str, path: str) -> list[str] | str:
     files the first review rewrote in the workspace do not matter.
     """
     parts = path.split("/")
-    if not path or "\n" in path or any(p in {"", ".", ".."} for p in parts):
+    if not path or "\0" in path or any(p in {"", ".", ".."} for p in parts):
         return f"error: {path!r} is not a repository-relative path"
-    # The model picks the path, so it goes in on stdin and never into the argv. One line is one
-    # request, hence no newline above. The reply is "<id> <type> <size>", a newline, the content
-    # and a newline; anything git cannot resolve is one line that does not end in a size.
+    # The model picks the path, so it goes in on stdin and never into the argv. With -z a NUL
+    # ends each request, so a newline in the path is only part of its name and, with NUL refused
+    # above, one call is one request. The reply is "<id> <type> <size>", a newline, the content
+    # and a newline. For a path git cannot resolve it is the request itself and a reason, which
+    # holds a colon where the id would be.
     reply = subprocess.run(
-        ["/usr/bin/git", "cat-file", "--batch"],
+        ["/usr/bin/git", "cat-file", "--batch", "-z"],
         cwd=root,
         check=True,
         capture_output=True,
-        input=f"{head}:{path}\n".encode(),
+        input=f"{head}:{path}\0".encode(),
     ).stdout
-    header, _, content = reply.partition(b"\n")
-    fields = header.decode(errors="replace").split(" ")
-    if len(fields) != 3 or not fields[2].isdigit():
+    found = re.match(rb"[0-9a-f]+ ([a-z]+) ([0-9]+)\n", reply)
+    if found is None:
         return f"error: {path!r} does not exist at the pull request's head"
-    if fields[1] != "blob":
-        return f"error: {path!r} is a {fields[1]}, not a file"
-    raw = content[: int(fields[2])]
+    kind = found[1].decode()
+    if kind != "blob":
+        return f"error: {path!r} is a {kind}, not a file"
+    raw = reply[found.end() : found.end() + int(found[2])]
     if len(raw) > MAX_FILE_BYTES:
         return f"error: {path!r} is larger than {MAX_FILE_BYTES} bytes"
     if b"\x00" in raw:
@@ -167,7 +182,7 @@ def _build_agent(root: Path, base: str, head: str, changed: list[str]) -> Any:
         """Return the unified diff of one changed file (base...head)."""
         if path not in changed_set:
             return f"error: {path!r} is not a changed file; call list_changed_files"
-        text = _git_diff(root, base, head, f":(literal){path}")
+        text = _file_diff(root, base, head, path)
         if len(text) > MAX_FILE_DIFF_CHARS:
             return (
                 text[:MAX_FILE_DIFF_CHARS]
@@ -271,7 +286,7 @@ def _review(args: argparse.Namespace) -> int:
 
 
 def _md_cell(text: str) -> str:
-    return text.replace("|", "\\|").replace("\n", " ")
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def _render(report: dict[str, Any], head_sha: str) -> tuple[str, str, str]:
