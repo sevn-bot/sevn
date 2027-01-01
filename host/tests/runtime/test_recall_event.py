@@ -218,5 +218,70 @@ async def test_a_handoff_is_searched_with_the_request_alone(
         await asyncio.to_thread(_request_handoff, tmp_path)
         text = "when do I water the orchid"
         await _done(tmp_path, await _send(client, bot_id, text, str(job["agent_id"])))
-        assert "Runtime handoff" in str(model_request_payloads()[-1]["messages"])
+        prompt = str(model_request_payloads()[-1]["messages"])
+        assert "Runtime handoff" in prompt
+        assert "chatter0" in prompt
+        assert prompt.count(text) == 1
         assert _events(tmp_path)[-1]["injected"] == [orchid]
+
+
+async def test_handoff_excludes_pending_and_later_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sevn.domain.agents import AgentService
+    from sevn.domain.bots import BotService
+    from sevn.domain.session import open_session
+    from sevn.runtime.transfer import transfer_for
+    from sevn.store.models import Message, Turn
+
+    async with connected(tmp_path, monkeypatch):
+        bot = await BotService().create("Handoff")
+        agent = await AgentService().spawn(bot.id)
+        start = datetime.now(UTC)
+        earlier = start - timedelta(seconds=1)
+        later = start + timedelta(seconds=1)
+        async with open_session() as session:
+            for label, status, began, ended in (
+                ("previous", "done", earlier, earlier),
+                ("current", "running", start, None),
+                ("pending", "queued", earlier, None),
+                ("following", "queued", later, None),
+                ("paused", "waiting", earlier, None),
+                ("failed", "failed", earlier, earlier),
+                ("overlap", "done", earlier, later),
+                ("future", "done", later, later),
+            ):
+                turn = Turn(
+                    id=mint_id("turn_"),
+                    agent_id=agent.id,
+                    thread_id=agent.thread_id,
+                    job_ids=[],
+                    status=status,
+                    model=bot.model,
+                    usage={},
+                    model_messages=[
+                        {"parts": [{"part_kind": "tool-call", "tool_name": f"tool-{label}"}]}
+                    ],
+                    started_at=began,
+                    finished_at=ended,
+                )
+                session.add(
+                    Message(
+                        id=mint_id("msg_"),
+                        agent_id=agent.id,
+                        thread_id=agent.thread_id,
+                        turn=turn,
+                        role="user",
+                        author="user",
+                        parts=[{"type": "text", "text": f"request-{label}"}],
+                        created_at=began,
+                    )
+                )
+            await session.commit()
+
+        packet = await transfer_for(agent, bot, before=start)
+        assert "user: request-previous" in packet
+        assert "tool-previous" in packet
+        assert packet.count("request-") == packet.count("tool-") == 1

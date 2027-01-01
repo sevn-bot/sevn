@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import cast
 
 from sqlalchemy import select
@@ -56,12 +57,22 @@ def _dict(value: object) -> dict[str, object]:
     return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
-async def transfer_for(agent: AgentRecord, bot: BotRecord) -> str:
+async def transfer_for(agent: AgentRecord, bot: BotRecord, *, before: datetime) -> str:
+    # Routing persists queued messages before the worker starts. Bound both
+    # queries to the same completed history, even if opening the runtime took time.
+    completed = (
+        Turn.agent_id == agent.id,
+        Turn.thread_id == agent.thread_id,
+        Turn.status == "done",
+        Turn.started_at < before,
+        Turn.finished_at <= before,
+    )
     async with open_session() as session:
         recent = list(
             await session.scalars(
                 select(Message)
-                .where(Message.thread_id == agent.thread_id)
+                .join(Message.turn)
+                .where(*completed, Message.thread_id == agent.thread_id, Message.hidden.is_(False))
                 .order_by(Message.created_at.desc(), Message.id.desc())
                 .limit(250)
             )
@@ -69,7 +80,7 @@ async def transfer_for(agent: AgentRecord, bot: BotRecord) -> str:
         saved = list(
             await session.scalars(
                 select(Turn.model_messages)
-                .where(Turn.agent_id == agent.id)
+                .where(*completed)
                 .order_by(Turn.started_at.desc())
                 .limit(20)
             )

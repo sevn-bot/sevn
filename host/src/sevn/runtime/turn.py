@@ -294,7 +294,9 @@ class TurnRunner:
                 spent: dict[str, object] = {}
                 try:
                     try:
-                        outcome = await self._drive(turn_id, agent, bot, job, history, decisions)
+                        outcome = await self._drive(
+                            turn_id, started, agent, bot, job, history, decisions
+                        )
                     except QuotaStop as exc:
                         backup = self._backup
                         if backup is None or (
@@ -310,7 +312,7 @@ class TurnRunner:
                         if self._on_runtime is not None:
                             self._on_runtime(backup.adapter)
                         await self._open(agent, bot)
-                        outcome = await self._drive(turn_id, agent, bot, job, None, None)
+                        outcome = await self._drive(turn_id, started, agent, bot, job, None, None)
                         outcome = replace(
                             outcome, usage=combine_usage(exc.usage or {}, outcome.usage)
                         )
@@ -329,7 +331,7 @@ class TurnRunner:
                         spent = outcome.usage
                         try:
                             outcome = await self._drive(
-                                turn_id, agent, bot, job, outcome.model_messages, auto
+                                turn_id, started, agent, bot, job, outcome.model_messages, auto
                             )
                         except TurnError as exc:
                             exc.usage = combine_usage(
@@ -443,6 +445,7 @@ class TurnRunner:
     async def _drive(
         self,
         turn_id: str,
+        started: datetime,
         agent: AgentRecord,
         bot: BotRecord,
         job: _Job,
@@ -452,7 +455,7 @@ class TurnRunner:
         selected = select_history(history, job.profile, resuming=decisions is not None)
         text = job.text
         if agent.runtime_transfer_pending and decisions is None:
-            packet = await transfer_for(agent, bot)
+            packet = await transfer_for(agent, bot, before=started)
             text = f"Runtime handoff\n{packet}\n\nCurrent request\n{job.text}"
             selected = None
         reported = False
