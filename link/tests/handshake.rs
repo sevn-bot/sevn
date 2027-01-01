@@ -5,7 +5,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use rand_core::{OsRng, RngCore};
 use serde_json::Value;
 use sevn_link::client::HandshakeSigner;
 use sevn_link::handshake::{
@@ -27,15 +26,11 @@ fn vectors() -> Value {
 
 fn seed(hex_text: &str) -> [u8; 32] {
     let bytes = hex::decode(hex_text).expect("seed hex");
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    out
+    bytes.try_into().expect("32-byte fixture seed")
 }
 
 fn random_bytes() -> [u8; 32] {
-    let mut bytes = [0; 32];
-    OsRng.fill_bytes(&mut bytes);
-    bytes
+    rand::random()
 }
 
 fn pubkey(seed_bytes: &[u8; 32]) -> [u8; 32] {
