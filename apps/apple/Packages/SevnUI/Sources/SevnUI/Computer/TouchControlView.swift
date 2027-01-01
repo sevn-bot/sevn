@@ -6,10 +6,12 @@ import SwiftUI
 import UIKit
 
 /// iOS Computer panel touch surface (plan 0090 D7): tap = click, long press = right click,
-/// two-finger drag = scroll, pinch = zoom, keyboard button, and trackpad mode.
+/// two-finger drag = scroll, pinch = zoom, drag when zoomed = pan, double tap = double click,
+/// keyboard button, and trackpad mode.
 public struct IOSTouchComputerView: View {
     @ObservedObject public var model: ComputerModel
-    @State private var zoom: CGFloat = 1
+    @State private var viewport = TouchViewportState()
+    @State private var pinchBase: CGFloat = 1
     @State private var trackpadMode = false
     @State private var showKeyboard = false
     @State private var keyboardText = ""
@@ -31,12 +33,14 @@ public struct IOSTouchComputerView: View {
             ZStack {
                 GeometryReader { proxy in
                     let size = proxy.size
+                    let aspect = model.videoAspectRatio ?? (size.width / max(1, size.height))
                     ZStack {
                         if let image = frameImage() {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFit()
-                                .scaleEffect(zoom)
+                                .scaleEffect(viewport.zoom)
+                                .offset(viewport.pan)
                         } else {
                             Rectangle().fill(Color.black)
                             Text("Waiting for the screen video…")
@@ -46,17 +50,54 @@ public struct IOSTouchComputerView: View {
                         TouchGestureSurface(
                             enabled: gate.canControl,
                             trackpadMode: trackpadMode,
-                            onInput: { event in model.enqueueInput(event) },
-                            onTrackpadMove: { translation in
-                                if let event = trackpad.move(
-                                    deltaX: translation.x / max(1, size.width),
-                                    deltaY: translation.y / max(1, size.height)
+                            zoomed: viewport.isZoomed,
+                            onTap: { point, count in
+                                let events = TouchInputMapper.tap(
+                                    at: point,
+                                    in: size,
+                                    aspectRatio: aspect,
+                                    zoom: viewport.zoom,
+                                    pan: viewport.pan,
+                                    clickCount: count
+                                )
+                                for event in events { model.enqueueInput(event) }
+                            },
+                            onLongPress: { point in
+                                for event in TouchInputMapper.longPress(
+                                    at: point,
+                                    in: size,
+                                    aspectRatio: aspect,
+                                    zoom: viewport.zoom,
+                                    pan: viewport.pan
                                 ) {
                                     model.enqueueInput(event)
                                 }
                             },
-                            onTrackpadClick: {
-                                for event in trackpad.click() {
+                            onTwoFingerScroll: { point, translation in
+                                if let event = TouchInputMapper.twoFingerScroll(
+                                    translation: translation,
+                                    at: point,
+                                    in: size,
+                                    aspectRatio: aspect,
+                                    zoom: viewport.zoom,
+                                    pan: viewport.pan
+                                ) {
+                                    model.enqueueInput(event)
+                                }
+                            },
+                            onPan: { translation in
+                                viewport.panBy(translation, viewSize: size, aspectRatio: aspect)
+                            },
+                            onTrackpadMove: { translation in
+                                if let event = trackpad.move(
+                                    deltaX: translation.width / max(1, size.width),
+                                    deltaY: translation.height / max(1, size.height)
+                                ) {
+                                    model.enqueueInput(event)
+                                }
+                            },
+                            onTrackpadClick: { count in
+                                for event in trackpad.click(clickCount: count) {
                                     model.enqueueInput(event)
                                 }
                             }
@@ -66,8 +107,17 @@ public struct IOSTouchComputerView: View {
                     .clipped()
                     .simultaneousGesture(
                         MagnificationGesture()
-                            .onChanged { value in zoom = min(4, max(1, value)) }
-                            .onEnded { _ in zoom = min(4, max(1, zoom)) }
+                            .onChanged { value in
+                                viewport.setPinch(
+                                    scale: value,
+                                    baseZoom: pinchBase,
+                                    viewSize: size,
+                                    aspectRatio: aspect
+                                )
+                            }
+                            .onEnded { _ in
+                                pinchBase = viewport.zoom
+                            }
                     )
                 }
             }
@@ -99,26 +149,15 @@ public struct IOSTouchComputerView: View {
                     .foregroundStyle(SevnBrand.mutedText)
             }
             if showKeyboard && gate.canControl {
-                TextField("Type on the host…", text: $keyboardText)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .onSubmit {
-                        for event in TouchKeyboardInput.events(for: keyboardText + "\n") {
-                            model.enqueueInput(event)
-                        }
-                        keyboardText = ""
+                TouchKeyboardField(
+                    text: $keyboardText,
+                    trackpadMode: trackpadMode,
+                    onEvents: { events in
+                        for event in events { model.enqueueInput(event) }
                     }
-                    .onChange(of: keyboardText) { _, next in
-                        guard !next.isEmpty else { return }
-                        if !trackpadMode {
-                            for event in TouchKeyboardInput.events(for: next) {
-                                model.enqueueInput(event)
-                            }
-                            keyboardText = ""
-                        }
-                    }
-                    .accessibilityIdentifier("computer-keyboard-field")
+                )
+                .frame(height: 36)
+                .accessibilityIdentifier("computer-keyboard-field")
             }
         }
     }
@@ -136,9 +175,13 @@ public struct IOSTouchComputerView: View {
 private struct TouchGestureSurface: UIViewRepresentable {
     let enabled: Bool
     let trackpadMode: Bool
-    let onInput: (JSONObject) -> Void
-    let onTrackpadMove: (CGPoint) -> Void
-    let onTrackpadClick: () -> Void
+    let zoomed: Bool
+    let onTap: (CGPoint, Int) -> Void
+    let onLongPress: (CGPoint) -> Void
+    let onTwoFingerScroll: (CGPoint, CGSize) -> Void
+    let onPan: (CGSize) -> Void
+    let onTrackpadMove: (CGSize) -> Void
+    let onTrackpadClick: (Int) -> Void
 
     func makeUIView(context: Context) -> TouchSurfaceView {
         let view = TouchSurfaceView()
@@ -149,7 +192,11 @@ private struct TouchGestureSurface: UIViewRepresentable {
     func updateUIView(_ view: TouchSurfaceView, context: Context) {
         view.enabled = enabled
         view.trackpadMode = trackpadMode
-        view.onInput = onInput
+        view.zoomed = zoomed
+        view.onTap = onTap
+        view.onLongPress = onLongPress
+        view.onTwoFingerScroll = onTwoFingerScroll
+        view.onPan = onPan
         view.onTrackpadMove = onTrackpadMove
         view.onTrackpadClick = onTrackpadClick
     }
@@ -158,16 +205,28 @@ private struct TouchGestureSurface: UIViewRepresentable {
 final class TouchSurfaceView: UIView, UIGestureRecognizerDelegate {
     var enabled = false
     var trackpadMode = false
-    var onInput: ((JSONObject) -> Void)?
-    var onTrackpadMove: ((CGPoint) -> Void)?
-    var onTrackpadClick: (() -> Void)?
+    var zoomed = false
+    var onTap: ((CGPoint, Int) -> Void)?
+    var onLongPress: ((CGPoint) -> Void)?
+    var onTwoFingerScroll: ((CGPoint, CGSize) -> Void)?
+    var onPan: ((CGSize) -> Void)?
+    var onTrackpadMove: ((CGSize) -> Void)?
+    var onTrackpadClick: ((Int) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-        tap.numberOfTouchesRequired = 1
-        addGestureRecognizer(tap)
+        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        singleTap.numberOfTouchesRequired = 1
+        addGestureRecognizer(singleTap)
+        let doubleTap = UITapGestureRecognizer(
+            target: self,
+            action: #selector(handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.numberOfTouchesRequired = 1
+        addGestureRecognizer(doubleTap)
+        singleTap.require(toFail: doubleTap)
         let longPress = UILongPressGestureRecognizer(
             target: self,
             action: #selector(handleLongPress(_:))
@@ -178,7 +237,7 @@ final class TouchSurfaceView: UIView, UIGestureRecognizerDelegate {
         pan.maximumNumberOfTouches = 2
         pan.delegate = self
         addGestureRecognizer(pan)
-        tap.require(toFail: longPress)
+        singleTap.require(toFail: longPress)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -186,25 +245,24 @@ final class TouchSurfaceView: UIView, UIGestureRecognizerDelegate {
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
         guard enabled, recognizer.state == .ended else { return }
         if trackpadMode {
-            onTrackpadClick?()
+            onTrackpadClick?(1)
             return
         }
-        for event in TouchInputMapper.tap(
-            at: recognizer.location(in: self),
-            in: bounds.size
-        ) {
-            onInput?(event)
+        onTap?(recognizer.location(in: self), 1)
+    }
+
+    @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+        guard enabled, recognizer.state == .ended else { return }
+        if trackpadMode {
+            onTrackpadClick?(2)
+            return
         }
+        onTap?(recognizer.location(in: self), 2)
     }
 
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
         guard enabled, !trackpadMode, recognizer.state == .began else { return }
-        for event in TouchInputMapper.longPress(
-            at: recognizer.location(in: self),
-            in: bounds.size
-        ) {
-            onInput?(event)
-        }
+        onLongPress?(recognizer.location(in: self))
     }
 
     @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
@@ -212,27 +270,137 @@ final class TouchSurfaceView: UIView, UIGestureRecognizerDelegate {
         let location = recognizer.location(in: self)
         let translation = recognizer.translation(in: self)
         recognizer.setTranslation(.zero, in: self)
+        let delta = CGSize(width: translation.x, height: translation.y)
         if recognizer.numberOfTouches >= 2 {
-            if let event = TouchInputMapper.scroll(
-                deltaX: translation.x,
-                deltaY: translation.y,
-                at: location,
-                in: bounds.size
-            ) {
-                onInput?(event)
-            }
+            onTwoFingerScroll?(location, delta)
         } else if trackpadMode {
-            onTrackpadMove?(translation)
+            onTrackpadMove?(delta)
+        } else if zoomed {
+            onPan?(delta)
         }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPanGestureRecognizer, !trackpadMode,
-           gestureRecognizer.numberOfTouches < 2 {
+           gestureRecognizer.numberOfTouches < 2, !zoomed {
             // In direct mode one finger does not drag the pointer; two fingers scroll.
             return false
         }
         return enabled
+    }
+}
+
+struct TouchKeyboardField: UIViewRepresentable {
+    @Binding var text: String
+    let trackpadMode: Bool
+    let onEvents: ([JSONObject]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> DirectKeyboardTextField {
+        let field = DirectKeyboardTextField()
+        field.delegate = context.coordinator
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.borderStyle = .roundedRect
+        field.placeholder = "Type on the host…"
+        field.returnKeyType = .send
+        field.addTarget(
+            context.coordinator,
+            action: #selector(Coordinator.editingChanged(_:)),
+            for: .editingChanged
+        )
+        context.coordinator.field = field
+        field.onBackspace = { [weak coordinator = context.coordinator] in
+            coordinator?.handleBackspace()
+        }
+        return field
+    }
+
+    func updateUIView(_ field: DirectKeyboardTextField, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.field = field
+        field.directMode = !trackpadMode
+        if trackpadMode {
+            if field.text != text { field.text = text }
+        } else if !field.text!.isEmpty {
+            field.text = ""
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: TouchKeyboardField
+        weak var field: DirectKeyboardTextField?
+
+        init(parent: TouchKeyboardField) {
+            self.parent = parent
+        }
+
+        func handleBackspace() {
+            if let backspace = TouchKeyboardInput.backspace {
+                parent.onEvents([backspace])
+            }
+        }
+
+        @objc func editingChanged(_ field: DirectKeyboardTextField) {
+            if !field.directMode {
+                parent.text = field.text ?? ""
+            }
+        }
+
+        func textField(
+            _ textField: UITextField,
+            shouldChangeCharactersIn range: NSRange,
+            replacementString string: String
+        ) -> Bool {
+            guard let field = textField as? DirectKeyboardTextField, field.directMode else {
+                return true
+            }
+            if string.isEmpty {
+                if range.length > 0, let backspace = TouchKeyboardInput.backspace {
+                    parent.onEvents(Array(repeating: backspace, count: range.length))
+                }
+                return false
+            }
+            parent.onEvents(TouchKeyboardInput.events(for: string))
+            return false
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            guard let field = textField as? DirectKeyboardTextField else { return false }
+            if field.directMode {
+                if let enter = TouchInputMapper.key("Enter") {
+                    parent.onEvents([enter])
+                }
+                return false
+            }
+            let value = field.text ?? ""
+            if value.isEmpty {
+                if let enter = TouchInputMapper.key("Enter") {
+                    parent.onEvents([enter])
+                }
+            } else {
+                parent.onEvents(TouchKeyboardInput.events(for: value + "\n"))
+            }
+            field.text = ""
+            parent.text = ""
+            return false
+        }
+    }
+}
+
+final class DirectKeyboardTextField: UITextField {
+    var directMode = true
+    var onBackspace: (() -> Void)?
+
+    override func deleteBackward() {
+        if directMode {
+            onBackspace?()
+            return
+        }
+        super.deleteBackward()
     }
 }
 #endif

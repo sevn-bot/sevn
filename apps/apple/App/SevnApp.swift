@@ -60,7 +60,7 @@
                 case .active:
                     Task { await model.enterForeground() }
                 case .background:
-                    model.enterBackground()
+                    Task { await model.enterBackground() }
                     model.scheduleBackgroundRefresh()
                 case .inactive:
                     break

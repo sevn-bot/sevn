@@ -179,12 +179,14 @@ targets:
       - path: Tests/Support/TestSupport.swift
       - path: Tests/SevnKitTests/RemoteTests.swift
       - path: Tests/SevnUITests/TouchControlTests.swift
+      - path: Tests/SevnUITests/IOSAppTests.swift
       - path: Tests/ExtensionTests
     dependencies:
       - target: Sevn-iOS
       - package: SevnContracts
       - package: SevnKit
       - package: SevnUI
+      - package: ViewInspector
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.ios.app
@@ -218,6 +220,8 @@ targets:
     sources:
       - path: Tests/Support
       - path: Tests/SevnUITests
+        excludes:
+          - IOSAppTests.swift
     dependencies:
       - package: SevnContracts
       - package: SevnKit

@@ -1,98 +1,89 @@
+import SevnContracts
 import SevnKit
 import SwiftUI
 import UIKit
 @preconcurrency import UniformTypeIdentifiers
 
+struct ShareEntry: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let item: ShareItem
+
+    init(id: UUID = UUID(), item: ShareItem) {
+        self.id = id
+        self.item = item
+    }
+}
+
 @MainActor
 final class ShareModel: ObservableObject {
     @Published var profiles: [RemoteHostProfile] = []
     @Published var selectedHostID: String = ""
+    @Published var bots: [BotRecord] = []
     @Published var botID = ""
     @Published var caption = ""
-    @Published var items: [ShareItem] = []
+    @Published var entries: [ShareEntry] = []
+    @Published var tooLarge: [String] = []
     @Published var status: String?
     @Published var sending = false
+
+    var items: [ShareItem] { entries.map(\.item) }
 
     let profileStore = AppGroupProfileStore()
     let keyStore = DeviceKeyStore()
     let extensionContext: NSExtensionContext?
+    private let connectionFactory: @Sendable (RemoteHostProfile, DeviceKeyStore) throws -> any Connection
 
-    init(extensionContext: NSExtensionContext?) {
+    init(
+        extensionContext: NSExtensionContext?,
+        connectionFactory: @escaping @Sendable (RemoteHostProfile, DeviceKeyStore) throws -> any Connection = { profile, keyStore in
+            try RemoteConnectionFactory.makeConnection(profile: profile, keyStore: keyStore)
+        }
+    ) {
         self.extensionContext = extensionContext
+        self.connectionFactory = connectionFactory
         profiles = (try? profileStore.load()) ?? []
         selectedHostID = profiles.first?.hostID ?? ""
     }
 
     func load() async {
         guard let inputItems = extensionContext?.inputItems as? [NSExtensionItem] else { return }
+        var providers: [NSItemProvider] = []
         for input in inputItems {
-            for provider in input.attachments ?? [] {
-                if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-                   let loaded = await Self.loadValue(provider, type: UTType.url.identifier) {
-                    switch loaded {
-                    case .url(let url):
-                        items.append(.url(url))
-                    case .text(let text):
-                        items.append(.text(text))
-                    case .data(let data, let type):
-                        items.append(.file(name: "file", mime: type, data: data))
-                    }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
-                          let loaded = await Self.loadValue(provider, type: UTType.plainText.identifier),
-                          case .text(let text) = loaded {
-                    items.append(.text(text))
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
-                          let data = await Self.loadData(provider, type: UTType.image.identifier) {
-                    items.append(.file(name: "image.png", mime: "image/png", data: data))
-                }
-            }
+            providers.append(contentsOf: input.attachments ?? [])
         }
-    }
-
-    private enum LoadedValue: Sendable {
-        case url(URL)
-        case text(String)
-        case data(Data, String)
-    }
-
-    private static func loadValue(
-        _ provider: NSItemProvider,
-        type: String
-    ) async -> LoadedValue? {
-        await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
-                if let url = item as? URL {
-                    if url.isFileURL {
-                        let mime = UTType(filenameExtension: url.pathExtension)?
-                            .preferredMIMEType ?? "application/octet-stream"
-                        let size = (try? FileManager.default
-                            .attributesOfItem(atPath: url.path)[.size] as? NSNumber)?
-                            .intValue ?? Int.max
-                        if size <= ShareExtensionService.maxFileBytes,
-                           let data = try? Data(contentsOf: url) {
-                            continuation.resume(returning: .data(data, mime))
-                            return
-                        }
-                        continuation.resume(returning: nil)
-                    } else {
-                        continuation.resume(returning: .url(url))
-                    }
-                } else if let text = item as? String {
-                    continuation.resume(returning: .text(text))
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
+        let loaded = await ShareItemLoader.load(providers: providers)
+        entries = loaded.items.map { ShareEntry(item: $0) }
+        tooLarge = loaded.tooLarge
+        if !tooLarge.isEmpty {
+            status = "Too large (not sent): \(tooLarge.joined(separator: ", "))"
+        } else if entries.isEmpty {
+            status = "Nothing to share"
         }
+        await loadBots()
     }
 
-    private static func loadData(
-        _ provider: NSItemProvider,
-        type: String
-    ) async -> Data? {
-        await withCheckedContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
-                continuation.resume(returning: data)
+    func loadBots() async {
+        guard let profile = profiles.first(where: { $0.hostID == selectedHostID }) else {
+            bots = []
+            botID = ""
+            return
+        }
+        do {
+            let connection = try connectionFactory(profile, keyStore)
+            try await connection.connect()
+            defer { Task { await connection.close() } }
+            let listed = try await Calls(connection: connection).botsList()
+            guard selectedHostID == profile.hostID else { return }
+            bots = listed
+            if !listed.contains(where: { $0.id == botID }) {
+                botID = listed.first?.id ?? ""
+            }
+            if status == "Could not load bots." { status = nil }
+        } catch {
+            if selectedHostID == profile.hostID {
+                bots = []
+                botID = ""
+                status = "Could not load bots: \(error.localizedDescription)"
             }
         }
     }
@@ -102,24 +93,36 @@ final class ShareModel: ObservableObject {
             status = "Choose a host"
             return
         }
-        guard !items.isEmpty else {
+        guard !entries.isEmpty else {
             status = "Nothing to share"
+            return
+        }
+        guard !botID.isEmpty else {
+            status = "Choose a bot"
             return
         }
         sending = true
         defer { sending = false }
         do {
-            let connection = try RemoteConnectionFactory.makeConnection(
-                profile: profile,
-                keyStore: keyStore
-            )
+            let connection = try connectionFactory(profile, keyStore)
             try await connection.connect()
             defer { Task { await connection.close() } }
-            let service = ConnectionShareTransport(connection: connection).makeService()
-            for item in items {
-                _ = try await service.submit(item, botID: botID, caption: caption)
+            let transport = ConnectionShareTransport(connection: connection)
+            let service = ShareExtensionService(transport: transport)
+            for entry in entries {
+                _ = try await service.submit(
+                    entry.item,
+                    botID: botID,
+                    caption: caption,
+                    operationID: entry.id.uuidString.lowercased()
+                )
             }
-            status = "Sent"
+            if tooLarge.isEmpty {
+                status = "Sent"
+            } else {
+                status = "Sent; too large (not sent): \(tooLarge.joined(separator: ", "))"
+            }
+            cleanupTemporaryFiles()
             extensionContext?.completeRequest(returningItems: nil)
         } catch {
             status = error.localizedDescription
@@ -127,11 +130,20 @@ final class ShareModel: ObservableObject {
     }
 
     func cancel() {
+        cleanupTemporaryFiles()
         extensionContext?.cancelRequest(withError: NSError(
             domain: "bot.sevn.share",
             code: 1,
             userInfo: [NSLocalizedDescriptionKey: "cancelled"]
         ))
+    }
+
+    private func cleanupTemporaryFiles() {
+        for entry in entries {
+            if case .fileURL(_, _, let url, _) = entry.item {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 }
 
@@ -146,13 +158,29 @@ struct ShareView: View {
                         Text(profile.name).tag(profile.hostID)
                     }
                 }
-                TextField("Bot ID", text: $model.botID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                .onChange(of: model.selectedHostID) { _, _ in
+                    model.botID = ""
+                    Task { await model.loadBots() }
+                }
+                if model.bots.isEmpty {
+                    Text("No bots available for this host.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Bot", selection: $model.botID) {
+                        ForEach(model.bots, id: \.id) { bot in
+                            Text(bot.name.isEmpty ? bot.id : bot.name).tag(bot.id)
+                        }
+                    }
+                    .accessibilityIdentifier("share-bot-picker")
+                }
                 TextField("Message or caption", text: $model.caption)
                 Section("Items") {
-                    ForEach(Array(model.items.enumerated()), id: \.offset) { _, item in
-                        Text(describe(item))
+                    ForEach(model.entries) { entry in
+                        Text(describe(entry.item))
+                    }
+                    ForEach(model.tooLarge, id: \.self) { name in
+                        Text("\(name): too large (over 25 MiB), not sent")
+                            .foregroundStyle(.red)
                     }
                 }
                 if let status = model.status {
@@ -166,18 +194,14 @@ struct ShareView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Send") { Task { await model.submit() } }
-                        .disabled(model.sending || model.botID.isEmpty)
+                        .disabled(model.sending || model.botID.isEmpty || model.entries.isEmpty)
                 }
             }
         }
     }
 
     private func describe(_ item: ShareItem) -> String {
-        switch item {
-        case .text(let value): return "Text: \(value.prefix(80))"
-        case .url(let url): return "Link: \(url.absoluteString.prefix(80))"
-        case .file(let name, _, let data): return "\(name) (\(data.count) bytes)"
-        }
+        item.displayName
     }
 }
 

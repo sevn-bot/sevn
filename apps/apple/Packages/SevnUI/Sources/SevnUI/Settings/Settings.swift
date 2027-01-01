@@ -262,6 +262,64 @@ public struct SettingsView: View {
         )
     }
 
+    var computerBotID: String { computer.botID }
+
+    #if os(iOS)
+    private enum Pane: String, CaseIterable, Hashable {
+        case details = "Details"
+        case library = "Library"
+        case secrets = "Secrets"
+        case computer = "Computer"
+    }
+
+    @State private var pane: Pane = .details
+
+    public var body: some View {
+        // Nested TabViews drive SwiftUI's SystemTabView into a layout update loop on iOS, and
+        // the system segmented control loops on selection too; plain buttons keep the same
+        // panes with stable updates.
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(Pane.allCases, id: \.self) { item in
+                    Button {
+                        pane = item
+                    } label: {
+                        Text(item.rawValue)
+                            .font(.subheadline.weight(pane == item ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .background(pane == item ? SevnBrand.accent.opacity(0.18) : Color.clear)
+                }
+            }
+            .padding(.horizontal, SevnBrand.Spacing.sm)
+            .padding(.vertical, 4)
+            Group {
+                switch pane {
+                case .details:
+                    details
+                case .library:
+                    LibraryView(model: library)
+                case .secrets:
+                    SecretsSettingsView(model: secrets)
+                case .computer:
+                    ComputerPanelView(model: computer)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private var details: some View {
+        BotDetailsView(bot: bot) { name, title in
+            let updated = try await session.calls.botsUpdate(
+                BotsUpdateParams(bot_id: bot.id, name: name, title: title)
+            )
+            session.upsertBot(updated)
+        }
+    }
+    #else
     public var body: some View {
         TabView {
             BotDetailsView(bot: bot) { name, title in
@@ -280,4 +338,5 @@ public struct SettingsView: View {
         }
         .padding(SevnBrand.Spacing.sm)
     }
+    #endif
 }

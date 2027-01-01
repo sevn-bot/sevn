@@ -50,13 +50,11 @@ public struct DeviceSigningKey: @unchecked Sendable {
     public var publicKeyBase64URL: String { Base64URL.encode(rawPublicKey) }
 
     public func sign(_ payload: Data) throws -> Data {
-        guard let signature = DeterministicEd25519.sign(
-            seed: rawRepresentation,
-            message: payload
-        ) else {
+        do {
+            return try material.signature(for: payload)
+        } catch {
             throw DeviceIdentityError.invalidKey
         }
-        return signature
     }
 }
 
@@ -88,6 +86,7 @@ public struct DevicePushKey: @unchecked Sendable {
 public final class DeviceKeyStore: @unchecked Sendable {
     public let service: String
     public let accessGroup: String?
+    private let keychain: any KeychainClient
 
     private static let signingPrefix = "ed25519."
     private static let pushPrefix = "x25519."
@@ -102,10 +101,12 @@ public final class DeviceKeyStore: @unchecked Sendable {
 
     public init(
         service: String = "bot.sevn.identity",
-        accessGroup: String? = DeviceKeyStore.defaultAccessGroup
+        accessGroup: String? = DeviceKeyStore.defaultAccessGroup,
+        keychain: any KeychainClient = SystemKeychainClient()
     ) {
         self.service = service
         self.accessGroup = accessGroup
+        self.keychain = keychain
     }
 
     // MARK: - Key lifecycle
@@ -125,12 +126,12 @@ public final class DeviceKeyStore: @unchecked Sendable {
     }
 
     public func loadSigningKey(for hostID: String) throws -> DeviceSigningKey? {
-        guard let raw = readData(account: Self.signingPrefix + hostID) else { return nil }
+        guard let raw = try readData(account: Self.signingPrefix + hostID) else { return nil }
         return try DeviceSigningKey(rawRepresentation: raw)
     }
 
     public func loadPushKey(for hostID: String) throws -> DevicePushKey? {
-        guard let raw = readData(account: Self.pushPrefix + hostID) else { return nil }
+        guard let raw = try readData(account: Self.pushPrefix + hostID) else { return nil }
         return try DevicePushKey(rawRepresentation: raw)
     }
 
@@ -193,23 +194,11 @@ public final class DeviceKeyStore: @unchecked Sendable {
 
     /// Host ids that currently hold at least one key for this store's service.
     public func hostIDsWithKeys() -> [String] {
-        var result = Set<String>()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-        ]
-        var item: CFTypeRef?
-        var status = SecItemCopyMatching(withGroup(query) as CFDictionary, &item)
-        if status == errSecMissingEntitlement, accessGroup != nil {
-            status = SecItemCopyMatching(query as CFDictionary, &item)
-        }
-        guard status == errSecSuccess, let rows = item as? [[String: Any]] else {
+        guard let accounts = try? keychain.accounts(service: service, accessGroup: accessGroup) else {
             return []
         }
-        for row in rows {
-            guard let account = row[kSecAttrAccount as String] as? String else { continue }
+        var result = Set<String>()
+        for account in accounts {
             if account.hasPrefix(Self.signingPrefix) {
                 result.insert(String(account.dropFirst(Self.signingPrefix.count)))
             } else if account.hasPrefix(Self.pushPrefix) {
@@ -221,68 +210,16 @@ public final class DeviceKeyStore: @unchecked Sendable {
 
     // MARK: - Keychain primitives
 
-    private func withGroup(_ query: [String: Any]) -> [String: Any] {
-        guard let accessGroup, !accessGroup.isEmpty else { return query }
-        var out = query
-        out[kSecAttrAccessGroup as String] = accessGroup
-        return out
-    }
-
-    private func baseQuery(account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-    }
-
-    private func readData(account: String) -> Data? {
-        var query = withGroup(baseQuery(account: account))
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        var status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecMissingEntitlement, accessGroup != nil {
-            var fallback = baseQuery(account: account)
-            fallback[kSecReturnData as String] = true
-            fallback[kSecMatchLimit as String] = kSecMatchLimitOne
-            status = SecItemCopyMatching(fallback as CFDictionary, &item)
-        }
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return data
+    private func readData(account: String) throws -> Data? {
+        try keychain.read(service: service, account: account, accessGroup: accessGroup)
     }
 
     private func saveData(_ data: Data, account: String) throws {
-        var status = writeData(data, account: account, group: accessGroup)
-        if status == errSecMissingEntitlement, accessGroup != nil {
-            status = writeData(data, account: account, group: nil)
-        }
-        guard status == errSecSuccess else {
-            throw DeviceIdentityError.keychain(status)
-        }
-    }
-
-    private func writeData(_ data: Data, account: String, group: String?) -> OSStatus {
-        var deleteQuery = baseQuery(account: account)
-        if let group { deleteQuery[kSecAttrAccessGroup as String] = group }
-        SecItemDelete(deleteQuery as CFDictionary)
-        var add = baseQuery(account: account)
-        if let group { add[kSecAttrAccessGroup as String] = group }
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(add as CFDictionary, nil)
+        try keychain.save(data, service: service, account: account, accessGroup: accessGroup)
     }
 
     private func deleteData(account: String) {
-        var query = baseQuery(account: account)
-        if let accessGroup, !accessGroup.isEmpty {
-            query[kSecAttrAccessGroup as String] = accessGroup
-        }
-        var status = SecItemDelete(query as CFDictionary)
-        if status == errSecMissingEntitlement, accessGroup != nil {
-            status = SecItemDelete(baseQuery(account: account) as CFDictionary)
-        }
-        _ = status
+        try? keychain.delete(service: service, account: account, accessGroup: accessGroup)
     }
 }
 
@@ -293,12 +230,15 @@ public enum IdentityReconciler {
         profiles: AppGroupProfileStore,
         keyStore: DeviceKeyStore
     ) throws -> [String] {
-        let stored = try profiles.load()
-        if stored.isEmpty {
+        guard profiles.hasAppGroupContainer else { return [] }
+        let loaded = try profiles.loadWithIssues()
+        if loaded.profiles.isEmpty && loaded.invalid.isEmpty {
             let stale = keyStore.hostIDsWithKeys()
             keyStore.deleteAllKeys()
             return stale
         }
-        return keyStore.retainKeys(for: Set(stored.map(\.hostID)))
+        var retained = Set(loaded.profiles.map(\.hostID))
+        retained.formUnion(loaded.invalid.compactMap(\.hostID))
+        return keyStore.retainKeys(for: retained)
     }
 }

@@ -39,4 +39,12 @@ if ! /usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$app/Info.pli
   echo "archived app does not declare NSSupportsLiveActivities" >&2
   exit 1
 fi
+if ! /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$app/Info.plist" | grep -q .; then
+  echo "archived app is missing NSLocalNetworkUsageDescription" >&2
+  exit 1
+fi
+if ! /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$app/Info.plist" | grep -qi true; then
+  echo "archived app does not allow local networking under ATS" >&2
+  exit 1
+fi
 echo "ios archive ok: $archive"

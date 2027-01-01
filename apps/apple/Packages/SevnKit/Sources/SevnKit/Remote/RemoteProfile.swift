@@ -1,4 +1,5 @@
 import Foundation
+import SevnContracts
 
 /// A parsed `sevn://pair` link: `h` host id, `k` host fingerprint, `t` ticket, optional `d`/`e`.
 public struct PairLink: Equatable, Sendable {
@@ -20,6 +21,21 @@ public struct PairLink: Equatable, Sendable {
         self.ticket = ticket
         self.directURL = directURL
         self.edgeURL = edgeURL
+    }
+
+    public var rawLinkString: String {
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "h", value: hostID),
+            URLQueryItem(name: "k", value: hostFingerprint),
+            URLQueryItem(name: "t", value: ticket),
+        ]
+        if let directURL { items.append(URLQueryItem(name: "d", value: directURL.absoluteString)) }
+        if let edgeURL { items.append(URLQueryItem(name: "e", value: edgeURL.absoluteString)) }
+        var components = URLComponents()
+        components.scheme = "sevn"
+        components.host = "pair"
+        components.queryItems = items
+        return components.string ?? ""
     }
 
     public static func parse(_ raw: String) throws -> PairLink {
@@ -162,15 +178,53 @@ public struct RemoteHostProfile: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct InvalidHostProfile: Equatable, Sendable {
+    public let hostID: String?
+    public let error: DeviceIdentityError
+
+    public init(hostID: String?, error: DeviceIdentityError) {
+        self.hostID = hostID
+        self.error = error
+    }
+}
+
+public struct LoadedHostProfiles: Equatable, Sendable {
+    public let profiles: [RemoteHostProfile]
+    public let invalid: [InvalidHostProfile]
+
+    public init(profiles: [RemoteHostProfile], invalid: [InvalidHostProfile]) {
+        self.profiles = profiles
+        self.invalid = invalid
+    }
+}
+
 /// Profiles live in `group.bot.sevn` so the app and its extensions share them (D1, D9).
 public final class AppGroupProfileStore: @unchecked Sendable {
     public static let appGroupIdentifier = "group.bot.sevn"
     public static let fileName = "profiles.json"
 
     public let directory: URL
+    /// False when the App Group container is unavailable and we fell back to a local folder.
+    /// Reconciliation must not treat that fallback folder as an authoritative empty profile list.
+    public let hasAppGroupContainer: Bool
 
-    public init(directory: URL? = nil) {
-        self.directory = directory ?? Self.defaultDirectory()
+    public init(directory: URL? = nil, sharedContainerAvailable: Bool? = nil) {
+        if let directory {
+            self.directory = directory
+            self.hasAppGroupContainer = sharedContainerAvailable ?? true
+        } else if let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: Self.appGroupIdentifier
+        ) {
+            self.directory = container
+            self.hasAppGroupContainer = sharedContainerAvailable ?? true
+        } else {
+            let base = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            )[0]
+            self.directory = base.appendingPathComponent(Self.appGroupIdentifier, isDirectory: true)
+            self.hasAppGroupContainer = sharedContainerAvailable ?? false
+        }
     }
 
     public var fileURL: URL {
@@ -178,30 +232,37 @@ public final class AppGroupProfileStore: @unchecked Sendable {
     }
 
     public static func defaultDirectory() -> URL {
-        if let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroupIdentifier
-        ) {
-            return container
-        }
-        // Unit tests without a signed host and simulators before the container exists still
-        // resolve a stable private directory beside Application Support.
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        )[0]
-        return base.appendingPathComponent(appGroupIdentifier, isDirectory: true)
+        AppGroupProfileStore().directory
     }
 
-    public func load() throws -> [RemoteHostProfile] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+    public func loadWithIssues() throws -> LoadedHostProfiles {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return LoadedHostProfiles(profiles: [], invalid: [])
+        }
         let data = try Data(contentsOf: fileURL)
-        let profiles = try JSONDecoder().decode([RemoteHostProfile].self, from: data)
-        for profile in profiles {
-            if let error = profile.validationError {
-                throw error
+        let entries = try JSONDecoder().decode([JSONValue].self, from: data)
+        var profiles: [RemoteHostProfile] = []
+        var invalid: [InvalidHostProfile] = []
+        for entry in entries {
+            do {
+                let profile = try entry.decode(as: RemoteHostProfile.self)
+                if let error = profile.validationError {
+                    let hostID = entry.objectValue?["host_id"]?.stringValue
+                    invalid.append(InvalidHostProfile(hostID: hostID, error: error))
+                } else {
+                    profiles.append(profile)
+                }
+            } catch {
+                let hostID = entry.objectValue?["host_id"]?.stringValue
+                invalid.append(InvalidHostProfile(hostID: hostID, error: .invalidPairing))
             }
         }
-        return profiles
+        return LoadedHostProfiles(profiles: profiles, invalid: invalid)
+    }
+
+    /// Valid profiles only; invalid entries are skipped (see `loadWithIssues` for the report).
+    public func load() throws -> [RemoteHostProfile] {
+        try loadWithIssues().profiles
     }
 
     public func save(_ profiles: [RemoteHostProfile]) throws {

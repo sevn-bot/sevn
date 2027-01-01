@@ -1,5 +1,6 @@
 """The right-hand Files panel goes through scoped, bounded protocol reads."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,337 @@ async def test_files_upload_stores_in_workspace_with_limits(
             },
         )
         assert error_body(too_big)["code"] == "file_too_large"
+
+
+async def test_files_chunked_upload_begin_append_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        created, _ = await request(
+            client, "bots.create", {"name": "Chunks", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        workspace = Path(str(bot["workspace_path"]))
+        begin, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "photo.jpg",
+                "mime": "image/jpeg",
+                "size": 5,
+                "op_id": mint_id("op_"),
+            },
+        )
+        started = ok(begin)
+        upload_id = started["upload_id"]
+        assert started["received"] == 0 and started["chunk_size"] > 0
+        for offset, chunk in enumerate((b"ab", b"cde")):
+            res, _ = await request(
+                client,
+                "files.upload_append",
+                {
+                    "upload_id": upload_id,
+                    "data": base64.b64encode(chunk).decode("ascii"),
+                    "op_id": mint_id("op_"),
+                },
+            )
+            assert ok(res)["received"] == (2 if offset == 0 else 5)
+        done, _ = await request(
+            client,
+            "files.upload_finish",
+            {"upload_id": upload_id, "op_id": mint_id("op_")},
+        )
+        result = ok(done)
+        assert result["size"] == 5
+        assert result["path"] == f"shared/{result['attachment_id']}/photo.jpg"
+        assert (workspace / result["path"]).read_bytes() == b"abcde"
+        # A finished id is gone; unfinished uploads are cleaned up on expiry.
+        again, _ = await request(
+            client,
+            "files.upload_finish",
+            {"upload_id": upload_id, "op_id": mint_id("op_")},
+        )
+        assert error_body(again)["code"] == "not_found"
+
+
+async def test_files_chunked_upload_limits_and_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    from sevn.api import files as files_api
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        created, _ = await request(
+            client, "bots.create", {"name": "Limits", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        workspace = Path(str(bot["workspace_path"]))
+
+        # Per-device concurrent upload limit.
+        monkeypatch.setattr(files_api, "MAX_UPLOADS_PER_DEVICE", 1)
+        first, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "a.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            },
+        )
+        first_id = ok(first)["upload_id"]
+        second, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "b.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert error_body(second)["code"] == "rate_limited"
+        monkeypatch.setattr(files_api, "MAX_UPLOADS_PER_DEVICE", 4)
+
+        # Expired unfinished uploads are discarded and cannot complete.
+        monkeypatch.setattr(files_api, "UPLOAD_TTL_SECONDS", 0)
+        expired, _ = await request(
+            client,
+            "files.upload_append",
+            {"upload_id": first_id, "data": "", "op_id": mint_id("op_")},
+        )
+        assert error_body(expired)["code"] == "not_found"
+        monkeypatch.setattr(files_api, "UPLOAD_TTL_SECONDS", 600)
+
+        # Per-device pending byte cap.
+        monkeypatch.setattr(files_api, "MAX_PENDING_BYTES_PER_DEVICE", 3)
+        too_big, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "c.bin",
+                "mime": "application/octet-stream",
+                "size": 4,
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert error_body(too_big)["code"] == "over_ceiling"
+        monkeypatch.setattr(files_api, "MAX_PENDING_BYTES_PER_DEVICE", 64 * 1024 * 1024)
+
+        begin, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "d.bin",
+                "mime": "application/octet-stream",
+                "size": 5,
+                "op_id": mint_id("op_"),
+            },
+        )
+        upload_id = ok(begin)["upload_id"]
+        monkeypatch.setattr(files_api, "MAX_CHUNK_BYTES", 2)
+        chunk_too_big, _ = await request(
+            client,
+            "files.upload_append",
+            {
+                "upload_id": upload_id,
+                "data": base64.b64encode(b"abc").decode("ascii"),
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert error_body(chunk_too_big)["code"] == "file_too_large"
+        after, _ = await request(
+            client,
+            "files.upload_append",
+            {"upload_id": upload_id, "data": "", "op_id": mint_id("op_")},
+        )
+        assert error_body(after)["code"] == "not_found"
+
+        # Write errors map to protocol errors, never internal, and leave no file behind.
+        begin2, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "broken.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            },
+        )
+        upload2 = ok(begin2)["upload_id"]
+
+        def fail_write(*_args: object, **_kwargs: object) -> object:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(files_api, "regular_file", fail_write)
+        failed, _ = await request(
+            client,
+            "files.upload_finish",
+            {"upload_id": upload2, "op_id": mint_id("op_")},
+        )
+        body = error_body(failed)
+        assert body["code"] == "over_ceiling"
+        assert "storage" in body["message"]
+        assert not await asyncio.to_thread(lambda: list(workspace.rglob("broken.bin")))
+
+        begin3, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "blocked.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            },
+        )
+        upload3 = ok(begin3)["upload_id"]
+        monkeypatch.setattr(
+            files_api,
+            "regular_file",
+            lambda *_a, **_k: (_ for _ in ()).throw(
+                __import__("sevn.domain.errors", fromlist=["DomainError"]).DomainError(
+                    "path_outside_workspace", "path is outside the workspace"
+                )
+            ),
+        )
+        failed_path, _ = await request(
+            client,
+            "files.upload_finish",
+            {"upload_id": upload3, "op_id": mint_id("op_")},
+        )
+        assert error_body(failed_path)["code"] == "path_outside_workspace"
+
+
+async def test_files_upload_refuses_read_only_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    import secrets
+
+    from sevn.contracts.frames import Req
+    from sevn.protocol.registry import dispatch
+    from sevn.protocol.session import Session
+    from support.memory import memory_host
+    from support.pairing import complete, complete_frame, new_device, owner_client, start_pairing
+
+    async with memory_host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="read_only")
+        device = new_device()
+        paired = await complete(host, complete_frame(started["ticket"], device))
+        bot_res = await _owner_call(owner, "bots.create", {"name": "No write"})
+        bot_id = bot_res["id"]
+        session = Session.for_test(
+            scope="read_only", loopback=False, hub=host.hub, device_id=paired.device_id
+        )
+        res = await dispatch(
+            session,
+            Req(
+                t="req",
+                id="r1",
+                m="files.upload",
+                p={
+                    "bot_id": bot_id,
+                    "name": "x.txt",
+                    "mime": "text/plain",
+                    "data": base64.b64encode(b"x").decode(),
+                    "op_id": secrets.token_hex(8),
+                },
+            ),
+        )
+        assert res.e is not None and res.e.code == "forbidden"
+        res_begin = await dispatch(
+            session,
+            Req(
+                t="req",
+                id="r2",
+                m="files.upload_begin",
+                p={
+                    "bot_id": bot_id,
+                    "name": "x.txt",
+                    "mime": "text/plain",
+                    "op_id": secrets.token_hex(8),
+                },
+            ),
+        )
+        assert res_begin.e is not None and res_begin.e.code == "forbidden"
+
+
+async def _owner_call(client: object, method: str, params: dict[str, object]) -> dict[str, object]:
+    from support.pairing import call, op_id
+
+    frame = await call(client, method, {**params, "op_id": op_id()})
+    assert "r" in frame, frame
+    return frame["r"]
+
+
+def test_files_chunked_upload_twenty_five_mib_over_real_websocket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 25 MiB share is uploaded in 512 KiB chunks; every frame fits the real /ws cap."""
+    import base64
+    import hashlib
+
+    from support.http_app import running_app
+    from support.routines import open_rpc, rpc
+
+    def ok_rpc(ws: object, method: str, **params: object) -> dict[str, object]:
+        frame = rpc(ws, method, **params)
+        assert "r" in frame, frame
+        return frame["r"]
+
+    chunk = bytes((index * 31 + 7) % 251 for index in range(512 * 1024))
+    total_chunks = 50
+    assert len(chunk) * total_chunks == 25 * 1024 * 1024
+    monkeypatch.setenv("SEVN_WORKSPACES", str(tmp_path / "workspaces"))
+    with running_app(tmp_path, monkeypatch) as (_app, token, client):
+        with client.websocket_connect("/ws") as ws:
+            open_rpc(ws, token)
+            bot = ok_rpc(ws, "bots.create", name="Photo")
+            begin = ok_rpc(
+                ws,
+                "files.upload_begin",
+                bot_id=bot["id"],
+                name="big-photo.jpg",
+                mime="image/jpeg",
+                size=25 * 1024 * 1024,
+            )
+            upload_id = begin["upload_id"]
+            for index in range(total_chunks):
+                params = {
+                    "upload_id": upload_id,
+                    "data": base64.b64encode(chunk).decode("ascii"),
+                    "op_id": f"op_chunk_{index}",
+                }
+                assert json_dumps_size(params) < 1024 * 1024
+                result = ok_rpc(ws, "files.upload_append", **params)
+                assert result["received"] == (index + 1) * len(chunk)
+            finished = ok_rpc(ws, "files.upload_finish", upload_id=upload_id)
+            assert finished["size"] == 25 * 1024 * 1024
+            stored = Path(str(tmp_path / "workspaces")) / finished["path"]
+            # The workspace path is under SEVN_WORKSPACES/<bot>/shared/...
+            matches = list((tmp_path / "workspaces").rglob("big-photo.jpg"))
+            assert len(matches) == 1
+            digest = hashlib.sha256()
+            with matches[0].open("rb") as handle:
+                while True:
+                    block = handle.read(1024 * 1024)
+                    if not block:
+                        break
+                    digest.update(block)
+            assert digest.digest() == hashlib.sha256(chunk * total_chunks).digest()
+            assert stored.name == "big-photo.jpg"
+
+
+def json_dumps_size(value: object) -> int:
+    import json
+
+    return len(json.dumps(value))

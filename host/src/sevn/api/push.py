@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 from nacl.exceptions import CryptoError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from sevn.config import Settings
@@ -43,7 +43,7 @@ from sevn.protocol.registry import Ctx, method
 from sevn.secrets.backends import open_backend
 from sevn.secrets.errors import SecretsBackendError
 from sevn.store.db import utcnow
-from sevn.store.models import Device, PushRegistration
+from sevn.store.models import Agent, Bot, Device, PushRegistration
 
 __all__ = [
     "PushDelivery",
@@ -52,8 +52,10 @@ __all__ = [
     "build_delivery",
     "clean_live_activity_state",
     "dispatch_live_activity",
+    "dispatch_live_activity_all",
     "dispatch_notifications",
     "live_activity_payload",
+    "live_activity_state",
     "push_signing_message",
     "register",
     "register_activity",
@@ -64,6 +66,9 @@ __all__ = [
 _HTTP_TIMEOUT_S = 10.0
 _ALLOWED_LIVE_FIELDS = ("running_count", "bot_name", "status")
 _LIVE_TTL_S = 900
+# Live activity updates are coalesced per device; an end event is never throttled.
+LIVE_ACTIVITY_MIN_INTERVAL_S = 2.0
+_last_live_activity: dict[str, float] = {}
 
 
 class PushError(ProtocolError):
@@ -475,6 +480,98 @@ def build_activity_delivery(
     return PushDelivery(url=f"{base}/v1/push", headers=headers, body=body, envelope=envelope)
 
 
+async def _clear_activity_tokens(device_ids: list[str]) -> None:
+    if not device_ids:
+        return
+    try:
+        async with open_session() as session:
+            await session.execute(
+                update(PushRegistration)
+                .where(PushRegistration.device_id.in_(device_ids))
+                .values(activity_token=None)
+            )
+            await session.commit()
+    except SQLAlchemyError:
+        logger.warning("live activity token cleanup failed")
+
+
+async def live_activity_state() -> dict[str, object]:
+    """Current non-sensitive host state for device Live Activities (D5)."""
+    async with open_session() as session:
+        active = list(
+            await session.scalars(
+                select(Agent)
+                .where(Agent.status.in_(("running", "waiting")))
+                .order_by(Agent.last_activity_at.desc())
+            )
+        )
+        if active:
+            bot = await session.get(Bot, active[0].bot_id)
+            bot_name = bot.name if bot is not None else "sevn"
+            status = "running" if any(row.status == "running" for row in active) else "waiting"
+            count = len(active)
+        else:
+            bot = await session.scalar(select(Bot).order_by(Bot.created_at).limit(1))
+            bot_name = bot.name if bot is not None else "sevn"
+            status = "idle"
+            count = 0
+    return {
+        "running_count": count,
+        "bot_name": bot_name[:80],
+        "status": status,
+    }
+
+
+async def dispatch_live_activity_all(
+    hub: Hub,
+    *,
+    event: str,
+    state: Mapping[str, object],
+    client: httpx.AsyncClient | None = None,
+    now: float | None = None,
+) -> int:
+    """Send one Live Activity update to every registered device (D5)."""
+    if event not in {"update", "end"}:
+        raise ValueError("live activity event must be update or end")
+    cleaned = clean_live_activity_state(state)
+    edge_url = Settings.load().edge.url
+    if edge_url is None:
+        return 0
+    try:
+        async with open_session() as session:
+            device_ids = list(
+                await session.scalars(
+                    select(PushRegistration.device_id)
+                    .join(Device, Device.id == PushRegistration.device_id)
+                    .where(Device.revoked_at.is_(None))
+                    .where(PushRegistration.pubkey_x25519.is_not(None))
+                    .where(PushRegistration.activity_token.is_not(None))
+                )
+            )
+    except SQLAlchemyError:
+        logger.warning("live activity recipient lookup failed")
+        return 0
+    if not device_ids:
+        return 0
+    own_client = client is None
+    caller = client if client is not None else httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S)
+    delivered = 0
+    try:
+        for device_id in device_ids:
+            delivered += await dispatch_live_activity(
+                hub,
+                device_id=device_id,
+                event=event,
+                state=cleaned,
+                client=caller,
+                now=now,
+            )
+    finally:
+        if own_client:
+            await caller.aclose()
+    return delivered
+
+
 async def dispatch_live_activity(
     hub: Hub,
     *,
@@ -483,11 +580,20 @@ async def dispatch_live_activity(
     state: Mapping[str, object],
     priority: int | None = None,
     client: httpx.AsyncClient | None = None,
+    now: float | None = None,
 ) -> int:
     """Send one Live Activity update to a device that registered an activity token (D5)."""
     edge_url = Settings.load().edge.url
     if edge_url is None:
         return 0
+    monotonic_now = time.monotonic() if now is None else now
+    if event == "update":
+        last = _last_live_activity.get(device_id)
+        if last is not None and monotonic_now - last < LIVE_ACTIVITY_MIN_INTERVAL_S:
+            return 0
+        _last_live_activity[device_id] = monotonic_now
+    elif event == "end":
+        _last_live_activity.pop(device_id, None)
     try:
         async with open_session() as session:
             row = await session.scalar(
@@ -532,6 +638,9 @@ async def dispatch_live_activity(
     finally:
         if own_client:
             await caller.aclose()
+    if event == "end" or status in {400, 404, 410}:
+        await _clear_activity_tokens([device_id])
+        _last_live_activity.pop(device_id, None)
     if 200 <= status < 300:
         return 1
     logger.warning("live activity delivery failed: {error}", error=status)

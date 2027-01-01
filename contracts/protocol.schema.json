@@ -2664,6 +2664,166 @@
       "title": "FilesList",
       "type": "object"
     },
+    "FilesUploadAppendParams": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "title": "Data",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "upload_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Upload Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upload_id",
+        "data"
+      ],
+      "title": "FilesUploadAppendParams",
+      "type": "object"
+    },
+    "FilesUploadAppendResult": {
+      "additionalProperties": false,
+      "properties": {
+        "received": {
+          "title": "Received",
+          "type": "integer"
+        },
+        "upload_id": {
+          "title": "Upload Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upload_id",
+        "received"
+      ],
+      "title": "FilesUploadAppendResult",
+      "type": "object"
+    },
+    "FilesUploadBeginParams": {
+      "additionalProperties": false,
+      "description": "Start a chunked shared-file upload (plan 0090 D6).",
+      "properties": {
+        "bot_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Bot Id",
+          "type": "string"
+        },
+        "mime": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Mime",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        }
+      },
+      "required": [
+        "bot_id",
+        "name",
+        "mime"
+      ],
+      "title": "FilesUploadBeginParams",
+      "type": "object"
+    },
+    "FilesUploadBeginResult": {
+      "additionalProperties": false,
+      "properties": {
+        "chunk_size": {
+          "title": "Chunk Size",
+          "type": "integer"
+        },
+        "received": {
+          "title": "Received",
+          "type": "integer"
+        },
+        "upload_id": {
+          "title": "Upload Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upload_id",
+        "received",
+        "chunk_size"
+      ],
+      "title": "FilesUploadBeginResult",
+      "type": "object"
+    },
+    "FilesUploadFinishParams": {
+      "additionalProperties": false,
+      "properties": {
+        "op_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Op Id"
+        },
+        "upload_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Upload Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upload_id"
+      ],
+      "title": "FilesUploadFinishParams",
+      "type": "object"
+    },
     "FilesUploadParams": {
       "additionalProperties": false,
       "description": "Upload one shared file into a bot's workspace (plan 0090 D6).",
@@ -8998,6 +9158,21 @@
     "files.upload": {
       "mutating": true,
       "params": "FilesUploadParams",
+      "result": "FilesUploadResult"
+    },
+    "files.upload_append": {
+      "mutating": true,
+      "params": "FilesUploadAppendParams",
+      "result": "FilesUploadAppendResult"
+    },
+    "files.upload_begin": {
+      "mutating": true,
+      "params": "FilesUploadBeginParams",
+      "result": "FilesUploadBeginResult"
+    },
+    "files.upload_finish": {
+      "mutating": true,
+      "params": "FilesUploadFinishParams",
       "result": "FilesUploadResult"
     },
     "fleet.brief": {

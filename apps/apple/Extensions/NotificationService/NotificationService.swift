@@ -24,14 +24,10 @@ public final class NotificationService: UNNotificationServiceExtension {
         mutable.title = presentation.title
         mutable.body = presentation.body
         mutable.sound = .default
-        var info = mutable.userInfo
-        info["sevn_fallback"] = presentation.isFallback ? "1" : "0"
-        if !presentation.isFallback {
-            info["host_id"] = presentation.hostID
-            info["bot_id"] = presentation.botID
-            info["agent_id"] = presentation.agentID
-        }
-        mutable.userInfo = info
+        mutable.userInfo = NotificationContentBuilder.notificationUserInfo(
+            base: mutable.userInfo,
+            presentation: presentation
+        )
         contentHandler(mutable)
         self.contentHandler = nil
     }

@@ -1,6 +1,10 @@
+import CryptoKit
+#if os(macOS)
+import Darwin
+#endif
 import Foundation
 import SevnContracts
-import SevnKit
+@testable import SevnKit
 import XCTest
 
 private let handshakeVectorPath = "contracts/vectors/handshake_ws.json"
@@ -183,8 +187,24 @@ final class RemoteTests: XCTestCase {
     private func makeKeyStore() -> DeviceKeyStore {
         DeviceKeyStore(
             service: "bot.sevn.tests.remote.\(UUID().uuidString)",
+            accessGroup: nil,
+            keychain: MemoryKeychain()
+        )
+    }
+
+    private func makeRealKeyStore() -> DeviceKeyStore {
+        DeviceKeyStore(
+            service: "bot.sevn.tests.real.\(UUID().uuidString)",
             accessGroup: nil
         )
+    }
+
+    private func realKeychainOrSkip(_ body: () throws -> Void) throws {
+        do {
+            try body()
+        } catch let DeviceIdentityError.keychain(status) where status == errSecInteractionNotAllowed {
+            throw XCTSkip("Keychain interaction is not allowed (errSecInteractionNotAllowed, \(status)); skipping real-Keychain test")
+        }
     }
 
     private func makePairStore() -> (AppGroupProfileStore, URL) {
@@ -205,7 +225,8 @@ final class RemoteTests: XCTestCase {
     }
 
     func testDeviceKeyPerHostInKeychain() throws {
-        let store = makeKeyStore()
+        let store = makeRealKeyStore()
+        try realKeychainOrSkip {
         defer { store.deleteAllKeys() }
         let keyA = try store.signingKey(for: "host_a")
         let keyB = try store.signingKey(for: "host_b")
@@ -220,10 +241,12 @@ final class RemoteTests: XCTestCase {
         XCTAssertNil(try reread.loadSigningKey(for: "host_a"))
         XCTAssertNotNil(try reread.loadSigningKey(for: "host_b"))
         XCTAssertEqual(reread.hostIDsWithKeys(), ["host_b"])
+        }
     }
 
     func testX25519KeyIsIndependentOfSigningKey() throws {
-        let store = makeKeyStore()
+        let store = makeRealKeyStore()
+        try realKeychainOrSkip {
         defer { store.deleteAllKeys() }
         let signing = try store.signingKey(for: "host_x")
         let push = try store.pushKey(for: "host_x")
@@ -237,6 +260,7 @@ final class RemoteTests: XCTestCase {
             try store.signingKey(for: "host_x").rawPublicKey,
             regeneratedSigning.rawPublicKey
         )
+        }
     }
 
     func testPairingFromQRStoresProfileInAppGroup() async throws {
@@ -380,7 +404,12 @@ final class RemoteTests: XCTestCase {
             tampered[tampered.count - 1] ^= 0x01
             XCTAssertFalse(signer.verifyHost(payload: tampered, sig: hostSignature), vector.name)
             let deviceSignature = try signer.sign(payload: auth)
-            XCTAssertEqual(Base64URL.encode(deviceSignature), vector.device_sig, vector.name)
+            let deviceVerify = try Curve25519.Signing.PublicKey(rawRepresentation: signing.rawPublicKey)
+            XCTAssertTrue(deviceVerify.isValidSignature(deviceSignature, for: auth), vector.name)
+            XCTAssertTrue(
+                deviceVerify.isValidSignature(try Base64URL.decode(vector.device_sig), for: auth),
+                vector.name
+            )
         }
         // The DTLS fingerprint helper matches the vector layout.
         let cert = Data("sevn-test-vector-dtls-device-cert-01".utf8)
@@ -413,7 +442,7 @@ final class RemoteTests: XCTestCase {
             from: vectorData(handshakeVectorPath)
         )
         let site = "bot.sevn.tests.signers.\(UUID().uuidString)"
-        let keyStore = DeviceKeyStore(service: site, accessGroup: nil)
+        let keyStore = DeviceKeyStore(service: site, accessGroup: nil, keychain: MemoryKeychain())
         defer { keyStore.deleteAllKeys() }
         // Store the vector's device seed under the host id, then build the signer from the store.
         let seed = try data(hex: vectors.device.seed_hex)
@@ -441,7 +470,13 @@ final class RemoteTests: XCTestCase {
                 origin: vector.origin,
                 hostFingerprint: vectors.host.pubkey_fp
             )
-            XCTAssertEqual(Base64URL.encode(try signer.sign(payload: auth)), vector.device_sig)
+            let signature = try signer.sign(payload: auth)
+            let deviceVerify = try Curve25519.Signing.PublicKey(rawRepresentation: signer.devicePublicKey)
+            XCTAssertTrue(deviceVerify.isValidSignature(signature, for: auth), vector.name)
+            XCTAssertTrue(
+                deviceVerify.isValidSignature(try Base64URL.decode(vector.device_sig), for: auth),
+                vector.name
+            )
         }
     }
 
@@ -519,6 +554,129 @@ final class RemoteTests: XCTestCase {
                 XCTAssertEqual(error as? DeviceIdentityError, .invalidLink)
             }
         }
+    }
+
+    func testLifecycleManagerUsesBackgroundTaskAndCancelsOnForeground() async throws {
+        let profile = RemoteHostProfile(
+            hostID: "host_a",
+            name: "A",
+            hostPubkey: DeviceSigningKey().publicKeyBase64URL,
+            hostPubkeyFp: "fp",
+            deviceID: "dev_a",
+            scope: .member,
+            directURL: "wss://a.example/ws"
+        )
+        let controller = LoggingController(hostID: "host_a")
+        let background = FakeBackgroundExecution()
+        let manager = RemoteLifecycleManager(
+            profilesProvider: { [profile] },
+            controllerFactory: { _ in controller },
+            backgroundDelay: .milliseconds(120),
+            backgroundExecution: background
+        )
+        await manager.enterBackground()
+        let began = await background.began
+        XCTAssertEqual(began, 1, "the grace delay must run inside a background task")
+        await manager.enterForeground()
+        let ended = await background.ended
+        XCTAssertFalse(ended.isEmpty, "foreground must end the background task")
+        try? await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(controller.recordedEvents.contains("suspend"), false)
+        await manager.enterBackground()
+        await manager.waitForBackgroundDisconnect()
+        XCTAssertEqual(controller.recordedEvents.last, "suspend")
+        let endedAfter = await background.ended
+        XCTAssertGreaterThanOrEqual(endedAfter.count, 2)
+    }
+
+    func testPairingSocketTimeoutReturnsOnTimeAndKeepsLateMessage() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await asyncio.sleep(0.28)
+            await ws.send("late-message")
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let socket = PairingSocket(url: URL(string: "ws://127.0.0.1:\(server.port)/ws")!)
+        defer { socket.close() }
+        let opened = await socket.waitOpen(timeout: .seconds(3))
+        XCTAssertTrue(opened)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let timedOut = await socket.receive(timeout: .milliseconds(90))
+        let elapsed = clock.now - start
+        XCTAssertNil(timedOut)
+        XCTAssertLessThan(elapsed, .milliseconds(800), "timeout must return on time")
+        let next = await socket.receive(timeout: .seconds(2))
+        XCTAssertEqual(next, "late-message", "a message after the timeout must not be lost")
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgeSignallingDeliversLateHostCandidates() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await ws.send(json.dumps({"t": "peer.accepted"}))
+            await ws.recv()
+            await ws.send(json.dumps({"type": "answer", "sdp": "v=0 answer"}))
+            await asyncio.sleep(0.25)
+            await ws.send(json.dumps({"type": "candidate", "candidate": {"candidate": "late-candidate"}}))
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey
+        )
+        defer { Task { await connection.close() } }
+        let arrivals = LockedStringBox()
+        let observer = await connection.addHostCandidateObserver { candidate in
+            arrivals.append(candidate)
+        }
+        try await connection.connect()
+        let result = try await connection.request(
+            method: "link.offer",
+            params: ["sdp": .string("v=0 offer")],
+            opId: nil
+        )
+        XCTAssertEqual(result["answer_sdp"]?.stringValue, "v=0 answer")
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, !arrivals.values.contains("late-candidate") {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(arrivals.values, ["late-candidate"])
+        await connection.removeHostCandidateObserver(observer)
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
     }
 
     func testBackgroundDisconnectAndForegroundSync() async throws {
@@ -659,7 +817,191 @@ final class RemoteTests: XCTestCase {
         XCTAssertFalse(missing)
         XCTAssertEqual(recorder.recorded.count, 1)
     }
+
+    func testKeychainReadErrorsNeverCreateReplacementKeys() throws {
+        let keychain = MemoryKeychain()
+        let store = DeviceKeyStore(
+            service: "bot.sevn.tests.keychain.\(UUID().uuidString)",
+            accessGroup: nil,
+            keychain: keychain
+        )
+        let original = try store.signingKey(for: "host_read_error")
+        let originalPush = try store.pushKey(for: "host_read_error")
+        keychain.failureStatus = errSecInteractionNotAllowed
+        XCTAssertThrowsError(try store.signingKey(for: "host_read_error")) { error in
+            XCTAssertEqual(error as? DeviceIdentityError, .keychain(errSecInteractionNotAllowed))
+        }
+        XCTAssertThrowsError(try store.pushKey(for: "host_read_error")) { error in
+            XCTAssertEqual(error as? DeviceIdentityError, .keychain(errSecInteractionNotAllowed))
+        }
+        keychain.failureStatus = nil
+        XCTAssertEqual(try store.loadSigningKey(for: "host_read_error")?.rawPublicKey, original.rawPublicKey)
+        XCTAssertEqual(try store.loadPushKey(for: "host_read_error")?.rawPublicKey, originalPush.rawPublicKey)
+        keychain.resetActivity()
+        let replaced = try store.regenerateSigningKey(for: "host_read_error")
+        XCTAssertNotEqual(replaced.rawPublicKey, original.rawPublicKey)
+        XCTAssertTrue(keychain.deletedAccounts.isEmpty, "SecItemUpdate must replace without deleting first")
+        XCTAssertTrue(keychain.updatedAccounts.contains("ed25519.host_read_error"))
+    }
+
+    func testReconcilerSkipsWhenAppGroupContainerIsUnavailable() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-fallback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let profiles = AppGroupProfileStore(directory: directory, sharedContainerAvailable: false)
+        let keychain = MemoryKeychain()
+        let store = DeviceKeyStore(
+            service: "bot.sevn.tests.reconcile.\(UUID().uuidString)",
+            accessGroup: nil,
+            keychain: keychain
+        )
+        let key = try store.signingKey(for: "host_keep_me")
+        XCTAssertTrue(keychain.hasItem(service: store.service, account: "ed25519.host_keep_me"))
+        let removed = try IdentityReconciler.reconcile(profiles: profiles, keyStore: store)
+        XCTAssertEqual(removed, [])
+        XCTAssertNotNil(try store.loadSigningKey(for: "host_keep_me"))
+        XCTAssertEqual(key.rawPublicKey.count, 32)
+    }
+
+    func testProfileStoreSkipsAndReportsInvalidProfile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-profiles-invalid-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupProfileStore(directory: directory)
+        let hostKey = DeviceSigningKey()
+        let valid = RemoteHostProfile(
+            hostID: "host_valid",
+            name: "Valid",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_1",
+            scope: .member,
+            directURL: "wss://valid.example/ws"
+        )
+        try store.save([valid])
+        let raw = try Data(contentsOf: store.fileURL)
+        var array = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [[String: Any]])
+        array.append(["host_id": "host_invalid", "name": "Broken", "url": "not valid"])
+        let data = try JSONSerialization.data(withJSONObject: array)
+        try data.write(to: store.fileURL)
+        let loaded = try store.loadWithIssues()
+        XCTAssertEqual(loaded.profiles.map(\.hostID), ["host_valid"])
+        XCTAssertEqual(loaded.invalid.map(\.hostID), ["host_invalid"])
+        XCTAssertEqual(loaded.invalid.first?.error, .invalidPairing)
+        XCTAssertEqual(try store.load().map(\.hostID), ["host_valid"])
+        // Reconciliation retains the key of an invalid profile so fixing its record keeps the pairing.
+        let keychain = MemoryKeychain()
+        let keyStore = DeviceKeyStore(
+            service: "bot.sevn.tests.invalid.\(UUID().uuidString)",
+            accessGroup: nil,
+            keychain: keychain
+        )
+        _ = try keyStore.signingKey(for: "host_valid")
+        _ = try keyStore.signingKey(for: "host_invalid")
+        _ = try keyStore.signingKey(for: "host_stale")
+        let removed = try IdentityReconciler.reconcile(profiles: store, keyStore: keyStore)
+        XCTAssertEqual(removed, ["host_stale"])
+        XCTAssertNotNil(try keyStore.loadSigningKey(for: "host_invalid"))
+    }
 }
+
+private final class LockedStringBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    func append(_ value: String) {
+        lock.withLock { items.append(value) }
+    }
+
+    var values: [String] {
+        lock.withLock { items }
+    }
+}
+
+private actor FakeBackgroundExecution: BackgroundExecutionProviding {
+    private(set) var began = 0
+    private(set) var ended: [Int] = []
+    private var next = 0
+
+    func beginBackgroundTask(expiration: @escaping @Sendable () -> Void) async -> Int? {
+        next += 1
+        began += 1
+        return next
+    }
+
+    func endBackgroundTask(_ id: Int) async {
+        ended.append(id)
+    }
+}
+
+#if os(macOS)
+private final class PythonWebSocketServer: @unchecked Sendable {
+    let port: Int
+    private let process: Process
+    private let scriptURL: URL
+
+    init(script: String) throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-ws-server-\(UUID().uuidString).py")
+        try script.write(to: path, atomically: true, encoding: .utf8)
+        scriptURL = path
+        let python = TestPaths.repoRoot.appendingPathComponent(".venv/bin/python")
+        let pythonPath = FileManager.default.isExecutableFile(atPath: python.path)
+            ? python.path : "/usr/bin/python3"
+        let listener = try Self.freePort()
+        port = listener
+        let ready = path.deletingLastPathComponent()
+            .appendingPathComponent("sevn-ws-ready-\(UUID().uuidString)")
+        FileManager.default.createFile(atPath: ready.path, contents: nil)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: pythonPath)
+        process.arguments = [path.path, String(listener)]
+        process.standardOutput = FileHandle(forWritingAtPath: ready.path) ?? FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        self.process = process
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: ready.path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+            if size > 0 { break }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        try? FileManager.default.removeItem(at: ready)
+    }
+
+    func stop() {
+        if process.isRunning { process.terminate() }
+        try? FileManager.default.removeItem(at: scriptURL)
+    }
+
+    private static func freePort() throws -> Int {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { throw NSError(domain: "PythonWebSocketServer", code: 1) }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                bind(descriptor, sockaddrPointer, size)
+            }
+        }
+        guard bound == 0 else { throw NSError(domain: "PythonWebSocketServer", code: 2) }
+        var actual = sockaddr_in()
+        var actualSize = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &actual) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                getsockname(descriptor, sockaddrPointer, &actualSize)
+            }
+        }
+        guard named == 0 else { throw NSError(domain: "PythonWebSocketServer", code: 3) }
+        return Int(UInt16(bigEndian: actual.sin_port))
+    }
+}
+#endif
 
 private struct HandshakeVectorsDTLS: Decodable {
     struct Device: Decodable { let dtls_fp: String }

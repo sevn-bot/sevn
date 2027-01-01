@@ -250,9 +250,10 @@ public struct ChatView: View {
                     .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
             }
         #else
-            NavigationSplitView {
+            VStack(spacing: 0) {
                 BotListView(session: session, model: model)
-            } detail: {
+                    .frame(height: 170)
+                Divider()
                 ChatThreadView(session: session, model: model)
             }
         #endif

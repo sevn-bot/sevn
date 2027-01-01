@@ -1,5 +1,6 @@
+import CryptoKit
 import Foundation
-import SevnKit
+@testable import SevnKit
 import XCTest
 
 private let fixtureDevicePrivate = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
@@ -113,6 +114,39 @@ final class NotificationServiceTests: XCTestCase {
         XCTAssertFalse(presentation.title.contains("Builder"))
     }
 
+    func testNotificationUserInfoStripsRawIdentifiers() throws {
+        let raw: [AnyHashable: Any] = [
+            "host_id": "host_attacker",
+            "bot_id": "bot_attacker",
+            "agent_id": "agent_attacker",
+            "sevn": makeFixtureEnvelope(),
+        ]
+        let opened = NotificationContentBuilder.notificationUserInfo(
+            base: raw,
+            presentation: .init(
+                title: "Builder",
+                body: "Done",
+                hostID: "host_fixture",
+                botID: "bot_1",
+                agentID: "agent_1",
+                isFallback: false
+            )
+        )
+        XCTAssertEqual(opened["host_id"] as? String, "host_fixture")
+        XCTAssertEqual(opened["bot_id"] as? String, "bot_1")
+        XCTAssertEqual(opened["agent_id"] as? String, "agent_1")
+        XCTAssertEqual(opened["sevn_fallback"] as? String, "0")
+        let fallback = NotificationContentBuilder.notificationUserInfo(
+            base: raw,
+            presentation: NotificationContentBuilder.fallback
+        )
+        XCTAssertNil(fallback["host_id"])
+        XCTAssertNil(fallback["bot_id"])
+        XCTAssertNil(fallback["agent_id"])
+        XCTAssertEqual(fallback["sevn_fallback"] as? String, "1")
+        XCTAssertNotNil(fallback["sevn"])
+    }
+
     func testNSERejectsExpiredAndReplayedEnvelope() throws {
         let (keyStore, profileStore, replay, _, _) = try makeStores()
         // Expired: now is past exp.
@@ -189,6 +223,67 @@ final class NotificationServiceTests: XCTestCase {
             now: 1_800_000_001
         )
         XCTAssertTrue(missing.isFallback)
+    }
+
+
+    private struct SecretBoxVector: Decodable {
+        let length: Int
+        let plaintext: String
+        let ciphertext: String
+    }
+    private struct SecretBoxVectors: Decodable {
+        let device_private: String
+        let host_public: String
+        let nonce: String
+        let vectors: [SecretBoxVector]
+    }
+
+    func testNaclSecretBoxHostPyNaClVectorsAndTamperChecks() throws {
+        let url = TestPaths.fixture("contracts/vectors/push_secretbox.json")
+        let data = try Data(contentsOf: url)
+        let fixture = try JSONDecoder().decode(SecretBoxVectors.self, from: data)
+        let devicePrivate = try Curve25519.KeyAgreement.PrivateKey(
+            rawRepresentation: Base64URL.decode(fixture.device_private)
+        )
+        let hostPublic = try Curve25519.KeyAgreement.PublicKey(
+            rawRepresentation: Base64URL.decode(fixture.host_public)
+        )
+        let shared = try devicePrivate.sharedSecretFromKeyAgreement(with: hostPublic)
+            .withUnsafeBytes { Data($0) }
+        let nonce = try Base64URL.decode(fixture.nonce)
+        XCTAssertEqual(fixture.vectors.map(\.length), [0, 1, 31, 32, 33, 64, 1000])
+        for vector in fixture.vectors {
+            let plaintext = vector.plaintext.isEmpty ? Data() : try Base64URL.decode(vector.plaintext)
+            let ciphertext = try Base64URL.decode(vector.ciphertext)
+            XCTAssertEqual(plaintext.count, vector.length)
+            XCTAssertEqual(
+                NaclSecretBox.open(
+                    ciphertextAndTag: ciphertext,
+                    nonce: nonce,
+                    sharedSecret: shared
+                ),
+                plaintext,
+                "length \(vector.length)"
+            )
+            // Flip a tag bit.
+            var badTag = ciphertext
+            badTag[0] ^= 0x01
+            XCTAssertNil(NaclSecretBox.open(ciphertextAndTag: badTag, nonce: nonce, sharedSecret: shared))
+            // Flip a nonce bit.
+            var badNonce = nonce
+            badNonce[0] ^= 0x01
+            XCTAssertNil(NaclSecretBox.open(ciphertextAndTag: ciphertext, nonce: badNonce, sharedSecret: shared))
+            // Flip a ciphertext bit when there is ciphertext.
+            if ciphertext.count > 16 {
+                var badCiphertext = ciphertext
+                badCiphertext[16] ^= 0x01
+                XCTAssertNil(NaclSecretBox.open(
+                    ciphertextAndTag: badCiphertext,
+                    nonce: nonce,
+                    sharedSecret: shared
+                ))
+            }
+        }
     }
 
     func testLiveActivityStartUpdateEnd() throws {
@@ -281,6 +376,10 @@ final class NotificationServiceTests: XCTestCase {
             XCTAssertEqual(error as? PushEnvelopeError, .badEnvelope)
         }
         XCTAssertEqual(recorder.calls.count, 2)
+        registration.forget(deviceID: "dev_1")
+        XCTAssertNil(registration.registeredToken(for: "dev_1"))
+        try await registration.registerToken("token-two", deviceID: "dev_1")
+        XCTAssertEqual(recorder.calls.count, 3)
     }
 }
 

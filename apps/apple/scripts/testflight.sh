@@ -49,7 +49,18 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/sevn-ios-release.XXXXXX")"
 chmod 700 "$work"
 keychain="$work/signing.keychain-db"
 keychain_password="$(openssl rand -hex 24)"
+original_keychains=()
+while IFS= read -r line; do
+    [[ -n "${line//[[:space:]]/}" ]] || continue
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%\"}"
+    line="${line#\"}"
+    original_keychains+=("$line")
+done < <(security list-keychains -d user 2>/dev/null || true)
 cleanup() {
+    if [[ "${#original_keychains[@]}" -gt 0 ]]; then
+        security list-keychains -d user -s "${original_keychains[@]}" >/dev/null 2>&1 || true
+    fi
     security delete-keychain "$keychain" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
@@ -71,7 +82,7 @@ printf '%s' "$IOS_DIST_CERT_P12" | base64 --decode > "$work/distribution.p12"
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
-security import "$work/distribution.p12" -P "$IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+security import "$work/distribution.p12" -P "$IOS_DIST_CERT_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
 security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain" >/dev/null
 
@@ -146,7 +157,9 @@ if [[ "$archive_only" == 1 ]]; then
 fi
 
 export_dir="$work/export"
-xcodebuild -exportArchive \
+# With destination=upload Xcode uploads directly and leaves no .ipa; its exit status is
+# the result of the upload.
+if ! xcodebuild -exportArchive \
     -archivePath "$archive" \
     -exportPath "$export_dir" \
     -exportOptionsPlist "$plist" \
@@ -154,16 +167,8 @@ xcodebuild -exportArchive \
     -authenticationKeyPath "$api_key" \
     -authenticationKeyID "$ASC_KEY_ID" \
     -authenticationKeyIssuerID "$ASC_ISSUER_ID"
-
-ipa="$(find "$export_dir" -maxdepth 1 -name '*.ipa' -print -quit)"
-if [[ -z "$ipa" || ! -f "$ipa" ]]; then
-    echo "exportArchive produced no IPA in $export_dir" >&2
+then
+    echo "TestFlight upload failed" >&2
     exit 1
 fi
-if [[ "$(basename "$ipa")" != "Sevn.ipa" ]]; then
-    echo "unexpected IPA name: $(basename "$ipa")" >&2
-    exit 1
-fi
-echo "exported $ipa"
-# The upload destination is encoded by exportOptions (destination=upload).
 echo "TestFlight upload submitted for $version ($build)"

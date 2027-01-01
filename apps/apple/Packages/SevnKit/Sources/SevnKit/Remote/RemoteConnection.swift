@@ -5,14 +5,28 @@ import SevnContracts
 ///
 /// Authenticates with the paired device key (`sevn-v1|peer|...`), waits for the host's
 /// acceptance, then relays the WebRTC offer/answer/candidate frames over the edge peer socket.
-public actor EdgePeerSignallingConnection: Connection {
+public protocol HostCandidateDelivering: AnyObject, Sendable {
+    func addHostCandidateObserver(_ handler: @escaping @Sendable (String) -> Void) async -> UUID
+    func removeHostCandidateObserver(_ id: UUID) async
+}
+
+public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
     private let profile: RemoteHostProfile
     private let signingKey: DeviceSigningKey
     private let hostPublicKey: Data
     private var socket: PairingSocket?
+    private var receiveTask: Task<Void, Never>?
     private var currentStatus: ConnectionStatus = .idle
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
     private var lastSeqValue = 0
+    private var connectWaiter: (id: UUID, continuation: CheckedContinuation<Void, Error>)?
+    private var offerWaiter: (
+        id: UUID,
+        continuation: CheckedContinuation<(String, [String]), Error>
+    )?
+    private var offerCandidates: [String] = []
+    private var candidateObservers: [UUID: @Sendable (String) -> Void] = [:]
+    private var unobservedCandidates: [String] = []
 
     public init(
         profile: RemoteHostProfile,
@@ -55,6 +69,33 @@ public actor EdgePeerSignallingConnection: Connection {
         }
     }
 
+    public func addHostCandidateObserver(
+        _ handler: @escaping @Sendable (String) -> Void
+    ) async -> UUID {
+        let id = UUID()
+        candidateObservers[id] = handler
+        let pending = unobservedCandidates
+        unobservedCandidates.removeAll()
+        for candidate in pending {
+            handler(candidate)
+        }
+        return id
+    }
+
+    public func removeHostCandidateObserver(_ id: UUID) async {
+        candidateObservers.removeValue(forKey: id)
+    }
+
+    private func deliver(candidate: String) {
+        if candidateObservers.isEmpty {
+            unobservedCandidates.append(candidate)
+            return
+        }
+        for observer in candidateObservers.values {
+            observer(candidate)
+        }
+    }
+
     public func setLastSeq(_ seq: Int) async {
         lastSeqValue = seq
     }
@@ -76,8 +117,11 @@ public actor EdgePeerSignallingConnection: Connection {
         let url = try EdgeWebSocketPairingClient.peerURL(edgeURL: edgeURL, hostID: profile.hostID)
         let socket = PairingSocket(url: url)
         self.socket = socket
+        receiveTask = Task { [weak self, socket] in
+            await self?.receiveLoop(socket)
+        }
         guard await socket.waitOpen(timeout: .seconds(8)) else {
-            setStatus(.closed)
+            await close()
             throw ConnectionError.transport("edge_unreachable")
         }
         let ts = Int(Date().timeIntervalSince1970)
@@ -93,8 +137,11 @@ public actor EdgePeerSignallingConnection: Connection {
             ts: ts,
             nonce: nonce
         )
-        guard let signature = try? signingKey.sign(message) else {
-            setStatus(.closed)
+        let signature: Data
+        do {
+            signature = try signingKey.sign(message)
+        } catch {
+            await close()
             throw ConnectionError.unauthorized
         }
         let hello: JSONObject = [
@@ -107,41 +154,121 @@ public actor EdgePeerSignallingConnection: Connection {
         do {
             try await socket.send(try DirectWebSocketPairingClient.encode(hello))
         } catch {
-            setStatus(.closed)
+            await close()
             throw ConnectionError.transport("signalling_failed")
         }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while ContinuousClock.now < deadline {
-            guard let text = await socket.receive(timeout: .seconds(15)) else {
-                break
+        do {
+            try await waitForAccepted(timeout: .seconds(15))
+            setStatus(.connected)
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    private func waitForAccepted(timeout: Duration) async throws {
+        if currentStatus == .connected { return }
+        let id = UUID()
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.timeoutConnect(id)
+        }
+        defer { timer.cancel() }
+        try await withCheckedThrowingContinuation { continuation in
+            if currentStatus == .connected {
+                continuation.resume()
+                return
             }
-            guard let frame = try? JSONDecoder().decode(JSONObject.self, from: Data(text.utf8)),
-                  let kind = frame["t"]?.stringValue else {
-                continue
-            }
+            connectWaiter = (id, continuation)
+        }
+    }
+
+    private func timeoutConnect(_ id: UUID) {
+        guard let waiter = connectWaiter, waiter.id == id else { return }
+        connectWaiter = nil
+        waiter.continuation.resume(throwing: ConnectionError.timeout)
+    }
+
+    private func receiveLoop(_ socket: PairingSocket) async {
+        while let text = await socket.receive() {
+            guard let frame = try? JSONDecoder().decode(
+                JSONObject.self,
+                from: Data(text.utf8)
+            ) else { continue }
+            handle(frame)
+        }
+        failPending(ConnectionError.transport("signalling_closed"))
+    }
+
+    private func failPending(_ error: Error) {
+        let connect = connectWaiter
+        connectWaiter = nil
+        connect?.continuation.resume(throwing: error)
+        let offer = offerWaiter
+        offerWaiter = nil
+        offerCandidates.removeAll()
+        offer?.continuation.resume(throwing: error)
+    }
+
+    private func handle(_ frame: JSONObject) {
+        if let kind = frame["t"]?.stringValue {
             switch kind {
             case "hello.ok":
-                continue
+                return
             case "peer.accepted":
                 setStatus(.connected)
+                let waiter = connectWaiter
+                connectWaiter = nil
+                waiter?.continuation.resume()
                 return
             case "peer.rejected":
                 setStatus(.unauthorized)
-                throw ConnectionError.unauthorized
+                let waiter = connectWaiter
+                connectWaiter = nil
+                waiter?.continuation.resume(throwing: ConnectionError.unauthorized)
+                return
             case "peer.retry":
-                setStatus(.closed)
-                throw ConnectionError.transport("peer_retry")
+                let waiter = connectWaiter
+                connectWaiter = nil
+                waiter?.continuation.resume(throwing: ConnectionError.transport("peer_retry"))
+                return
             default:
-                continue
+                return
             }
         }
-        setStatus(.closed)
-        throw ConnectionError.timeout
+        let type = frame["type"]?.stringValue ?? ""
+        if type == "answer" {
+            let answer = frame["sdp"]?.stringValue ?? ""
+            var candidates = (frame["candidates"]?.arrayValue ?? []).compactMap(\.stringValue)
+            if let waiter = offerWaiter {
+                candidates.append(contentsOf: offerCandidates)
+                offerCandidates.removeAll()
+                offerWaiter = nil
+                if answer.isEmpty {
+                    waiter.continuation.resume(throwing: ConnectionError.transport("empty_answer"))
+                } else {
+                    waiter.continuation.resume(returning: (answer, candidates))
+                }
+            } else if !answer.isEmpty {
+                // A late duplicate answer is ignored; candidates are still delivered.
+            }
+            return
+        }
+        if type == "candidate", let line = Self.candidateLine(frame) {
+            if offerWaiter != nil {
+                offerCandidates.append(line)
+            } else {
+                deliver(candidate: line)
+            }
+        }
     }
 
     public func close() async {
+        receiveTask?.cancel()
+        receiveTask = nil
         socket?.close()
         socket = nil
+        failPending(ConnectionError.closed)
         setStatus(.closed)
     }
 
@@ -159,38 +286,15 @@ public actor EdgePeerSignallingConnection: Connection {
             guard !sdp.isEmpty else {
                 throw ProtocolRPCError(code: "invalid_params", message: "offer sdp is required")
             }
-            try await sendJSON(["type": .string("offer"), "sdp": .string(sdp)], socket: socket)
-            var candidates: [JSONValue] = []
-            let deadline = ContinuousClock.now + .seconds(20)
-            while ContinuousClock.now < deadline {
-                guard let text = await socket.receive(timeout: .seconds(20)) else { break }
-                guard let frame = try? JSONDecoder().decode(JSONObject.self, from: Data(text.utf8))
-                else { continue }
-                let type = frame["type"]?.stringValue ?? ""
-                if type == "answer", let answer = frame["sdp"]?.stringValue, !answer.isEmpty {
-                    var accepted: [JSONValue] = []
-                    while let extra = await socket.receive(timeout: .milliseconds(80)) {
-                        if let candidateFrame = try? JSONDecoder().decode(
-                            JSONObject.self, from: Data(extra.utf8)
-                        ), candidateFrame["type"]?.stringValue == "candidate" {
-                            if let line = Self.candidateLine(candidateFrame) {
-                                accepted.append(.string(line))
-                            }
-                        } else {
-                            break
-                        }
-                    }
-                    candidates.append(contentsOf: accepted)
-                    return [
-                        "answer_sdp": .string(answer),
-                        "candidates": .array(candidates),
-                    ]
-                }
-                if type == "candidate", let line = Self.candidateLine(frame) {
-                    candidates.append(.string(line))
-                }
-            }
-            throw ConnectionError.timeout
+            let (answer, candidates) = try await offer(
+                sdp: sdp,
+                socket: socket,
+                timeout: .seconds(20)
+            )
+            return [
+                "answer_sdp": .string(answer),
+                "candidates": .array(candidates.map { .string($0) }),
+            ]
         case "link.candidate":
             let candidate = params["candidate"]?.stringValue ?? ""
             guard !candidate.isEmpty else {
@@ -203,7 +307,7 @@ public actor EdgePeerSignallingConnection: Connection {
             try await sendJSON(frame, socket: socket)
             return ["ok": .bool(true)]
         case "link.close":
-            socket.close()
+            await close()
             return ["ok": .bool(true)]
         default:
             throw ProtocolRPCError(
@@ -211,6 +315,47 @@ public actor EdgePeerSignallingConnection: Connection {
                 message: "method not found: \(method)"
             )
         }
+    }
+
+    private func offer(
+        sdp: String,
+        socket: PairingSocket,
+        timeout: Duration
+    ) async throws -> (String, [String]) {
+        let id = UUID()
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.timeoutOffer(id)
+        }
+        defer { timer.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            offerWaiter = (id, continuation)
+            offerCandidates = []
+            Task { [weak self] in
+                do {
+                    try await self?.sendJSON(
+                        ["type": .string("offer"), "sdp": .string(sdp)],
+                        socket: socket
+                    )
+                } catch {
+                    await self?.failOffer(id, error: ConnectionError.transport("signalling_failed"))
+                }
+            }
+        }
+    }
+
+    private func timeoutOffer(_ id: UUID) {
+        guard let waiter = offerWaiter, waiter.id == id else { return }
+        offerWaiter = nil
+        offerCandidates.removeAll()
+        waiter.continuation.resume(throwing: ConnectionError.timeout)
+    }
+
+    private func failOffer(_ id: UUID, error: Error) {
+        guard let waiter = offerWaiter, waiter.id == id else { return }
+        offerWaiter = nil
+        offerCandidates.removeAll()
+        waiter.continuation.resume(throwing: error)
     }
 
     private func sendJSON(_ object: JSONObject, socket: PairingSocket) async throws {
@@ -318,99 +463,120 @@ public protocol RemoteSessionController: Sendable {
     func suspend() async
 }
 
-public final class RemoteHostSession: RemoteSessionController, @unchecked Sendable {
-    private let profile: RemoteHostProfile
-    private let eventLog: EventLog
-    private let keyStore: DeviceKeyStore
-    private let lock = NSLock()
-    private var session: Session?
-    private var connection: (any Connection)?
+/// The app supplies a UIApplication background task; tests supply a recorder. The manager
+/// begins it before the grace delay so iOS does not suspend the 30-second timer.
+public protocol BackgroundExecutionProviding: Sendable {
+    func beginBackgroundTask(expiration: @escaping @Sendable () -> Void) async -> Int?
+    func endBackgroundTask(_ id: Int) async
+}
 
-    public init(
-        profile: RemoteHostProfile,
-        eventLog: EventLog,
-        keyStore: DeviceKeyStore = DeviceKeyStore()
-    ) {
-        self.profile = profile
-        self.eventLog = eventLog
-        self.keyStore = keyStore
-    }
-
-    public func resume() async throws {
-        let connection = try RemoteConnectionFactory.makeConnection(
-            profile: profile,
-            keyStore: keyStore
-        )
-        lock.withLock { self.connection = connection }
-        let session = await MainActor.run {
-            let created = Session(
-                connection: connection,
-                eventLog: eventLog,
-                hostName: profile.name
-            )
-            self.lock.withLock { self.session = created }
-            return created
-        }
-        try await session.start()
-    }
-
-    public func suspend() async {
-        let (current, connection) = lock.withLock {
-            let current = session
-            let connection = self.connection
-            session = nil
-            self.connection = nil
-            return (current, connection)
-        }
-        if let current {
-            await current.stop()
-        }
-        await connection?.close()
-    }
+public struct NoBackgroundExecution: BackgroundExecutionProviding {
+    public init() {}
+    public func beginBackgroundTask(expiration: @escaping @Sendable () -> Void) async -> Int? { nil }
+    public func endBackgroundTask(_ id: Int) async {}
 }
 
 public actor RemoteLifecycleManager {
     private let profilesProvider: @Sendable () async -> [RemoteHostProfile]
     private let controllerFactory: @Sendable (RemoteHostProfile) -> any RemoteSessionController
     private let backgroundDelay: Duration
+    private let backgroundExecution: any BackgroundExecutionProviding
     private var controllers: [String: any RemoteSessionController] = [:]
     private var backgroundTask: Task<Void, Never>?
+    private var backgroundTaskID: Int?
+    private var foregroundTask: Task<Void, Never>?
+    private var foregroundID: UUID?
     private var generation = 0
 
     public init(
         profilesProvider: @escaping @Sendable () async -> [RemoteHostProfile],
         controllerFactory: @escaping @Sendable (RemoteHostProfile) -> any RemoteSessionController,
-        backgroundDelay: Duration = .seconds(30)
+        backgroundDelay: Duration = .seconds(30),
+        backgroundExecution: any BackgroundExecutionProviding = NoBackgroundExecution()
     ) {
         self.profilesProvider = profilesProvider
         self.controllerFactory = controllerFactory
         self.backgroundDelay = backgroundDelay
+        self.backgroundExecution = backgroundExecution
     }
 
-    /// Foreground: connect to every profile (render from GRDB, then `sync.since`).
+    /// Foreground: connect to every profile concurrently (render from GRDB, then `sync.since`).
+    /// Bootstrap and a scenePhase `.active` event can call this together; callers share one run.
     public func enterForeground() async {
         generation += 1
-        backgroundTask?.cancel()
-        backgroundTask = nil
-        let profiles = await profilesProvider()
-        for profile in profiles {
-            let controller: any RemoteSessionController
-            if let existing = controllers[profile.hostID] {
-                controller = existing
-            } else {
-                controller = controllerFactory(profile)
-                controllers[profile.hostID] = controller
-            }
-            try? await controller.resume()
+        await cancelBackground()
+        if let existing = foregroundTask {
+            await existing.value
+            return
+        }
+        let id = UUID()
+        foregroundID = id
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let profiles = await self.profilesProvider()
+            await self.resumeAll(profiles, generation: await self.generation)
+        }
+        foregroundTask = task
+        await task.value
+        if foregroundID == id {
+            foregroundTask = nil
+            foregroundID = nil
         }
     }
 
-    /// Background: disconnect after 30 seconds and rely on push.
-    public func enterBackground() {
+    /// Resume one profile (used when opening a host) through the same controller table.
+    public func resume(_ profile: RemoteHostProfile) async {
+        let controller = controller(for: profile)
+        try? await controller.resume()
+    }
+
+    private func controller(for profile: RemoteHostProfile) -> any RemoteSessionController {
+        if let existing = controllers[profile.hostID] {
+            return existing
+        }
+        let created = controllerFactory(profile)
+        controllers[profile.hostID] = created
+        return created
+    }
+
+    private func resumeAll(_ profiles: [RemoteHostProfile], generation expected: Int) async {
+        await withTaskGroup(of: Void.self) { group in
+            for profile in profiles {
+                let controller = controller(for: profile)
+                let manager = self
+                group.addTask {
+                    if await manager.isCurrent(expected) {
+                        try? await controller.resume()
+                    }
+                }
+            }
+            await group.waitForAll()
+        }
+    }
+
+    private func isCurrent(_ expected: Int) -> Bool {
+        generation == expected
+    }
+
+    /// Background: keep a UIApplication background task alive for the grace delay, then
+    /// disconnect only if no foreground transition has superseded this generation.
+    public func enterBackground() async {
         generation += 1
         let current = generation
+        foregroundTask?.cancel()
+        foregroundTask = nil
+        foregroundID = nil
         backgroundTask?.cancel()
+        if let previous = backgroundTaskID {
+            backgroundTaskID = nil
+            await backgroundExecution.endBackgroundTask(previous)
+        }
         let delay = backgroundDelay
+        let expiration: @Sendable () -> Void = { [weak self] in
+            Task { await self?.backgroundExpired(current) }
+        }
+        let taskID = await backgroundExecution.beginBackgroundTask(expiration: expiration)
+        backgroundTaskID = taskID
         backgroundTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: delay)
@@ -422,10 +588,30 @@ public actor RemoteLifecycleManager {
         }
     }
 
+    private func cancelBackground() async {
+        backgroundTask?.cancel()
+        backgroundTask = nil
+        if let id = backgroundTaskID {
+            backgroundTaskID = nil
+            await backgroundExecution.endBackgroundTask(id)
+        }
+    }
+
+    private func backgroundExpired(_ expected: Int) async {
+        guard generation == expected else { return }
+        backgroundTask?.cancel()
+        backgroundTask = nil
+        await disconnectIfCurrent(expected)
+    }
+
     private func disconnectIfCurrent(_ expected: Int) async {
         guard generation == expected else { return }
         for controller in controllers.values {
             await controller.suspend()
+        }
+        if let id = backgroundTaskID {
+            backgroundTaskID = nil
+            await backgroundExecution.endBackgroundTask(id)
         }
     }
 

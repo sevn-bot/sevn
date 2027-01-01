@@ -406,10 +406,80 @@ private final class OpenState: NSObject, URLSessionWebSocketDelegate, @unchecked
     }
 }
 
+private final class PairingReceiveState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [String] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<String?, Never>)] = []
+    private var closed = false
+
+    func install(_ id: UUID, _ continuation: CheckedContinuation<String?, Never>) {
+        lock.lock()
+        if !queue.isEmpty {
+            let value = queue.removeFirst()
+            lock.unlock()
+            continuation.resume(returning: value)
+            return
+        }
+        if closed {
+            lock.unlock()
+            continuation.resume(returning: nil)
+            return
+        }
+        waiters.append((id, continuation))
+        lock.unlock()
+    }
+
+    func enqueue(_ text: String) {
+        let waiter: (id: UUID, continuation: CheckedContinuation<String?, Never>)?
+        lock.lock()
+        if closed {
+            lock.unlock()
+            return
+        }
+        if !waiters.isEmpty {
+            waiter = waiters.removeFirst()
+            lock.unlock()
+            waiter?.continuation.resume(returning: text)
+        } else {
+            queue.append(text)
+            lock.unlock()
+        }
+    }
+
+    func timeout(_ id: UUID) {
+        let continuation: CheckedContinuation<String?, Never>?
+        lock.lock()
+        if let index = waiters.firstIndex(where: { $0.id == id }) {
+            continuation = waiters.remove(at: index).continuation
+        } else {
+            continuation = nil
+        }
+        lock.unlock()
+        continuation?.resume(returning: nil)
+    }
+
+    func finish() {
+        lock.lock()
+        closed = true
+        let pending = waiters
+        waiters.removeAll()
+        queue.removeAll()
+        lock.unlock()
+        for waiter in pending {
+            waiter.continuation.resume(returning: nil)
+        }
+    }
+}
+
+/// One WebSocket socket with one background receive loop. `receive(timeout:)` only waits on
+/// the queue fed by that loop, so a timeout never cancels or races URLSession's receive, and
+/// a frame that arrives after a timeout stays queued for the next call.
 final class PairingSocket: @unchecked Sendable {
     private let state = OpenState()
     private let session: URLSession
     private let task: URLSessionWebSocketTask
+    private let receiver = PairingReceiveState()
+    private var receiveTask: Task<Void, Never>?
 
     init(url: URL) {
         let config = URLSessionConfiguration.ephemeral
@@ -421,6 +491,28 @@ final class PairingSocket: @unchecked Sendable {
         self.task = task
         task.maximumMessageSize = 256 * 1024
         task.resume()
+        let receiver = self.receiver
+        receiveTask = Task {
+            while !Task.isCancelled {
+                do {
+                    switch try await task.receive() {
+                    case .string(let text):
+                        receiver.enqueue(text)
+                    case .data(let data):
+                        receiver.enqueue(String(decoding: data, as: UTF8.self))
+                    @unknown default:
+                        receiver.enqueue("")
+                    }
+                } catch {
+                    receiver.finish()
+                    return
+                }
+            }
+        }
+    }
+
+    deinit {
+        receiveTask?.cancel()
     }
 
     func waitOpen(timeout: Duration) async -> Bool {
@@ -431,33 +523,26 @@ final class PairingSocket: @unchecked Sendable {
         try await task.send(.string(text))
     }
 
-    func receive(timeout: Duration) async -> String? {
-        let task = self.task
-        return await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                do {
-                    switch try await task.receive() {
-                    case .string(let text): return text
-                    case .data(let data): return String(decoding: data, as: UTF8.self)
-                    @unknown default: return nil
-                    }
-                } catch {
-                    return nil
-                }
+    func receive(timeout: Duration? = nil) async -> String? {
+        let id = UUID()
+        let timer: Task<Void, Never>? = timeout.map { duration in
+            Task { [receiver] in
+                try? await Task.sleep(for: duration)
+                receiver.timeout(id)
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        }
+        defer { timer?.cancel() }
+        return await withCheckedContinuation { continuation in
+            receiver.install(id, continuation)
         }
     }
 
     func close() {
+        receiveTask?.cancel()
+        receiveTask = nil
         task.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
         state.close()
+        receiver.finish()
     }
 }

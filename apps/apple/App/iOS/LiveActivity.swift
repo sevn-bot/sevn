@@ -1,21 +1,35 @@
 import Foundation
 import SevnKit
 
+/// The app model talks to Live Activities through this seam (tests and background
+/// disconnects exercise it without ActivityKit).
+@MainActor
+public protocol IOSLiveActivityControlling: AnyObject {
+    func update(
+        hostID: String,
+        deviceID: String,
+        runningCount: Int,
+        botName: String,
+        status: String
+    ) async throws -> LiveActivityTransition?
+    func hostOffline(hostID: String, deviceID: String) async throws -> LiveActivityTransition?
+}
+
 #if canImport(ActivityKit)
 import ActivityKit
 
 /// iOS Live Activity lifecycle (plan 0090 D5): one activity per host while an agent runs,
 /// carrying only `running_count`, `bot_name` and `status`.
 @MainActor
-public final class IOSLiveActivityController {
+public final class IOSLiveActivityController: IOSLiveActivityControlling {
     private var activities: [String: Activity<SevnActivityAttributes>] = [:]
     private var coordinators: [String: LiveActivityCoordinator] = [:]
-    private let registerToken: @Sendable (String, String) async throws -> Void
+    private let tokenRegistration: LiveActivityTokenRegistration
 
     public init(
         registerToken: @escaping @Sendable (String, String) async throws -> Void
     ) {
-        self.registerToken = registerToken
+        self.tokenRegistration = LiveActivityTokenRegistration(register: registerToken)
     }
 
     @discardableResult
@@ -68,12 +82,12 @@ public final class IOSLiveActivityController {
                 pushType: .token
             )
             activities[transition.hostID] = activity
-            let registration = registerToken
+            let registration = tokenRegistration
             Task { [weak activity] in
                 guard let activity else { return }
                 for await tokenData in activity.pushTokenUpdates {
                     let token = tokenData.map { String(format: "%02x", $0) }.joined()
-                    try? await registration(deviceID, token)
+                    try? await registration.registerToken(token, deviceID: deviceID)
                 }
             }
         case .update:
@@ -81,6 +95,7 @@ public final class IOSLiveActivityController {
             nonisolated(unsafe) let target = activity
             await target.update(content)
         case .end:
+            tokenRegistration.forget(deviceID: deviceID)
             guard let activity = activities.removeValue(forKey: transition.hostID) else {
                 return
             }

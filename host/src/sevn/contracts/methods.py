@@ -777,6 +777,48 @@ class FilesUploadResult(BaseModel):
     size: int
 
 
+class FilesUploadBeginParams(BaseModel):
+    """Start a chunked shared-file upload (plan 0090 D6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=160)
+    mime: str = Field(min_length=1, max_length=120)
+    size: int | None = Field(default=None, ge=0)
+    op_id: str | None = None
+
+
+class FilesUploadBeginResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str
+    received: int
+    chunk_size: int
+
+
+class FilesUploadAppendParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str = Field(min_length=1, max_length=128)
+    data: str
+    op_id: str | None = None
+
+
+class FilesUploadAppendResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str
+    received: int
+
+
+class FilesUploadFinishParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str = Field(min_length=1, max_length=128)
+    op_id: str | None = None
+
+
 class PushRegisterParams(BaseModel):
     """Register this device's push key / APNs token with the host (plan 0080 D7)."""
 
@@ -1177,6 +1219,14 @@ METHODS: dict[str, MethodSpec] = {
         _spec("files.read", WorkspacePath, FilePreview, mutating=False),
         _spec("files.list", WorkspacePath, FilesList, mutating=False),
         _spec("files.upload", FilesUploadParams, FilesUploadResult, mutating=True),
+        _spec("files.upload_begin", FilesUploadBeginParams, FilesUploadBeginResult, mutating=True),
+        _spec(
+            "files.upload_append",
+            FilesUploadAppendParams,
+            FilesUploadAppendResult,
+            mutating=True,
+        ),
+        _spec("files.upload_finish", FilesUploadFinishParams, FilesUploadResult, mutating=True),
         _spec("history.read", HistoryParams, HistoryResult, mutating=False),
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("link.offer", LinkOfferParams, LinkOfferResult, mutating=False),

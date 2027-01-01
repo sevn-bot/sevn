@@ -789,6 +789,15 @@ export type MethodParams = PanelParams & {
     data: string;
     op_id?: string;
   };
+  "files.upload_begin": {
+    bot_id: string;
+    name: string;
+    mime: string;
+    size?: number;
+    op_id?: string;
+  };
+  "files.upload_append": { upload_id: string; data: string; op_id?: string };
+  "files.upload_finish": { upload_id: string; op_id?: string };
   "devices.self": Record<string, never>;
   "device_grants.list": { device_id?: string; bot_id?: string };
   "device_grants.grant": {
@@ -964,6 +973,13 @@ export type MethodResult = PanelMethods & {
   "push.register": { device_id: string; registered: boolean };
   "push.register_activity": { device_id: string; registered: boolean };
   "files.upload": { attachment_id: string; path: string; size: number };
+  "files.upload_begin": {
+    upload_id: string;
+    received: number;
+    chunk_size: number;
+  };
+  "files.upload_append": { upload_id: string; received: number };
+  "files.upload_finish": { attachment_id: string; path: string; size: number };
   "devices.self": DeviceRecord;
   "device_grants.list": { grants: DeviceGrantRecord[] };
   "device_grants.grant": DeviceGrantRecord;

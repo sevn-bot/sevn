@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
-from sevn.api.push import dispatch_notifications
+from sevn.api.push import dispatch_live_activity_all, dispatch_notifications, live_activity_state
 from sevn.decisions.base import redact_text
 from sevn.decisions.jev import score_value
 from sevn.log import logger
@@ -108,5 +108,39 @@ async def publish_turn_notification(
             seq=event.seq,
         )
     )
+    _push_tasks.add(task)
+    task.add_done_callback(_push_task_done)
+
+
+_live_activity_tail: asyncio.Task[None] | None = None
+
+
+async def _dispatch_live_activity(
+    hub: Hub,
+    *,
+    event: str,
+    state: dict[str, object],
+    previous: asyncio.Task[None] | None,
+) -> None:
+    try:
+        if previous is not None:
+            await asyncio.gather(previous, return_exceptions=True)
+        await dispatch_live_activity_all(hub, event=event, state=state)
+    except Exception as exc:  # noqa: BLE001 - never block the event path
+        logger.opt(exception=exc).error("live activity dispatch failed")
+
+
+async def schedule_live_activity_update(hub: Hub, event_type: str) -> None:
+    """Capture current running-agent state and queue an ordered Live Activity refresh."""
+    global _live_activity_tail
+    if event_type not in {"turn.started", "turn.waiting", "turn.finished", "agent.updated"}:
+        return
+    state = await live_activity_state()
+    event = "end" if state.get("running_count") == 0 else "update"
+    previous = _live_activity_tail
+    task = asyncio.create_task(
+        _dispatch_live_activity(hub, event=event, state=state, previous=previous)
+    )
+    _live_activity_tail = task
     _push_tasks.add(task)
     task.add_done_callback(_push_task_done)

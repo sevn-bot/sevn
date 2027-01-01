@@ -207,6 +207,64 @@ final class LinkConnectionTests: XCTestCase {
         await host.stop()
     }
 
+    func testChunkedUploadOf25MiBOverRealLink() async throws {
+        let host = try await LinkTestHost.start()
+        let (signaling, link) = try await openLink(host, requestTimeout: .seconds(120))
+        defer {
+            Task {
+                await link.close()
+                await signaling.close()
+                await host.stop()
+            }
+        }
+        try await link.connect()
+        let created = try await link.request(
+            method: "bots.create",
+            params: ["name": .string("Shared"), "op_id": .string("op_link_bot")],
+            opId: "op_link_bot"
+        )
+        let botID = try XCTUnwrap(created["id"]?.stringValue)
+        let total = 25 * 1024 * 1024
+        let begin = try await link.request(
+            method: "files.upload_begin",
+            params: [
+                "bot_id": .string(botID),
+                "name": .string("large.bin"),
+                "mime": .string("application/octet-stream"),
+                "size": .int(total),
+                "op_id": .string("op_link_begin"),
+            ],
+            opId: "op_link_begin"
+        )
+        let uploadID = try XCTUnwrap(begin["upload_id"]?.stringValue)
+        let chunkSize = 512 * 1024
+        let chunk = Data((0..<chunkSize).map { UInt8(($0 * 31 + 7) % 251) })
+        let encoded = chunk.base64EncodedString()
+        let chunkCount = total / chunkSize
+        var received = 0
+        for index in 0..<chunkCount {
+            let op = "op_link_chunk_\(index)"
+            let result = try await link.request(
+                method: "files.upload_append",
+                params: [
+                    "upload_id": .string(uploadID),
+                    "data": .string(encoded),
+                    "op_id": .string(op),
+                ],
+                opId: op
+            )
+            received = try XCTUnwrap(result["received"]?.intValue)
+        }
+        XCTAssertEqual(received, total)
+        let finished = try await link.request(
+            method: "files.upload_finish",
+            params: ["upload_id": .string(uploadID), "op_id": .string("op_link_finish")],
+            opId: "op_link_finish"
+        )
+        XCTAssertEqual(finished["size"]?.intValue, total)
+        XCTAssertEqual(finished["path"]?.stringValue?.hasSuffix("large.bin"), true)
+    }
+
     func testConnectsAndPingsOverDataChannel() async throws {
         try await exerciseConnectPingAndReplay()
     }

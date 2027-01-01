@@ -374,17 +374,21 @@ public final class ComputerModel: ObservableObject {
 
     public func updateActivity(_ data: JSONObject?) {
         guard let data else {
-            activity = nil
+            if activity != nil { activity = nil }
             return
         }
         if let botID = data["bot_id"]?.stringValue, botID != self.botID {
             return
         }
-        activity = ComputerActivity(
+        let next = ComputerActivity(
             tool: data["tool"]?.stringValue ?? "",
             targetApp: data["target_app"]?.stringValue ?? "",
             targetWindow: data["target_window"]?.stringValue ?? "",
             status: data["result_status"]?.stringValue ?? ""
         )
+        // The activity publisher is a computed eraseToAnyPublisher(); SwiftUI's onReceive
+        // re-subscribes on each body render and receives the current value. Publishing an
+        // identical assignment here would loop the Computer panel forever.
+        if activity != next { activity = next }
     }
 }

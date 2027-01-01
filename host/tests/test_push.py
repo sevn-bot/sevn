@@ -935,6 +935,127 @@ async def test_live_activity_registration_and_delivery(
                 event="update",
                 state={"running_count": 1, "text": secret},
             )
+        # Ending the activity clears the device's activity token.
+        from sevn.domain.session import open_session
+        from sevn.store.models import PushRegistration
+        from sqlalchemy import select
+
+        async with open_session() as db:
+            row = await db.scalar(
+                select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+            )
+            assert row is not None and row.activity_token is None
+
+
+async def test_live_activity_updates_are_rate_limited_and_410_clears_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from sevn.api import push as push_api
+    from sevn.domain.session import open_session
+    from sevn.store.models import PushRegistration
+    from sqlalchemy import select
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        _sk, pk = _x25519_keypair()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys_b64(pk)
+        paired = await complete(host, frame)
+        activity_token = secrets.token_urlsafe(16)
+        session = _remote_session(host, device_id=paired.device_id)
+        registered = await _dispatch(
+            session,
+            "push.register_activity",
+            {
+                "device_id": paired.device_id,
+                "activity_token": activity_token,
+                "op_id": "op_act_throttle",
+            },
+        )
+        assert registered.e is None, registered
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        state = {"running_count": 1, "bot_name": "Builder", "status": "running"}
+        now = 1000.0
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            assert (
+                await push_api.dispatch_live_activity(
+                    host.hub,
+                    device_id=paired.device_id,
+                    event="update",
+                    state=state,
+                    client=client,
+                    now=now,
+                )
+                == 1
+            )
+            assert (
+                await push_api.dispatch_live_activity(
+                    host.hub,
+                    device_id=paired.device_id,
+                    event="update",
+                    state=state,
+                    client=client,
+                    now=now + 0.5,
+                )
+                == 0
+            )
+            assert len(seen) == 1, "updates inside the rate limit window are coalesced"
+            assert (
+                await push_api.dispatch_live_activity(
+                    host.hub,
+                    device_id=paired.device_id,
+                    event="update",
+                    state=state,
+                    client=client,
+                    now=now + 3.0,
+                )
+                == 1
+            )
+            assert len(seen) == 2
+        rejected: list[httpx.Request] = []
+
+        def reject(request: httpx.Request) -> httpx.Response:
+            rejected.append(request)
+            return httpx.Response(410, json={"reason": "unregistered"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reject)) as client:
+            assert (
+                await push_api.dispatch_live_activity(
+                    host.hub,
+                    device_id=paired.device_id,
+                    event="update",
+                    state=state,
+                    client=client,
+                    now=now + 10.0,
+                )
+                == 0
+            )
+        assert len(rejected) == 1
+        async with open_session() as db:
+            row = await db.scalar(
+                select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+            )
+            assert row is not None and row.activity_token is None
 
 
 def push_keys_b64(data: bytes) -> str:
@@ -979,3 +1100,121 @@ def test_upgrade_from_previous_head_keeps_push_rows(tmp_path: Path) -> None:
     assert version == [(script_head(),)]
     assert "activity_token" in columns
     assert row == [("push_old", "dev_old", "token_old", None)]
+
+
+async def test_live_activity_dispatch_through_real_turn_and_token_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D5: a real turn starts/ends Live Activity pushes, and the end clears the token."""
+    import httpx
+    from fakes.models import function_model
+    from sevn import notify
+    from sevn.api import push as push_api
+    from sevn.domain.agents import AgentService
+    from sevn.domain.session import open_session
+    from sevn.runtime.runtimes.pydantic_ai import PydanticAIRuntime
+    from sevn.runtime.turn import TurnRunner
+    from sevn.store.models import PushRegistration
+    from sqlalchemy import select
+    from support.chat import insert_job
+    from support.memory import memory_host
+    from support.pairing import (
+        call,
+        complete,
+        complete_frame,
+        new_device,
+        op_id,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        _sk, pk = _x25519_keypair()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys_b64(pk)
+        paired = await complete(host, frame)
+        activity_token = secrets.token_urlsafe(16)
+        session = _remote_session(host, device_id=paired.device_id)
+        registered = await _dispatch(
+            session,
+            "push.register_activity",
+            {
+                "device_id": paired.device_id,
+                "activity_token": activity_token,
+                "op_id": "op_act_turn",
+            },
+        )
+        assert registered.e is None, registered
+        created = await call(owner, "bots.create", {"name": "Builder", "op_id": op_id()})
+        assert "r" in created, created
+        bot = created["r"]
+        agent = await AgentService().spawn(bot_id=bot["id"])
+        job_id = await insert_job(
+            tmp_path,
+            bot_id=bot["id"],
+            agent_id=agent.id,
+            text="run",
+        )
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        real_async_client = httpx.AsyncClient
+
+        def mock_client_factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+            kwargs.pop("timeout", None)
+            return real_async_client(
+                *args,
+                transport=httpx.MockTransport(handler),
+                timeout=10.0,
+                **kwargs,
+            )
+
+        monkeypatch.setattr(push_api.httpx, "AsyncClient", mock_client_factory)
+        scripted = function_model([{"kind": "text", "text": "done"}])
+
+        class _Watch:
+            def open_turn(self, turn_id: str, agent_id: str) -> None:
+                pass
+
+            def append(self, turn_id: str, text: str) -> None:
+                pass
+
+            def cancelled(self, turn_id: str) -> bool:
+                return False
+
+            def forget(self, turn_id: str) -> None:
+                pass
+
+        await TurnRunner(host.hub, PydanticAIRuntime(model=scripted), watch=_Watch()).run(job_id)
+        await notify.flush_push_dispatches()
+        assert seen, "a real turn must produce Live Activity pushes"
+        payloads = [json.loads(request.content) for request in seen]
+        assert all(payload["kind"] == "activity" for payload in payloads)
+        events = [payload["activity"]["event"] for payload in payloads]
+        assert events[0] == "update", events
+        assert events[-1] == "end", events
+        states = [payload["activity"]["content_state"] for payload in payloads]
+        assert states[0]["running_count"] >= 1
+        assert states[-1] == {
+            "running_count": 0,
+            "bot_name": "Builder",
+            "status": "idle",
+        }
+        assert all(set(state) <= {"running_count", "bot_name", "status"} for state in states)
+        assert all(payload["token"] == activity_token for payload in payloads)
+        async with open_session() as db:
+            row = await db.scalar(
+                select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+            )
+            assert row is not None
+            assert row.activity_token is None

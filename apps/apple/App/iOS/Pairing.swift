@@ -13,6 +13,12 @@ public final class PairingModel: ObservableObject {
 
     public init() {}
 
+    public func prefill(_ link: PairLink) {
+        rawLink = link.rawLinkString
+        candidate = link
+        errorMessage = nil
+    }
+
     public func consider(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         rawLink = trimmed
@@ -64,51 +70,54 @@ public struct PairingView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                if scanning {
-                    QRScannerView { code in
-                        scanning = false
-                        model.consider(code)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if scanning {
+                        QRScannerView { code in
+                            scanning = false
+                            model.consider(code)
+                        }
+                        .frame(height: 260)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        Button("Scan again") { scanning = true }
                     }
-                    .frame(height: 260)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                } else {
-                    Button("Scan again") { scanning = true }
-                }
-                TextField("Paste sevn://pair link", text: Binding(
-                    get: { model.rawLink },
-                    set: { model.consider($0) }
-                ))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder)
-                if let error = model.errorMessage {
-                    Text(error).foregroundStyle(.red)
-                }
-                if let candidate = model.candidate {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Host: \(model.hostName)").font(.headline)
-                        Text("Host ID: \(candidate.hostID)").font(.caption).monospaced()
-                        Text("Fingerprint: \(candidate.hostFingerprint)")
-                            .font(.caption)
-                            .monospaced()
-                        TextField("Device name", text: $deviceName)
-                            .textFieldStyle(.roundedBorder)
-                        Button("Confirm") {
-                            Task {
-                                if await model.confirm(deviceName: deviceName, app: app) != nil {
-                                    dismiss()
+                    TextField("Paste sevn://pair link", text: Binding(
+                        get: { model.rawLink },
+                        set: { model.consider($0) }
+                    ))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("pair-link-field")
+                    if let error = model.errorMessage {
+                        Text(error).foregroundStyle(.red)
+                    }
+                    if let candidate = model.candidate {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Host: \(model.hostName)").font(.headline)
+                            Text("Host ID: \(candidate.hostID)").font(.caption).monospaced()
+                            Text("Fingerprint: \(candidate.hostFingerprint)")
+                                .font(.caption)
+                                .monospaced()
+                            TextField("Device name", text: $deviceName)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Confirm") {
+                                Task {
+                                    if await model.confirm(deviceName: deviceName, app: app) != nil {
+                                        dismiss()
+                                    }
                                 }
                             }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(model.busy)
+                            .accessibilityIdentifier("pair-confirm")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.busy)
-                        .accessibilityIdentifier("pair-confirm")
                     }
                 }
-                Spacer()
+                .padding()
             }
-            .padding()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Pair a host")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

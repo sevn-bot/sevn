@@ -264,6 +264,25 @@ public enum NotificationContentBuilder {
         isFallback: true
     )
 
+    /// Apply an opened presentation to notification userInfo while stripping any
+    /// identifiers that arrived in the raw push payload.
+    public static func notificationUserInfo(
+        base: [AnyHashable: Any],
+        presentation: Presentation
+    ) -> [AnyHashable: Any] {
+        var info = base
+        for key in ["host_id", "bot_id", "agent_id"] {
+            info.removeValue(forKey: key)
+        }
+        info["sevn_fallback"] = presentation.isFallback ? "1" : "0"
+        if !presentation.isFallback {
+            info["host_id"] = presentation.hostID
+            info["bot_id"] = presentation.botID
+            info["agent_id"] = presentation.agentID
+        }
+        return info
+    }
+
     private static let replayLock = NSLock()
 
     /// Build the notification content from the APNs userInfo. Any failure shows the generic
@@ -506,5 +525,11 @@ public final class LiveActivityTokenRegistration: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return registered[deviceID]
+    }
+
+    public func forget(deviceID: String) {
+        lock.withLock {
+            _ = registered.removeValue(forKey: deviceID)
+        }
     }
 }

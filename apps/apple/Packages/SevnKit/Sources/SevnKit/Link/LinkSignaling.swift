@@ -18,6 +18,8 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
     private let onFailure: @Sendable (ConnectionError) -> Void
     private let continuation: AsyncStream<LinkSignalEvent>.Continuation
     private var pumpTask: Task<Void, Never>?
+    private let observerLock = NSLock()
+    private var candidateObserver: (source: any HostCandidateDelivering, id: UUID)?
 
     init(
         connection: any Connection,
@@ -35,11 +37,26 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
                 await self.handle(event)
             }
         }
+        if let source = connection as? any HostCandidateDelivering {
+            let continuation = self.continuation
+            Task { [weak self] in
+                let id = await source.addHostCandidateObserver { candidate in
+                    continuation.yield(.candidate(candidate))
+                }
+                self?.observerLock.withLock {
+                    self?.candidateObserver = (source, id)
+                }
+            }
+        }
     }
 
     deinit {
         continuation.finish()
         pumpTask?.cancel()
+        let observer = observerLock.withLock { candidateObserver }
+        if let observer {
+            Task { await observer.source.removeHostCandidateObserver(observer.id) }
+        }
     }
 
     public func sendOffer(sdp: String) {

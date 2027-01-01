@@ -2716,6 +2716,166 @@ public struct FilesList: Codable, Equatable, Sendable {
     }
 }
 
+public struct FilesUploadAppendParams: Codable, Equatable, Sendable {
+    public var data: String
+    public var op_id: String? = nil
+    public var upload_id: String
+
+    public init(data: String, op_id: String? = nil, upload_id: String) {
+        self.data = data
+        self.op_id = op_id
+        self.upload_id = upload_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case data = "data"
+        case op_id = "op_id"
+        case upload_id = "upload_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.data = try container.decode(String.self, forKey: .data)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+        self.upload_id = try container.decode(String.self, forKey: .upload_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(data, forKey: .data)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+        try container.encode(upload_id, forKey: .upload_id)
+    }
+}
+
+public struct FilesUploadAppendResult: Codable, Equatable, Sendable {
+    public var received: Int
+    public var upload_id: String
+
+    public init(received: Int, upload_id: String) {
+        self.received = received
+        self.upload_id = upload_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case received = "received"
+        case upload_id = "upload_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.received = try container.decode(Int.self, forKey: .received)
+        self.upload_id = try container.decode(String.self, forKey: .upload_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(received, forKey: .received)
+        try container.encode(upload_id, forKey: .upload_id)
+    }
+}
+
+public struct FilesUploadBeginParams: Codable, Equatable, Sendable {
+    public var bot_id: String
+    public var mime: String
+    public var name: String
+    public var op_id: String? = nil
+    public var size: Int? = nil
+
+    public init(bot_id: String, mime: String, name: String, op_id: String? = nil, size: Int? = nil) {
+        self.bot_id = bot_id
+        self.mime = mime
+        self.name = name
+        self.op_id = op_id
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+        case mime = "mime"
+        case name = "name"
+        case op_id = "op_id"
+        case size = "size"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+        self.mime = try container.decode(String.self, forKey: .mime)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+        self.size = try container.decodeIfPresent(Int.self, forKey: .size)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+        try container.encode(mime, forKey: .mime)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+        try container.encodeIfPresent(size, forKey: .size)
+    }
+}
+
+public struct FilesUploadBeginResult: Codable, Equatable, Sendable {
+    public var chunk_size: Int
+    public var received: Int
+    public var upload_id: String
+
+    public init(chunk_size: Int, received: Int, upload_id: String) {
+        self.chunk_size = chunk_size
+        self.received = received
+        self.upload_id = upload_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case chunk_size = "chunk_size"
+        case received = "received"
+        case upload_id = "upload_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.chunk_size = try container.decode(Int.self, forKey: .chunk_size)
+        self.received = try container.decode(Int.self, forKey: .received)
+        self.upload_id = try container.decode(String.self, forKey: .upload_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(chunk_size, forKey: .chunk_size)
+        try container.encode(received, forKey: .received)
+        try container.encode(upload_id, forKey: .upload_id)
+    }
+}
+
+public struct FilesUploadFinishParams: Codable, Equatable, Sendable {
+    public var op_id: String? = nil
+    public var upload_id: String
+
+    public init(op_id: String? = nil, upload_id: String) {
+        self.op_id = op_id
+        self.upload_id = upload_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case op_id = "op_id"
+        case upload_id = "upload_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+        self.upload_id = try container.decode(String.self, forKey: .upload_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+        try container.encode(upload_id, forKey: .upload_id)
+    }
+}
+
 public struct FilesUploadParams: Codable, Equatable, Sendable {
     public var bot_id: String
     public var data: String

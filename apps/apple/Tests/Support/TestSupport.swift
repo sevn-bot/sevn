@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SevnContracts
 import SevnKit
 
@@ -267,4 +268,67 @@ func temporaryEventLog() throws -> (EventLog, URL) {
         .appendingPathComponent("sevn-log-\(UUID().uuidString)", isDirectory: true)
     let log = try EventLog(directory: directory, hostID: "test")
     return (log, directory)
+}
+
+/// In-memory keychain used by logic tests so they do not depend on a login keychain.
+final class MemoryKeychain: KeychainClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    private(set) var deletedAccounts: [String] = []
+    private(set) var updatedAccounts: [String] = []
+    var failureStatus: OSStatus?
+
+    private func key(_ service: String, _ account: String, _ group: String?) -> String {
+        "\(service)\u{0}\(account)\u{0}\(group ?? "")"
+    }
+
+    func read(service: String, account: String, accessGroup: String?) throws -> Data? {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            return items[key(service, account, accessGroup)]
+        }
+    }
+
+    func save(_ data: Data, service: String, account: String, accessGroup: String?) throws {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            let itemKey = key(service, account, accessGroup)
+            if items[itemKey] != nil {
+                updatedAccounts.append(account)
+            }
+            items[itemKey] = data
+        }
+    }
+
+    func delete(service: String, account: String, accessGroup: String?) throws {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            deletedAccounts.append(account)
+            items.removeValue(forKey: key(service, account, accessGroup))
+        }
+    }
+
+    func accounts(service: String, accessGroup: String?) throws -> [String] {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            let prefix = "\(service)\u{0}"
+            let groupSuffix = "\u{0}\(accessGroup ?? "")"
+            return items.keys.compactMap { itemKey in
+                guard itemKey.hasPrefix(prefix), itemKey.hasSuffix(groupSuffix) else { return nil }
+                let rest = itemKey.dropFirst(prefix.count)
+                return String(rest.dropLast(groupSuffix.count))
+            }.sorted()
+        }
+    }
+
+    func resetActivity() {
+        lock.withLock {
+            deletedAccounts.removeAll()
+            updatedAccounts.removeAll()
+        }
+    }
+
+    func hasItem(service: String, account: String, accessGroup: String? = nil) -> Bool {
+        lock.withLock { items[key(service, account, accessGroup)] != nil }
+    }
 }
