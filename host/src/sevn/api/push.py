@@ -23,7 +23,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from sevn.config import Settings
 from sevn.contracts.errors import ProtocolError
-from sevn.contracts.methods import PushRegisterParams, PushRegisterResult
+from sevn.contracts.methods import (
+    PushRegisterActivityParams,
+    PushRegisterActivityResult,
+    PushRegisterParams,
+    PushRegisterResult,
+)
 from sevn.domain.ids import new_id
 from sevn.domain.session import open_session
 from sevn.identity import push_keys
@@ -43,17 +48,22 @@ from sevn.store.models import Device, PushRegistration
 __all__ = [
     "PushDelivery",
     "PushError",
+    "build_activity_delivery",
     "build_delivery",
+    "clean_live_activity_state",
+    "dispatch_live_activity",
     "dispatch_notifications",
     "live_activity_payload",
     "push_signing_message",
     "register",
+    "register_activity",
     "send_delivery",
     "sign_push_headers",
 ]
 
 _HTTP_TIMEOUT_S = 10.0
 _ALLOWED_LIVE_FIELDS = ("running_count", "bot_name", "status")
+_LIVE_TTL_S = 900
 
 
 class PushError(ProtocolError):
@@ -164,6 +174,56 @@ async def push_register(ctx: Ctx, params: PushRegisterParams) -> PushRegisterRes
         platform=params.platform,
     )
     return PushRegisterResult(device_id=device_id, registered=True)
+
+
+async def register_activity(device_id: str, activity_token: str) -> PushRegistration:
+    """Store the device's Live Activity push token (plan 0090 D5). Never logs the token."""
+    cleaned = activity_token.strip()[:512] if activity_token.strip() else None
+    if cleaned is None:
+        raise PushError("invalid_params", "activity_token must not be empty")
+    now = utcnow()
+    async with open_session() as session:
+        device = await session.get(Device, device_id)
+        if device is None or device.revoked_at is not None:
+            raise PushError("not_found", f"device not found: {device_id}")
+        row = await session.scalar(
+            select(PushRegistration).where(PushRegistration.device_id == device_id)
+        )
+        if row is None:
+            row = PushRegistration(
+                id=new_id("push_"),
+                device_id=device_id,
+                pubkey_x25519=device.pubkey_x25519,
+                token=None,
+                activity_token=cleaned,
+                platform=device.platform or "ios",
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+        else:
+            row.activity_token = cleaned
+            row.updated_at = now
+        await session.commit()
+        return row
+
+
+@method(
+    "push.register_activity",
+    params=PushRegisterActivityParams,
+    result=PushRegisterActivityResult,
+    mutating=True,
+)
+async def push_register_activity(
+    ctx: Ctx, params: PushRegisterActivityParams
+) -> PushRegisterActivityResult:
+    device_id = ctx.device_id
+    if device_id is None or device_id == "":
+        raise PushError("invalid_params", "activity registration requires a paired device")
+    if params.device_id != device_id:
+        raise PushError("forbidden", "activity registration is for the authenticated device")
+    await register_activity(device_id, params.activity_token)
+    return PushRegisterActivityResult(device_id=device_id, registered=True)
 
 
 def build_delivery(
@@ -310,13 +370,8 @@ async def dispatch_notifications(
     return delivered
 
 
-def live_activity_payload(
-    envelope: Mapping[str, object], state: Mapping[str, object]
-) -> dict[str, object]:
-    """An APNs Live Activity update carrying only non-sensitive ``content-state`` (D25).
-
-    Unknown/unsafe keys (text, titles, message bodies) are refused, never silently copied.
-    """
+def clean_live_activity_state(state: Mapping[str, object]) -> dict[str, object]:
+    """Validate and copy only the D5 content-state fields (never message text)."""
     unknown = set(state) - set(_ALLOWED_LIVE_FIELDS)
     if unknown or not state:
         raise ValueError("live activity state has fields outside the non-sensitive allowlist")
@@ -336,14 +391,151 @@ def live_activity_payload(
         if not isinstance(status, str) or not status.strip() or len(status) > 32:
             raise ValueError("status must be a non-empty string up to 32 chars")
         cleaned["status"] = status
+    return cleaned
+
+
+def live_activity_payload(
+    envelope: Mapping[str, object],
+    state: Mapping[str, object],
+    *,
+    event: str = "update",
+    now: int | None = None,
+    stale_seconds: int = _LIVE_TTL_S,
+) -> dict[str, object]:
+    """An APNs Live Activity update carrying only non-sensitive ``content-state`` (D25).
+
+    Unknown/unsafe keys (text, titles, message bodies) are refused, never silently copied.
+    """
+    if event not in {"update", "end"}:
+        raise ValueError("live activity event must be update or end")
+    if stale_seconds <= 0 or stale_seconds > 86_400:
+        raise ValueError("stale_seconds must be positive")
+    cleaned = clean_live_activity_state(state)
+    timestamp = int(time.time()) if now is None else int(now)
     return {
         "aps": {
             "content-state": cleaned,
-            "event": "update",
-            "timestamp": int(time.time()),
+            "event": event,
+            "timestamp": timestamp,
+            "stale-date": timestamp + stale_seconds,
         },
         "sevn": dict(envelope),
     }
+
+
+def build_activity_delivery(
+    *,
+    identity: HostIdentity,
+    host_key: HostPushKey,
+    edge_url: str,
+    device_id: str,
+    device_pubkey_x25519: str,
+    activity_token: str,
+    event: str,
+    state: Mapping[str, object],
+    priority: int | None = None,
+    now: int | None = None,
+) -> PushDelivery:
+    """Seal and sign one Live Activity push request for the edge (plan 0090 D5)."""
+    if event not in {"update", "end"}:
+        raise ValueError("live activity event must be update or end")
+    cleaned = clean_live_activity_state(state)
+    chosen = priority if priority is not None else (10 if event == "end" else 5)
+    if chosen not in {5, 10}:
+        raise ValueError("live activity priority must be 5 or 10")
+    if not activity_token.strip():
+        raise ValueError("activity_token is required")
+    base = edge_url.strip().rstrip("/")
+    if not base.startswith(("https://", "http://")):
+        raise ValueError("edge_url must be an http:// or https:// URL")
+    raw_pub = _x25519_public(device_pubkey_x25519)
+    ts = int(time.time()) if now is None else int(now)
+    envelope = push_keys.build_envelope(
+        host_key,
+        raw_pub,
+        kid=device_id,
+        plaintext={"event": event, "content_state": cleaned},
+        ts=ts,
+    )
+    payload: dict[str, object] = {
+        "device_id": device_id,
+        "kind": "activity",
+        "token": activity_token.strip(),
+        "activity": {
+            "event": event,
+            "content_state": cleaned,
+            "timestamp": ts,
+            "stale_date": ts + _LIVE_TTL_S,
+            "priority": chosen,
+        },
+        "envelope": envelope,
+    }
+    body = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    headers = {"Content-Type": "application/json", **sign_push_headers(identity, body, ts=ts)}
+    return PushDelivery(url=f"{base}/v1/push", headers=headers, body=body, envelope=envelope)
+
+
+async def dispatch_live_activity(
+    hub: Hub,
+    *,
+    device_id: str,
+    event: str,
+    state: Mapping[str, object],
+    priority: int | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> int:
+    """Send one Live Activity update to a device that registered an activity token (D5)."""
+    edge_url = Settings.load().edge.url
+    if edge_url is None:
+        return 0
+    try:
+        async with open_session() as session:
+            row = await session.scalar(
+                select(PushRegistration)
+                .join(Device, Device.id == PushRegistration.device_id)
+                .where(PushRegistration.device_id == device_id)
+                .where(Device.revoked_at.is_(None))
+            )
+    except SQLAlchemyError:
+        logger.warning("live activity lookup failed")
+        return 0
+    if (
+        row is None
+        or not isinstance(row.pubkey_x25519, str)
+        or not row.pubkey_x25519
+        or not isinstance(row.activity_token, str)
+        or not row.activity_token
+    ):
+        return 0
+    try:
+        host_key = await asyncio.to_thread(push_key_from_settings)
+        delivery = build_activity_delivery(
+            identity=hub.identity,
+            host_key=host_key,
+            edge_url=edge_url,
+            device_id=device_id,
+            device_pubkey_x25519=row.pubkey_x25519,
+            activity_token=row.activity_token,
+            event=event,
+            state=state,
+            priority=priority,
+        )
+    except (PushError, ValueError, CryptoError):
+        return 0
+    own_client = client is None
+    caller = client if client is not None else httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S)
+    try:
+        status = await send_delivery(delivery, client=caller)
+    except (httpx.HTTPError, OSError):
+        logger.warning("live activity delivery failed")
+        return 0
+    finally:
+        if own_client:
+            await caller.aclose()
+    if 200 <= status < 300:
+        return 1
+    logger.warning("live activity delivery failed: {error}", error=status)
+    return 0
 
 
 def notification_payload(envelope: Mapping[str, object]) -> dict[str, object]:

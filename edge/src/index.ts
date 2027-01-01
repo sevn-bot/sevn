@@ -8,7 +8,12 @@ import type { EdgeEnv } from "./env.ts";
 import { MAX_HOOK_BODY } from "./hooks.ts";
 import { HostDO } from "./host_do.ts";
 import { log } from "./log.ts";
-import { parsePushRequest, sendApns } from "./push.ts";
+import {
+  parseActivityRequest,
+  parsePushRequest,
+  sendApns,
+  sendApnsLiveActivity,
+} from "./push.ts";
 import { verifyHostHttp } from "./signal.ts";
 import { mintCredentials, TurnConfigError } from "./turn.ts";
 
@@ -155,8 +160,13 @@ async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
   } catch {
     return json({ error: "invalid_envelope" }, 400);
   }
-  const push = parsePushRequest(parsed);
-  if (push === null) {
+  const isActivity =
+    typeof parsed === "object" &&
+    parsed !== null &&
+    (parsed as Record<string, unknown>).kind === "activity";
+  const activity = isActivity ? parseActivityRequest(parsed) : null;
+  const push = isActivity ? null : parsePushRequest(parsed);
+  if ((isActivity && activity === null) || (!isActivity && push === null)) {
     return json({ error: "invalid_envelope" }, 400);
   }
   // The APNs key stays in Worker secrets; dispatch when the operator has configured it.
@@ -164,11 +174,19 @@ async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
     env.APNS_KEY_P8 && env.APNS_KEY_ID && env.APNS_TEAM_ID && env.APNS_TOPIC,
   );
   if (apnsConfigured) {
-    if (push.token === null || push.token === "") {
+    const token = activity !== null ? activity.token : (push?.token ?? null);
+    if (token === null || token === "") {
       return json({ error: "missing_token" }, 400);
     }
     try {
-      const response = await sendApns(env, push.token, push.envelope);
+      let response: Response;
+      if (activity !== null) {
+        response = await sendApnsLiveActivity(env, token, activity);
+      } else if (push !== null) {
+        response = await sendApns(env, token, push.envelope);
+      } else {
+        return json({ error: "invalid_envelope" }, 400);
+      }
       if (!response.ok) {
         log("push.apns_failed", {
           host_id: hostAuth.hostId,

@@ -10,5 +10,6 @@ export type EdgeEnv = {
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
   APNS_TOPIC?: string;
+  APNS_LIVE_ACTIVITY_TOPIC?: string;
   APNS_BASE_URL?: string;
 };

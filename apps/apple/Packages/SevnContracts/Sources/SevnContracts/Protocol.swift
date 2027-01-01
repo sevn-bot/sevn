@@ -2716,6 +2716,80 @@ public struct FilesList: Codable, Equatable, Sendable {
     }
 }
 
+public struct FilesUploadParams: Codable, Equatable, Sendable {
+    public var bot_id: String
+    public var data: String
+    public var mime: String
+    public var name: String
+    public var op_id: String? = nil
+
+    public init(bot_id: String, data: String, mime: String, name: String, op_id: String? = nil) {
+        self.bot_id = bot_id
+        self.data = data
+        self.mime = mime
+        self.name = name
+        self.op_id = op_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bot_id = "bot_id"
+        case data = "data"
+        case mime = "mime"
+        case name = "name"
+        case op_id = "op_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.bot_id = try container.decode(String.self, forKey: .bot_id)
+        self.data = try container.decode(String.self, forKey: .data)
+        self.mime = try container.decode(String.self, forKey: .mime)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(bot_id, forKey: .bot_id)
+        try container.encode(data, forKey: .data)
+        try container.encode(mime, forKey: .mime)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+    }
+}
+
+public struct FilesUploadResult: Codable, Equatable, Sendable {
+    public var attachment_id: String
+    public var path: String
+    public var size: Int
+
+    public init(attachment_id: String, path: String, size: Int) {
+        self.attachment_id = attachment_id
+        self.path = path
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case attachment_id = "attachment_id"
+        case path = "path"
+        case size = "size"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.attachment_id = try container.decode(String.self, forKey: .attachment_id)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.size = try container.decode(Int.self, forKey: .size)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(attachment_id, forKey: .attachment_id)
+        try container.encode(path, forKey: .path)
+        try container.encode(size, forKey: .size)
+    }
+}
+
 public struct FleetBot: Codable, Equatable, Sendable {
     public var avatar: String
     public var id: String
@@ -5514,6 +5588,65 @@ public struct ProfileResult: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(profile, forKey: .profile)
         try container.encode(sources, forKey: .sources)
+    }
+}
+
+public struct PushRegisterActivityParams: Codable, Equatable, Sendable {
+    public var activity_token: String
+    public var device_id: String
+    public var op_id: String? = nil
+
+    public init(activity_token: String, device_id: String, op_id: String? = nil) {
+        self.activity_token = activity_token
+        self.device_id = device_id
+        self.op_id = op_id
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case activity_token = "activity_token"
+        case device_id = "device_id"
+        case op_id = "op_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.activity_token = try container.decode(String.self, forKey: .activity_token)
+        self.device_id = try container.decode(String.self, forKey: .device_id)
+        self.op_id = try container.decodeIfPresent(String.self, forKey: .op_id)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(activity_token, forKey: .activity_token)
+        try container.encode(device_id, forKey: .device_id)
+        try container.encodeIfPresent(op_id, forKey: .op_id)
+    }
+}
+
+public struct PushRegisterActivityResult: Codable, Equatable, Sendable {
+    public var device_id: String
+    public var registered: Bool = true
+
+    public init(device_id: String, registered: Bool = true) {
+        self.device_id = device_id
+        self.registered = registered
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case device_id = "device_id"
+        case registered = "registered"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.device_id = try container.decode(String.self, forKey: .device_id)
+        self.registered = try container.decodeIfPresent(Bool.self, forKey: .registered) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(device_id, forKey: .device_id)
+        try container.encode(registered, forKey: .registered)
     }
 }
 

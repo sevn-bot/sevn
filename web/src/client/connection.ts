@@ -777,6 +777,18 @@ export type MethodParams = PanelParams & {
     platform?: string;
     op_id?: string;
   };
+  "push.register_activity": {
+    device_id: string;
+    activity_token: string;
+    op_id?: string;
+  };
+  "files.upload": {
+    bot_id: string;
+    name: string;
+    mime: string;
+    data: string;
+    op_id?: string;
+  };
   "devices.self": Record<string, never>;
   "device_grants.list": { device_id?: string; bot_id?: string };
   "device_grants.grant": {
@@ -950,6 +962,8 @@ export type MethodResult = PanelMethods & {
   "devices.rename": DeviceRecord;
   "devices.revoke": DeviceRecord;
   "push.register": { device_id: string; registered: boolean };
+  "push.register_activity": { device_id: string; registered: boolean };
+  "files.upload": { attachment_id: string; path: string; size: number };
   "devices.self": DeviceRecord;
   "device_grants.list": { grants: DeviceGrantRecord[] };
   "device_grants.grant": DeviceGrantRecord;

@@ -161,6 +161,11 @@ export const methods = {
     params: "WorkspacePath",
     result: "FilePreview",
   },
+  "files.upload": {
+    mutating: true,
+    params: "FilesUploadParams",
+    result: "FilesUploadResult",
+  },
   "fleet.brief": {
     mutating: false,
     params: "FleetBriefParams",
@@ -305,6 +310,11 @@ export const methods = {
     mutating: true,
     params: "PushRegisterParams",
     result: "PushRegisterResult",
+  },
+  "push.register_activity": {
+    mutating: true,
+    params: "PushRegisterActivityParams",
+    result: "PushRegisterActivityResult",
   },
   "routines.cancel": {
     mutating: true,
