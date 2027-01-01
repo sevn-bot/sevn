@@ -86,7 +86,8 @@ test-apple: build-xcframework
 	cargo build --manifest-path link/Cargo.toml --bin sevn-link && \
 	SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_LIVE="$(LIVE)" xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= && \
 	$(MAKE) --no-print-directory build-apple && \
-	apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app
+	apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app && \
+	$(MAKE) --no-print-directory test-link-ios
 
 build-apple: build-xcframework
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \

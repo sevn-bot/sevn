@@ -1491,3 +1491,143 @@ def test_pair_hello_disconnect_and_timeout_cancel_host(
         )
         assert expired_cancel == {"t": "pair.cancel", "peer": expiring_request["peer"]}
         host.close()
+
+
+def test_live_activity_push_validation_and_dispatch(tmp_path: Path) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from main import parse_activity_push
+
+    requests: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("content-length", "0"))
+            body = self.rfile.read(length).decode()
+            requests.append(
+                {
+                    "path": self.path,
+                    "headers": {key.lower(): value for key, value in self.headers.items()},
+                    "body": body,
+                }
+            )
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    try:
+        envelope = {
+            "v": 1,
+            "kid": "dev_phone",
+            "ts": 1800000000,
+            "exp": 1800003600,
+            "n": b64u(b"n" * 24),
+            "ct": b64u(b"c" * 32),
+        }
+        good = {
+            "kind": "activity",
+            "device_id": "dev_phone",
+            "token": "activity-token-1",
+            "activity": {
+                "event": "end",
+                "priority": 10,
+                "timestamp": 1800000000,
+                "stale_date": 1800000900,
+                "content_state": {
+                    "running_count": 0,
+                    "bot_name": "Builder",
+                    "status": "idle",
+                },
+            },
+            "envelope": envelope,
+        }
+        assert parse_activity_push(good) is not None
+        assert parse_activity_push({**good, "kind": "notification"}) is None
+        assert (
+            parse_activity_push(
+                {
+                    **good,
+                    "activity": {
+                        **good["activity"],
+                        "content_state": {"running_count": 1, "text": "secret"},
+                    },
+                }
+            )
+            is None
+        )
+        assert (
+            parse_activity_push(
+                {
+                    **good,
+                    "activity": {**good["activity"], "event": "start"},
+                }
+            )
+            is None
+        )
+        with running_edge(
+            tmp_path,
+            apns={
+                "key_p8": pem,
+                "key_id": "key123",
+                "team_id": "team123",
+                "topic": "bot.sevn.app",
+                "base_url": f"http://127.0.0.1:{server.server_address[1]}",
+            },
+        ) as edge:
+            host_key = Ed25519PrivateKey.generate()
+            edge.register_host(HOST_ID, b64u(raw_public(host_key)))
+            body = json.dumps(good)
+            ts = int(time.time())
+            response = httpx.post(
+                f"{edge.http}/v1/push",
+                content=body,
+                headers={
+                    "X-Sevn-Host": HOST_ID,
+                    "X-Sevn-Ts": str(ts),
+                    "X-Sevn-Sig": sign(
+                        host_key,
+                        f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
+                    ),
+                },
+                timeout=5.0,
+            )
+            assert response.status_code == 202
+            deadline = time.monotonic() + 3
+            while len(requests) < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(requests) == 1
+            sent = requests[0]
+            assert sent["path"] == "/3/device/activity-token-1"
+            assert sent["headers"]["apns-push-type"] == "liveactivity"
+            assert sent["headers"]["apns-topic"] == "bot.sevn.app.push-type.liveactivity"
+            assert sent["headers"]["apns-priority"] == "10"
+            payload = json.loads(sent["body"])
+            assert payload["aps"] == {
+                "timestamp": 1800000000,
+                "event": "end",
+                "content-state": {
+                    "running_count": 0,
+                    "bot_name": "Builder",
+                    "status": "idle",
+                },
+                "stale-date": 1800000900,
+            }
+            assert payload["sevn"] == envelope
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

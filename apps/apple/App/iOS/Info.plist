@@ -28,5 +28,31 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the pairing QR code shown by sevn on your computer.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>SevnKeychainAccessGroup</key>
+	<string>$(AppIdentifierPrefix)bot.sevn.shared</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>bot.sevn.app.refresh</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>bot.sevn.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>sevn</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

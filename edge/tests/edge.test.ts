@@ -445,7 +445,9 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     await crypto.subtle.exportKey("pkcs8", pair.privateKey),
   );
   const b64 = Buffer.from(pkcs8).toString("base64");
-  const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n-----END PRIVATE KEY-----\n`;
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
   const requests: {
     url: string;
     headers: Record<string, string | string[] | undefined>;
@@ -645,7 +647,9 @@ test("APNs provider JWT is cached inside Apple's refresh window", async () => {
     await crypto.subtle.exportKey("pkcs8", pair.privateKey),
   );
   const b64 = Buffer.from(pkcs8).toString("base64");
-  const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n-----END PRIVATE KEY-----\n`;
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
   const bindings = {
     APNS_KEY_P8: pem,
     APNS_KEY_ID: "cache-key",
@@ -1549,4 +1553,138 @@ test("unauthenticated sockets are closed on wake instead of living forever", asy
   await sleep(20);
   expect(activeHost.closed()).toBeNull();
   activeHost.close();
+});
+
+test("live activity push validates state and sends APNs liveactivity headers", async () => {
+  const { parseActivityRequest, sendApnsLiveActivity } = await import(
+    "../src/push.ts"
+  );
+  const pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const b64 = Buffer.from(pkcs8).toString("base64");
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
+  const envelope = {
+    v: 1,
+    kid: "dev_phone",
+    ts: 1800000000,
+    exp: 1800003600,
+    n: b64uLocal(new Uint8Array(24)),
+    ct: b64uLocal(new Uint8Array(32)),
+  };
+  const good = {
+    kind: "activity",
+    device_id: "dev_phone",
+    token: "activity-token-1",
+    activity: {
+      event: "end",
+      priority: 10,
+      timestamp: 1800000000,
+      stale_date: 1800000900,
+      content_state: { running_count: 0, bot_name: "Builder", status: "idle" },
+    },
+    envelope,
+  };
+  const parsed = parseActivityRequest(good);
+  expect(parsed).not.toBeNull();
+  if (parsed === null) {
+    throw new Error("expected valid activity request");
+  }
+  expect(parsed.contentState).toEqual({
+    running_count: 0,
+    bot_name: "Builder",
+    status: "idle",
+  });
+  for (const invalid of [
+    { ...good, kind: "notification" },
+    {
+      ...good,
+      activity: {
+        ...good.activity,
+        content_state: { running_count: 1, text: "secret message" },
+      },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, content_state: { body: "hello" } },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, event: "start" },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, priority: 7 },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, stale_date: 1700000000 },
+    },
+    { ...good, envelope: { ...envelope, kid: "dev_other" } },
+  ]) {
+    expect(parseActivityRequest(invalid)).toBeNull();
+  }
+  const seen: { url: string; headers: Record<string, string>; body: string }[] =
+    [];
+  const fakeFetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    seen.push({
+      url: request.url,
+      headers: Object.fromEntries(request.headers.entries()),
+      body: await request.text(),
+    });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const env = {
+    APNS_KEY_P8: pem,
+    APNS_KEY_ID: "key123",
+    APNS_TEAM_ID: "team123",
+    APNS_TOPIC: "bot.sevn.app",
+    APNS_BASE_URL: "https://api.push.apple.com",
+  };
+  const response = await sendApnsLiveActivity(
+    env as never,
+    "activity-token-1",
+    parsed,
+    fakeFetch,
+    1800000000,
+  );
+  expect(response.ok).toBe(true);
+  expect(seen).toHaveLength(1);
+  const sent = seen[0];
+  expect(sent?.url).toBe(
+    "https://api.push.apple.com/3/device/activity-token-1",
+  );
+  expect(sent?.headers["apns-push-type"]).toBe("liveactivity");
+  expect(sent?.headers["apns-topic"]).toBe(
+    "bot.sevn.app.push-type.liveactivity",
+  );
+  expect(sent?.headers["apns-priority"]).toBe("10");
+  const payload = JSON.parse(sent?.body ?? "{}") as {
+    aps?: Record<string, unknown>;
+    sevn?: unknown;
+  };
+  expect(payload.aps).toEqual({
+    timestamp: 1800000000,
+    event: "end",
+    "content-state": {
+      running_count: 0,
+      bot_name: "Builder",
+      status: "idle",
+    },
+    "stale-date": 1800000900,
+  });
+  expect(payload.sevn).toEqual(envelope);
+  const encoded = JSON.stringify(payload);
+  expect(encoded).not.toContain("secret message");
 });

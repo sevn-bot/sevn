@@ -584,3 +584,398 @@ def test_push_key_creation_is_serialized_under_concurrency() -> None:
         keys = list(pool.map(lambda _index: push_keys.load_or_create_push(_Store()), range(8)))
     assert len({key.public_key for key in keys}) == 1
     assert len(store) == 1
+
+
+# --- Plan 0090 W3: subscriptions per device, Live Activities and migration ----------------
+
+DEVICE_SCOPES = {"member"}
+
+
+def _remote_session(host: Any, *, device_id: str, scope: str = "member") -> Any:
+    from sevn.protocol.session import Session
+
+    return Session.for_test(scope=scope, loopback=False, hub=host.hub, device_id=device_id)
+
+
+async def _dispatch(session: Any, method: str, params: dict[str, Any]) -> Any:
+    from sevn.contracts.frames import Req
+    from sevn.protocol.registry import dispatch
+
+    return await dispatch(session, Req(t="req", id="1", m=method, p=params))
+
+
+async def test_push_register_per_device(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each paired device registers its own APNs token and the host sends each its own."""
+    import httpx
+    from sevn.api import push as push_api
+    from sevn.domain.session import open_session
+    from sevn.identity import push_keys
+    from sevn.store.models import PushRegistration
+    from sqlalchemy import select
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+
+        async def pair_device_with_x25519() -> tuple[str, bytes]:
+            started = await start_pairing(owner, scope="member")
+            device = new_device()
+            sk, pk = _x25519_keypair()
+            frame = complete_frame(started["ticket"], device)
+            frame["device_pubkey_x25519"] = push_keys.b64u(pk)
+            paired = await complete(host, frame)
+            return paired.device_id, sk
+
+        device_a, _ = await pair_device_with_x25519()
+        device_b, _ = await pair_device_with_x25519()
+        token_a = secrets.token_urlsafe(16)
+        token_b = secrets.token_urlsafe(16)
+        session_a = _remote_session(host, device_id=device_a)
+        session_b = _remote_session(host, device_id=device_b)
+        res_a = await _dispatch(
+            session_a,
+            "push.register",
+            {"token": token_a, "platform": "ios", "op_id": "op_a"},
+        )
+        res_b = await _dispatch(
+            session_b,
+            "push.register",
+            {"token": token_b, "platform": "ios", "op_id": "op_b"},
+        )
+        assert res_a.e is None and res_a.r["device_id"] == device_a, res_a
+        assert res_b.e is None and res_b.r["device_id"] == device_b, res_b
+        # A device cannot register for another device.
+        cross = await _dispatch(
+            session_a,
+            "push.register_activity",
+            {
+                "device_id": device_b,
+                "activity_token": secrets.token_urlsafe(16),
+                "op_id": "op_cross",
+            },
+        )
+        assert cross.e is not None and cross.e.code == "forbidden", cross
+        async with open_session() as session:
+            rows = list(await session.scalars(select(PushRegistration)))
+        by_device = {row.device_id: row for row in rows}
+        assert by_device[device_a].token == token_a
+        assert by_device[device_b].token == token_b
+        # Re-registering updates the same row rather than creating another recipient.
+        token_a2 = secrets.token_urlsafe(16)
+        res_a2 = await _dispatch(
+            session_a,
+            "push.register",
+            {"token": token_a2, "platform": "ios", "op_id": "op_a2"},
+        )
+        assert res_a2.e is None
+        async with open_session() as session:
+            rows = list(await session.scalars(select(PushRegistration)))
+        assert len(rows) == 2
+        assert next(row for row in rows if row.device_id == device_a).token == token_a2
+
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            delivered = await push_api.dispatch_notifications(
+                host.hub,
+                bot_id="bot_1",
+                agent_id="agent_1",
+                title="Builder",
+                body="The build finished.",
+                seq=3,
+                client=client,
+            )
+        assert delivered == 2
+        payloads = [json.loads(request.content) for request in seen]
+        assert {payload["device_id"] for payload in payloads} == {device_a, device_b}
+        tokens = {payload["device_id"]: payload["token"] for payload in payloads}
+        assert tokens[device_a] == token_a2
+        assert tokens[device_b] == token_b
+        for request in seen:
+            assert b"The build finished" not in request.content
+
+
+async def test_silent_runs_never_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sevn import notify
+    from support.memory import memory_host
+    from support.pairing import complete, complete_frame, new_device, owner_client, start_pairing
+
+    seen: list[str] = []
+
+    async def fail_dispatch(*_args: Any, **_kwargs: Any) -> int:
+        seen.append("dispatched")
+        return 1
+
+    monkeypatch.setattr(notify, "dispatch_notifications", fail_dispatch)
+    async with memory_host(tmp_path, monkeypatch) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        paired = await complete(host, complete_frame(started["ticket"], new_device()))
+
+        async def silent(_body: str) -> Literal["silent"]:
+            return "silent"
+
+        # The judge says silent: no notification event and no delivery.
+        await notify.publish_turn_notification(
+            host.hub,
+            bot_id="bot_1",
+            agent_id="agent_1",
+            title="Builder",
+            body="Nothing to report.",
+            enabled=True,
+            silent=False,
+            judge=silent,
+        )
+        await notify.flush_push_dispatches()
+
+        # An explicitly silent run never pushes, even if the judge would rate it urgent.
+        async def urgent(_body: str) -> Literal["urgent"]:
+            return "urgent"
+
+        await notify.publish_turn_notification(
+            host.hub,
+            bot_id="bot_1",
+            agent_id="agent_1",
+            title="Builder",
+            body="Quiet run.",
+            enabled=True,
+            silent=True,
+            judge=urgent,
+        )
+        await notify.flush_push_dispatches()
+        # A failed routine is the one silent result that still notifies.
+        assert paired.device_id
+        assert seen == []
+
+
+async def test_notify_via_edge_sealed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A normal notification is sealed per device and POSTed to the edge (D4, D7)."""
+    import httpx
+    from sevn import notify
+    from sevn.api import push as push_api
+    from sevn.identity import push_keys
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        device_sk, device_pk = _x25519_keypair()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys.b64u(device_pk)
+        paired = await complete(host, frame)
+        token = secrets.token_urlsafe(16)
+        await push_api.register(paired.device_id, token=token, platform="ios")
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        real_dispatch = notify.dispatch_notifications
+
+        async def dispatch_with_mock_edge(hub: Any, **kwargs: Any) -> int:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await real_dispatch(hub, client=client, **kwargs)
+
+        monkeypatch.setattr(notify, "dispatch_notifications", dispatch_with_mock_edge)
+
+        async def normal(_body: str) -> Literal["normal"]:
+            return "normal"
+
+        with canary() as probe:
+            secret_text = probe.value
+            await notify.publish_turn_notification(
+                host.hub,
+                bot_id="bot_1",
+                agent_id="agent_1",
+                title="Builder",
+                body=f"The build finished: {secret_text}",
+                enabled=True,
+                silent=False,
+                judge=normal,
+            )
+            await notify.flush_push_dispatches()
+            for request in seen:
+                probe.note_edge_request(
+                    json.dumps(
+                        {
+                            "url": str(request.url),
+                            "headers": dict(request.headers),
+                            "body": request.content.decode(),
+                        }
+                    )
+                )
+            probe.assert_absent(probe.value)
+        assert len(seen) == 1
+        payload = json.loads(seen[0].content)
+        assert payload["device_id"] == paired.device_id
+        assert payload["token"] == token
+        assert secret_text not in seen[0].content.decode()
+        opened, _ts = push_keys.open_envelope(
+            device_sk,
+            payload["envelope"],
+            host_pubkey_x25519=push_api.push_key_from_settings().public_key,
+            kid=paired.device_id,
+            now=int(payload["envelope"]["ts"]) + 1,
+        )
+        assert opened["body"].startswith("The build finished")
+        assert secret_text not in opened["body"]
+        assert opened["seq"] > 0
+
+
+async def test_live_activity_registration_and_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D5: activity tokens register per device and updates carry only non-sensitive state."""
+    import httpx
+    from sevn.api import push as push_api
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        _sk, pk = _x25519_keypair()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys_b64(pk)
+        paired = await complete(host, frame)
+        activity_token = secrets.token_urlsafe(16)
+        session = _remote_session(host, device_id=paired.device_id)
+        res = await _dispatch(
+            session,
+            "push.register_activity",
+            {
+                "device_id": paired.device_id,
+                "activity_token": activity_token,
+                "op_id": "op_act",
+            },
+        )
+        assert res.e is None and res.r["registered"] is True, res
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        secret = secrets.token_urlsafe(24)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            delivered = await push_api.dispatch_live_activity(
+                host.hub,
+                device_id=paired.device_id,
+                event="end",
+                state={
+                    "running_count": 0,
+                    "bot_name": "Builder",
+                    "status": "idle",
+                },
+                client=client,
+            )
+        assert delivered == 1
+        request = seen[0]
+        assert str(request.url) == "https://edge.example/v1/push"
+        assert request.headers["x-sevn-host"] == host.hub.identity.host_id
+        body = json.loads(request.content)
+        assert body["kind"] == "activity"
+        assert body["token"] == activity_token
+        assert body["activity"]["event"] == "end"
+        assert body["activity"]["priority"] == 10
+        assert body["activity"]["content_state"] == {
+            "running_count": 0,
+            "bot_name": "Builder",
+            "status": "idle",
+        }
+        assert secret not in request.content.decode()
+        # Loose message text can never enter content-state through the helper either.
+        with pytest.raises(ValueError):
+            push_api.build_activity_delivery(
+                identity=host.hub.identity,
+                host_key=push_api.push_key_from_settings(),
+                edge_url="https://edge.example",
+                device_id=paired.device_id,
+                device_pubkey_x25519=push_keys_b64(pk),
+                activity_token=activity_token,
+                event="update",
+                state={"running_count": 1, "text": secret},
+            )
+
+
+def push_keys_b64(data: bytes) -> str:
+    from sevn.identity import push_keys
+
+    return push_keys.b64u(data)
+
+
+def test_upgrade_from_previous_head_keeps_push_rows(tmp_path: Path) -> None:
+    """K-MIG: a database at 0022 with a push registration upgrades to 0023 intact."""
+    import sqlite3
+
+    from alembic import command
+    from sevn.store.db import _alembic_config
+    from support.migrations import down_revision_of, revision_ending, script_head
+
+    activity_revision = revision_ending("_push_activity")
+    db = tmp_path / "sevn.db"
+    cfg = _alembic_config()
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db}")
+    command.upgrade(cfg, down_revision_of(activity_revision))
+    stamp = "2026-12-01 09:00:00.000000+00:00"
+    with sqlite3.connect(db) as connection:
+        connection.execute(
+            "INSERT INTO devices (id, name, platform, pubkey_ed25519, scope, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            ("dev_old", "Phone", "ios", "pk", "member", stamp),
+        )
+        connection.execute(
+            "INSERT INTO push_registrations"
+            " (id, device_id, pubkey_x25519, token, platform, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("push_old", "dev_old", "x", "token_old", "ios", stamp, stamp),
+        )
+    command.upgrade(cfg, "head")
+    with sqlite3.connect(db) as connection:
+        version = connection.execute("SELECT version_num FROM alembic_version").fetchall()
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(push_registrations)")}
+        row = connection.execute(
+            "SELECT id, device_id, token, activity_token FROM push_registrations"
+        ).fetchall()
+    assert version == [(script_head(),)]
+    assert "activity_token" in columns
+    assert row == [("push_old", "dev_old", "token_old", None)]
