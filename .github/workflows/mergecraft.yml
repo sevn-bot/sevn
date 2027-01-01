@@ -5,10 +5,11 @@
 # Backup: when that run fails without posting a verdict on a pull request (for
 # example, the Go plan's usage limit is reached), .github/scripts/
 # mergecraft_sdk_review.py reviews it through mergeCraft's OpenAI Agents SDK
-# integration on the runner, using the OPENAI_API_KEY secret with OpenAI's
-# regular API, not the Codex CLI. The model defaults to openai/gpt-5.6-terra;
-# set the MERGECRAFT_AGENTS_SDK_MODEL repository variable to change it. Without
-# the secret the backup is skipped.
+# integration on the runner. It defaults to OpenCode's free model with the same
+# OpenCode Go subscription key, which does not count against the weekly usage
+# limit; set MERGECRAFT_AGENTS_SDK_MODEL to an openai/... model to use the
+# OPENAI_API_KEY secret with OpenAI's regular API instead. Without the secret
+# the backup is skipped.
 # The pin is the v0.1.0a7 release commit; its action.yml pins the signed reviewer
 # image by digest. Bump it with docs/upgrade.md in alexhawat/mergeCraft.
 #
@@ -210,14 +211,16 @@ jobs:
           python3 -I -m venv "${RUNNER_TEMP}/mergecraft-sdk"
           "${RUNNER_TEMP}/mergecraft-sdk/bin/pip" install --quiet 'mergecraft-action[agents]==0.1.0a7'
 
-      # Sees OPENAI_API_KEY but no GitHub token; the post step below is the reverse.
+      # Sees provider keys but no GitHub token; the post step below is the reverse.
       - name: Review with the OpenAI Agents SDK (backup)
         id: sdk_review
         if: steps.decide.outputs.need == 'true'
         timeout-minutes: 30
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          MERGECRAFT_AGENTS_SDK_MODEL: ${{ vars.MERGECRAFT_AGENTS_SDK_MODEL || 'openai/gpt-5.6-terra' }}
+          # Reuses the subscription key for OpenCode's free model fallback.
+          OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
+          MERGECRAFT_AGENTS_SDK_MODEL: ${{ vars.MERGECRAFT_AGENTS_SDK_MODEL || 'opencode/deepseek-v4.1-flash-free' }}
           # Keep pull-request content out of OpenAI's trace dashboard.
           OPENAI_AGENTS_DISABLE_TRACING: '1'
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
