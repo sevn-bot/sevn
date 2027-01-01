@@ -34,10 +34,54 @@ The host supervises the Rust sidecar `sevn-link` (`link/`) when the binary is pr
 
 The Apple apps share `sevn-link` through UniFFI (`link/crates/sevn-link-ffi` → `apps/apple/Packages/SevnLink`): `SevnKit.LinkConnection` presents a local WebRTC peer as the same `Connection` protocol as the WebSocket transport. Signalling (`link.offer`, `link.candidate`, `link.close`) rides the existing authenticated WebSocket session, the DataChannels carry the protocol, and `LinkVideo` decodes the H.264 video track with VideoToolbox. `make build-xcframework` builds the macOS, iOS and iOS Simulator slices; the generated Swift bindings are committed and drift-checked by `make contracts-check`, and `make test-link-ios` runs the SevnLink tests on the iOS Simulator against a local host.
 
+## iOS app
+
+The iOS target of [apps/apple](apps/apple) is a remote client. **Install:** builds are distributed
+through TestFlight. GitHub Actions runs `.github/workflows/release-ios.yml` only by manual
+dispatch on a `vX.Y.Z` tag; it archives `Sevn-iOS` and runs `apps/apple/scripts/testflight.sh` in
+the protected `ios-signing` environment, using `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`
+(App Store Connect API key), `ASC_TEAM_ID`, `IOS_DIST_CERT_P12` and `IOS_DIST_CERT_PASSWORD`
+(Apple Distribution certificate). The version comes from the tag and the build number from the
+run. Without those secrets the workflow stops before archiving and never prints them.
+
+**Pairing.** On the host run `sevn pair` (or the macOS app) and scan the `sevn://pair?…` QR with
+the iOS **Pair a host** sheet, or open the link. The sheet shows the host name, host id and
+fingerprint; Confirm stores a profile in the shared App Group `group.bot.sevn` and keeps a
+per-host Ed25519 signing key plus an independently generated X25519 push key in the Keychain
+(`AfterFirstUnlockThisDeviceOnly`, shared through `$(AppIdentifierPrefix)bot.sevn.shared`).
+Re-pairing rotates both keys. Pairing tries the direct `wss://` address first and uses the edge
+only when the direct socket never opened. Profiles hold several hosts; in the foreground the app
+connects to all of them, renders the local GRDB event log, then catches up from the last `seq`
+with `sync.since`. In the background it disconnects after 30 seconds and relies on push; a
+`BGAppRefreshTask` runs a short `sync.since` for the active host at most every 15 minutes. After
+a reinstall with no profile, stale Keychain keys are removed on first launch.
+
+**Push privacy.** APNs travels through the edge relay (`push.register` for the alert token,
+`push.register_activity` for Live Activity tokens). The edge holds the APNs key and only
+ciphertext: the host seals envelope v1 (X25519 + XSalsa20-Poly1305) to the device's push key.
+The Notification Service Extension verifies `v`, `exp` and monotonic `ts` (with nonce replay
+state in the App Group), opens the envelope on the device with the X25519 key from the shared
+Keychain group, and shows `bot — text`. On any failure it shows "New message" and never the raw
+payload; expired or replayed envelopes are refused, and message text and keys never reach logs,
+the edge, or Live Activity content. Live Activities show only `running_count`, `bot_name` and
+`status` while an agent is running (one per host), and end when no agent runs or the host goes
+offline.
+
+**Share extension and Computer panel.** Share phrases, URLs, images or files (up to 25 MiB) to a
+bot: files upload through `files.upload` and then send with `messages.send`. The Computer panel
+on iOS uses touch control: tap is a click, long press is a right click, two-finger drag scrolls,
+pinch zooms, a keyboard button sends text and keys, and trackpad mode is a relative pointer with
+tap-to-click. Control requires the owner scope and the explicit Take control toggle.
+
+**Build and test.** `make test-apple` runs the macOS suites and the iOS Simulator suites
+(`make test-link-ios` boots one iOS Simulator; `SevnAppTests-iOS` is hosted by `Sevn-iOS` for
+Keychain and App Group entitlements). `apps/apple/scripts/tests/test_ios_archive.sh` archives the
+app and its three extensions (Notification Service, Share, Widgets) for a generic iOS device
+unsigned. The Xcode project is generated from `apps/apple/project.yml` with `xcodegen`.
+
 ## macOS app
 
-The SwiftUI multiplatform app ([apps/apple](apps/apple)) is the native macOS client; the iOS
-target compiles in CI and ships later. It bundles the Python host and `sevn-link` in `Sevn.app`
+The SwiftUI multiplatform app ([apps/apple](apps/apple)) is the native macOS and iOS client. It bundles the Python host and `sevn-link` in `Sevn.app`
 following the spike 0005 packaging recipe, manages them with a login-time launch agent
 (`bot.sevn.app.host`), and keeps the chat UI, task lanes, routing chips, approvals, A2UI
 surfaces, secure secret forms (`SecureField`), and Settings → Secrets.
