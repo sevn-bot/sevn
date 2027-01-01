@@ -3,16 +3,66 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast, override
 
+import aiosqlite
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from queue import SimpleQueue
+
     from alembic.config import Config
+
+#: aiosqlite's own default.
+_ITER_CHUNK_SIZE = 64
+
+
+class _Connection(aiosqlite.Connection):
+    """An aiosqlite connection that can be stopped more than once.
+
+    SQLAlchemy closes the connection of a cancelled task in a helper task. When the task is
+    cancelled again during that close, SQLAlchemy stops the connection at once and the
+    helper's own stop comes second. aiosqlite's thread ends at the first stop and never
+    answers the second, so the helper, and every task waiting for it, would hang for good:
+    a host that is shutting down would not exit. Here all stops share one answer.
+    """
+
+    _tx: SimpleQueue[tuple[asyncio.Future[Any] | None, Callable[[], Any]]]
+
+    def __init__(self, connector: Callable[[], sqlite3.Connection], iter_chunk_size: int) -> None:
+        super().__init__(connector, iter_chunk_size)
+        # As SQLAlchemy does for the connections it opens: never keep the process alive.
+        self._thread.daemon = True
+        self._stop_sent = False
+        self._stop_answer: asyncio.Future[object] | None = None
+
+    @override
+    def stop(self) -> asyncio.Future[object] | None:
+        if not self._stop_sent:
+            self._stop_sent = True
+            connection, self._connection = self._connection, None
+            if connection is not None:
+                # With ``_connection`` unset SQLAlchemy skips the cancelled task's rollback;
+                # it would fail with "connection closed" and hide the cancellation.
+                self._tx.put_nowait((None, connection.close))
+            # aiosqlite does not say what its future holds; nothing here reads it.
+            self._stop_answer = super().stop()  # pyright: ignore[reportUnknownMemberType]
+        if self._stop_answer is None:
+            return None
+        # Shielded: one cancelled waiter must not cancel the answer of the others.
+        return asyncio.shield(self._stop_answer)
+
+
+def _open_connection(database: str, **options: Any) -> aiosqlite.Connection:
+    """``aiosqlite.connect`` for :class:`_Connection`; the dialect chooses ``options``."""
+    return _Connection(partial(sqlite3.connect, database, **options), _ITER_CHUNK_SIZE)
 
 
 class _Cursor(Protocol):
@@ -43,7 +93,11 @@ def on_sqlite_connect(dbapi_connection: object, _connection_record: object) -> N
 
 
 def async_engine(url: str) -> AsyncEngine:
-    engine = create_async_engine(url, poolclass=NullPool, connect_args={"timeout": 5})
+    engine = create_async_engine(
+        url,
+        poolclass=NullPool,
+        connect_args={"timeout": 5, "async_creator_fn": _open_connection},
+    )
     event.listen(engine.sync_engine, "connect", on_sqlite_connect)
     return engine
 
