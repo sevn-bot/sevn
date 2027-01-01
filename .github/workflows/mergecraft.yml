@@ -149,10 +149,9 @@ jobs:
             echo
           }
           chat() {
-            label="$1"; url="$2"; key="$3"; model="$4"; extra="$5"
+            label="$1"; url="$2"; key="$3"; model="$4"
             args=(-H "Authorization: Bearer $key" -H 'Content-Type: application/json' -H 'User-Agent: opencode/2.3.2' -H 'x-opencode-session: ses_diag')
-            # shellcheck disable=SC2086
-            probe "$label" "$url" "${args[@]}" $extra -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4}"
+            probe "$label" "$url" "${args[@]}" -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4}"
           }
           probe openai-models https://api.openai.com/v1/models -H "Authorization: Bearer $OPENAI_API_KEY"
           probe openai-terra https://api.openai.com/v1/responses -H "Authorization: Bearer $OPENAI_API_KEY" -H 'Content-Type: application/json' -d '{"model":"gpt-5.6-terra","input":"hi","max_output_tokens":16}'
