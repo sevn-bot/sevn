@@ -68,10 +68,14 @@ public struct ComputerPanelView: View {
                         .accessibilityIdentifier("computer-live-video-unavailable")
                 }
                 if model.expanded {
+                    #if os(iOS)
+                    IOSTouchComputerView(model: model)
+                    #else
                     ScreenVideoSurface(model: model)
                     Text("Use the separate Computer window to send input.")
                         .font(.caption)
                         .foregroundStyle(SevnBrand.mutedText)
+                    #endif
                 } else if let data = model.thumbnail, let image = thumbnailImage(data) {
                     image
                         .resizable()

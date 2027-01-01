@@ -1,15 +1,19 @@
 """Bound workspace previews through pinned directory and file descriptors."""
 
 import asyncio
+import base64
+import binascii
 import os
 import stat
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from sevn.api.errors import raise_protocol
 from sevn.contracts.errors import ProtocolError
+from sevn.contracts.methods import FilesUploadParams, FilesUploadResult
 from sevn.contracts.panel import FileEntry, FilePreview, FilesList, WorkspacePath
 from sevn.domain.bots import BotService
 from sevn.domain.errors import DomainError
+from sevn.domain.ids import new_id
 from sevn.log import redact_string
 from sevn.protocol.registry import Ctx, method
 from sevn.sandbox.paths import directory, regular_file
@@ -90,3 +94,49 @@ async def read_file(_ctx: Ctx, params: WorkspacePath) -> FilePreview:
         return await asyncio.to_thread(_preview, _path(Path(bot.workspace_path), params.path))
     except DomainError as exc:
         raise_protocol(exc)
+
+
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+def _upload_name(raw: str) -> str:
+    name = raw.replace("\\", "/").replace("\x00", "").rsplit("/", 1)[-1].strip()
+    name = name.lstrip(".") or "upload"
+    if len(name.encode("utf-8")) > 255:
+        raise ProtocolError("invalid_params", "file name is too long")
+    return name
+
+
+@method("files.upload", params=FilesUploadParams, result=FilesUploadResult, mutating=True)
+async def upload_file(ctx: Ctx, params: FilesUploadParams) -> FilesUploadResult:
+    if any(ord(ch) < 32 for ch in params.mime):
+        raise ProtocolError("invalid_params", "invalid mime type")
+    try:
+        raw = base64.b64decode(params.data, validate=True)
+    except (binascii.Error, ValueError):
+        raise ProtocolError("invalid_params", "data is not standard base64") from None
+    if len(raw) > _MAX_UPLOAD_BYTES:
+        raise ProtocolError("file_too_large", "a shared file is at most 25 MiB")
+    try:
+        bot = await BotService().get(params.bot_id)
+    except DomainError as exc:
+        raise_protocol(exc)
+    from sevn.sandbox.paths import regular_file
+
+    attachment_id = new_id("att_")
+    relative = PurePosixPath("shared", attachment_id, _upload_name(params.name))
+    target = Path(bot.workspace_path) / relative
+
+    def write_file() -> None:
+        with regular_file(target, write=True, create_parents=True) as descriptor:
+            view = memoryview(raw)
+            while view:
+                written = os.write(descriptor, view)
+                view = view[written:]
+
+    await asyncio.to_thread(write_file)
+    return FilesUploadResult(
+        attachment_id=attachment_id,
+        path=relative.as_posix(),
+        size=len(raw),
+    )
