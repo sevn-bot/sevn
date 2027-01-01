@@ -16,6 +16,14 @@ private struct VideoFixture: Decodable {
     let frames: [Frame]
 }
 
+/// Logs how long a step took, also when it throws, so a CI timeout names the step that failed.
+private func timed(_ label: String, _ step: () async throws -> Void) async rethrows {
+    let clock = ContinuousClock()
+    let began = clock.now
+    defer { print("LinkConnectionTests: \(label) took \(clock.now - began)") }
+    try await step()
+}
+
 private struct LinkTestHost: @unchecked Sendable {
     let websocketURL: URL
     let token: String
@@ -32,7 +40,7 @@ private struct LinkTestHost: @unchecked Sendable {
         let signaling = WebSocketConnection(
             url: websocketURL, token: token, handshakeTimeout: Self.setupTimeout
         )
-        try await signaling.connect()
+        try await timed("signaling connect") { try await signaling.connect() }
         return signaling
     }
 
@@ -402,7 +410,7 @@ final class LinkConnectionTests: XCTestCase {
                 await host.stop()
             }
         }
-        try await link.connect()
+        try await timed("link connect") { try await link.connect() }
         let updates = await link.updates()
         let consumer = Task {
             var events = 0
@@ -454,27 +462,19 @@ final class LinkConnectionTests: XCTestCase {
             }
         }
         let session = await MainActor.run { Session(connection: link, eventLog: log) }
-        try await startTimed(session, label: "first start")
+        try await timed("first start") { try await session.start() }
         let connected = await waitUntil { session.status == .connected }
         XCTAssertTrue(connected, "Session must start over LinkConnection")
         await session.stop()
         let stopped = await MainActor.run { session.status == .closed }
         XCTAssertTrue(stopped)
-        try await startTimed(session, label: "restart")
+        try await timed("restart") { try await session.start() }
         let restarted = await waitUntil { session.status == .connected }
         XCTAssertTrue(restarted, "Session must restart over the same LinkConnection")
         await session.stop()
         await link.close()
         await signaling.close()
         await host.stop()
-    }
-
-    /// Logs how long a start took, also when it throws, so a CI timeout names the start that failed.
-    private func startTimed(_ session: Session, label: String) async throws {
-        let clock = ContinuousClock()
-        let began = clock.now
-        defer { print("LinkConnectionTests: \(label) took \(clock.now - began)") }
-        try await session.start()
     }
 
     func testTerminalAndHandshakeTimeoutErrors() async throws {

@@ -831,6 +831,15 @@ jobs:
           SEVN_XCFRAMEWORK_READY: "1"
         run: make test-link-ios
 
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: link-ios-test-results
+          path: link/target/xcode-ios-derived/Logs/Test/*.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
+
   apple-build-macos:
     needs: [changes, apple-xcframework]
     if: contains(fromJSON(needs.changes.outputs.required), 'apple-build-macos')
