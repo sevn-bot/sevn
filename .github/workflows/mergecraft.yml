@@ -5,11 +5,10 @@
 # Backup: when that run fails without posting a verdict on a pull request (for
 # example, the Go plan's usage limit is reached), .github/scripts/
 # mergecraft_sdk_review.py reviews it through mergeCraft's OpenAI Agents SDK
-# integration on the runner. It defaults to OpenCode's free model with the same
-# OpenCode Go subscription key, which does not count against the weekly usage
-# limit; set MERGECRAFT_AGENTS_SDK_MODEL to an openai/... model to use the
-# OPENAI_API_KEY secret with OpenAI's regular API instead. Without the secret
-# the backup is skipped.
+# integration on the runner. It defaults to OpenCode's free model through the
+# OpenCode inference API with the same OpenCode Go subscription key, which does
+# not count against the weekly usage limit; set MERGECRAFT_AGENTS_SDK_MODEL to
+# another free model to change it. Without the secret the backup is skipped.
 # The pin is the v0.1.0a7 release commit; its action.yml pins the signed reviewer
 # image by digest. Bump it with docs/upgrade.md in alexhawat/mergeCraft.
 #
@@ -219,7 +218,8 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           # Reuses the subscription key for OpenCode's free model fallback.
-          OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
+          MERGECRAFT_CUSTOM_PROVIDER_BASE_URL: https://opencode.ai/inference/openai/v1
+          MERGECRAFT_CUSTOM_PROVIDER_API_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
           MERGECRAFT_AGENTS_SDK_MODEL: ${{ vars.MERGECRAFT_AGENTS_SDK_MODEL || 'opencode/deepseek-v4.1-flash-free' }}
           # Keep pull-request content out of OpenAI's trace dashboard.
           OPENAI_AGENTS_DISABLE_TRACING: '1'
