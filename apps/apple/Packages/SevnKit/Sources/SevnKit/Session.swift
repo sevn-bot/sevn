@@ -78,6 +78,8 @@ public final class Session: ObservableObject {
     private var startsInProgress = 0
     private var syncing = false
     private var syncEpoch = 0
+    /// Counts the times a host reset or resync moved `lastSeq` back.
+    private var cursorResets = 0
     private var syncAbortReason: String?
     private var pendingRefresh = false
     /// Bumped by every welcome: a new one means the host dropped this client's screen views.
@@ -616,6 +618,7 @@ public final class Session: ObservableObject {
                     bufferedEvents.removeAll()
                     bufferedSeqs.removeAll()
                     lastSeq = 0
+                    cursorResets += 1
                     await connection.resetLastSeq(to: 0)
                     cursor = 0
                     try await loadSnapshots(epoch: epoch)
@@ -652,6 +655,7 @@ public final class Session: ObservableObject {
                 computerActivity = [:]
                 screenSessions = [:]
                 lastSeq = reset
+                cursorResets += 1
                 bufferedEvents.removeAll { $0.seq <= reset }
                 bufferedSeqs = bufferedSeqs.filter { $0 > reset }
                 await connection.resetLastSeq(to: reset)
@@ -691,11 +695,16 @@ public final class Session: ObservableObject {
             return false
         }
         guard inserted else { return true }
+        let resets = cursorResets
         if seq > lastSeq {
-            lastSeq = seq
-            await connection.setLastSeq(lastSeq)
+            await connection.setLastSeq(seq)
         }
         await applyProjection(kind: kind, data: data)
+        // Publish the cursor last: both calls above can suspend, and an observer that sees
+        // this event's number must also see its effect. A reset meanwhile wins.
+        if seq > lastSeq, resets == cursorResets {
+            lastSeq = seq
+        }
         return true
     }
 

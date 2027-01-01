@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- macOS and iOS apps: count an event as processed only once its change is visible. The event counter used to move first, so a reader could see the new number without the message.
 - CI: the backup pull-request review sends its GitHub token only to `api.github.com`, starts no diff program named in git's config, and no longer puts a path the model chose on git's command line. It also sees changed files whose names git quotes, such as `évil.py`, which it used to miss.
 - Dependabot: propose only minor, patch and security updates. Major versions are upgraded by hand.
 - CI: give the browser tests up to 5 minutes, stop stuck host and browser test jobs early, and print where a host test is stuck after 5 minutes.
