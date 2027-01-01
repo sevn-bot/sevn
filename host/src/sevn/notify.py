@@ -138,6 +138,9 @@ async def schedule_live_activity_update(hub: Hub, event_type: str) -> None:
     state = await live_activity_state()
     event = "end" if state.get("running_count") == 0 else "update"
     previous = _live_activity_tail
+    if previous is not None and previous.get_loop() is not asyncio.get_running_loop():
+        # A new event loop (tests, or a restarted host in-process) cannot await the old task.
+        previous = None
     task = asyncio.create_task(
         _dispatch_live_activity(hub, event=event, state=state, previous=previous)
     )
