@@ -83,12 +83,48 @@ while True:
     n += 1
 ' >"$home/beat.log" 2>&1 &
 beat_pid=$!
+mkdir -p "$home/diag"
+cat >"$home/diag/sitecustomize.py" <<'EOF'
+import os, sys, threading, time
+
+if "serve" in sys.argv or any("sevn" in a for a in sys.orig_argv):
+    out = open(os.environ["DIAG_OUT"] + "." + str(os.getpid()), "a", buffering=1)
+    IDLE = {"select", "wait", "_worker", "get", "accept", "_loop", "kqueue", "poll"}
+
+    def watch():
+        last = {}
+        me = threading.get_ident()
+        cpu = time.process_time()
+        while True:
+            b = time.time(); time.sleep(0.5); gap = time.time() - b
+            names = {t.ident: t.name for t in threading.enumerate()}
+            now = {}
+            for ident, frame in sys._current_frames().items():
+                if ident == me:
+                    continue
+                stack = []
+                f = frame
+                while f and len(stack) < 14:
+                    stack.append(f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno}:{f.f_code.co_name}")
+                    f = f.f_back
+                if frame.f_code.co_name in IDLE:
+                    continue
+                now[ident] = " < ".join(stack)
+            c = time.process_time()
+            if gap > 1 or now:
+                print(f"STACK {time.time():.2f} gap={gap:.2f} cpu={c-cpu:.2f} " + " || ".join(f"{names.get(i)}{'*' if last.get(i)==s else ''}: {s}" for i, s in now.items()), file=out)
+            cpu = c
+            last = now
+
+    threading.Thread(target=watch, daemon=True, name="diag").start()
+EOF
+PYTHONPATH="$home/diag" DIAG_OUT="$home/stacks" \
 SEVN_DEV=1 \
 SEVN_TEST_MODEL=echo \
 SEVN_HOME="$home" \
 SEVN_SECRETS__BACKEND=age-file \
 SEVN_LINK__ENABLED=1 \
-RUST_LOG=sevn_link=debug,str0m=debug,sctp_proto=debug,dimpl=debug \
+RUST_LOG=sevn_link=debug \
 SEVN_LINK__BINARY="$home/sevn-link" \
   uv run sevn serve --home "$home" --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
 host_pid=$!
@@ -170,5 +206,6 @@ if [ "$status" -ne 0 ]; then
 fi
 kill "$beat_pid" || true
 echo "== BEAT"; cat "$home/beat.log"
+echo "== STACKS"; for f in "$home"/stacks.*; do echo "$f"; tail -n 1500 "$f" | cut -c1-900; done
 echo "== LINK"; wc -l "$home/link.log"; cut -c1-420 "$home/link.log" | head -6000
 exit "$status"
