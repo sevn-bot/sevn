@@ -27,7 +27,8 @@ TURN allocations and relayed WebRTC would fail. On a host with a directly routed
 you may instead run coturn with host networking, but keep the advertised address explicit.
 
 Optional push dispatch: set `APNS_KEY_P8` (PEM text; put it in `.env`, never in git),
-`APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` and optionally `APNS_BASE_URL` in `.env`; the Compose
+`APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC`, optionally `APNS_LIVE_ACTIVITY_TOPIC` (defaults to the
+`APNS_TOPIC` with `.push-type.liveactivity`) and `APNS_BASE_URL` in `.env`; the Compose
 stack passes them into the edge container. With them empty, `/v1/push` validates the sealed
 envelope and returns `202` queued without sending to APNs. Provider JWTs are cached and reused
 for 40 minutes. Only iOS clients (plan 0090) register APNs tokens via `push.register`; the host

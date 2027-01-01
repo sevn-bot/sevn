@@ -2,7 +2,8 @@
 # Operator: create the KV namespace and replace the placeholder id; set secrets with
 # `wrangler secret put TURN_KEY_ID|TURN_KEY_API_TOKEN` (Cloudflare Realtime TURN) or
 # `wrangler secret put TURN_SECRET` plus TURN_URLS below (static HMAC-SHA1 TURN), and the
-# optional APNs secrets `APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`.
+# optional APNs secrets `APNS_KEY_P8|APNS_KEY_ID|APNS_TEAM_ID|APNS_TOPIC`
+# (and optional APNS_LIVE_ACTIVITY_TOPIC override; defaults to `$APNS_TOPIC.push-type.liveactivity`).
 # Configure exactly one TURN method: when TURN_KEY_ID and TURN_KEY_API_TOKEN are both set the
 # Worker calls Cloudflare's generate-ice-servers API and maps its TURN entry; otherwise static
 # TURN_SECRET and non-empty TURN_URLS are required. Partial or missing TURN configuration is a
