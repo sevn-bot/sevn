@@ -150,15 +150,31 @@ public final class IOSAppModel: ObservableObject {
     }
 
     private func refreshLiveActivity(for profile: RemoteHostProfile, session: Session) async {
-        let running = session.agentsByBot.values
+        // A sink task queued just before background suspend must not end the activity.
+        guard sessions[profile.hostID] === session else { return }
+        guard session.status == .connected else {
+            _ = try? await liveActivityController.hostOffline(
+                hostID: profile.hostID,
+                deviceID: profile.deviceID
+            )
+            return
+        }
+        let active = session.agentsByBot.values
             .flatMap { $0 }
-            .filter { $0.status == .running }
-        let runningCount = running.count
-        let runningBotID = running.first?.bot_id
+            .filter { $0.status == .running || $0.status == .waiting }
+        let runningCount = active.count
+        let runningBotID = active.first?.bot_id
         let botName = session.bots.first(where: { $0.id == runningBotID })?.name
             ?? session.bots.first?.name
             ?? "sevn"
-        let status = runningCount > 0 ? "running" : "idle"
+        let status: String
+        if runningCount == 0 {
+            status = "idle"
+        } else if active.contains(where: { $0.status == .running }) {
+            status = "running"
+        } else {
+            status = "waiting"
+        }
         _ = try? await liveActivityController.update(
             hostID: profile.hostID,
             deviceID: profile.deviceID,

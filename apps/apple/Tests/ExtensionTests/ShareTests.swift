@@ -279,9 +279,17 @@ final class ShareStreamingTests: XCTestCase {
         pdfProvider.suggestedName = "report.pdf"
         let jpgProvider = NSItemProvider(contentsOf: jpg)!
         jpgProvider.suggestedName = "photo.jpg"
+        let temp = ShareItemLoader.temporaryDirectory()
+        let before = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []
+        )
         let loaded = await ShareItemLoader.load(providers: [pdfProvider, jpgProvider])
         XCTAssertTrue(loaded.tooLarge.isEmpty)
         XCTAssertEqual(loaded.items.count, 2)
+        let loadedNames = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []
+        ).subtracting(before)
+        XCTAssertEqual(loadedNames.count, 2, "each file is copied exactly once into temp storage")
         for item in loaded.items {
             guard case .fileURL(let name, let mime, let url, let size) = item else {
                 XCTFail("expected fileURL, got \(item)")
@@ -297,11 +305,20 @@ final class ShareStreamingTests: XCTestCase {
                 XCTAssertNotEqual(name, "image.png")
             }
         }
+        let beforeLarge = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []
+        )
+        let tooLargeProvider = NSItemProvider(contentsOf: jpg)!
+        tooLargeProvider.suggestedName = "photo.jpg"
         let tooLarge = await ShareItemLoader.load(
-            providers: [NSItemProvider(contentsOf: jpg)!],
+            providers: [tooLargeProvider],
             maxBytes: 1
         )
         XCTAssertTrue(tooLarge.items.isEmpty)
-        XCTAssertEqual(tooLarge.tooLarge.count, 1)
+        XCTAssertEqual(tooLarge.tooLarge, ["photo.jpg"])
+        let afterLarge = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []
+        )
+        XCTAssertEqual(afterLarge, beforeLarge, "oversized files must not be copied into temp storage")
     }
 }

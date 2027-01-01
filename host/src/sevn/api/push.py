@@ -54,6 +54,7 @@ __all__ = [
     "dispatch_live_activity",
     "dispatch_live_activity_all",
     "dispatch_notifications",
+    "has_live_activity_tokens",
     "live_activity_payload",
     "live_activity_state",
     "push_signing_message",
@@ -522,6 +523,24 @@ async def live_activity_state() -> dict[str, object]:
     }
 
 
+async def has_live_activity_tokens() -> bool:
+    """Whether any active device has registered a Live Activity push token."""
+    try:
+        async with open_session() as session:
+            found = await session.scalar(
+                select(PushRegistration.id)
+                .join(Device, Device.id == PushRegistration.device_id)
+                .where(Device.revoked_at.is_(None))
+                .where(PushRegistration.pubkey_x25519.is_not(None))
+                .where(PushRegistration.activity_token.is_not(None))
+                .limit(1)
+            )
+    except SQLAlchemyError:
+        logger.warning("live activity recipient lookup failed")
+        return False
+    return found is not None
+
+
 async def dispatch_live_activity_all(
     hub: Hub,
     *,
@@ -638,7 +657,11 @@ async def dispatch_live_activity(
     finally:
         if own_client:
             await caller.aclose()
-    if event == "end" or status in {400, 404, 410}:
+    # Only a delivered end or a definitive token rejection retires the token; a transient
+    # 5xx end must keep it so the still-visible activity can be retried/ended later.
+    invalid_token = status in {400, 404, 410}
+    delivered_end = event == "end" and 200 <= status < 300
+    if invalid_token or delivered_end:
         await _clear_activity_tokens([device_id])
         _last_live_activity.pop(device_id, None)
     if 200 <= status < 300:

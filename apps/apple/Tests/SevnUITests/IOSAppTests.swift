@@ -49,6 +49,7 @@ private final class RecordingBackgroundExecution: BackgroundExecutionProviding, 
 private final class RecordingLiveActivity: IOSLiveActivityControlling {
     var updates = 0
     var hostOfflineCount = 0
+    private(set) var activityCalls: [String] = []
 
     func update(
         hostID: String,
@@ -58,11 +59,13 @@ private final class RecordingLiveActivity: IOSLiveActivityControlling {
         status: String
     ) async throws -> LiveActivityTransition? {
         updates += 1
+        activityCalls.append("\(status):\(runningCount)")
         return nil
     }
 
     func hostOffline(hostID: String, deviceID: String) async throws -> LiveActivityTransition? {
         hostOfflineCount += 1
+        activityCalls.append("offline:0")
         return nil
     }
 }
@@ -227,6 +230,42 @@ final class IOSAppTests: XCTestCase {
         )
         XCTAssertEqual(try log.lastSeq(), 1)
         XCTAssertEqual(try log.events().map(\.seq), [1])
+    }
+
+    func testLiveActivityCountsWaitingAgentsAndEndsWhenHostDisconnects() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let profile = try fixture.profile()
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [sampleBot()],
+            agents: [sampleAgent(status: .waiting)]
+        ))
+        let liveActivity = RecordingLiveActivity()
+        let app = IOSAppModel(
+            profileStore: fixture.store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { _, _ in connection },
+            backgroundExecution: RecordingBackgroundExecution(),
+            backgroundDelay: .milliseconds(10),
+            liveActivityController: liveActivity
+        )
+        app.profiles = [profile]
+        app.activeProfile = profile
+        await app.openProfile(profile)
+        XCTAssertNotNil(app.session)
+        XCTAssertTrue(
+            liveActivity.activityCalls.contains("waiting:1"),
+            "\(liveActivity.activityCalls)"
+        )
+        await connection.emitStatus(.reconnecting)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, liveActivity.hostOfflineCount == 0 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThanOrEqual(liveActivity.hostOfflineCount, 1)
+        XCTAssertTrue(liveActivity.activityCalls.contains("offline:0"))
+        await app.enterBackground()
+        try? await Task.sleep(for: .milliseconds(40))
     }
 
     func testPushRegistrationDoesNotCreateMissingPushKeyForPairedHost() async throws {

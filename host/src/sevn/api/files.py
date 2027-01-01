@@ -42,6 +42,7 @@ MAX_CHUNK_BYTES = 128 * 1024
 MAX_UPLOADS_PER_DEVICE = 4
 MAX_PENDING_BYTES_PER_DEVICE = 64 * 1024 * 1024
 UPLOAD_TTL_SECONDS = 10 * 60
+UPLOAD_CLEANUP_INTERVAL_SECONDS = 60
 _PENDING: dict[str, _PendingUpload] = {}
 
 
@@ -161,6 +162,13 @@ def _cleanup_expired(now: float | None = None) -> None:
     ]
     for upload_id in stale:
         _PENDING.pop(upload_id, None)
+
+
+async def upload_cleanup_loop(interval: float = UPLOAD_CLEANUP_INTERVAL_SECONDS) -> None:
+    """Drop abandoned upload buffers on a timer so TTL holds on an idle host."""
+    while True:
+        await asyncio.sleep(interval)
+        _cleanup_expired()
 
 
 def _pending_for_owner(owner: str) -> list[_PendingUpload]:

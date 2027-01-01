@@ -1,6 +1,7 @@
 """The right-hand Files panel goes through scoped, bounded protocol reads."""
 
 import asyncio
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -379,6 +380,42 @@ async def test_files_chunked_upload_limits_and_cleanup(
             {"upload_id": upload3, "op_id": mint_id("op_")},
         )
         assert error_body(failed_path)["code"] == "path_outside_workspace"
+
+
+async def test_files_expired_upload_cleanup_loop_releases_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        created, _ = await request(
+            client, "bots.create", {"name": "Cleanup", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        begin, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "abandoned.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            },
+        )
+        upload_id = ok(begin)["upload_id"]
+        from sevn.api import files as files_api
+
+        monkeypatch.setattr(files_api, "UPLOAD_TTL_SECONDS", 0)
+        task = asyncio.create_task(files_api.upload_cleanup_loop(interval=0.01))
+        try:
+            for _ in range(100):
+                if upload_id not in files_api._PENDING:
+                    break
+                await asyncio.sleep(0.01)
+            assert upload_id not in files_api._PENDING
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 async def test_files_upload_refuses_read_only_device(

@@ -515,13 +515,23 @@ public enum ShareItemLoader {
         } ?? types.first
         guard let typeID else { return SingleResult() }
         let type = UTType(typeID)
-        if let representation = await loadFileRepresentation(provider, type: typeID) {
+        if let representation = await loadFileRepresentation(
+            provider,
+            typeIdentifier: typeID,
+            type: type,
+            maxBytes: maxBytes
+        ) {
+            if let tooLarge = representation.tooLarge {
+                return SingleResult(item: nil, tooLarge: tooLarge)
+            }
+            guard let url = representation.url else { return SingleResult() }
             return await fileItem(
-                source: representation.url,
+                source: url,
                 provider: provider,
                 type: type,
                 maxBytes: maxBytes,
-                preferredName: representation.name
+                preferredName: representation.name,
+                alreadyCopied: true
             )
         }
         if let data = await loadData(provider, type: typeID) {
@@ -539,7 +549,8 @@ public enum ShareItemLoader {
         provider: NSItemProvider,
         type: UTType?,
         maxBytes: Int,
-        preferredName: String? = nil
+        preferredName: String? = nil,
+        alreadyCopied: Bool = false
     ) async -> SingleResult {
         let name = fileName(
             provider: provider,
@@ -547,9 +558,21 @@ public enum ShareItemLoader {
             fallbackURL: source,
             preferredName: preferredName
         )
+        if alreadyCopied {
+            let size = fileSize(of: source) ?? 0
+            if size > maxBytes {
+                try? FileManager.default.removeItem(at: source)
+                return SingleResult(item: nil, tooLarge: name)
+            }
+            let mime = mimeType(type ?? UTType(filenameExtension: source.pathExtension))
+            return SingleResult(
+                item: .fileURL(name: name, mime: mime, url: source, size: size),
+                tooLarge: nil
+            )
+        }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let size = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let size = fileSize(of: source) ?? 0
         if size > maxBytes {
             return SingleResult(item: nil, tooLarge: name)
         }
@@ -561,7 +584,7 @@ public enum ShareItemLoader {
                 try FileManager.default.removeItem(at: destination)
             }
             try FileManager.default.copyItem(at: source, to: destination)
-            let copiedSize = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? size
+            let copiedSize = fileSize(of: destination) ?? size
             if copiedSize > maxBytes {
                 try? FileManager.default.removeItem(at: destination)
                 return SingleResult(item: nil, tooLarge: name)
@@ -574,6 +597,16 @@ public enum ShareItemLoader {
         } catch {
             return SingleResult()
         }
+    }
+
+    nonisolated private static func fileSize(of url: URL) -> Int? {
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+            return size
+        }
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        return (attributes[.size] as? NSNumber)?.intValue
     }
 
     private static func copyToTemporaryFile(
@@ -604,7 +637,7 @@ public enum ShareItemLoader {
             .appendingPathComponent("sevn-share", isDirectory: true)
     }
 
-    private static func fileName(
+    nonisolated private static func fileName(
         provider: NSItemProvider,
         type: UTType?,
         fallbackURL: URL?,
@@ -665,20 +698,37 @@ public enum ShareItemLoader {
     }
 
     private struct Representation: Sendable {
-        let url: URL
+        let url: URL?
         let name: String
+        let tooLarge: String?
     }
 
     private static func loadFileRepresentation(
         _ provider: NSItemProvider,
-        type: String
+        typeIdentifier: String,
+        type: UTType?,
+        maxBytes: Int
     ) async -> Representation? {
         await withCheckedContinuation { continuation in
             let once = ResumeOnce<Representation?>()
-            provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 guard once.claim() else { return }
                 guard let url else {
                     continuation.resume(returning: nil)
+                    return
+                }
+                let original = url.lastPathComponent.isEmpty ? "item" : url.lastPathComponent
+                let name = fileName(
+                    provider: provider,
+                    type: type,
+                    fallbackURL: url,
+                    preferredName: original
+                )
+                let size = fileSize(of: url) ?? Int.max
+                if size > maxBytes {
+                    continuation.resume(
+                        returning: Representation(url: nil, name: original, tooLarge: name)
+                    )
                     return
                 }
                 do {
@@ -687,12 +737,13 @@ public enum ShareItemLoader {
                         at: directory,
                         withIntermediateDirectories: true
                     )
-                    let original = url.lastPathComponent.isEmpty ? "item" : url.lastPathComponent
                     let destination = directory.appendingPathComponent(
                         UUID().uuidString + "-" + original
                     )
                     try FileManager.default.copyItem(at: url, to: destination)
-                    continuation.resume(returning: Representation(url: destination, name: original))
+                    continuation.resume(
+                        returning: Representation(url: destination, name: original, tooLarge: nil)
+                    )
                 } catch {
                     continuation.resume(returning: nil)
                 }

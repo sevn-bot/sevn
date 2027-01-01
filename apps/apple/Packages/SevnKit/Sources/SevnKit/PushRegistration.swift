@@ -489,13 +489,13 @@ public struct LiveActivityCoordinator: Sendable {
     }
 
     public mutating func hostOffline() -> LiveActivityTransition? {
-        guard active != nil else { return nil }
-        let state = active ?? LiveActivityState(
+        guard let current = active else { return nil }
+        active = nil
+        let state = LiveActivityState(
             runningCount: 0,
-            botName: "sevn",
+            botName: current.botName,
             status: "offline"
         )
-        active = nil
         return LiveActivityTransition(hostID: hostID, event: .end, state: state)
     }
 }

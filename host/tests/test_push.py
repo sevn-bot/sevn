@@ -1032,6 +1032,61 @@ async def test_live_activity_updates_are_rate_limited_and_410_clears_token(
                 == 1
             )
             assert len(seen) == 2
+
+        # A transient failure on the end push must keep the token for a later retry.
+        failed_end: list[httpx.Request] = []
+
+        def fail_end(request: httpx.Request) -> httpx.Response:
+            failed_end.append(request)
+            return httpx.Response(503, json={"reason": "edge busy"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fail_end)) as client:
+            assert (
+                await push_api.dispatch_live_activity(
+                    host.hub,
+                    device_id=paired.device_id,
+                    event="end",
+                    state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                    client=client,
+                    now=now + 4.0,
+                )
+                == 0
+            )
+        assert len(failed_end) == 1
+        async with open_session() as db:
+            row = await db.scalar(
+                select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+            )
+            assert row is not None and row.activity_token == activity_token
+
+        # A delivered end retires the token.
+        delivered_end: list[httpx.Request] = []
+
+        def end_ok(request: httpx.Request) -> httpx.Response:
+            delivered_end.append(request)
+            return httpx.Response(202, json={"queued": True})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(end_ok)) as client:
+            assert (
+                await push_api.dispatch_live_activity(
+                    host.hub,
+                    device_id=paired.device_id,
+                    event="end",
+                    state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                    client=client,
+                    now=now + 5.0,
+                )
+                == 1
+            )
+        assert len(delivered_end) == 1
+        async with open_session() as db:
+            row = await db.scalar(
+                select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+            )
+            assert row is not None and row.activity_token is None
+
+        # Re-register, then a definitive 410 also retires the token.
+        await push_api.register_activity(paired.device_id, activity_token)
         rejected: list[httpx.Request] = []
 
         def reject(request: httpx.Request) -> httpx.Response:

@@ -310,6 +310,9 @@ final class NotificationServiceTests: XCTestCase {
         _ = try coordinator.agentsChanged(runningCount: 1, botName: "Builder", status: "running")
         let offline = try XCTUnwrap(coordinator.hostOffline())
         XCTAssertEqual(offline.event, .end)
+        XCTAssertEqual(offline.state.runningCount, 0)
+        XCTAssertEqual(offline.state.status, "offline")
+        XCTAssertEqual(offline.state.botName, "Builder")
     }
 
     func testLiveActivityContentStateHasNoMessageText() throws {
