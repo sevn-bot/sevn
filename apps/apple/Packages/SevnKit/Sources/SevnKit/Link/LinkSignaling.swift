@@ -58,8 +58,6 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
     private func handle(_ event: LinkSignalEvent) async {
         switch event {
         case .offer(let sdp):
-            print("DIAG \(Date().timeIntervalSince1970) offer sent")
-            defer { print("DIAG \(Date().timeIntervalSince1970) offer done") }
             do {
                 let result = try await connection.request(
                     method: "link.offer",

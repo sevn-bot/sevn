@@ -193,15 +193,8 @@ async fn run_client(
     let mut closed_notified = false;
     let mut local_close = false;
     let mut close_deadline: Option<Instant> = None;
-    let diag_start = Instant::now();
-    let mut diag_last = Instant::now();
 
     loop {
-        let diag_gap = diag_last.elapsed();
-        if diag_gap > Duration::from_millis(1000) {
-            eprintln!("DIAG client-loop gap {:?} at +{:?}", diag_gap, diag_start.elapsed());
-        }
-        diag_last = Instant::now();
         let next_timeout = loop {
             match rtc.poll_output() {
                 Ok(Output::Timeout(at)) => break Some(at),
@@ -424,9 +417,6 @@ fn handle_event(
     shared: &Arc<Shared>,
     local_close: bool,
 ) -> Option<(u16, String)> {
-    if !matches!(event, Event::MediaData(_)) {
-        eprintln!("DIAG client-event {}", format!("{event:?}").chars().take(90).collect::<String>());
-    }
     match event {
         Event::ChannelOpen(id, label) => {
             if state.superseded.contains(&id) {

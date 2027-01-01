@@ -69,63 +69,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-cat >"$home/sevn-link" <<EOF
-#!/bin/sh
-exec "$root/link/target/debug/sevn-link" "\$@" 2>"$home/link.log"
-EOF
-chmod +x "$home/sevn-link"
-python3 -u -c '
-import time, subprocess
-n = 0
-while True:
-    b = time.time(); time.sleep(0.25); g = time.time() - b
-    if g > 1: print("DIAG %.3f mac-process gap %.2f" % (time.time(), g))
-    n += 1
-' >"$home/beat.log" 2>&1 &
-beat_pid=$!
-mkdir -p "$home/diag"
-cat >"$home/diag/sitecustomize.py" <<'EOF'
-import os, sys, threading, time
-
-if "serve" in sys.argv or any("sevn" in a for a in sys.orig_argv):
-    out = open(os.environ["DIAG_OUT"] + "." + str(os.getpid()), "a", buffering=1)
-    IDLE = {"select", "wait", "_worker", "get", "accept", "_loop", "kqueue", "poll"}
-
-    def watch():
-        last = {}
-        me = threading.get_ident()
-        cpu = time.process_time()
-        while True:
-            b = time.time(); time.sleep(0.5); gap = time.time() - b
-            names = {t.ident: t.name for t in threading.enumerate()}
-            now = {}
-            for ident, frame in sys._current_frames().items():
-                if ident == me:
-                    continue
-                stack = []
-                f = frame
-                while f and len(stack) < 14:
-                    stack.append(f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno}:{f.f_code.co_name}")
-                    f = f.f_back
-                if frame.f_code.co_name in IDLE:
-                    continue
-                now[ident] = " < ".join(stack)
-            c = time.process_time()
-            if gap > 1 or now:
-                print(f"STACK {time.time():.2f} gap={gap:.2f} cpu={c-cpu:.2f} " + " || ".join(f"{names.get(i)}{'*' if last.get(i)==s else ''}: {s}" for i, s in now.items()), file=out)
-            cpu = c
-            last = now
-
-    threading.Thread(target=watch, daemon=True, name="diag").start()
-EOF
-PYTHONPATH="$home/diag" DIAG_OUT="$home/stacks" \
 SEVN_DEV=1 \
 SEVN_TEST_MODEL=echo \
 SEVN_HOME="$home" \
 SEVN_SECRETS__BACKEND=age-file \
 SEVN_LINK__ENABLED=1 \
-RUST_LOG=sevn_link=debug \
-SEVN_LINK__BINARY="$home/sevn-link" \
+SEVN_LINK__BINARY="$root/link/target/debug/sevn-link" \
   uv run sevn serve --home "$home" --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
 host_pid=$!
 
@@ -165,10 +114,10 @@ run_xcodebuild() {
 }
 
 # The first boot of a simulator starts hundreds of system services. On a hosted
-# runner they leave no CPU for the tests, the host or sevn-link for about five
-# minutes, and a link handshake can then stall for over a minute. "Booted" comes
-# long before that ends, so wait until the machine has CPU to spare as well.
-settle_limit="${SEVN_IOS_SETTLE_SECONDS:-600}"
+# runner they starve everything else for minutes: the host needed 40 s for one
+# WebSocket upgrade, so any connect or request of any test could time out.
+# "Booted" comes long before that ends, so wait until there is CPU to spare too.
+settle_limit="${SEVN_IOS_SETTLE_SECONDS:-900}"
 wait_until_settled() {
   began=$(date +%s)
   calm=0
@@ -189,8 +138,19 @@ wait_until_settled() {
   done
 }
 
-run_xcodebuild build-for-testing >"$home/build.log" 2>&1 || { tail -80 "$home/build.log"; exit 1; }
-echo "build done $(date -u +%T)"
+# Boot while the tests compile, so most of the start-up work is done by then.
+xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
+boot_pid=$!
+run_xcodebuild build-for-testing
+booted=0
+wait "$boot_pid" || booted=$?
+boot_pid=
+if [ "$booted" -ne 0 ]; then
+  cat "$home/boot.log" >&2
+  echo "iOS Simulator $device ($udid) did not boot" >&2
+  exit 1
+fi
+wait_until_settled
 
 status=0
 TEST_RUNNER_SEVN_RUN_MARKED="$run_marked" \
@@ -204,8 +164,4 @@ if [ "$status" -ne 0 ]; then
   echo "host log:" >&2
   cat "$log" >&2 || true
 fi
-kill "$beat_pid" || true
-echo "== BEAT"; cat "$home/beat.log"
-echo "== STACKS"; for f in "$home"/stacks.*; do echo "$f"; tail -n 1500 "$f" | cut -c1-900; done
-echo "== LINK"; wc -l "$home/link.log"; cut -c1-420 "$home/link.log" | head -6000
 exit "$status"
