@@ -8,7 +8,7 @@ let package = Package(
     dependencies: [
         .package(path: "../SevnContracts"),
         .package(path: "../SevnLink"),
-        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.9.0"),
+        .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.1"),
     ],
     targets: [
         .target(
