@@ -193,19 +193,21 @@ verify() {
 
 install_system_packages() {
     manager=$(package_manager)
+    # POSIX sh has no arrays: each list becomes this function's own arguments, one per package.
+    set --
     case $manager in
         apt-get)
             say "system packages (apt): $APT_PACKAGES"
             # Passed through env, not exported: sudo's env_reset drops exported variables.
             as_root env DEBIAN_FRONTEND=noninteractive apt-get update
-            # shellcheck disable=SC2086 # the package list is split on purpose
+            for package in $APT_PACKAGES; do set -- "$@" "$package"; done
             as_root env DEBIAN_FRONTEND=noninteractive \
-                apt-get install -y --no-install-recommends $APT_PACKAGES
+                apt-get install -y --no-install-recommends "$@"
             ;;
         pacman)
             say "system packages (pacman): $PACMAN_PACKAGES"
-            # shellcheck disable=SC2086 # the package list is split on purpose
-            as_root pacman -S --needed --noconfirm $PACMAN_PACKAGES
+            for package in $PACMAN_PACKAGES; do set -- "$@" "$package"; done
+            as_root pacman -S --needed --noconfirm "$@"
             ;;
         *)
             say "no supported package manager (apt-get or pacman) found; on Linux, install these yourself"

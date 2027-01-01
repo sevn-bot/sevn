@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, String, and_, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
@@ -17,6 +18,26 @@ from sevn.store.models import Event, Message
 from sevn.store.models import Job as JobRow
 from sevn.store.models import PendingRequest as PendingRow
 from sevn.store.models import Turn as TurnRow
+
+
+def finished_before(turn_id: str) -> ColumnElement[bool]:
+    """A filter on ``turns``: those that were over when the turn ``turn_id`` began.
+
+    ``started_at`` alone is not enough. A queued turn is dated when it was queued, and dated
+    again when it runs, so one that still waits can look older than the turn that runs.
+    """
+    current = aliased(TurnRow)
+    began = select(current.started_at).where(current.id == turn_id).scalar_subquery()
+    return and_(TurnRow.finished_at.is_not(None), TurnRow.finished_at <= began)
+
+
+def has_archive() -> ColumnElement[bool]:
+    """A filter on ``turns``: those that stored model messages.
+
+    The others hold SQL NULL, or JSON null from older hosts. A steering message has such a
+    turn, newer than the one it steered.
+    """
+    return type_coerce(TurnRow.model_messages, String) != "null"
 
 
 def text_parts(text: str) -> list[object]:

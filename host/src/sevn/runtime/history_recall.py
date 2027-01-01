@@ -15,7 +15,7 @@ from pydantic_ai.messages import (
     TextPart,
     UserPromptPart,
 )
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, not_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from sevn.log import logger
 from sevn.memory.recall import RecallReport
 from sevn.runtime.base import TurnContext
 from sevn.runtime.context_selection import starts_turn
+from sevn.runtime.turn_store import finished_before
 from sevn.store.fts import telling_terms
 from sevn.store.models import Message, Thread, Turn
 from sevn.tools.history import search_messages
@@ -254,12 +255,7 @@ async def _not_older(
     session: AsyncSession, bot_id: str, thread_id: str, turn_id: str, window: Window
 ) -> list[str]:
     """Turns whose messages are not older ones: of the lane since its window began, and any of
-    the bot that was not over when this turn began.
-
-    ``started_at`` alone is not enough. A queued turn is dated when it was queued, and dated
-    again when it runs, so one that still waits can look older than the window.
-    """
-    began = select(Turn.started_at).where(Turn.id == turn_id).scalar_subquery()
+    the bot that was not over when this turn began."""
     oldest = select(Turn.started_at).where(Turn.id == window.oldest).scalar_subquery()
     return list(
         await session.scalars(
@@ -269,8 +265,7 @@ async def _not_older(
                 Thread.bot_id == bot_id,
                 Turn.id != window.oldest,
                 or_(
-                    Turn.finished_at.is_(None),
-                    Turn.finished_at > began,
+                    not_(finished_before(turn_id)),
                     and_(Turn.thread_id == thread_id, Turn.started_at >= oldest),
                 ),
             )

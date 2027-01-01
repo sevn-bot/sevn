@@ -16,4 +16,7 @@ repos:
         entry: pnpm --dir web exec biome check --write --no-errors-on-unmatched
         language: system
         files: ^web/
+        # Checks all of web/, not only the staged files. pre-commit passes paths from the
+        # repository root (web/src/x.ts), but this entry runs inside web/, where they match
+        # nothing and --no-errors-on-unmatched would turn that into a pass.
         pass_filenames: false
