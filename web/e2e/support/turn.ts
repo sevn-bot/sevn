@@ -3,7 +3,12 @@
  * UDP only, long-term credential auth (HMAC-SHA1 TURN REST credentials), Allocate,
  * Refresh, CreatePermission, ChannelBind, Send/Data indications and ChannelData.
  */
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import { createSocket, type RemoteInfo, type Socket } from "node:dgram";
 
 const MAGIC = 0x2112a442;
@@ -176,6 +181,9 @@ export async function startLocalTurnServer(
     return `${info.address}:${info.port}`;
   }
 
+  // Loopback test only. The edge mints TURN REST credentials using HMAC-SHA1.
+  // Browser STUN long-term authentication without PASSWORD-ALGORITHMS uses
+  // MD5 for the key (RFC 8489 section 9.2.2) and SHA-1 for MESSAGE-INTEGRITY.
   function expectedKey(username: string): Buffer {
     const credential = createHmac("sha1", secret)
       .update(username)
@@ -199,7 +207,7 @@ export async function startLocalTurnServer(
     const copy = Buffer.from(message.subarray(0, integrity.offset));
     copy.writeUInt16BE(integrity.offset + 24 - 20, 2);
     const expected = createHmac("sha1", key).update(copy).digest();
-    return expected.equals(integrity.value);
+    return timingSafeEqual(expected, integrity.value);
   }
 
   function authenticate(
@@ -213,7 +221,7 @@ export async function startLocalTurnServer(
       username === undefined ||
       nonce !== NONCE ||
       realm !== REALM ||
-      !username.startsWith("") ||
+      username.length === 0 ||
       attrValue(attrs, ATTR_MESSAGE_INTEGRITY) === undefined
     ) {
       return null;

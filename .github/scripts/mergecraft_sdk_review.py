@@ -27,7 +27,7 @@ import os
 import re
 import subprocess
 import sys
-import urllib.request
+from http.client import HTTPSConnection
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,12 @@ MAX_READ_LINES = 400
 MAX_FILE_BYTES = 512 * 1024
 MAX_TURNS = 80
 BLOCKING = frozenset({"Critical", "Major"})
+# Git gets no credentials from the job's environment and reads no system or user config.
+GIT_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+}
 
 INSTRUCTIONS = """\
 You review one GitHub pull request for the sevn repository as mergeCraft's backup
@@ -94,7 +100,7 @@ def _git_diff(root: Path, base: str, head: str, *pathspecs: str, numstat: bool =
     # above and there is no shell; the variable parts come after --end-of-options or --, where
     # git reads them only as a revision range and as paths.
     result = subprocess.run(  # noqa: S603 - fixed program and options; see above
-        argv, cwd=root, check=True, capture_output=True
+        argv, cwd=root, check=True, capture_output=True, env=GIT_ENV
     )
     return result.stdout
 
@@ -144,6 +150,7 @@ def _head_file_lines(root: Path, head: str, path: str) -> list[str] | str:
         check=True,
         capture_output=True,
         input=f"{head}:{path}\0".encode(),
+        env=GIT_ENV,
     ).stdout
     found = re.match(rb"[0-9a-f]+ ([a-z]+) ([0-9]+)\n", reply)
     if found is None:
@@ -341,20 +348,27 @@ def _render(report: dict[str, Any], head_sha: str) -> tuple[str, str, str]:
 
 def _github(method: str, path: str, payload: dict[str, Any]) -> None:
     # The address is written out, not read from GITHUB_API_URL: the token goes to this host only.
-    with urllib.request.urlopen(
-        urllib.request.Request(
-            f"https://api.github.com{path}",
-            data=json.dumps(payload).encode(),
-            method=method,
+    # HTTPSConnection never follows a redirect, which would carry the token along.
+    api = HTTPSConnection("api.github.com", timeout=30)
+    try:
+        api.request(
+            method,
+            path,
+            body=json.dumps(payload).encode(),
             headers={
+                "User-Agent": "sevn-mergecraft-review",
                 "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                "Content-Type": "application/json",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
-        ),
-        timeout=30,
-    ) as response:
+        )
+        response = api.getresponse()
         response.read()
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"GitHub review publication failed (HTTP {response.status})")
+    finally:
+        api.close()
 
 
 def _post(args: argparse.Namespace) -> int:

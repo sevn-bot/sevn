@@ -109,7 +109,7 @@ describe("sevn Linux app on the desktop", () => {
       const open = portal;
       await until(
         () => open.uris(),
-        (uris) => uris.includes("https://example.invalid/fence"),
+        (uris) => uris.some((uri) => uri === "https://example.invalid/fence"),
         "the last https link at the OpenURI portal",
       );
       await sleep(1000);

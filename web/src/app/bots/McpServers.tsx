@@ -64,7 +64,7 @@ function McpSettings({ botId, hostId }: Props) {
           ? new URL(oauthCallbackPath, location.origin).href
           : APP_CALLBACK,
       });
-      if (hostId && result.state) rememberOAuthHost(hostId, result.state);
+      if (result.state) await rememberOAuthHost(hostId ?? "", result.state);
       if (result.user_code)
         setDevice({ code: result.user_code, uri: result.verification_uri });
       const url = result.authorization_url || result.verification_uri;
