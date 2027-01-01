@@ -454,7 +454,13 @@ class Worker:
         async with open_session() as session:
             previous = await session.scalar(
                 select(TurnRow.runtime)
-                .where(TurnRow.agent_id == agent_id, TurnRow.finished_at.is_not(None))
+                .where(
+                    TurnRow.agent_id == agent_id,
+                    TurnRow.finished_at.is_not(None),
+                    # Skips turns that no runtime completed. A steering message has one of its
+                    # own, newer than the turn it steered.
+                    TurnRow.runtime.is_not(None),
+                )
                 .order_by(TurnRow.started_at.desc())
                 .limit(1)
             )

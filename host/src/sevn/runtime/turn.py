@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
 
-from sqlalchemy import String, select, type_coerce, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.computer.approvals import end_turn as end_computer_turn
@@ -53,7 +53,7 @@ from sevn.runtime.base import Runtime, ToolDecision, TurnContext, requested_mode
 from sevn.runtime.context_selection import select_history, turn_profile
 from sevn.runtime.errors import QuotaStop, TurnError
 from sevn.runtime.events import ApprovalCall, RuntimeEvent
-from sevn.runtime.transfer import transfer_for
+from sevn.runtime.transfer import steering_for, transfer_for
 from sevn.runtime.turn_end import (
     failure_text,
     has_waiting_pending,
@@ -62,6 +62,7 @@ from sevn.runtime.turn_store import (
     agent_event,
     assistant_message,
     finish_job,
+    has_archive,
     has_user_message,
     job_event,
     message_event,
@@ -452,8 +453,11 @@ class TurnRunner:
         selected = select_history(history, job.profile, resuming=decisions is not None)
         text = job.text
         if agent.runtime_transfer_pending and decisions is None:
-            packet = await transfer_for(agent, bot)
+            packet = await transfer_for(agent, bot, turn_id)
             text = f"Runtime handoff\n{packet}\n\nCurrent request\n{job.text}"
+            steering = await steering_for(agent, turn_id)
+            if steering:
+                text += "\n\nSent while this request ran\n" + "\n".join(steering)
             selected = None
         reported = False
 
@@ -905,9 +909,7 @@ async def _previous_messages(agent_id: str) -> list[object] | None:
             select(TurnRow)
             .where(TurnRow.agent_id == agent_id)
             .where(TurnRow.status == "done")
-            # Skips turns without an archive: SQL NULL, or JSON null from older hosts. A
-            # steering message has such a turn, newer than the one it steered.
-            .where(type_coerce(TurnRow.model_messages, String) != "null")
+            .where(has_archive())
             .order_by(TurnRow.started_at.desc())
             .limit(1)
         )
