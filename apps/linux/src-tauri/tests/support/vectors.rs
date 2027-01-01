@@ -9,7 +9,6 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 pub struct Vectors {
     pub device: Device,
-    pub host: Host,
     pub cases: Vec<Case>,
 }
 
@@ -17,12 +16,6 @@ pub struct Vectors {
 pub struct Device {
     pub seed_hex: String,
     pub pubkey: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Host {
-    pub pubkey: String,
-    pub pubkey_fp: String,
 }
 
 #[derive(Debug, Deserialize)]
