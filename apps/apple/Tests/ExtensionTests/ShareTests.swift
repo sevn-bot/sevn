@@ -321,4 +321,294 @@ final class ShareStreamingTests: XCTestCase {
         )
         XCTAssertEqual(afterLarge, beforeLarge, "oversized files must not be copied into temp storage")
     }
+
+    func testFileAndBotLimitsMatchHostAndShortenLongNames() async throws {
+        let longName = String(repeating: "a", count: 300) + ".pdf"
+        let (shortened, mime) = try ShareExtensionService.validateFile(
+            name: longName,
+            mime: "application/pdf",
+            data: Data("%PDF".utf8)
+        )
+        XCTAssertEqual(mime, "application/pdf")
+        XCTAssertEqual(shortened.count, 160)
+        XCTAssertTrue(shortened.hasSuffix(".pdf"))
+        XCTAssertTrue(shortened.hasPrefix("aaaa"))
+        // A name already at the host limit is kept, while bot ids use the host's 64.
+        let atLimit = String(repeating: "b", count: 156) + ".pdf"
+        XCTAssertEqual(
+            try ShareExtensionService.validateFile(
+                name: atLimit,
+                mime: "application/pdf",
+                data: Data("%PDF".utf8)
+            ).0,
+            atLimit
+        )
+        let service = ShareExtensionService(transport: HostReplayShareTransport())
+        do {
+            _ = try await service.submit(
+                .text("hello"),
+                botID: String(repeating: "x", count: 65),
+                operationID: "op-long-bot"
+            )
+            XCTFail("a 65 character bot id exceeds the host limit")
+        } catch let error as ShareExtensionError {
+            XCTAssertEqual(error, .invalidField("bot"))
+        }
+        XCTAssertNoThrow(
+            try ShareExtensionService.validateFile(
+                name: String(repeating: "c", count: 160),
+                mime: "text/plain",
+                size: 1
+            )
+        )
+    }
+
+    func testRetryRecoversAfterHostDroppedUploadWithFreshOperationIDs() async throws {
+        let transport = HostReplayShareTransport()
+        let service = ShareExtensionService(transport: transport)
+        let item = ShareItem.file(name: "photo.jpg", mime: "image/jpeg", data: Data("jpeg".utf8))
+        // First submit stores only upload_begin before the append response is lost.
+        transport.failNextAppendBeforeStore = true
+        do {
+            _ = try await service.submit(item, botID: "bot_1", caption: "cap", operationID: "item-1")
+            XCTFail("expected the first append to fail")
+        } catch {}
+        // The host dropped the finished upload (TTL/restart); retrying the same begin op id
+        // replays the dead upload id, so the service must start a new upload with fresh op ids.
+        transport.dropUploads()
+        let submission = try await service.submit(
+            item,
+            botID: "bot_1",
+            caption: "cap",
+            operationID: "item-1"
+        )
+        XCTAssertEqual(submission.attachmentID, "att_1")
+        XCTAssertEqual(transport.begins.count, 2)
+        XCTAssertEqual(transport.begins.first?.opID, "item-1:begin")
+        XCTAssertNotEqual(transport.begins.last?.opID, transport.begins.first?.opID)
+        XCTAssertEqual(transport.appends.last?.uploadID, transport.begins.last?.uploadID)
+        XCTAssertEqual(transport.messages.count, 1)
+        XCTAssertEqual(transport.messages.first?.text.contains("shared/att_1/photo.jpg"), true)
+    }
+
+    func testRetryAfterCaptionOrBotChangeHandlesOpMismatch() async throws {
+        let transport = HostReplayShareTransport()
+        let service = ShareExtensionService(transport: transport)
+        let item = ShareItem.file(name: "report.pdf", mime: "application/pdf", data: Data("pdf".utf8))
+        transport.failNextSendAfterStore = true
+        do {
+            _ = try await service.submit(item, botID: "bot_1", caption: "first", operationID: "item-2")
+            XCTFail("expected the first send response to be lost")
+        } catch {}
+        transport.dropUploads()
+        // Editing the caption changes the send params for the stored op id.
+        let captionRetry = try await service.submit(
+            item,
+            botID: "bot_1",
+            caption: "second",
+            operationID: "item-2"
+        )
+        XCTAssertTrue(captionRetry.messageText.contains("second"))
+        XCTAssertTrue(transport.messages.last?.text.contains("second") == true)
+
+        // Changing the bot changes upload_begin params, which must also recover.
+        transport.failNextSendBeforeStore = true
+        do {
+            _ = try await service.submit(item, botID: "bot_1", caption: "cap", operationID: "item-3")
+            XCTFail("expected the first send to fail")
+        } catch {}
+        let botRetry = try await service.submit(
+            item,
+            botID: "bot_2",
+            caption: "cap",
+            operationID: "item-3"
+        )
+        XCTAssertEqual(botRetry.attachmentID, "att_1")
+        XCTAssertEqual(transport.messages.last?.bot, "bot_2")
+        XCTAssertTrue(transport.begins.contains { $0.bot == "bot_2" })
+    }
+
+    func testReplayingFinishedSubmissionDoesNotSendTwice() async throws {
+        let transport = HostReplayShareTransport()
+        let service = ShareExtensionService(transport: transport)
+        let item = ShareItem.file(name: "a.txt", mime: "text/plain", data: Data("abc".utf8))
+        let first = try await service.submit(item, botID: "bot_1", caption: "cap", operationID: "item-4")
+        let second = try await service.submit(item, botID: "bot_1", caption: "cap", operationID: "item-4")
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(transport.messages.count, 1, "a completed item must not be sent twice")
+    }
+}
+
+private final class HostReplayShareTransport: ShareTransport, @unchecked Sendable {
+    struct Begin: Equatable {
+        let bot: String
+        let name: String
+        let mime: String
+        let size: Int
+        let opID: String
+        let uploadID: String
+    }
+
+    private struct OpRecord {
+        let key: String
+        let value: Any
+    }
+
+    private let lock = NSLock()
+    private var ops: [String: OpRecord] = [:]
+    private var aliveUploads: Set<String> = []
+    private var uploadData: [String: Data] = [:]
+    private var nextUpload = 0
+    private var beginLog: [Begin] = []
+    private var appendLog: [(uploadID: String, opID: String, count: Int)] = []
+    private var finishLog: [(uploadID: String, opID: String)] = []
+    private var messageLog: [(bot: String, text: String, opID: String)] = []
+
+    var failNextAppendBeforeStore = false
+    var failNextSendBeforeStore = false
+    var failNextSendAfterStore = false
+
+    var begins: [Begin] { lock.withLock { beginLog } }
+    var appends: [(uploadID: String, opID: String, count: Int)] { lock.withLock { appendLog } }
+    var messages: [(bot: String, text: String, opID: String)] {
+        lock.withLock {
+            messageLog.map { (bot: $0.bot, text: $0.text, opID: $0.opID) }
+        }
+    }
+
+    func dropUploads() {
+        lock.withLock {
+            aliveUploads.removeAll()
+            uploadData.removeAll()
+        }
+    }
+
+    func beginUpload(
+        botID: String,
+        name: String,
+        mime: String,
+        size: Int,
+        opID: String
+    ) async throws -> ShareUploadBegin {
+        let key = "begin|\(botID)|\(name)|\(mime)|\(size)"
+        return try lock.withLock {
+            if let record = ops[opID] {
+                guard record.key == key else {
+                    throw ProtocolRPCError(
+                        code: "op_mismatch",
+                        message: "op_id does not match the original call"
+                    )
+                }
+                return record.value as! ShareUploadBegin
+            }
+            nextUpload += 1
+            let uploadID = "upl_\(nextUpload)"
+            let result = ShareUploadBegin(uploadID: uploadID, chunkSize: 128 * 1024)
+            ops[opID] = OpRecord(key: key, value: result)
+            aliveUploads.insert(uploadID)
+            uploadData[uploadID] = Data()
+            beginLog.append(
+                Begin(
+                    bot: botID,
+                    name: name,
+                    mime: mime,
+                    size: size,
+                    opID: opID,
+                    uploadID: uploadID
+                )
+            )
+            return result
+        }
+    }
+
+    func appendUpload(uploadID: String, data: Data, opID: String) async throws -> Int {
+        let key = "append|\(uploadID)|\(data.base64EncodedString())"
+        return try lock.withLock {
+            if let record = ops[opID] {
+                guard record.key == key else {
+                    throw ProtocolRPCError(
+                        code: "op_mismatch",
+                        message: "op_id does not match the original call"
+                    )
+                }
+                return record.value as! Int
+            }
+            if failNextAppendBeforeStore {
+                failNextAppendBeforeStore = false
+                throw ConnectionError.transport("lost response")
+            }
+            guard aliveUploads.contains(uploadID) else {
+                throw ProtocolRPCError(code: "not_found", message: "upload not found: \(uploadID)")
+            }
+            uploadData[uploadID, default: Data()].append(data)
+            let received = uploadData[uploadID]?.count ?? 0
+            ops[opID] = OpRecord(key: key, value: received)
+            appendLog.append((uploadID, opID, data.count))
+            return received
+        }
+    }
+
+    func finishUpload(uploadID: String, opID: String) async throws -> ShareUploadedFile {
+        let key = "finish|\(uploadID)"
+        return try lock.withLock {
+            if let record = ops[opID] {
+                guard record.key == key else {
+                    throw ProtocolRPCError(
+                        code: "op_mismatch",
+                        message: "op_id does not match the original call"
+                    )
+                }
+                return record.value as! ShareUploadedFile
+            }
+            guard aliveUploads.contains(uploadID) else {
+                throw ProtocolRPCError(code: "not_found", message: "upload not found: \(uploadID)")
+            }
+            aliveUploads.remove(uploadID)
+            let name = beginLog.last?.name ?? "file"
+            let result = ShareUploadedFile(
+                attachmentID: "att_1",
+                path: "shared/att_1/\(name)"
+            )
+            ops[opID] = OpRecord(key: key, value: result)
+            finishLog.append((uploadID, opID))
+            return result
+        }
+    }
+
+    func sendMessage(botID: String, text: String, opID: String) async throws {
+        let key = "send|\(botID)|\(text)"
+        enum SendAction {
+            case failBefore
+            case failAfter
+            case success
+        }
+        let action: SendAction = try lock.withLock {
+            if let record = ops[opID] {
+                guard record.key == key else {
+                    throw ProtocolRPCError(
+                        code: "op_mismatch",
+                        message: "op_id does not match the original call"
+                    )
+                }
+                return .success
+            }
+            if failNextSendBeforeStore {
+                failNextSendBeforeStore = false
+                return .failBefore
+            }
+            ops[opID] = OpRecord(key: key, value: true)
+            messageLog.append((botID, text, opID))
+            if failNextSendAfterStore {
+                failNextSendAfterStore = false
+                return .failAfter
+            }
+            return .success
+        }
+        switch action {
+        case .failBefore, .failAfter:
+            throw ConnectionError.transport("lost response")
+        case .success:
+            return
+        }
+    }
 }

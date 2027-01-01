@@ -286,11 +286,12 @@ public struct SettingsView: View {
                     } label: {
                         Text(item.rawValue)
                             .font(.subheadline.weight(pane == item ? .semibold : .regular))
+                            .foregroundStyle(pane == item ? SevnBrand.primary : SevnBrand.bodyText)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                     }
                     .buttonStyle(.plain)
-                    .background(pane == item ? SevnBrand.accent.opacity(0.18) : Color.clear)
+                    .background(pane == item ? SevnBrand.primary.opacity(0.18) : Color.clear)
                 }
             }
             .padding(.horizontal, SevnBrand.Spacing.sm)
@@ -309,6 +310,7 @@ public struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .background(SevnBrand.page)
     }
 
     private var details: some View {

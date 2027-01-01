@@ -38,6 +38,15 @@ public struct AgentDeepLink: Equatable, Sendable {
     }
 }
 
+/// User-visible connection state for the active chat. Offline keeps the stored messages
+/// visible with a Retry action instead of blanking the screen.
+public enum IOSSessionConnectionPhase: Equatable, Sendable {
+    case idle
+    case connecting
+    case online
+    case offline(String)
+}
+
 /// App-side iOS model (plan 0090 D2, D3, D4): profiles, foreground sessions, push tokens.
 @MainActor
 public final class IOSAppModel: ObservableObject {
@@ -47,6 +56,7 @@ public final class IOSAppModel: ObservableObject {
     @Published public var errorMessage: String?
     @Published public var pairingLink: PairLink?
     @Published public var pendingAgentLink: AgentDeepLink?
+    @Published public var connectionPhase: IOSSessionConnectionPhase = .idle
 
     public let profileStore: AppGroupProfileStore
     public let keyStore: DeviceKeyStore
@@ -62,8 +72,10 @@ public final class IOSAppModel: ObservableObject {
     private var sessions: [String: Session] = [:]
     private var connections: [String: any Connection] = [:]
     private var sessionCancellables: [String: AnyCancellable] = [:]
-    private var startTasks: [String: Task<Session?, Never>] = [:]
+    private var startTasks: [String: Task<Void, Never>] = [:]
     private var pendingActivityTokens: [String: String] = [:]
+    private var suspendedHosts: Set<String> = []
+    private var startingHosts: Set<String> = []
 
     private lazy var liveActivityController: any IOSLiveActivityControlling = {
         if let injectedLiveActivityController { return injectedLiveActivityController }
@@ -106,6 +118,7 @@ public final class IOSAppModel: ObservableObject {
     }
 
     public func bootstrap() async {
+        await liveActivityController.adoptActiveActivities()
         do {
             _ = try IdentityReconciler.reconcile(profiles: profileStore, keyStore: keyStore)
             let loaded = try profileStore.loadWithIssues()
@@ -117,7 +130,11 @@ public final class IOSAppModel: ObservableObject {
             errorMessage = error.localizedDescription
             profiles = []
         }
-        requestNotificationAuthorization()
+        // Ask only after a host is paired; a first-launch permission alert must not cover
+        // the pairing sheet or its Confirm button.
+        if !profiles.isEmpty {
+            requestNotificationAuthorization()
+        }
         if activeProfile == nil || !profiles.contains(where: { $0.hostID == activeProfile?.hostID }) {
             activeProfile = profiles.first
         }
@@ -171,8 +188,17 @@ public final class IOSAppModel: ObservableObject {
 
     private func refreshLiveActivity(for profile: RemoteHostProfile, session: Session) async {
         // A sink task queued just before background suspend must not end the activity.
-        guard sessions[profile.hostID] === session else { return }
-        guard session.status == .connected else {
+        guard sessions[profile.hostID] === session,
+              !suspendedHosts.contains(profile.hostID),
+              !startingHosts.contains(profile.hostID) else { return }
+        switch session.status {
+        case .connected:
+            break
+        case .idle, .connecting, .reconnecting:
+            // A relaunch or foreground return while the host is only connecting must not
+            // end the adopted Live Activity; wait for the connection to settle.
+            return
+        case .closed, .unauthorized, .incompatible, .configuration:
             _ = try? await liveActivityController.hostOffline(
                 hostID: profile.hostID,
                 deviceID: profile.deviceID
@@ -225,9 +251,19 @@ public final class IOSAppModel: ObservableObject {
 
     public func openProfile(_ profile: RemoteHostProfile) async {
         activeProfile = profile
+        if let existing = sessions[profile.hostID] {
+            session = existing
+        }
         await lifecycle.resume(profile)
-        session = sessions[profile.hostID]
+        if session == nil {
+            session = sessions[profile.hostID]
+        }
         await flushPendingActivityTokens()
+    }
+
+    public func retryActiveProfile() async {
+        guard let profile = activeProfile ?? profiles.first else { return }
+        await startSession(for: profile)
     }
 
     func resumeSession(for profile: RemoteHostProfile) async {
@@ -236,14 +272,15 @@ public final class IOSAppModel: ObservableObject {
 
     func suspendSession(for profile: RemoteHostProfile) async {
         let id = profile.hostID
-        let current = sessions.removeValue(forKey: id)
-        sessionCancellables.removeValue(forKey: id)
-        connections.removeValue(forKey: id)
-        if let current {
+        suspendedHosts.insert(id)
+        // Keep the Session, its EventLog-backed messages and the connection object so the
+        // open chat keeps its identity and draft; only the transport is disconnected.
+        if let current = sessions[id] {
             await current.stop()
         }
-        if activeProfile?.hostID == id || (current.map { session === $0 } ?? false) {
-            session = nil
+        if activeProfile?.hostID == id {
+            session = sessions[id]
+            connectionPhase = .idle
         }
         // Keep the Live Activity alive: the screen is going away but push updates take over.
     }
@@ -253,67 +290,101 @@ public final class IOSAppModel: ObservableObject {
             if activeProfile?.hostID == profile.hostID {
                 session = existing
             }
-            return
+            switch existing.status {
+            case .connected:
+                if activeProfile?.hostID == profile.hostID {
+                    connectionPhase = .online
+                }
+                return
+            case .connecting, .reconnecting:
+                if activeProfile?.hostID == profile.hostID {
+                    connectionPhase = .connecting
+                }
+                return
+            default:
+                break
+            }
         }
         if let running = startTasks[profile.hostID] {
             _ = await running.value
             return
         }
+        let target: Session
+        if let existing = sessions[profile.hostID] {
+            target = existing
+        } else {
+            do {
+                target = try makeSession(for: profile)
+            } catch {
+                errorMessage = error.localizedDescription
+                if activeProfile?.hostID == profile.hostID {
+                    connectionPhase = .offline(error.localizedDescription)
+                }
+                return
+            }
+        }
+        suspendedHosts.remove(profile.hostID)
+        startingHosts.insert(profile.hostID)
+        if activeProfile?.hostID == profile.hostID {
+            session = target
+            connectionPhase = .connecting
+        }
         let task = Task { @MainActor [weak self] in
-            await self?.createAndStartSession(profile)
+            guard let self else { return }
+            await self.startExistingSession(target, profile: profile)
         }
         startTasks[profile.hostID] = task
         _ = await task.value
         startTasks.removeValue(forKey: profile.hostID)
+        startingHosts.remove(profile.hostID)
     }
 
-    private func createAndStartSession(_ profile: RemoteHostProfile) async -> Session? {
-        var created: Session?
-        do {
-            let directory = profileStore.directory.appendingPathComponent("clients", isDirectory: true)
-            let log = try EventLog(directory: directory, hostID: profile.hostID)
-            let connection = try connectionFactory(profile, keyStore)
-            let session = Session(
-                connection: connection,
-                eventLog: log,
-                hostName: profile.name
-            )
-            created = session
-            sessions[profile.hostID] = session
-            connections[profile.hostID] = connection
-            sessionCancellables[profile.hostID] = session.objectWillChange
-                .sink { [weak self, weak session] _ in
-                    Task { @MainActor in
-                        guard let self, let session else { return }
-                        // objectWillChange fires before the mutation lands; yield once.
-                        await Task.yield()
-                        await self.refreshLiveActivity(for: profile, session: session)
-                    }
+    private func makeSession(for profile: RemoteHostProfile) throws -> Session {
+        let directory = profileStore.directory.appendingPathComponent("clients", isDirectory: true)
+        let log = try EventLog(directory: directory, hostID: profile.hostID)
+        let connection = try connectionFactory(profile, keyStore)
+        let session = Session(
+            connection: connection,
+            eventLog: log,
+            hostName: profile.name
+        )
+        sessions[profile.hostID] = session
+        connections[profile.hostID] = connection
+        sessionCancellables[profile.hostID] = session.objectWillChange
+            .sink { [weak self, weak session] _ in
+                Task { @MainActor in
+                    guard let self, let session else { return }
+                    // objectWillChange fires before the mutation lands; yield once.
+                    await Task.yield()
+                    await self.refreshLiveActivity(for: profile, session: session)
                 }
+            }
+        return session
+    }
+
+    private func startExistingSession(_ session: Session, profile: RemoteHostProfile) async {
+        do {
             try await session.start()
+            // Status updates during connect happen before the first snapshot is applied;
+            // only refresh the Live Activity once the session has synced.
+            startingHosts.remove(profile.hostID)
             await registerPushTokens()
             await flushPendingActivityTokens()
             await refreshLiveActivity(for: profile, session: session)
             if activeProfile?.hostID == profile.hostID {
                 self.session = session
+                connectionPhase = .online
             }
-            return session
         } catch {
-            if let created {
-                sessions.removeValue(forKey: profile.hostID)
-                connections.removeValue(forKey: profile.hostID)
-                sessionCancellables.removeValue(forKey: profile.hostID)
-                await created.stop()
-                if self.session === created {
-                    self.session = nil
-                }
-            } else {
-                sessions.removeValue(forKey: profile.hostID)
-                connections.removeValue(forKey: profile.hostID)
-                sessionCancellables.removeValue(forKey: profile.hostID)
+            // Keep the offline Session and its stored messages; a Retry reuses this same
+            // object so the open ChatModel keeps its draft.
+            await session.stop()
+            startingHosts.remove(profile.hostID)
+            if activeProfile?.hostID == profile.hostID {
+                self.session = session
+                connectionPhase = .offline(error.localizedDescription)
             }
             errorMessage = error.localizedDescription
-            return nil
         }
     }
 
@@ -324,8 +395,8 @@ public final class IOSAppModel: ObservableObject {
             activeProfile = profiles.first
         }
         await lifecycle.enterForeground()
-        if session == nil, let activeProfile {
-            session = sessions[activeProfile.hostID]
+        if let activeProfile, let existing = sessions[activeProfile.hostID] {
+            session = existing
         }
     }
 
@@ -345,6 +416,7 @@ public final class IOSAppModel: ObservableObject {
             profiles = try profileStore.load()
             activeProfile = profile
             await openProfile(profile)
+            requestNotificationAuthorization()
             return profile
         } catch {
             errorMessage = error.localizedDescription
@@ -384,6 +456,10 @@ public final class IOSAppModel: ObservableObject {
         if pendingAgentLink?.agentID == agentID {
             pendingAgentLink = nil
         }
+    }
+
+    public func clearPendingAgentLink() {
+        pendingAgentLink = nil
     }
 
     // MARK: - Background refresh (D3)

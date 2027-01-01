@@ -17,6 +17,23 @@ public struct LaneListView: View {
         self.onSelect = onSelect
     }
 
+    private var laneTitleColor: Color {
+        #if os(iOS)
+        SevnBrand.bodyText
+        #else
+        Color.primary
+        #endif
+    }
+
+    private func laneBackground(_ agent: AgentRecord) -> Color {
+        guard agent.id == selectedAgentID else { return SevnBrand.surfaceRaised }
+        #if os(iOS)
+        return SevnBrand.primary.opacity(0.22)
+        #else
+        return SevnBrand.primaryDark
+        #endif
+    }
+
     public var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: SevnBrand.Spacing.sm) {
@@ -28,15 +45,12 @@ public struct LaneListView: View {
                             Text(agent.title.isEmpty ? "New task" : agent.title)
                                 .font(.caption)
                                 .lineLimit(1)
+                                .foregroundStyle(laneTitleColor)
                             LaneStatusBadge(status: agent.status)
                         }
                         .padding(.horizontal, SevnBrand.Spacing.md)
                         .padding(.vertical, SevnBrand.Spacing.sm)
-                        .background(
-                            agent.id == selectedAgentID
-                                ? SevnBrand.primaryDark
-                                : SevnBrand.surfaceRaised
-                        )
+                        .background(laneBackground(agent))
                         .clipShape(RoundedRectangle(cornerRadius: SevnBrand.Radius.lg))
                     }
                     .buttonStyle(.plain)

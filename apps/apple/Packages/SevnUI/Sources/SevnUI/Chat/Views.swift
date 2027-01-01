@@ -16,24 +16,9 @@ public struct BotListView: View {
             Text("Bots")
                 .font(.headline)
                 .foregroundStyle(SevnBrand.bodyText)
-            List(selection: $model.selectedBotID) {
-                ForEach(session.bots, id: \.id) { bot in
-                    HStack {
-                        Text(bot.name)
-                        Spacer()
-                        if waitingCount(bot) > 0 {
-                            Text("\(waitingCount(bot))")
-                                .font(.caption)
-                                .foregroundStyle(SevnBrand.accent)
-                        }
-                    }
-                    .tag(bot.id)
-                }
-            }
-            .accessibilityIdentifier("bot-list")
+            botList
             HStack(spacing: SevnBrand.Spacing.sm) {
-                TextField("New bot name", text: $model.newBotName)
-                    .accessibilityIdentifier("new-bot-name")
+                newBotField
                 Button("Create bot") {
                     Task { await model.createBot() }
                 }
@@ -42,6 +27,44 @@ public struct BotListView: View {
         }
         .padding(SevnBrand.Spacing.lg)
         .background(SevnBrand.surface)
+    }
+
+    @ViewBuilder
+    private var botList: some View {
+        let list = List(selection: $model.selectedBotID) {
+            ForEach(session.bots, id: \.id) { bot in
+                HStack {
+                    Text(bot.name)
+                    Spacer()
+                    if waitingCount(bot) > 0 {
+                        Text("\(waitingCount(bot))")
+                            .font(.caption)
+                            .foregroundStyle(SevnBrand.accent)
+                    }
+                }
+                .tag(bot.id)
+            }
+        }
+        .accessibilityIdentifier("bot-list")
+        #if os(iOS)
+        list
+            .scrollContentBackground(.hidden)
+            .listStyle(.plain)
+            .background(SevnBrand.surface)
+        #else
+        list
+        #endif
+    }
+
+    @ViewBuilder
+    private var newBotField: some View {
+        let field = TextField("New bot name", text: $model.newBotName)
+            .accessibilityIdentifier("new-bot-name")
+        #if os(iOS)
+        field.textFieldStyle(.roundedBorder)
+        #else
+        field
+        #endif
     }
 
     private func waitingCount(_ bot: BotRecord) -> Int {
@@ -78,7 +101,9 @@ public struct MessageBubbleView: View {
             VStack(alignment: .leading, spacing: SevnBrand.Spacing.xs) {
                 ForEach(Array(textParts.enumerated()), id: \.offset) { _, part in
                     Text(part)
-                        .foregroundStyle(SevnBrand.bodyText)
+                        .foregroundStyle(
+                            message.role == "user" ? SevnBrand.onAccent : SevnBrand.bodyText
+                        )
                 }
                 if isStreaming {
                     Text("Streaming…")
@@ -104,6 +129,7 @@ public struct MessageBubbleView: View {
 public struct ChatThreadView: View {
     @ObservedObject public var session: Session
     @ObservedObject public var model: ChatModel
+    @FocusState private var composerFocused: Bool
 
     public init(session: Session, model: ChatModel) {
         self.session = session
@@ -112,6 +138,9 @@ public struct ChatThreadView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: SevnBrand.Spacing.md) {
+            #if os(iOS)
+            IOSBotSwitcherView(session: session, model: model)
+            #endif
             if let bot = model.selectedBot {
                 HStack {
                     Text(bot.name)
@@ -205,9 +234,16 @@ public struct ChatThreadView: View {
                 HStack(spacing: SevnBrand.Spacing.sm) {
                     TextField("Message \(bot.name)", text: $model.draft)
                         .textFieldStyle(.roundedBorder)
+                        .focused($composerFocused)
+                        .onSubmit { composerFocused = false }
                         .accessibilityIdentifier("composer")
                     Button("Send") {
-                        Task { await model.send() }
+                        Task {
+                            await model.send()
+                            if model.errorMessage == nil {
+                                composerFocused = false
+                            }
+                        }
                     }
                     .accessibilityIdentifier("send-message")
                 }
@@ -229,6 +265,15 @@ public struct ChatThreadView: View {
         .padding(SevnBrand.Spacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SevnBrand.page)
+        .toolbar {
+            #if os(iOS)
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { composerFocused = false }
+                    .accessibilityIdentifier("keyboard-done")
+            }
+            #endif
+        }
     }
 }
 
@@ -249,6 +294,8 @@ public struct ChatView: View {
                 ChatThreadView(session: session, model: model)
                     .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
             }
+        #elseif os(iOS)
+            ChatThreadView(session: session, model: model)
         #else
             VStack(spacing: 0) {
                 BotListView(session: session, model: model)
@@ -265,3 +312,58 @@ private func surfaceIDs(in message: MessageRecord) -> [String] {
         part["type"] == "ui_surface" ? part["surface_id"] : nil
     }
 }
+
+#if os(iOS)
+/// Phone chat layout: a compact bot picker and a full-height bot list/creation sheet,
+/// instead of the Mac split view's short fixed-height BotListView.
+private struct IOSBotSwitcherView: View {
+    @ObservedObject var session: Session
+    @ObservedObject var model: ChatModel
+    @State private var showBots = false
+
+    var body: some View {
+        HStack(spacing: SevnBrand.Spacing.sm) {
+            Menu {
+                if session.bots.isEmpty {
+                    Text("No bots yet")
+                } else {
+                    ForEach(session.bots, id: \.id) { bot in
+                        Button(bot.name) {
+                            model.selectedBotID = bot.id
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(model.selectedBot?.name ?? "Choose a bot")
+                        .font(.headline)
+                        .foregroundStyle(SevnBrand.bodyText)
+                    Image(systemName: "chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(SevnBrand.mutedText)
+                }
+            }
+            .accessibilityIdentifier("bot-picker")
+            Spacer(minLength: 0)
+            Button("Bots") { showBots = true }
+                .accessibilityIdentifier("bot-list-button")
+        }
+        .padding(.horizontal, SevnBrand.Spacing.md)
+        .padding(.vertical, SevnBrand.Spacing.sm)
+        .background(SevnBrand.surface)
+        .clipShape(RoundedRectangle(cornerRadius: SevnBrand.Radius.md))
+        .sheet(isPresented: $showBots) {
+            NavigationStack {
+                BotListView(session: session, model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .navigationTitle("Bots")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showBots = false }
+                        }
+                    }
+            }
+        }
+    }
+}
+#endif

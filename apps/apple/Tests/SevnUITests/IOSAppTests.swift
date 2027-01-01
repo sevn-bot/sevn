@@ -1,6 +1,7 @@
 import Foundation
 import SevnContracts
 import SevnKit
+import SwiftUI
 @testable import SevnUI
 @testable import Sevn
 import UIKit
@@ -134,14 +135,25 @@ final class IOSAppTests: XCTestCase {
         app.profiles = [profile]
         app.activeProfile = profile
         await app.openProfile(profile)
-        XCTAssertNil(app.session, "a failed first start must not stay in sessions")
+        XCTAssertNotNil(app.session, "a failed first start keeps the offline chat session")
+        if case .offline = app.connectionPhase {
+            // expected offline state with stored history
+        } else {
+            XCTFail("expected offline phase after a failed first start")
+        }
         await app.openProfile(profile)
-        XCTAssertNotNil(app.session, "the host can retry after the failed start")
+        XCTAssertNotNil(app.session, "the host can retry the same offline session")
+        XCTAssertEqual(app.connectionPhase, .online)
+        let offlineCallsBeforeBackground = liveActivity.hostOfflineCount
         await app.enterBackground()
         XCTAssertEqual(background.began, 1, "the 30s delay needs a background task")
         try? await Task.sleep(for: .milliseconds(120))
-        XCTAssertNil(app.session, "disconnectAll must clear session")
-        XCTAssertEqual(liveActivity.hostOfflineCount, 0, "background disconnect keeps the activity for push")
+        XCTAssertNotNil(app.session, "background disconnect keeps the offline chat session")
+        XCTAssertEqual(
+            liveActivity.hostOfflineCount,
+            offlineCallsBeforeBackground,
+            "background disconnect keeps the activity for push"
+        )
         XCTAssertFalse(background.ended.isEmpty)
     }
 
@@ -258,6 +270,13 @@ final class IOSAppTests: XCTestCase {
             "\(liveActivity.activityCalls)"
         )
         await connection.emitStatus(.reconnecting)
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(
+            liveActivity.hostOfflineCount,
+            0,
+            "reconnecting must not end the Live Activity"
+        )
+        await connection.emitStatus(.closed)
         let deadline = Date().addingTimeInterval(2)
         while Date() < deadline, liveActivity.hostOfflineCount == 0 {
             try? await Task.sleep(for: .milliseconds(20))
@@ -266,6 +285,95 @@ final class IOSAppTests: XCTestCase {
         XCTAssertTrue(liveActivity.activityCalls.contains("offline:0"))
         await app.enterBackground()
         try? await Task.sleep(for: .milliseconds(40))
+    }
+
+    func testAdoptedActivitySurvivesConnectingAndReconnecting() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let profile = try fixture.profile()
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [sampleBot()],
+            agents: [sampleAgent(status: .running)]
+        ))
+        await connection.blockConnect()
+        let state = LiveActivityState(runningCount: 1, botName: "Alpha", status: "running")
+        let handle = FakeLiveActivityHandle(
+            hostID: profile.hostID,
+            deviceID: profile.deviceID,
+            state: state,
+            tokens: []
+        )
+        let provider = FakeLiveActivityProvider(active: [handle])
+        let controller = IOSLiveActivityController(provider: provider) { _, _ in }
+        await controller.adoptActiveActivities()
+        XCTAssertFalse(handle.ended)
+        let app = IOSAppModel(
+            profileStore: fixture.store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { _, _ in connection },
+            backgroundExecution: RecordingBackgroundExecution(),
+            backgroundDelay: .milliseconds(10),
+            liveActivityController: controller
+        )
+        app.profiles = [profile]
+        app.activeProfile = profile
+        let open = Task { await app.openProfile(profile) }
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, !(await connection.operations.contains("connect:0")) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await connection.emitStatus(.connecting)
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertFalse(handle.ended, "connecting must not end an adopted activity")
+        await connection.releaseConnect()
+        await open.value
+        XCTAssertFalse(handle.ended, "a failed update must not end the adopted activity")
+        await connection.emitStatus(.reconnecting)
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(handle.ended, "reconnecting must not end an adopted activity")
+        XCTAssertTrue(provider.requested.isEmpty, "adoption must not start a second activity")
+        await app.enterBackground()
+        try? await Task.sleep(for: .milliseconds(30))
+    }
+
+    func testRealOfflineStateEndsAdoptedActivity() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let profile = try fixture.profile()
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [sampleBot()],
+            agents: [sampleAgent(status: .running)]
+        ))
+        let state = LiveActivityState(runningCount: 1, botName: "Alpha", status: "running")
+        let handle = FakeLiveActivityHandle(
+            hostID: profile.hostID,
+            deviceID: profile.deviceID,
+            state: state,
+            tokens: []
+        )
+        let provider = FakeLiveActivityProvider(active: [handle])
+        let controller = IOSLiveActivityController(provider: provider) { _, _ in }
+        await controller.adoptActiveActivities()
+        let app = IOSAppModel(
+            profileStore: fixture.store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { _, _ in connection },
+            backgroundExecution: RecordingBackgroundExecution(),
+            backgroundDelay: .milliseconds(10),
+            liveActivityController: controller
+        )
+        app.profiles = [profile]
+        app.activeProfile = profile
+        await app.openProfile(profile)
+        XCTAssertFalse(handle.ended)
+        await connection.emitStatus(.closed)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, !handle.ended {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(handle.ended, "a real offline state must end the adopted activity")
+        await app.enterBackground()
+        try? await Task.sleep(for: .milliseconds(30))
     }
 
     func testPushRegistrationDoesNotCreateMissingPushKeyForPairedHost() async throws {
@@ -353,6 +461,10 @@ final class IOSAppTests: XCTestCase {
         let view = PairingView(model: model, app: app)
         XCTAssertNoThrow(try view.inspect().find(button: "Confirm"))
         XCTAssertNoThrow(try view.inspect().find(text: "Host ID: host_abc"))
+        XCTAssertThrowsError(
+            try view.inspect().find(QRScannerView.self),
+            "a prefilled link must not start the camera scanner"
+        )
     }
 
     func testBotPanelComputerIsKeyedBySelectedBot() async throws {
@@ -374,17 +486,47 @@ final class IOSAppTests: XCTestCase {
         XCTAssertEqual(SettingsView(session: session, bot: botB).computerBotID, botB.id)
     }
 
-    func testAgentOpenWaitsForAgentToArrive() async {
-        var arrivedBot: String?
+    func testAgentOpenObservesSessionAndTimesOut() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bot = sampleBot(id: "bot_late", name: "Late")
+        let agent = sampleAgent(id: "agent_1", botID: bot.id)
+        let session = Session(
+            connection: FakeConnection(handler: snapshotHandler(bots: [bot], agents: [agent])),
+            eventLog: log
+        )
         let waiter = Task { @MainActor in
-            await IOSSessionView.waitForAgent(agentID: "agent_1", pollInterval: .milliseconds(10)) {
-                arrivedBot
+            await IOSSessionView.waitForAgent(
+                agentID: agent.id,
+                session: session,
+                timeout: .seconds(2)
+            ) {
+                session.agentsByBot.first(where: { _, agents in
+                    agents.contains(where: { $0.id == agent.id })
+                })?.key
             }
         }
-        try? await Task.sleep(for: .milliseconds(40))
-        arrivedBot = "bot_late"
-        let bot = await waiter.value
-        XCTAssertEqual(bot, "bot_late")
+        try await Task.sleep(for: .milliseconds(40))
+        try await session.start()
+        let found = await waiter.value
+        XCTAssertEqual(found, bot.id)
+        await session.stop()
+
+        let emptyLog = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: emptyLog.1) }
+        let empty = Session(
+            connection: FakeConnection(handler: snapshotHandler()),
+            eventLog: emptyLog.0
+        )
+        let clock = ContinuousClock()
+        let start = clock.now
+        let missing = await IOSSessionView.waitForAgent(
+            agentID: "agent_missing",
+            session: empty,
+            timeout: .milliseconds(120)
+        ) { nil }
+        XCTAssertNil(missing)
+        XCTAssertLessThan(clock.now - start, .seconds(1), "missing agents must time out promptly")
     }
 
     func testNotificationTapSurvivesColdStartAndClearsAfterAgentOpens() async throws {
@@ -412,4 +554,341 @@ final class IOSAppTests: XCTestCase {
         app.finishAgentNotification(agentID: "agent_1")
         XCTAssertNil(app.pendingAgentLink)
     }
+    func testIOSBrandColorsAdaptToLightAndDarkMode() throws {
+        func resolved(_ color: SwiftUI.Color, style: UIUserInterfaceStyle) -> UIColor {
+            UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+        }
+        func brightness(_ color: UIColor) -> CGFloat {
+            var red: CGFloat = 0
+            var green: CGFloat = 0
+            var blue: CGFloat = 0
+            var alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            return red + green + blue
+        }
+        let lightBackground = resolved(SevnBrand.page, style: .light)
+        let darkBackground = resolved(SevnBrand.page, style: .dark)
+        XCTAssertGreaterThan(brightness(lightBackground), brightness(darkBackground))
+        let lightText = resolved(SevnBrand.bodyText, style: .light)
+        let darkText = resolved(SevnBrand.bodyText, style: .dark)
+        XCTAssertLessThan(brightness(lightText), brightness(darkText))
+        XCTAssertNotEqual(lightBackground, darkBackground)
+        XCTAssertNotEqual(lightText, darkText)
+    }
+
+    func testOfflineSessionKeepsHistoryDraftAndRetries() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let profile = try fixture.profile()
+        let bot = sampleBot(id: "bot_1", name: "Runner")
+        let message = sampleMessage(id: "msg_stored", text: "stored hello")
+        let directory = fixture.store.directory.appendingPathComponent("clients", isDirectory: true)
+        let log = try EventLog(directory: directory, hostID: profile.hostID)
+        try log.saveBots([bot])
+        try log.saveAgents([sampleAgent(id: "agent_1", botID: bot.id)])
+        try log.saveMessages([message])
+        let connection = FakeConnection(handler: snapshotHandler(
+            bots: [bot],
+            agents: [sampleAgent(id: "agent_1", botID: bot.id)],
+            messages: [message]
+        ))
+        await connection.failNextConnect(ConnectionError.transport("host unreachable"))
+        let app = IOSAppModel(
+            profileStore: fixture.store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { _, _ in connection },
+            backgroundExecution: RecordingBackgroundExecution(),
+            backgroundDelay: .milliseconds(40),
+            liveActivityController: RecordingLiveActivity()
+        )
+        app.profiles = [profile]
+        app.activeProfile = profile
+        await app.openProfile(profile)
+        let offlineSession = try XCTUnwrap(app.session, "offline host must keep its stored chat")
+        let identity = offlineSession.instanceID
+        XCTAssertEqual(offlineSession.messages(forBot: bot.id).map(\.id), [message.id])
+        if case .offline = app.connectionPhase {
+            // expected
+        } else {
+            XCTFail("expected offline phase, got \(app.connectionPhase)")
+        }
+        let chat = ChatModel(session: offlineSession, selectedBotID: bot.id)
+        chat.draft = "unsent draft"
+        XCTAssertEqual(chat.messages.map(\.id), [message.id])
+        let offlineView = IOSSessionView(
+            session: offlineSession,
+            connectionPhase: app.connectionPhase,
+            onRetry: {}
+        )
+        XCTAssertNoThrow(try offlineView.inspect().find(text: "Host offline"))
+        XCTAssertNoThrow(try offlineView.inspect().find(button: "Retry"))
+
+        await app.retryActiveProfile()
+        XCTAssertEqual(app.connectionPhase, .online)
+        XCTAssertEqual(app.session?.instanceID, identity)
+        XCTAssertEqual(chat.draft, "unsent draft", "the session identity keeps the chat draft")
+
+        // Background suspension keeps the same UI session; returning offline still shows it.
+        await app.enterBackground()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNotNil(app.session, "background disconnect must keep stored messages")
+        XCTAssertEqual(app.session?.instanceID, identity)
+        await connection.failNextConnect(ConnectionError.transport("host offline"))
+        await app.enterForeground()
+        XCTAssertNotNil(app.session)
+        XCTAssertEqual(app.session?.instanceID, identity)
+        XCTAssertEqual(app.session?.messages(forBot: bot.id).map(\.id), [message.id])
+        if case .offline = app.connectionPhase {
+            // expected after returning while the host is offline
+        } else {
+            XCTFail("expected offline phase after foreground retry fails, got \(app.connectionPhase)")
+        }
+        XCTAssertEqual(chat.draft, "unsent draft")
+        await app.retryActiveProfile()
+        XCTAssertEqual(app.connectionPhase, .online)
+    }
+
+    func testSessionIdentityIsUniquePerSessionInstance() async throws {
+        let (logA, dirA) = try temporaryEventLog()
+        let (logB, dirB) = try temporaryEventLog()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+        let sessionA = Session(
+            connection: FakeConnection(handler: snapshotHandler()),
+            eventLog: logA,
+            hostName: "Same Name"
+        )
+        let sessionB = Session(
+            connection: FakeConnection(handler: snapshotHandler()),
+            eventLog: logB,
+            hostName: "Same Name"
+        )
+        XCTAssertNotEqual(sessionA.instanceID, sessionB.instanceID)
+        try await sessionA.start()
+        try await sessionB.start()
+        await sessionA.stop()
+        await sessionB.stop()
+    }
+
+    func testLiveActivityAdoptsExistingActivitiesAndEndsDuplicates() async throws {
+        let state = LiveActivityState(runningCount: 1, botName: "Builder", status: "running")
+        let kept = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            state: state,
+            tokens: ["current-token"]
+        )
+        let duplicate = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            state: state,
+            tokens: ["duplicate-token"]
+        )
+        let other = FakeLiveActivityHandle(
+            hostID: "host_2",
+            deviceID: "dev_2",
+            state: state,
+            tokens: ["other-token"]
+        )
+        let provider = FakeLiveActivityProvider(active: [kept, duplicate, other])
+        let tokens = LockedBox<[(String, String)]>([])
+        let controller = IOSLiveActivityController(provider: provider) { deviceID, token in
+            tokens.withLock { $0.append((deviceID, token)) }
+        }
+        await controller.adoptActiveActivities()
+        XCTAssertFalse(kept.ended)
+        XCTAssertTrue(duplicate.ended)
+        XCTAssertTrue(duplicate.endedImmediately)
+        XCTAssertFalse(other.ended)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, tokens.withLock({ $0.count }) < 2 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        let registered = tokens.withLock { $0 }
+        XCTAssertTrue(registered.contains { $0.0 == "dev_1" && $0.1 == "current-token" })
+        XCTAssertFalse(registered.contains { $0.1 == "duplicate-token" })
+        XCTAssertEqual(provider.requested.count, 0)
+
+        let transition = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: 2,
+            botName: "Builder",
+            status: "running"
+        )
+        XCTAssertEqual(transition?.event, .update)
+        XCTAssertEqual(kept.updates.count, 1)
+        XCTAssertEqual(provider.requested.count, 0, "adoption must update the existing activity")
+
+        let ended = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: 0,
+            botName: "Builder",
+            status: "idle"
+        )
+        XCTAssertEqual(ended?.event, .end)
+        XCTAssertTrue(kept.ended)
+    }
+
+    func testLiveActivityStartRetriesAfterRequestFailure() async throws {
+        let provider = FakeLiveActivityProvider(active: [])
+        provider.requestError = ConnectionError.transport("activity unavailable")
+        let controller = IOSLiveActivityController(provider: provider) { _, _ in }
+        let state = (runningCount: 1, botName: "Builder", status: "running")
+        do {
+            _ = try await controller.update(
+                hostID: "host_1",
+                deviceID: "dev_1",
+                runningCount: state.runningCount,
+                botName: state.botName,
+                status: state.status
+            )
+            XCTFail("expected the first start request to fail")
+        } catch {}
+        XCTAssertEqual(provider.requested.count, 1)
+        let transition = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: state.runningCount,
+            botName: state.botName,
+            status: state.status
+        )
+        XCTAssertEqual(transition?.event, .start)
+        XCTAssertEqual(provider.requested.count, 2, "a failed start must be retried")
+        let again = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: state.runningCount,
+            botName: state.botName,
+            status: state.status
+        )
+        XCTAssertNil(again)
+    }
+
+    func testIOSChatUsesBotPickerInsteadOfCutOffList() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let botA = sampleBot(id: "bot_a", name: "Alpha")
+        let botB = sampleBot(id: "bot_b", name: "Beta")
+        let session = Session(
+            connection: FakeConnection(handler: snapshotHandler(bots: [botA, botB])),
+            eventLog: log
+        )
+        try await session.start()
+        let chat = ChatModel(session: session, selectedBotID: botA.id)
+        let view = ChatView(session: session, model: chat)
+        XCTAssertNoThrow(try view.inspect().find(viewWithAccessibilityIdentifier: "bot-picker"))
+        XCTAssertThrowsError(try view.inspect().find(viewWithAccessibilityIdentifier: "bot-list"))
+        await session.stop()
+    }
+
+    func testMissingAgentSetsNoticeAndPendingLinkCanClear() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = Session(
+            connection: FakeConnection(handler: snapshotHandler()),
+            eventLog: log
+        )
+        let chat = ChatModel(session: session)
+        let link = AgentDeepLink(hostID: "host_1", agentID: "agent_missing")
+        let found = await IOSSessionView.applyPendingAgent(
+            link: link,
+            session: session,
+            chat: chat,
+            timeout: .milliseconds(80)
+        )
+        XCTAssertFalse(found)
+        XCTAssertEqual(chat.errorMessage, "Agent wasn't found on this host.")
+        let app = IOSAppModel(
+            profileStore: AppGroupProfileStore(directory: directory),
+            keyStore: DeviceKeyStore(
+                service: "bot.sevn.tests.missing.agent.\(UUID().uuidString)",
+                accessGroup: nil,
+                keychain: MemoryKeychain()
+            ),
+            backgroundExecution: RecordingBackgroundExecution(),
+            liveActivityController: RecordingLiveActivity()
+        )
+        app.pendingAgentLink = link
+        app.clearPendingAgentLink()
+        XCTAssertNil(app.pendingAgentLink)
+    }
+}
+
+@MainActor
+private final class FakeLiveActivityHandle: LiveActivityHandle {
+    let hostID: String
+    let deviceID: String
+    var currentState: LiveActivityState
+    private let tokens: [String]
+    private(set) var observedTokens = 0
+    private(set) var updates: [(LiveActivityState, Date)] = []
+    private(set) var ended = false
+    private(set) var endedImmediately = false
+
+    init(hostID: String, deviceID: String, state: LiveActivityState, tokens: [String]) {
+        self.hostID = hostID
+        self.deviceID = deviceID
+        self.currentState = state
+        self.tokens = tokens
+    }
+
+    func pushTokenUpdates() -> AsyncStream<String> {
+        observedTokens += 1
+        let tokens = self.tokens
+        return AsyncStream { continuation in
+            for token in tokens { continuation.yield(token) }
+            continuation.finish()
+        }
+    }
+
+    func update(state: LiveActivityState, staleDate: Date) async {
+        currentState = state
+        updates.append((state, staleDate))
+    }
+
+    func end(state: LiveActivityState, staleDate: Date, dismissalDate: Date?) async {
+        currentState = state
+        ended = true
+        endedImmediately = dismissalDate == nil
+    }
+}
+
+@MainActor
+private final class FakeLiveActivityProvider: LiveActivityProviding {
+    var active: [any LiveActivityHandle]
+    var requestError: Error?
+    private(set) var requested: [(String, String)] = []
+    private(set) var created: [FakeLiveActivityHandle] = []
+
+    init(active: [any LiveActivityHandle]) {
+        self.active = active
+    }
+
+    func activeActivities() -> [any LiveActivityHandle] { active }
+
+    func request(
+        hostID: String,
+        deviceID: String,
+        state: LiveActivityState,
+        staleDate: Date
+    ) throws -> any LiveActivityHandle {
+        requested.append((hostID, deviceID))
+        if let requestError {
+            self.requestError = nil
+            throw requestError
+        }
+        let handle = FakeLiveActivityHandle(
+            hostID: hostID,
+            deviceID: deviceID,
+            state: state,
+            tokens: []
+        )
+        created.append(handle)
+        return handle
+    }
+
 }

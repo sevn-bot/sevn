@@ -235,12 +235,16 @@ public final class AppGroupProfileStore: @unchecked Sendable {
         AppGroupProfileStore().directory
     }
 
-    public func loadWithIssues() throws -> LoadedHostProfiles {
+    private func rawEntries() throws -> [JSONValue] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return LoadedHostProfiles(profiles: [], invalid: [])
+            return []
         }
         let data = try Data(contentsOf: fileURL)
-        let entries = try JSONDecoder().decode([JSONValue].self, from: data)
+        return try JSONDecoder().decode([JSONValue].self, from: data)
+    }
+
+    public func loadWithIssues() throws -> LoadedHostProfiles {
+        let entries = try rawEntries()
         var profiles: [RemoteHostProfile] = []
         var invalid: [InvalidHostProfile] = []
         for entry in entries {
@@ -272,9 +276,15 @@ public final class AppGroupProfileStore: @unchecked Sendable {
             unique[profile.hostID] = profile
         }
         let ordered = unique.values.sorted { $0.hostID < $1.hostID }
+        try writeEntries(try ordered.map { try JSONValue.encode($0) })
+    }
+
+    /// Write the exact raw entries back so records that could not be decoded survive edits
+    /// to other hosts (including pairing a second host).
+    private func writeEntries(_ entries: [JSONValue]) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(ordered)
+        let data = try encoder.encode(entries)
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true,
@@ -313,15 +323,21 @@ public final class AppGroupProfileStore: @unchecked Sendable {
 
     public func upsert(_ profile: RemoteHostProfile) throws {
         if let error = profile.validationError { throw error }
-        var profiles = try load()
-        profiles.removeAll { $0.hostID == profile.hostID }
-        profiles.append(profile)
-        try save(profiles)
+        var entries = try rawEntries()
+        let encoded = try JSONValue.encode(profile)
+        if let index = entries.firstIndex(where: {
+            $0.objectValue?["host_id"]?.stringValue == profile.hostID
+        }) {
+            entries[index] = encoded
+        } else {
+            entries.append(encoded)
+        }
+        try writeEntries(entries)
     }
 
     public func delete(hostID: String) throws {
-        var profiles = try load()
-        profiles.removeAll { $0.hostID == hostID }
-        try save(profiles)
+        var entries = try rawEntries()
+        entries.removeAll { $0.objectValue?["host_id"]?.stringValue == hostID }
+        try writeEntries(entries)
     }
 }

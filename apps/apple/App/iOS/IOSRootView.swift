@@ -1,3 +1,4 @@
+import Combine
 import SevnKit
 import SevnUI
 import SwiftUI
@@ -28,10 +29,11 @@ struct IOSRootView: View {
                     }
                     .accessibilityIdentifier("pair-host")
                 }
-                if let session = app.session {
+                if app.session != nil, let profile = app.activeProfile {
                     Section("Active host") {
-                        NavigationLink(value: session.hostName) {
-                            Text(session.hostName)
+                        // Navigate by host id, never by display name (two hosts may share a name).
+                        NavigationLink(value: profile.hostID) {
+                            Text(profile.name)
                         }
                         .accessibilityIdentifier("active-host-link")
                     }
@@ -43,15 +45,29 @@ struct IOSRootView: View {
                 }
             }
             .navigationTitle("sevn")
-            .navigationDestination(for: String.self) { _ in
-                if let session = app.session {
+            .navigationDestination(for: String.self) { hostID in
+                if let session = app.session, app.activeProfile?.hostID == hostID {
                     IOSSessionView(
                         session: session,
+                        connectionPhase: app.connectionPhase,
                         pendingAgentLink: app.pendingAgentLink,
                         onAgentOpened: { agentID in
                             app.finishAgentNotification(agentID: agentID)
+                        },
+                        onAgentNotFound: { _ in
+                            app.clearPendingAgentLink()
+                        },
+                        onRetry: {
+                            Task { await app.retryActiveProfile() }
                         }
                     )
+                    .id(session.instanceID)
+                } else if let profile = app.profiles.first(where: { $0.hostID == hostID }) {
+                    ProgressView("Opening host…")
+                        .task { await app.openProfile(profile) }
+                } else {
+                    Text("This host is no longer paired.")
+                        .foregroundStyle(SevnBrand.mutedText)
                 }
             }
             .sheet(isPresented: $showPairing) {
@@ -78,17 +94,15 @@ struct IOSRootView: View {
                 _ = app.takePairingLink()
             }
             .onChange(of: app.pendingAgentLink) { _, link in
-                guard let link, app.activeProfile?.hostID == link.hostID,
-                      let session = app.session else { return }
-                if navigationPath.last != session.hostName {
-                    navigationPath = [session.hostName]
+                guard let link else { return }
+                if navigationPath.last != link.hostID {
+                    navigationPath = [link.hostID]
                 }
             }
-            .onChange(of: app.session?.hostName) { _, name in
-                guard let name, let link = app.pendingAgentLink,
-                      app.activeProfile?.hostID == link.hostID else { return }
-                if navigationPath.last != name {
-                    navigationPath = [name]
+            .onChange(of: app.session?.instanceID) { _, _ in
+                guard let link = app.pendingAgentLink else { return }
+                if navigationPath.last != link.hostID {
+                    navigationPath = [link.hostID]
                 }
             }
         }
@@ -96,19 +110,40 @@ struct IOSRootView: View {
 }
 
 struct IOSSessionView: View {
+    private enum SessionTab {
+        case chat
+        case bot
+    }
+
+    private struct BannerState {
+        let text: String
+        let detail: String?
+        let reconnecting: Bool
+    }
+
     @ObservedObject var session: Session
     @StateObject private var chat: ChatModel
+    @State private var tab: SessionTab = .chat
+    let connectionPhase: IOSSessionConnectionPhase
     let pendingAgentLink: AgentDeepLink?
     let onAgentOpened: (String) -> Void
+    let onAgentNotFound: (String) -> Void
+    let onRetry: () -> Void
 
     init(
         session: Session,
+        connectionPhase: IOSSessionConnectionPhase = .online,
         pendingAgentLink: AgentDeepLink? = nil,
-        onAgentOpened: @escaping (String) -> Void = { _ in }
+        onAgentOpened: @escaping (String) -> Void = { _ in },
+        onAgentNotFound: @escaping (String) -> Void = { _ in },
+        onRetry: @escaping () -> Void = {}
     ) {
         self.session = session
+        self.connectionPhase = connectionPhase
         self.pendingAgentLink = pendingAgentLink
         self.onAgentOpened = onAgentOpened
+        self.onAgentNotFound = onAgentNotFound
+        self.onRetry = onRetry
         _chat = StateObject(wrappedValue: ChatModel(session: session))
     }
 
@@ -120,38 +155,167 @@ struct IOSSessionView: View {
     }
 
     var body: some View {
-        TabView {
-            ChatView(session: session, model: chat)
-                .tabItem { Label("Chat", systemImage: "bubble.left") }
-            IOSBotPanel(session: session, chat: chat)
-                .tabItem { Label("Bot", systemImage: "slider.horizontal.3") }
+        VStack(spacing: 0) {
+            if let banner = bannerState {
+                HStack(spacing: SevnBrand.Spacing.sm) {
+                    if banner.reconnecting {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(banner.text)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(SevnBrand.bodyText)
+                        if let detail = banner.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(SevnBrand.mutedText)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button("Retry") { onRetry() }
+                        .accessibilityIdentifier("session-retry")
+                }
+                .padding(.horizontal, SevnBrand.Spacing.md)
+                .padding(.vertical, SevnBrand.Spacing.sm)
+                .background(SevnBrand.surfaceRaised)
+            }
+            Group {
+                switch tab {
+                case .chat:
+                    ChatView(session: session, model: chat)
+                case .bot:
+                    IOSBotPanel(session: session, chat: chat)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            HStack(spacing: 0) {
+                tabButton(.chat, title: "Chat", systemImage: "bubble.left", identifier: "session-tab-chat")
+                tabButton(.bot, title: "Bot", systemImage: "slider.horizontal.3", identifier: "session-tab-bot")
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+            .background(SevnBrand.surface)
         }
+        .background(SevnBrand.page)
         .task(id: pendingAgentLink?.agentID) {
             guard let link = pendingAgentLink else { return }
-            guard let bot = await Self.waitForAgent(agentID: link.agentID, botProvider: {
-                session.agentsByBot.first(where: { _, agents in
-                    agents.contains(where: { $0.id == link.agentID })
-                })?.key
-            }) else { return }
-            chat.selectedBotID = bot
-            chat.selectedAgentID = link.agentID
-            onAgentOpened(link.agentID)
+            let found = await Self.applyPendingAgent(
+                link: link,
+                session: session,
+                chat: chat,
+                timeout: .seconds(5)
+            )
+            guard !Task.isCancelled else { return }
+            if found {
+                onAgentOpened(link.agentID)
+            } else {
+                onAgentNotFound(link.agentID)
+            }
         }
     }
 
-    /// Poll until the pushed agent id appears in the host's agents so cold-start taps work
-    /// before the snapshot has arrived.
+    private var bannerState: BannerState? {
+        if case .offline(let message) = connectionPhase {
+            return BannerState(text: "Host offline", detail: message, reconnecting: false)
+        }
+        if connectionPhase == .connecting
+            || session.status == .connecting
+            || session.status == .reconnecting {
+            return BannerState(text: "Reconnecting…", detail: nil, reconnecting: true)
+        }
+        if connectionPhase == .online && session.status == .closed {
+            return BannerState(text: "Host offline", detail: nil, reconnecting: false)
+        }
+        return nil
+    }
+
+    private func tabButton(
+        _ value: SessionTab,
+        title: String,
+        systemImage: String,
+        identifier: String
+    ) -> some View {
+        Button {
+            tab = value
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .medium))
+                Text(title)
+                    .font(.caption.weight(tab == value ? .semibold : .regular))
+            }
+            .foregroundStyle(tab == value ? SevnBrand.primary : SevnBrand.mutedText)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    /// Resolve a pending notification link onto the chat, reporting a missing agent
+    /// instead of polling forever.
+    @MainActor
+    static func applyPendingAgent(
+        link: AgentDeepLink,
+        session: Session,
+        chat: ChatModel,
+        timeout: Duration = .seconds(5)
+    ) async -> Bool {
+        let bot = await waitForAgent(
+            agentID: link.agentID,
+            session: session,
+            timeout: timeout
+        ) {
+            session.agentsByBot.first(where: { _, agents in
+                agents.contains(where: { $0.id == link.agentID })
+            })?.key
+        }
+        guard !Task.isCancelled else { return false }
+        if let bot {
+            chat.selectedBotID = bot
+            chat.selectedAgentID = link.agentID
+            return true
+        }
+        chat.errorMessage = "Agent wasn't found on this host."
+        return false
+    }
+
+    /// Observe the session's published agent map until the pushed agent appears or the
+    /// lookup times out, instead of polling forever.
     @MainActor
     static func waitForAgent(
         agentID: String,
-        pollInterval: Duration = .milliseconds(50),
-        botProvider: @MainActor () -> String?
+        session: Session,
+        timeout: Duration = .seconds(5),
+        botProvider: @escaping @MainActor () -> String?
     ) async -> String? {
-        while !Task.isCancelled {
-            if let bot = botProvider() { return bot }
-            try? await Task.sleep(for: pollInterval)
+        if let bot = botProvider() { return bot }
+        let state = AgentWaitState()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                state.install(continuation)
+                state.cancellable = session.agentsPublisher.sink { _ in
+                    Task { @MainActor in
+                        // objectWillChange/publisher fires before the mutation lands.
+                        await Task.yield()
+                        if let bot = botProvider() {
+                            state.finish(bot)
+                        }
+                    }
+                }
+                state.timer = Task { @MainActor in
+                    try? await Task.sleep(for: timeout)
+                    if !Task.isCancelled {
+                        state.finish(nil)
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in state.finish(nil) }
         }
-        return nil
     }
 }
 
@@ -167,6 +331,36 @@ struct IOSBotPanel: View {
                 .id(bot.id)
         } else {
             Text("Create or choose a bot to see its details.")
+                .foregroundStyle(SevnBrand.mutedText)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SevnBrand.page)
         }
+    }
+}
+
+@MainActor
+private final class AgentWaitState {
+    private var continuation: CheckedContinuation<String?, Never>?
+    private var finished = false
+    var cancellable: AnyCancellable?
+    var timer: Task<Void, Never>?
+
+    func install(_ continuation: CheckedContinuation<String?, Never>) {
+        if finished {
+            continuation.resume(returning: nil)
+        } else {
+            self.continuation = continuation
+        }
+    }
+
+    func finish(_ value: String?) {
+        guard !finished else { return }
+        finished = true
+        timer?.cancel()
+        timer = nil
+        cancellable?.cancel()
+        cancellable = nil
+        continuation?.resume(returning: value)
+        continuation = nil
     }
 }

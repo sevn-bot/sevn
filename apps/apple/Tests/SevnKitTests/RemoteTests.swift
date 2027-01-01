@@ -1069,6 +1069,167 @@ final class RemoteTests: XCTestCase {
         XCTAssertEqual(removed, ["host_stale"])
         XCTAssertNotNil(try keyStore.loadSigningKey(for: "host_invalid"))
     }
+
+    func testProfileMutationsPreserveEntriesThatCouldNotBeRead() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-profiles-preserve-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupProfileStore(directory: directory)
+        let hostA = DeviceSigningKey()
+        let hostB = DeviceSigningKey()
+        let validA = RemoteHostProfile(
+            hostID: "host_a",
+            name: "A",
+            hostPubkey: hostA.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostA.rawPublicKey),
+            deviceID: "dev_a",
+            scope: .member,
+            directURL: "wss://a.example/ws"
+        )
+        let validB = RemoteHostProfile(
+            hostID: "host_b",
+            name: "B",
+            hostPubkey: hostB.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostB.rawPublicKey),
+            deviceID: "dev_b",
+            scope: .member,
+            directURL: "wss://b.example/ws"
+        )
+        try store.save([validA])
+        let raw = try Data(contentsOf: store.fileURL)
+        var array = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [[String: Any]])
+        array.append(["host_id": "host_invalid", "name": "Broken", "url": "not a url"])
+        try JSONSerialization.data(withJSONObject: array).write(to: store.fileURL)
+
+        let keychain = MemoryKeychain()
+        let keyStore = DeviceKeyStore(
+            service: "bot.sevn.tests.preserve.\(UUID().uuidString)",
+            accessGroup: nil,
+            keychain: keychain
+        )
+        _ = try keyStore.signingKey(for: "host_a")
+        _ = try keyStore.signingKey(for: "host_invalid")
+
+        try store.upsert(validB)
+        let afterUpsert = try store.loadWithIssues()
+        XCTAssertEqual(afterUpsert.profiles.map(\.hostID).sorted(), ["host_a", "host_b"])
+        XCTAssertEqual(afterUpsert.invalid.map(\.hostID), ["host_invalid"])
+        let afterUpsertRaw = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [[String: Any]]
+        )
+        XCTAssertTrue(afterUpsertRaw.contains { $0["host_id"] as? String == "host_invalid" })
+        let removedAfterUpsert = try IdentityReconciler.reconcile(profiles: store, keyStore: keyStore)
+        XCTAssertEqual(removedAfterUpsert, [])
+        XCTAssertNotNil(try keyStore.loadSigningKey(for: "host_invalid"))
+
+        try store.delete(hostID: "host_a")
+        let afterDelete = try store.loadWithIssues()
+        XCTAssertEqual(afterDelete.profiles.map(\.hostID), ["host_b"])
+        XCTAssertEqual(afterDelete.invalid.map(\.hostID), ["host_invalid"])
+        let afterDeleteRaw = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [[String: Any]]
+        )
+        XCTAssertTrue(afterDeleteRaw.contains { $0["host_id"] as? String == "host_invalid" })
+    }
+
+    func testEdgePeerEarlyRejectionFailsConnectImmediately() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await ws.send(json.dumps({"t": "peer.rejected"}))
+            await asyncio.sleep(2)
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey,
+            onHelloSent: { try? await Task.sleep(for: .milliseconds(150)) }
+        )
+        defer { Task { await connection.close() } }
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            try await connection.connect()
+            XCTFail("expected early peer.rejected to fail connect")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .unauthorized)
+        }
+        XCTAssertLessThan(clock.now - start, .seconds(2), "early failure must not wait for the timeout")
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgePeerEarlySocketCloseFailsConnectImmediately() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await ws.close()
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey,
+            onHelloSent: { try? await Task.sleep(for: .milliseconds(150)) }
+        )
+        defer { Task { await connection.close() } }
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            try await connection.connect()
+            XCTFail("expected early socket close to fail connect")
+        } catch let error as ConnectionError {
+            if case .transport(let reason) = error {
+                XCTAssertTrue(reason.contains("closed"), reason)
+            } else {
+                XCTFail("unexpected error \(error)")
+            }
+        }
+        XCTAssertLessThan(clock.now - start, .seconds(2), "early close must not wait for the timeout")
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
 }
 
 private final class LockedStringBox: @unchecked Sendable {

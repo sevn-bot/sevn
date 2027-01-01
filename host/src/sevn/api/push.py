@@ -492,16 +492,18 @@ def build_activity_delivery(
     return PushDelivery(url=f"{base}/v1/push", headers=headers, body=body, envelope=envelope)
 
 
-async def _clear_activity_tokens(device_ids: list[str]) -> None:
+async def _clear_activity_tokens(
+    device_ids: list[str], *, expected_token: str | None = None
+) -> None:
     if not device_ids:
         return
     try:
         async with open_session() as session:
-            await session.execute(
-                update(PushRegistration)
-                .where(PushRegistration.device_id.in_(device_ids))
-                .values(activity_token=None)
-            )
+            statement = update(PushRegistration).where(PushRegistration.device_id.in_(device_ids))
+            if expected_token is not None:
+                # A phone may register a fresh token while the end push is in flight.
+                statement = statement.where(PushRegistration.activity_token == expected_token)
+            await session.execute(statement.values(activity_token=None))
             await session.commit()
     except SQLAlchemyError:
         logger.warning("live activity token cleanup failed")
@@ -693,6 +695,7 @@ async def dispatch_live_activity(
         or not row.activity_token
     ):
         return 0
+    activity_token = row.activity_token
     try:
         host_key = await asyncio.to_thread(push_key_from_settings)
         delivery = build_activity_delivery(
@@ -701,7 +704,7 @@ async def dispatch_live_activity(
             edge_url=edge_url,
             device_id=device_id,
             device_pubkey_x25519=row.pubkey_x25519,
-            activity_token=row.activity_token,
+            activity_token=activity_token,
             event=event,
             state=state,
             priority=priority,
@@ -723,7 +726,7 @@ async def dispatch_live_activity(
     invalid_token = status in {400, 404, 410}
     delivered_end = event == "end" and 200 <= status < 300
     if invalid_token or delivered_end:
-        await _clear_activity_tokens([device_id])
+        await _clear_activity_tokens([device_id], expected_token=activity_token)
         _last_live_activity.pop(device_id, None)
         _clear_pending_live_activity(device_id)
     if 200 <= status < 300:

@@ -307,8 +307,14 @@ async def upload_append(ctx: Ctx, params: FilesUploadAppendParams) -> FilesUploa
     ):
         _discard(params.upload_id)
         raise ProtocolError("file_too_large", "a shared file is at most 25 MiB")
-    pending = sum(_reserved_bytes(item) for item in _pending_for_owner(upload.owner))
-    if pending + len(raw) > MAX_PENDING_BYTES_PER_DEVICE:
+    new_length = len(upload.data) + len(raw)
+    pending = sum(
+        _reserved_bytes(item)
+        for item in _pending_for_owner(upload.owner)
+        if item.upload_id != upload.upload_id
+    )
+    reserved = max(new_length, upload.declared_size or 0)
+    if pending + reserved > MAX_PENDING_BYTES_PER_DEVICE:
         _discard(params.upload_id)
         raise ProtocolError("over_ceiling", "unfinished uploads exceed this device's byte limit")
     upload.data.extend(raw)

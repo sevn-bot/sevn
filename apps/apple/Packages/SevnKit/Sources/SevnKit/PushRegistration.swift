@@ -460,8 +460,9 @@ public struct LiveActivityCoordinator: Sendable {
     public let hostID: String
     public private(set) var active: LiveActivityState?
 
-    public init(hostID: String) {
+    public init(hostID: String, active: LiveActivityState? = nil) {
         self.hostID = hostID
+        self.active = active
     }
 
     public mutating func agentsChanged(

@@ -441,6 +441,94 @@ async def test_files_chunked_upload_limits_and_cleanup(
         assert error_body(failed_path)["code"] == "path_outside_workspace"
 
 
+async def test_files_upload_append_counts_other_uploads_not_declared_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    from sevn.api import files as files_api
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (_, client):
+        created, _ = await request(
+            client, "bots.create", {"name": "Reserve", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        monkeypatch.setattr(files_api, "MAX_PENDING_BYTES_PER_DEVICE", 8)
+
+        declared, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "declared.bin",
+                "mime": "application/octet-stream",
+                "size": 5,
+                "op_id": mint_id("op_"),
+            },
+        )
+        declared_id = ok(declared)["upload_id"]
+        other, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "other.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            },
+        )
+        other_id = ok(other)["upload_id"]
+        # Existing declared upload reserves 5; appending 3 to the other upload fits 5+3=8.
+        appended, _ = await request(
+            client,
+            "files.upload_append",
+            {
+                "upload_id": other_id,
+                "data": base64.b64encode(b"abc").decode("ascii"),
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert ok(appended)["received"] == 3
+        # One more byte makes 5+4=9, over the device cap, and discards the upload.
+        over, _ = await request(
+            client,
+            "files.upload_append",
+            {
+                "upload_id": other_id,
+                "data": base64.b64encode(b"d").decode("ascii"),
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert error_body(over)["code"] == "over_ceiling"
+        files_api._discard(declared_id)
+        # A declared upload at its own cap can still receive its remaining chunks.
+        monkeypatch.setattr(files_api, "MAX_PENDING_BYTES_PER_DEVICE", 5)
+        only, _ = await request(
+            client,
+            "files.upload_begin",
+            {
+                "bot_id": bot["id"],
+                "name": "only.bin",
+                "mime": "application/octet-stream",
+                "size": 5,
+                "op_id": mint_id("op_"),
+            },
+        )
+        only_id = ok(only)["upload_id"]
+        chunk, _ = await request(
+            client,
+            "files.upload_append",
+            {
+                "upload_id": only_id,
+                "data": base64.b64encode(b"abcde").decode("ascii"),
+                "op_id": mint_id("op_"),
+            },
+        )
+        assert ok(chunk)["received"] == 5
+        files_api._discard(only_id)
+
+
 async def test_files_expired_upload_cleanup_loop_releases_pending(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

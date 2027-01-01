@@ -20,6 +20,8 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
     private var lastSeqValue = 0
     private var connectWaiter: (id: UUID, continuation: CheckedContinuation<Void, Error>)?
+    private var connectFailure: ConnectionError?
+    private let onHelloSent: (@Sendable () async -> Void)?
     private var offerWaiter: (
         id: UUID,
         continuation: CheckedContinuation<(String, [String]), Error>
@@ -36,6 +38,19 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
         self.profile = profile
         self.signingKey = signingKey
         self.hostPublicKey = hostPublicKey
+        self.onHelloSent = nil
+    }
+
+    init(
+        profile: RemoteHostProfile,
+        signingKey: DeviceSigningKey,
+        hostPublicKey: Data,
+        onHelloSent: @escaping @Sendable () async -> Void
+    ) {
+        self.profile = profile
+        self.signingKey = signingKey
+        self.hostPublicKey = hostPublicKey
+        self.onHelloSent = onHelloSent
     }
 
     public func status() async -> ConnectionStatus {
@@ -113,6 +128,7 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
         guard let edgeURL = profile.resolvedEdgeURL else {
             throw ConnectionError.configuration("edge profile has no edge URL")
         }
+        connectFailure = nil
         setStatus(.connecting)
         let url = try EdgeWebSocketPairingClient.peerURL(edgeURL: edgeURL, hostID: profile.hostID)
         let socket = PairingSocket(url: url)
@@ -157,6 +173,9 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
             await close()
             throw ConnectionError.transport("signalling_failed")
         }
+        if let onHelloSent {
+            await onHelloSent()
+        }
         do {
             try await waitForAccepted(timeout: .seconds(15))
             setStatus(.connected)
@@ -168,6 +187,10 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
 
     private func waitForAccepted(timeout: Duration) async throws {
         if currentStatus == .connected { return }
+        if let failure = connectFailure {
+            connectFailure = nil
+            throw failure
+        }
         let id = UUID()
         let timer = Task { [weak self] in
             try? await Task.sleep(for: timeout)
@@ -179,7 +202,22 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
                 continuation.resume()
                 return
             }
+            // A rejection, retry or socket close can arrive before this waiter is installed.
+            if let failure = connectFailure {
+                connectFailure = nil
+                continuation.resume(throwing: failure)
+                return
+            }
             connectWaiter = (id, continuation)
+        }
+    }
+
+    private func recordConnectFailure(_ error: ConnectionError) {
+        if let waiter = connectWaiter {
+            connectWaiter = nil
+            waiter.continuation.resume(throwing: error)
+        } else if connectFailure == nil {
+            connectFailure = error
         }
     }
 
@@ -205,13 +243,17 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
     }
 
     private func failPending(_ error: Error) {
-        let connect = connectWaiter
-        connectWaiter = nil
-        connect?.continuation.resume(throwing: error)
+        let mapped = error as? ConnectionError ?? ConnectionError.transport(error.localizedDescription)
+        if let connect = connectWaiter {
+            connectWaiter = nil
+            connect.continuation.resume(throwing: mapped)
+        } else if connectFailure == nil {
+            connectFailure = mapped
+        }
         let offer = offerWaiter
         offerWaiter = nil
         offerCandidates.removeAll()
-        offer?.continuation.resume(throwing: error)
+        offer?.continuation.resume(throwing: mapped)
     }
 
     private func handle(_ frame: JSONObject) {
@@ -220,6 +262,7 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
             case "hello.ok":
                 return
             case "peer.accepted":
+                connectFailure = nil
                 setStatus(.connected)
                 let waiter = connectWaiter
                 connectWaiter = nil
@@ -227,14 +270,10 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
                 return
             case "peer.rejected":
                 setStatus(.unauthorized)
-                let waiter = connectWaiter
-                connectWaiter = nil
-                waiter?.continuation.resume(throwing: ConnectionError.unauthorized)
+                recordConnectFailure(ConnectionError.unauthorized)
                 return
             case "peer.retry":
-                let waiter = connectWaiter
-                connectWaiter = nil
-                waiter?.continuation.resume(throwing: ConnectionError.transport("peer_retry"))
+                recordConnectFailure(ConnectionError.transport("peer_retry"))
                 return
             default:
                 return

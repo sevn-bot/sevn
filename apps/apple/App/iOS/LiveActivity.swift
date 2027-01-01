@@ -13,23 +13,172 @@ public protocol IOSLiveActivityControlling: AnyObject {
         status: String
     ) async throws -> LiveActivityTransition?
     func hostOffline(hostID: String, deviceID: String) async throws -> LiveActivityTransition?
+    /// Adopt activities left on screen by a previous app process (one per host).
+    func adoptActiveActivities() async
+}
+
+public extension IOSLiveActivityControlling {
+    func adoptActiveActivities() async {}
+}
+
+/// A single Live Activity on screen. ActivityKit's `Activity` is wrapped so tests can
+/// exercise adoption, duplicate cleanup, token observation and retry logic.
+@MainActor
+public protocol LiveActivityHandle: AnyObject {
+    var hostID: String { get }
+    var deviceID: String { get }
+    var currentState: LiveActivityState { get }
+    func pushTokenUpdates() -> AsyncStream<String>
+    func update(state: LiveActivityState, staleDate: Date) async
+    func end(state: LiveActivityState, staleDate: Date, dismissalDate: Date?) async
+}
+
+@MainActor
+public protocol LiveActivityProviding: AnyObject {
+    func activeActivities() -> [any LiveActivityHandle]
+    func request(
+        hostID: String,
+        deviceID: String,
+        state: LiveActivityState,
+        staleDate: Date
+    ) throws -> any LiveActivityHandle
 }
 
 #if canImport(ActivityKit)
 import ActivityKit
 
+/// The real ActivityKit provider. `Activity.activities` includes activities that outlived
+/// a previous app process so launch can adopt them instead of starting duplicates.
+@MainActor
+public final class ActivityKitLiveActivityProvider: LiveActivityProviding {
+    public init() {}
+
+    public func activeActivities() -> [any LiveActivityHandle] {
+        Activity<SevnActivityAttributes>.activities.map {
+            ActivityKitLiveActivityHandle(activity: $0)
+        }
+    }
+
+    public func request(
+        hostID: String,
+        deviceID: String,
+        state: LiveActivityState,
+        staleDate: Date
+    ) throws -> any LiveActivityHandle {
+        let attributes = SevnActivityAttributes(hostID: hostID, deviceID: deviceID)
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        let activity = try Activity.request(
+            attributes: attributes,
+            content: content,
+            pushType: .token
+        )
+        return ActivityKitLiveActivityHandle(activity: activity)
+    }
+}
+
+@MainActor
+final class ActivityKitLiveActivityHandle: LiveActivityHandle {
+    private let activity: Activity<SevnActivityAttributes>
+
+    init(activity: Activity<SevnActivityAttributes>) {
+        self.activity = activity
+    }
+
+    var hostID: String { activity.attributes.hostID }
+    var deviceID: String { activity.attributes.deviceID }
+    var currentState: LiveActivityState { activity.content.state }
+
+    func pushTokenUpdates() -> AsyncStream<String> {
+        nonisolated(unsafe) let target = activity
+        return AsyncStream { continuation in
+            let task = Task {
+                for await tokenData in target.pushTokenUpdates {
+                    let token = tokenData.map { String(format: "%02x", $0) }.joined()
+                    continuation.yield(token)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { @Sendable _ in task.cancel() }
+        }
+    }
+
+    func update(state: LiveActivityState, staleDate: Date) async {
+        nonisolated(unsafe) let target = activity
+        await target.update(ActivityContent(state: state, staleDate: staleDate))
+    }
+
+    func end(state: LiveActivityState, staleDate: Date, dismissalDate: Date?) async {
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        nonisolated(unsafe) let target = activity
+        if let dismissalDate {
+            await target.end(content, dismissalPolicy: .after(dismissalDate))
+        } else {
+            await target.end(content, dismissalPolicy: .immediate)
+        }
+    }
+}
+
 /// iOS Live Activity lifecycle (plan 0090 D5): one activity per host while an agent runs,
 /// carrying only `running_count`, `bot_name` and `status`.
 @MainActor
 public final class IOSLiveActivityController: IOSLiveActivityControlling {
-    private var activities: [String: Activity<SevnActivityAttributes>] = [:]
+    private var activities: [String: any LiveActivityHandle] = [:]
+    private var tokenTasks: [String: Task<Void, Never>] = [:]
     private var coordinators: [String: LiveActivityCoordinator] = [:]
+    private let provider: any LiveActivityProviding
     private let tokenRegistration: LiveActivityTokenRegistration
 
-    public init(
+    public convenience init(
         registerToken: @escaping @Sendable (String, String) async throws -> Void
     ) {
+        self.init(
+            provider: ActivityKitLiveActivityProvider(),
+            registerToken: registerToken
+        )
+    }
+
+    public init(
+        provider: any LiveActivityProviding,
+        registerToken: @escaping @Sendable (String, String) async throws -> Void
+    ) {
+        self.provider = provider
         self.tokenRegistration = LiveActivityTokenRegistration(register: registerToken)
+    }
+
+    public func adoptActiveActivities() async {
+        let grouped = Dictionary(
+            grouping: provider.activeActivities(),
+            by: { $0.hostID }
+        )
+        for (hostID, handles) in grouped {
+            guard !handles.isEmpty else { continue }
+            let kept: any LiveActivityHandle
+            if let existing = activities[hostID],
+               let same = handles.first(where: { ($0 as AnyObject) === (existing as AnyObject) }) {
+                kept = same
+            } else {
+                kept = handles[0]
+            }
+            for handle in handles where (handle as AnyObject) !== (kept as AnyObject) {
+                await handle.end(
+                    state: handle.currentState,
+                    staleDate: Date(),
+                    dismissalDate: nil
+                )
+            }
+            let alreadyAdopted = activities[hostID].map {
+                ($0 as AnyObject) === (kept as AnyObject)
+            } ?? false
+            guard !alreadyAdopted else { continue }
+            activities[hostID] = kept
+            if coordinators[hostID] == nil {
+                coordinators[hostID] = LiveActivityCoordinator(
+                    hostID: hostID,
+                    active: kept.currentState
+                )
+            }
+            observeTokens(for: kept)
+        }
     }
 
     @discardableResult
@@ -40,25 +189,27 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
         botName: String,
         status: String
     ) async throws -> LiveActivityTransition? {
-        var coordinator = coordinators[hostID] ?? LiveActivityCoordinator(hostID: hostID)
-        let transition = try coordinator.agentsChanged(
+        var candidate = coordinators[hostID] ?? LiveActivityCoordinator(hostID: hostID)
+        let transition = try candidate.agentsChanged(
             runningCount: runningCount,
             botName: botName,
             status: status
         )
-        coordinators[hostID] = coordinator
         guard let transition else { return nil }
+        // Commit the coordinator only after ActivityKit accepts the change; a failed
+        // Activity.request must be retried by the next update instead of being dropped.
         try await apply(transition, deviceID: deviceID)
+        coordinators[hostID] = candidate
         return transition
     }
 
     @discardableResult
     public func hostOffline(hostID: String, deviceID: String) async throws -> LiveActivityTransition? {
-        guard var coordinator = coordinators[hostID] else { return nil }
-        let transition = coordinator.hostOffline()
-        coordinators[hostID] = coordinator
+        guard var candidate = coordinators[hostID] else { return nil }
+        let transition = candidate.hostOffline()
         guard let transition else { return nil }
         try await apply(transition, deviceID: deviceID)
+        coordinators[hostID] = candidate
         return transition
     }
 
@@ -66,41 +217,56 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
         _ transition: LiveActivityTransition,
         deviceID: String
     ) async throws {
-        let content = ActivityContent(
-            state: transition.state,
-            staleDate: Date().addingTimeInterval(900)
-        )
+        let staleDate = Date().addingTimeInterval(900)
         switch transition.event {
         case .start:
-            let attributes = SevnActivityAttributes(
-                hostID: transition.hostID,
-                deviceID: deviceID
-            )
-            let activity = try Activity.request(
-                attributes: attributes,
-                content: content,
-                pushType: .token
-            )
-            activities[transition.hostID] = activity
-            let registration = tokenRegistration
-            Task { [weak activity] in
-                guard let activity else { return }
-                for await tokenData in activity.pushTokenUpdates {
-                    let token = tokenData.map { String(format: "%02x", $0) }.joined()
-                    try? await registration.registerToken(token, deviceID: deviceID)
-                }
+            if let previous = activities[transition.hostID] {
+                tokenTasks.removeValue(forKey: transition.hostID)?.cancel()
+                await previous.end(
+                    state: transition.state,
+                    staleDate: staleDate,
+                    dismissalDate: Date().addingTimeInterval(300)
+                )
+                activities.removeValue(forKey: transition.hostID)
             }
+            let handle = try provider.request(
+                hostID: transition.hostID,
+                deviceID: deviceID,
+                state: transition.state,
+                staleDate: staleDate
+            )
+            activities[transition.hostID] = handle
+            observeTokens(for: handle)
         case .update:
-            guard let activity = activities[transition.hostID] else { return }
-            nonisolated(unsafe) let target = activity
-            await target.update(content)
+            guard let handle = activities[transition.hostID] else {
+                throw ConnectionError.notConnected
+            }
+            await handle.update(state: transition.state, staleDate: staleDate)
         case .end:
+            tokenTasks.removeValue(forKey: transition.hostID)?.cancel()
             tokenRegistration.forget(deviceID: deviceID)
-            guard let activity = activities.removeValue(forKey: transition.hostID) else {
+            guard let handle = activities.removeValue(forKey: transition.hostID) else {
                 return
             }
-            nonisolated(unsafe) let target = activity
-            await target.end(content, dismissalPolicy: .after(Date().addingTimeInterval(300)))
+            await handle.end(
+                state: transition.state,
+                staleDate: staleDate,
+                dismissalDate: Date().addingTimeInterval(300)
+            )
+            tokenRegistration.forget(deviceID: handle.deviceID)
+        }
+    }
+
+    private func observeTokens(for handle: any LiveActivityHandle) {
+        tokenTasks[handle.hostID]?.cancel()
+        let registration = tokenRegistration
+        let deviceID = handle.deviceID
+        let stream = handle.pushTokenUpdates()
+        tokenTasks[handle.hostID] = Task {
+            for await token in stream {
+                if Task.isCancelled { break }
+                try? await registration.registerToken(token, deviceID: deviceID)
+            }
         }
     }
 }

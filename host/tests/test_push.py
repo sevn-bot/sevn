@@ -1322,3 +1322,58 @@ async def test_live_activity_throttle_sends_trailing_latest_state(
             break
         await asyncio.sleep(0.01)
     assert trailing == [("dev_trail", "update", state3, None)]
+
+
+async def test_live_activity_end_does_not_clear_newer_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.api import push as push_api
+    from sevn.domain.session import open_session
+    from sevn.store.models import PushRegistration
+    from sqlalchemy import select
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        _sk, pk = _x25519_keypair()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys_b64(pk)
+        paired = await complete(host, frame)
+        old_token = secrets.token_urlsafe(16)
+        new_token = secrets.token_urlsafe(16)
+        await push_api.register_activity(paired.device_id, old_token)
+        sent_tokens: list[str] = []
+
+        async def send_and_rotate(delivery: Any, *, client: Any = None) -> int:
+            sent_tokens.append(str(json.loads(delivery.body)["token"]))
+            # The phone rotates its Live Activity token while the end push is in flight.
+            await push_api.register_activity(paired.device_id, new_token)
+            return 202
+
+        monkeypatch.setattr(push_api, "send_delivery", send_and_rotate)
+        delivered = await push_api.dispatch_live_activity(
+            host.hub,
+            device_id=paired.device_id,
+            event="end",
+            state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+        )
+        assert delivered == 1
+        assert sent_tokens == [old_token]
+        async with open_session() as db:
+            row = await db.scalar(
+                select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+            )
+            assert row is not None and row.activity_token == new_token

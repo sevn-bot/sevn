@@ -57,15 +57,23 @@ public final class PairingModel: ObservableObject {
 }
 
 public struct PairingView: View {
+    private enum Field: Hashable {
+        case link
+        case deviceName
+    }
+
     @ObservedObject public var model: PairingModel
     @ObservedObject public var app: IOSAppModel
     @Environment(\.dismiss) private var dismiss
     @State private var deviceName = UIDevice.current.name
-    @State private var scanning = true
+    @State private var scanning: Bool
+    @FocusState private var focusedField: Field?
 
     public init(model: PairingModel, app: IOSAppModel) {
         self.model = model
         self.app = app
+        // A sevn://pair link already supplies the host identity; do not start the camera.
+        _scanning = State(initialValue: model.candidate == nil)
     }
 
     public var body: some View {
@@ -75,12 +83,17 @@ public struct PairingView: View {
                     if scanning {
                         QRScannerView { code in
                             scanning = false
+                            focusedField = nil
                             model.consider(code)
                         }
                         .frame(height: 260)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("pair-scanner")
                     } else {
-                        Button("Scan again") { scanning = true }
+                        Button("Scan again") {
+                            focusedField = nil
+                            scanning = true
+                        }
                     }
                     TextField("Paste sevn://pair link", text: Binding(
                         get: { model.rawLink },
@@ -89,20 +102,20 @@ public struct PairingView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder)
+                    .focused($focusedField, equals: .link)
                     .accessibilityIdentifier("pair-link-field")
                     if let error = model.errorMessage {
                         Text(error).foregroundStyle(.red)
                     }
                     if let candidate = model.candidate {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             Text("Host: \(model.hostName)").font(.headline)
                             Text("Host ID: \(candidate.hostID)").font(.caption).monospaced()
                             Text("Fingerprint: \(candidate.hostFingerprint)")
                                 .font(.caption)
                                 .monospaced()
-                            TextField("Device name", text: $deviceName)
-                                .textFieldStyle(.roundedBorder)
                             Button("Confirm") {
+                                focusedField = nil
                                 Task {
                                     if await model.confirm(deviceName: deviceName, app: app) != nil {
                                         dismiss()
@@ -112,12 +125,28 @@ public struct PairingView: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(model.busy)
                             .accessibilityIdentifier("pair-confirm")
+                            TextField("Device name", text: $deviceName)
+                                .textFieldStyle(.roundedBorder)
+                                .focused($focusedField, equals: .deviceName)
+                                .accessibilityIdentifier("pair-device-name")
                         }
                     }
                 }
                 .padding()
             }
             .scrollDismissesKeyboard(.interactively)
+            .onAppear {
+                focusedField = nil
+                if model.candidate != nil {
+                    scanning = false
+                }
+            }
+            .onChange(of: model.candidate) { _, candidate in
+                if candidate != nil {
+                    scanning = false
+                    focusedField = nil
+                }
+            }
             .navigationTitle("Pair a host")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

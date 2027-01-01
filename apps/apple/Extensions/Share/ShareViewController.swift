@@ -111,13 +111,17 @@ final class ShareModel: ObservableObject {
             defer { Task { await connection.close() } }
             let transport = ConnectionShareTransport(connection: connection)
             let service = ShareExtensionService(transport: transport)
-            for entry in entries {
+            // Remove each item as soon as the host accepts it, so a retry after a partial
+            // failure can never send a finished item twice (including after caption/bot edits).
+            while let entry = entries.first {
                 _ = try await service.submit(
                     entry.item,
                     botID: botID,
                     caption: caption,
                     operationID: entry.id.uuidString.lowercased()
                 )
+                removeTemporaryFile(for: entry)
+                entries.removeAll { $0.id == entry.id }
             }
             if tooLarge.isEmpty {
                 status = "Sent"
@@ -128,6 +132,12 @@ final class ShareModel: ObservableObject {
             extensionContext?.completeRequest(returningItems: nil)
         } catch {
             status = error.localizedDescription
+        }
+    }
+
+    private func removeTemporaryFile(for entry: ShareEntry) {
+        if case .fileURL(_, _, let url, _) = entry.item {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 

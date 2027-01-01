@@ -91,6 +91,9 @@ public protocol ShareTransport: Sendable {
 public final class ShareExtensionService: @unchecked Sendable {
     public static let maxFileBytes = 25 * 1024 * 1024
     public static let chunkBytes = 512 * 1024
+    /// Limits enforced by the host contract for `files.upload_begin`.
+    public static let maxFileNameCharacters = 160
+    public static let maxBotIDCharacters = 64
 
     public typealias Upload = @Sendable (String, String, String, Data) async throws -> (id: String, path: String?)
     public typealias Send = @Sendable (String, String) async throws -> Void
@@ -117,12 +120,13 @@ public final class ShareExtensionService: @unchecked Sendable {
 
     public static func validateFile(name: String, mime: String, size: Int) throws -> (String, String) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty, trimmedName.count <= 255,
+        guard !trimmedName.isEmpty,
               !trimmedName.contains("/"), !trimmedName.contains("\\"),
               !trimmedName.contains("\0"),
               !trimmedName.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
             throw ShareExtensionError.invalidField("file name")
         }
+        let cleanedName = shortenedFileName(trimmedName)
         let trimmedMime = mime.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMime.isEmpty, trimmedMime.count <= 120,
               trimmedMime.contains("/"),
@@ -132,7 +136,26 @@ public final class ShareExtensionService: @unchecked Sendable {
         guard size <= maxFileBytes else {
             throw ShareExtensionError.tooLarge(size)
         }
-        return (trimmedName, trimmedMime)
+        return (cleanedName, trimmedMime)
+    }
+
+    /// Keep the host's 160-character file name limit by trimming the base name while
+    /// preserving the extension, rather than failing an otherwise valid share.
+    static func shortenedFileName(_ name: String) -> String {
+        let scalars = Array(name.unicodeScalars)
+        guard scalars.count > maxFileNameCharacters else { return name }
+        let ext = (name as NSString).pathExtension
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
+        let suffixScalars = Array(suffix.unicodeScalars)
+        if !suffixScalars.isEmpty, suffixScalars.count < maxFileNameCharacters {
+            let baseScalars = Array((name as NSString).deletingPathExtension.unicodeScalars)
+            let prefixCount = maxFileNameCharacters - suffixScalars.count
+            let prefix = String(
+                String.UnicodeScalarView(baseScalars.prefix(prefixCount))
+            )
+            return prefix + suffix
+        }
+        return String(String.UnicodeScalarView(scalars.prefix(maxFileNameCharacters)))
     }
 
     private static func cleanCaption(_ caption: String?) throws -> String? {
@@ -146,11 +169,15 @@ public final class ShareExtensionService: @unchecked Sendable {
 
     private static func cleanBotID(_ botID: String) throws -> String {
         let trimmed = botID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 128,
+        guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= maxBotIDCharacters,
               !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
             throw ShareExtensionError.invalidField("bot")
         }
         return trimmed
+    }
+
+    private static func opErrorCode(_ error: Error) -> String? {
+        (error as? ProtocolRPCError)?.code
     }
 
     public static func fileMessage(name: String, path: String, caption: String?) -> String {
@@ -178,7 +205,7 @@ public final class ShareExtensionService: @unchecked Sendable {
                 throw ShareExtensionError.empty
             }
             let message = [cleanedCaption, text].compactMap { $0 }.joined(separator: "\n\n")
-            try await send(botID: bot, text: message, opID: "\(opBase):send")
+            try await sendWithRetry(botID: bot, text: message, opBase: "\(opBase):send")
             return ShareSubmission(attachmentID: nil, path: nil, messageText: message)
         case .url(let url):
             guard let scheme = url.scheme?.lowercased(),
@@ -190,7 +217,7 @@ public final class ShareExtensionService: @unchecked Sendable {
             let message = [cleanedCaption, url.absoluteString]
                 .compactMap { $0 }
                 .joined(separator: "\n\n")
-            try await send(botID: bot, text: message, opID: "\(opBase):send")
+            try await sendWithRetry(botID: bot, text: message, opBase: "\(opBase):send")
             return ShareSubmission(attachmentID: nil, path: nil, messageText: message)
         case .file(let name, let mime, let data):
             let (cleanName, cleanMime) = try Self.validateFile(name: name, mime: mime, data: data)
@@ -262,7 +289,7 @@ public final class ShareExtensionService: @unchecked Sendable {
         }
         let path = uploaded.path ?? name
         let message = Self.fileMessage(name: name, path: path, caption: caption)
-        try await send(botID: bot, text: message, opID: "\(opBase):send")
+        try await sendWithRetry(botID: bot, text: message, opBase: "\(opBase):send")
         return ShareSubmission(
             attachmentID: uploaded.id,
             path: path,
@@ -285,35 +312,67 @@ public final class ShareExtensionService: @unchecked Sendable {
         guard let transport else {
             throw ShareExtensionError.fileUnavailable(name)
         }
-        let begun = try await transport.beginUpload(
-            botID: botID,
-            name: name,
-            mime: mime,
-            size: size,
-            opID: "\(opBase):begin"
-        )
-        let chunkSize = min(Self.chunkBytes, max(1, begun.chunkSize))
-        var offset = 0
-        while offset < size {
-            let chunk = try readChunk(offset, min(chunkSize, size - offset))
-            guard !chunk.isEmpty else {
-                throw UploadSourceError.sizeMismatch
+        var attempt = 0
+        while true {
+            let attemptBase = attempt == 0 ? opBase : "\(opBase):r\(attempt)"
+            do {
+                let begun = try await transport.beginUpload(
+                    botID: botID,
+                    name: name,
+                    mime: mime,
+                    size: size,
+                    opID: "\(attemptBase):begin"
+                )
+                let chunkSize = min(Self.chunkBytes, max(1, begun.chunkSize))
+                var offset = 0
+                while offset < size {
+                    let chunk = try readChunk(offset, min(chunkSize, size - offset))
+                    guard !chunk.isEmpty else {
+                        throw UploadSourceError.sizeMismatch
+                    }
+                    _ = try await transport.appendUpload(
+                        uploadID: begun.uploadID,
+                        data: chunk,
+                        opID: "\(attemptBase):append:\(offset)"
+                    )
+                    offset += chunk.count
+                }
+                let finished = try await transport.finishUpload(
+                    uploadID: begun.uploadID,
+                    opID: "\(attemptBase):finish"
+                )
+                guard !finished.attachmentID.isEmpty, !finished.path.isEmpty else {
+                    throw ShareExtensionError.invalidField("upload response")
+                }
+                return finished
+            } catch {
+                let code = Self.opErrorCode(error)
+                // A stored begin replay can point at an upload the host has dropped; a
+                // changed bot or file params can mismatch. Start a fresh item operation.
+                if (code == "not_found" || code == "op_mismatch") && attempt < 2 {
+                    attempt += 1
+                    continue
+                }
+                throw error
             }
-            _ = try await transport.appendUpload(
-                uploadID: begun.uploadID,
-                data: chunk,
-                opID: "\(opBase):append:\(offset)"
-            )
-            offset += chunk.count
         }
-        let finished = try await transport.finishUpload(
-            uploadID: begun.uploadID,
-            opID: "\(opBase):finish"
-        )
-        guard !finished.attachmentID.isEmpty, !finished.path.isEmpty else {
-            throw ShareExtensionError.invalidField("upload response")
+    }
+
+    private func sendWithRetry(botID: String, text: String, opBase: String) async throws {
+        var attempt = 0
+        while true {
+            let opID = attempt == 0 ? opBase : "\(opBase):r\(attempt)"
+            do {
+                try await send(botID: botID, text: text, opID: opID)
+                return
+            } catch {
+                if Self.opErrorCode(error) == "op_mismatch" && attempt < 2 {
+                    attempt += 1
+                    continue
+                }
+                throw error
+            }
         }
-        return finished
     }
 
     private func send(botID: String, text: String, opID: String) async throws {
