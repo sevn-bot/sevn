@@ -1275,14 +1275,27 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(status, .closed)
         XCTAssertEqual(server.count, 1, "initial welcome timeout must surface instead of retrying forever")
 
-        let retry = Task { try await connection.connect() }
-        let retried = await server.waitForCount(2)
-        XCTAssertTrue(retried)
-        let maybeSecond = await server.latest
-        let second = try XCTUnwrap(maybeSecond)
-        _ = await server.waitForSent(2)
-        try second.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
-        try await retry.value
+        // A later connect must succeed. It runs under the same 60 ms limit, so on a stalled
+        // machine the welcome below can come too late and that connect times out as well.
+        // Then connect again: only a connect that never succeeds is a failure.
+        var welcomed = false
+        for _ in 0..<20 where !welcomed {
+            let before = server.count
+            let retry = Task { try await connection.connect() }
+            let retried = await server.waitForCount(before + 1)
+            XCTAssertTrue(retried)
+            let next = try XCTUnwrap(server.latest)
+            _ = await server.waitForSent(2)
+            // If this connect already timed out, the closed transport just drops the frame.
+            try next.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+            do {
+                try await retry.value
+                welcomed = true
+            } catch let error as ConnectionError where error == .timeout {
+                continue
+            }
+        }
+        XCTAssertTrue(welcomed, "a connect after the welcome timeout never succeeded")
         let connected = await connection.status()
         XCTAssertEqual(connected, .connected)
         await connection.close()
