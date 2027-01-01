@@ -1273,3 +1273,52 @@ async def test_live_activity_dispatch_through_real_turn_and_token_cleanup(
             )
             assert row is not None
             assert row.activity_token is None
+
+
+async def test_live_activity_throttle_sends_trailing_latest_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sevn.api import push as push_api
+
+    monkeypatch.setattr(push_api, "_last_live_activity", {"dev_trail": time.monotonic()})
+    monkeypatch.setattr(push_api, "_pending_live_activity", {})
+    monkeypatch.setattr(push_api, "_pending_live_activity_tasks", {})
+    monkeypatch.setattr(push_api, "LIVE_ACTIVITY_MIN_INTERVAL_S", 0.05)
+    monkeypatch.setattr(
+        push_api,
+        "Settings",
+        SimpleNamespace(
+            load=lambda: SimpleNamespace(edge=SimpleNamespace(url="https://edge.example"))
+        ),
+    )
+    original = push_api.dispatch_live_activity
+    trailing: list[tuple[str, str, dict[str, object], int | None]] = []
+
+    async def fake(
+        hub: Any,
+        *,
+        device_id: str,
+        event: str,
+        state: dict[str, object],
+        priority: int | None = None,
+        client: Any = None,
+        now: float | None = None,
+    ) -> int:
+        trailing.append((device_id, event, dict(state), priority))
+        return 1
+
+    monkeypatch.setattr(push_api, "dispatch_live_activity", fake)
+    state2 = {"running_count": 1, "bot_name": "Builder", "status": "running"}
+    state3 = {"running_count": 2, "bot_name": "Builder", "status": "running"}
+    assert await original(AsyncMock(), device_id="dev_trail", event="update", state=state2) == 0
+    assert await original(AsyncMock(), device_id="dev_trail", event="update", state=state3) == 0
+    for _ in range(50):
+        if trailing:
+            break
+        await asyncio.sleep(0.01)
+    assert trailing == [("dev_trail", "update", state3, None)]

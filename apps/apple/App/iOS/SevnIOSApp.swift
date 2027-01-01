@@ -63,12 +63,13 @@ public final class IOSAppModel: ObservableObject {
     private var connections: [String: any Connection] = [:]
     private var sessionCancellables: [String: AnyCancellable] = [:]
     private var startTasks: [String: Task<Session?, Never>] = [:]
+    private var pendingActivityTokens: [String: String] = [:]
 
     private lazy var liveActivityController: any IOSLiveActivityControlling = {
         if let injectedLiveActivityController { return injectedLiveActivityController }
         return IOSLiveActivityController { [weak self] deviceID, token in
-            guard let self else { return }
-            await self.registerActivityToken(deviceID: deviceID, token: token)
+            guard let self else { throw ConnectionError.closed }
+            try await self.registerActivityToken(deviceID: deviceID, token: token)
         }
     }()
 
@@ -140,13 +141,32 @@ public final class IOSAppModel: ObservableObject {
         }
     }
 
-    private func registerActivityToken(deviceID: String, token: String) async {
+    private func registerActivityToken(deviceID: String, token: String) async throws {
         guard let profile = profiles.first(where: { $0.deviceID == deviceID }),
-              let connection = connections[profile.hostID] else { return }
-        _ = try? await PushRegistrar(connection: connection).registerActivityToken(
-            deviceID: deviceID,
-            activityToken: token
-        )
+              let connection = connections[profile.hostID] else {
+            pendingActivityTokens[deviceID] = token
+            throw ConnectionError.notConnected
+        }
+        do {
+            _ = try await PushRegistrar(connection: connection).registerActivityToken(
+                deviceID: deviceID,
+                activityToken: token
+            )
+            pendingActivityTokens.removeValue(forKey: deviceID)
+        } catch {
+            pendingActivityTokens[deviceID] = token
+            throw error
+        }
+    }
+
+    private func flushPendingActivityTokens() async {
+        for (deviceID, token) in Array(pendingActivityTokens) {
+            do {
+                try await registerActivityToken(deviceID: deviceID, token: token)
+            } catch {
+                // Keep the pending token for the next connected foreground/session.
+            }
+        }
     }
 
     private func refreshLiveActivity(for profile: RemoteHostProfile, session: Session) async {
@@ -207,6 +227,7 @@ public final class IOSAppModel: ObservableObject {
         activeProfile = profile
         await lifecycle.resume(profile)
         session = sessions[profile.hostID]
+        await flushPendingActivityTokens()
     }
 
     func resumeSession(for profile: RemoteHostProfile) async {
@@ -271,6 +292,7 @@ public final class IOSAppModel: ObservableObject {
                 }
             try await session.start()
             await registerPushTokens()
+            await flushPendingActivityTokens()
             await refreshLiveActivity(for: profile, session: session)
             if activeProfile?.hostID == profile.hostID {
                 self.session = session

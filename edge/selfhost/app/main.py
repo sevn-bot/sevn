@@ -834,7 +834,10 @@ def create_app(
                 return JSONResponse({"error": "apns_failed"}, status_code=502)
             if response.status_code >= 400:
                 log_event("push.apns_failed", host_id=host_id, status=response.status_code)
-                return JSONResponse({"error": "apns_failed"}, status_code=502)
+                status_code = (
+                    response.status_code if response.status_code in {400, 404, 410} else 502
+                )
+                return JSONResponse({"error": "apns_failed"}, status_code=status_code)
         log_event("push.queued", host_id=host_id, status=202)
         return JSONResponse({"queued": True}, status_code=202)
 

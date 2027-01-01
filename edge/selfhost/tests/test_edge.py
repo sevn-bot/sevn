@@ -1500,6 +1500,7 @@ def test_live_activity_push_validation_and_dispatch(tmp_path: Path) -> None:
     from main import parse_activity_push
 
     requests: list[dict[str, Any]] = []
+    apns_status = [200]
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -1512,7 +1513,7 @@ def test_live_activity_push_validation_and_dispatch(tmp_path: Path) -> None:
                     "body": body,
                 }
             )
-            self.send_response(200)
+            self.send_response(apns_status[0])
             self.send_header("content-type", "application/json")
             self.end_headers()
             self.wfile.write(b"{}")
@@ -1627,6 +1628,39 @@ def test_live_activity_push_validation_and_dispatch(tmp_path: Path) -> None:
                 "stale-date": 1800000900,
             }
             assert payload["sevn"] == envelope
+
+            # Invalid APNs tokens preserve their status so the host can retire them;
+            # transient APNs failures stay 502 for host retry.
+            apns_status[0] = 410
+            dead = httpx.post(
+                f"{edge.http}/v1/push",
+                content=body,
+                headers={
+                    "X-Sevn-Host": HOST_ID,
+                    "X-Sevn-Ts": str(ts),
+                    "X-Sevn-Sig": sign(
+                        host_key,
+                        f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
+                    ),
+                },
+                timeout=5.0,
+            )
+            assert dead.status_code == 410
+            apns_status[0] = 500
+            transient = httpx.post(
+                f"{edge.http}/v1/push",
+                content=body,
+                headers={
+                    "X-Sevn-Host": HOST_ID,
+                    "X-Sevn-Ts": str(ts),
+                    "X-Sevn-Sig": sign(
+                        host_key,
+                        f"sevn-v1|push|{HOST_ID}{ts}{hashlib.sha256(body.encode()).hexdigest()}".encode(),
+                    ),
+                },
+                timeout=5.0,
+            )
+            assert transient.status_code == 502
     finally:
         server.shutdown()
         server.server_close()

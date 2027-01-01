@@ -13,6 +13,7 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,6 +71,16 @@ _LIVE_TTL_S = 900
 # Live activity updates are coalesced per device; an end event is never throttled.
 LIVE_ACTIVITY_MIN_INTERVAL_S = 2.0
 _last_live_activity: dict[str, float] = {}
+
+
+@dataclass
+class _PendingLiveActivityUpdate:
+    state: dict[str, object]
+    priority: int | None
+
+
+_pending_live_activity: dict[str, _PendingLiveActivityUpdate] = {}
+_pending_live_activity_tasks: dict[str, asyncio.Task[None]] = {}
 
 
 class PushError(ProtocolError):
@@ -591,6 +602,41 @@ async def dispatch_live_activity_all(
     return delivered
 
 
+def _clear_pending_live_activity(device_id: str, *, cancel: bool = True) -> None:
+    _pending_live_activity.pop(device_id, None)
+    task = _pending_live_activity_tasks.pop(device_id, None)
+    if cancel and task is not None and not task.done():
+        try:
+            if task.get_loop() is asyncio.get_running_loop():
+                task.cancel()
+        except RuntimeError:
+            pass
+
+
+async def _flush_pending_live_activity(hub: Hub, device_id: str, delay: float) -> None:
+    """Send the latest coalesced update after the throttle window expires."""
+    try:
+        with suppress(Exception):
+            await asyncio.sleep(max(0.0, delay))
+            pending = _pending_live_activity.pop(device_id, None)
+            if pending is None:
+                return
+            current = asyncio.current_task()
+            if _pending_live_activity_tasks.get(device_id) is current:
+                _pending_live_activity_tasks.pop(device_id, None)
+            await dispatch_live_activity(
+                hub,
+                device_id=device_id,
+                event="update",
+                state=pending.state,
+                priority=pending.priority,
+            )
+    finally:
+        current = asyncio.current_task()
+        if _pending_live_activity_tasks.get(device_id) is current:
+            _pending_live_activity_tasks.pop(device_id, None)
+
+
 async def dispatch_live_activity(
     hub: Hub,
     *,
@@ -609,9 +655,24 @@ async def dispatch_live_activity(
     if event == "update":
         last = _last_live_activity.get(device_id)
         if last is not None and monotonic_now - last < LIVE_ACTIVITY_MIN_INTERVAL_S:
+            _pending_live_activity[device_id] = _PendingLiveActivityUpdate(
+                state=dict(state),
+                priority=priority,
+            )
+            task = _pending_live_activity_tasks.get(device_id)
+            if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+                _pending_live_activity_tasks[device_id] = asyncio.create_task(
+                    _flush_pending_live_activity(
+                        hub,
+                        device_id,
+                        LIVE_ACTIVITY_MIN_INTERVAL_S - (monotonic_now - last),
+                    )
+                )
             return 0
+        _clear_pending_live_activity(device_id)
         _last_live_activity[device_id] = monotonic_now
     elif event == "end":
+        _clear_pending_live_activity(device_id)
         _last_live_activity.pop(device_id, None)
     try:
         async with open_session() as session:
@@ -664,6 +725,7 @@ async def dispatch_live_activity(
     if invalid_token or delivered_end:
         await _clear_activity_tokens([device_id])
         _last_live_activity.pop(device_id, None)
+        _clear_pending_live_activity(device_id)
     if 200 <= status < 300:
         return 1
     logger.warning("live activity delivery failed: {error}", error=status)

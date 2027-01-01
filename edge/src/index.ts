@@ -192,7 +192,10 @@ async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
           host_id: hostAuth.hostId,
           status: response.status,
         });
-        return json({ error: "apns_failed" }, 502);
+        const status = [400, 404, 410].includes(response.status)
+          ? response.status
+          : 502;
+        return json({ error: "apns_failed" }, status);
       }
     } catch {
       log("push.apns_failed", { host_id: hostAuth.hostId, status: 502 });

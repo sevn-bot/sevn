@@ -453,7 +453,7 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     headers: Record<string, string | string[] | undefined>;
     body: string;
   }[] = [];
-  let failNext = false;
+  let failStatus: number | null = null;
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => {
@@ -461,7 +461,7 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     });
     req.on("end", () => {
       requests.push({ url: req.url ?? "", headers: req.headers, body });
-      res.writeHead(failNext ? 500 : 200, {
+      res.writeHead(failStatus ?? 200, {
         "content-type": "application/json",
       });
       res.end("{}");
@@ -565,7 +565,7 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     expect(apnsBody.aps?.["mutable-content"]).toBe(1);
     expect(apnsBody.sevn).toEqual(envelope);
 
-    failNext = true;
+    failStatus = 500;
     const failed = await send();
     expect(failed.status).toBe(502);
     const secondStarted = Date.now();
@@ -578,6 +578,17 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     expect(requests[1]?.headers.authorization).toBe(
       received?.headers.authorization,
     );
+    // An invalid APNs token stays 410 so the host can retire activity tokens.
+    failStatus = 410;
+    const rejected = await send();
+    expect(rejected.status).toBe(410);
+    const thirdStarted = Date.now();
+    while (requests.length < 3) {
+      if (Date.now() - thirdStarted > 3000) {
+        throw new Error("fake APNs server received no third request");
+      }
+      await sleep(10);
+    }
   } finally {
     await env.close();
     env = null;

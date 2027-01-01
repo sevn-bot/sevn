@@ -36,6 +36,9 @@ _MAX_PREVIEW = 1024 * 1024
 _PRIVATE = {".git", ".sevn", ".sevn-git-backup", ".env"}
 _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_BYTES = _MAX_UPLOAD_BYTES
+# A single request must fit every transport frame cap (WebSocket 1 MiB, link 256 KiB
+# SCTP after base64 expansion); larger files use files.upload_begin/append/finish.
+MAX_SINGLE_UPLOAD_BYTES = 128 * 1024
 # Base64 inflates one chunk by 4/3; 128 KiB stays under the 256 KiB SCTP message
 # cap that sevn-link advertises, while still moving 25 MiB in 200 requests.
 MAX_CHUNK_BYTES = 128 * 1024
@@ -171,6 +174,10 @@ async def upload_cleanup_loop(interval: float = UPLOAD_CLEANUP_INTERVAL_SECONDS)
         _cleanup_expired()
 
 
+def _reserved_bytes(upload: _PendingUpload) -> int:
+    return max(len(upload.data), upload.declared_size or 0)
+
+
 def _pending_for_owner(owner: str) -> list[_PendingUpload]:
     return [upload for upload in _PENDING.values() if upload.owner == owner]
 
@@ -221,8 +228,12 @@ async def upload_file(_ctx: Ctx, params: FilesUploadParams) -> FilesUploadResult
         raw = base64.b64decode(params.data, validate=True)
     except (binascii.Error, ValueError):
         raise ProtocolError("invalid_params", "data is not standard base64") from None
-    if len(raw) > _MAX_UPLOAD_BYTES:
-        raise ProtocolError("file_too_large", "a shared file is at most 25 MiB")
+    limit = min(_MAX_UPLOAD_BYTES, MAX_SINGLE_UPLOAD_BYTES)
+    if len(raw) > limit:
+        raise ProtocolError(
+            "file_too_large",
+            f"files.upload accepts at most {limit} bytes; use files.upload_begin/append/finish",
+        )
     attachment_id, path = await _write_shared(params.bot_id, name, raw)
     return FilesUploadResult(attachment_id=attachment_id, path=path, size=len(raw))
 
@@ -243,13 +254,10 @@ async def upload_begin(ctx: Ctx, params: FilesUploadBeginParams) -> FilesUploadB
     active = _pending_for_owner(owner)
     if len(active) >= MAX_UPLOADS_PER_DEVICE:
         raise ProtocolError("rate_limited", "too many unfinished uploads for this device")
-    reserved = sum(len(upload.data) for upload in active) + (params.size or 0)
+    reserved = sum(_reserved_bytes(upload) for upload in active) + (params.size or 0)
     if reserved > MAX_PENDING_BYTES_PER_DEVICE:
         raise ProtocolError("over_ceiling", "unfinished uploads exceed this device's byte limit")
-    try:
-        await BotService().get(params.bot_id)
-    except DomainError as exc:
-        raise_protocol(exc)
+    # Reserve the slot before awaiting the bot lookup so concurrent begins cannot both pass.
     upload_id = new_id("upl_")
     _PENDING[upload_id] = _PendingUpload(
         upload_id=upload_id,
@@ -259,6 +267,14 @@ async def upload_begin(ctx: Ctx, params: FilesUploadBeginParams) -> FilesUploadB
         mime=mime,
         declared_size=params.size,
     )
+    try:
+        await BotService().get(params.bot_id)
+    except DomainError as exc:
+        _discard(upload_id)
+        raise_protocol(exc)
+    except Exception:
+        _discard(upload_id)
+        raise
     return FilesUploadBeginResult(
         upload_id=upload_id,
         received=0,
@@ -291,7 +307,7 @@ async def upload_append(ctx: Ctx, params: FilesUploadAppendParams) -> FilesUploa
     ):
         _discard(params.upload_id)
         raise ProtocolError("file_too_large", "a shared file is at most 25 MiB")
-    pending = sum(len(item.data) for item in _pending_for_owner(upload.owner))
+    pending = sum(_reserved_bytes(item) for item in _pending_for_owner(upload.owner))
     if pending + len(raw) > MAX_PENDING_BYTES_PER_DEVICE:
         _discard(params.upload_id)
         raise ProtocolError("over_ceiling", "unfinished uploads exceed this device's byte limit")

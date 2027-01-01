@@ -384,6 +384,39 @@ final class NotificationServiceTests: XCTestCase {
         try await registration.registerToken("token-two", deviceID: "dev_1")
         XCTAssertEqual(recorder.calls.count, 3)
     }
+
+    func testFailedActivityTokenRegistrationRetriesSameToken() async throws {
+        final class FlakyRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var attempts = 0
+
+            var count: Int { lock.withLock { attempts } }
+
+            func register() throws {
+                let attempt = lock.withLock {
+                    attempts += 1
+                    return attempts
+                }
+                if attempt == 1 {
+                    throw PushEnvelopeError.badEnvelope
+                }
+            }
+        }
+        let recorder = FlakyRecorder()
+        let registration = LiveActivityTokenRegistration { _, _ in
+            try recorder.register()
+        }
+        do {
+            try await registration.registerToken("token-one", deviceID: "dev_1")
+            XCTFail("expected the first registration to fail")
+        } catch {
+            XCTAssertEqual(error as? PushEnvelopeError, .badEnvelope)
+        }
+        XCTAssertNil(registration.registeredToken(for: "dev_1"))
+        try await registration.registerToken("token-one", deviceID: "dev_1")
+        XCTAssertEqual(registration.registeredToken(for: "dev_1"), "token-one")
+        XCTAssertEqual(recorder.count, 2)
+    }
 }
 
 private final class TokenRecorder: @unchecked Sendable {

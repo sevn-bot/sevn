@@ -21,7 +21,6 @@ fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 scheme="Sevn-iOS"
 project="$root/apps/apple/Sevn.xcodeproj"
-bundle_id="bot.sevn.app"
 
 tag="${IOS_MARKETING_VERSION:-${GITHUB_REF_NAME:-}}"
 if [[ -z "$tag" ]]; then

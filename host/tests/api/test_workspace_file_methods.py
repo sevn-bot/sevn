@@ -160,6 +160,21 @@ async def test_files_upload_stores_in_workspace_with_limits(
         )
         assert error_body(bad)["code"] == "invalid_params"
 
+        capped, _ = await request(
+            client,
+            "files.upload",
+            {
+                "bot_id": bot["id"],
+                "name": "capped.bin",
+                "mime": "application/octet-stream",
+                "data": base64.b64encode(b"x" * (128 * 1024 + 1)).decode("ascii"),
+                "op_id": mint_id("op_"),
+            },
+        )
+        capped_error = error_body(capped)
+        assert capped_error["code"] == "file_too_large"
+        assert "files.upload_begin" in capped_error["message"]
+
         monkeypatch.setattr(files_api, "_MAX_UPLOAD_BYTES", 4)
         too_big, _ = await request(
             client,
@@ -173,6 +188,50 @@ async def test_files_upload_stores_in_workspace_with_limits(
             },
         )
         assert error_body(too_big)["code"] == "file_too_large"
+
+
+async def test_files_concurrent_upload_begin_reserves_device_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.api import files as files_api
+    from sevn.domain.bots import BotService
+    from support.memory import handshake
+
+    load_modules("sevn.http")
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        second_client, _ = host.open()
+        await handshake(second_client, host.token)
+        created, _ = await request(
+            client, "bots.create", {"name": "Concurrent", "op_id": mint_id("op_")}
+        )
+        bot = ok(created)
+        monkeypatch.setattr(files_api, "MAX_UPLOADS_PER_DEVICE", 1)
+        original_get = BotService.get
+
+        async def slow_get(self: object, bot_id: str) -> object:
+            await asyncio.sleep(0.05)
+            return await original_get(self, bot_id)
+
+        monkeypatch.setattr(BotService, "get", slow_get)
+        params = [
+            {
+                "bot_id": bot["id"],
+                "name": f"c{index}.bin",
+                "mime": "application/octet-stream",
+                "op_id": mint_id("op_"),
+            }
+            for index in range(2)
+        ]
+        (first, _), (second, _) = await asyncio.gather(
+            request(client, "files.upload_begin", params[0]),
+            request(second_client, "files.upload_begin", params[1]),
+        )
+        frames = [first, second]
+        successes = [frame for frame in frames if "r" in frame]
+        assert len(successes) == 1, frames
+        errors = [error_body(frame)["code"] for frame in frames if "e" in frame]
+        assert errors == ["rate_limited"]
+        files_api._discard(ok(successes[0])["upload_id"])
 
 
 async def test_files_chunked_upload_begin_append_finish(
