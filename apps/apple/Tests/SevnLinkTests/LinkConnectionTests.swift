@@ -91,7 +91,29 @@ private final class TestBox<Value>: @unchecked Sendable {
     }
 }
 
+private func diagHeartbeat() {
+    Thread.detachNewThread {
+        while true {
+            let began = Date(); Thread.sleep(forTimeInterval: 0.25)
+            let gap = Date().timeIntervalSince(began)
+            if gap > 1 { print("DIAG \(Date().timeIntervalSince1970) test-thread gap \(gap)") }
+        }
+    }
+    Task.detached {
+        while true {
+            let began = Date(); try? await Task.sleep(for: .milliseconds(250))
+            let gap = Date().timeIntervalSince(began)
+            if gap > 1 { print("DIAG \(Date().timeIntervalSince1970) test-task gap \(gap)") }
+        }
+    }
+}
+
 final class LinkConnectionTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        diagHeartbeat()
+    }
+
     private func videoFixture() throws -> VideoFixture {
         let bundle = Bundle(for: LinkConnectionTests.self)
         let url = bundle.url(forResource: "pattern-1280x720", withExtension: "json")

@@ -69,12 +69,27 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+cat >"$home/sevn-link" <<EOF
+#!/bin/sh
+exec "$root/link/target/debug/sevn-link" "\$@" 2>"$home/link.log"
+EOF
+chmod +x "$home/sevn-link"
+python3 -u -c '
+import time, subprocess
+n = 0
+while True:
+    b = time.time(); time.sleep(0.25); g = time.time() - b
+    if g > 1: print("DIAG %.3f mac-process gap %.2f" % (time.time(), g))
+    n += 1
+' >"$home/beat.log" 2>&1 &
+beat_pid=$!
 SEVN_DEV=1 \
 SEVN_TEST_MODEL=echo \
 SEVN_HOME="$home" \
 SEVN_SECRETS__BACKEND=age-file \
 SEVN_LINK__ENABLED=1 \
-SEVN_LINK__BINARY="$root/link/target/debug/sevn-link" \
+RUST_LOG=sevn_link=debug,str0m=debug,sctp_proto=debug,dimpl=debug \
+SEVN_LINK__BINARY="$home/sevn-link" \
   uv run sevn serve --home "$home" --host 127.0.0.1 --port "$port" >"$log" 2>&1 &
 host_pid=$!
 
@@ -138,19 +153,8 @@ wait_until_settled() {
   done
 }
 
-# Boot while the tests compile, so most of the start-up work is done by then.
-xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
-boot_pid=$!
-run_xcodebuild build-for-testing
-booted=0
-wait "$boot_pid" || booted=$?
-boot_pid=
-if [ "$booted" -ne 0 ]; then
-  cat "$home/boot.log" >&2
-  echo "iOS Simulator $device ($udid) did not boot" >&2
-  exit 1
-fi
-wait_until_settled
+run_xcodebuild build-for-testing >"$home/build.log" 2>&1 || { tail -80 "$home/build.log"; exit 1; }
+echo "build done $(date -u +%T)"
 
 status=0
 TEST_RUNNER_SEVN_RUN_MARKED="$run_marked" \
@@ -164,4 +168,7 @@ if [ "$status" -ne 0 ]; then
   echo "host log:" >&2
   cat "$log" >&2 || true
 fi
+kill "$beat_pid" || true
+echo "== BEAT"; cat "$home/beat.log"
+echo "== LINK"; wc -l "$home/link.log"; cut -c1-420 "$home/link.log" | head -6000
 exit "$status"

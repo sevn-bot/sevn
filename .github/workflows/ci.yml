@@ -795,6 +795,10 @@ jobs:
     if: contains(fromJSON(needs.changes.outputs.required), 'apple-test-link-ios')
     runs-on: macos-15
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -835,7 +839,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: link-ios-test-results
+          name: link-ios-test-results-${{ matrix.sample }}
           path: link/target/xcode-ios-derived/Logs/Test/*.xcresult
           retention-days: 7
           if-no-files-found: ignore

@@ -320,7 +320,13 @@ async fn run_peer(
     )
     .await?;
 
+    let mut diag_last = Instant::now();
     loop {
+        let diag_gap = diag_last.elapsed();
+        if diag_gap > Duration::from_millis(1000) {
+            debug!("DIAG host-loop gap {:?}", diag_gap);
+        }
+        diag_last = Instant::now();
         if let PeerNet::Relay(relay) = &mut net {
             relay.side.flush().await.map_err(|err| err.to_string())?;
         }

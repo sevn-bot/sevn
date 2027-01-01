@@ -354,6 +354,7 @@ public actor LinkConnection: Connection {
                 await self?.timeoutRequest(id)
             }
             pending[id] = entry
+            print("DIAG \(Date().timeIntervalSince1970) req \(id) \(method)")
             attempt.client.sendText(channel: .rpc, text: text)
         }
     }
@@ -665,6 +666,7 @@ public actor LinkConnection: Connection {
     }
 
     private func handleResponse(_ res: Res) {
+        print("DIAG \(Date().timeIntervalSince1970) res \(res.id)")
         guard var request = pending[res.id] else { return }
         if let result = res.r {
             if request.method == "sync.since",
