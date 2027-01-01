@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Literal
 
 from sevn.api.push import (
@@ -128,12 +129,9 @@ async def _dispatch_live_activity(
     state: dict[str, object],
     previous: asyncio.Task[None] | None,
 ) -> None:
-    try:
-        if previous is not None:
-            await asyncio.gather(previous, return_exceptions=True)
-        await dispatch_live_activity_all(hub, event=event, state=state)
-    except Exception as exc:  # noqa: BLE001 - never block the event path
-        logger.opt(exception=exc).error("live activity dispatch failed")
+    if previous is not None:
+        await asyncio.gather(previous, return_exceptions=True)
+    await dispatch_live_activity_all(hub, event=event, state=state)
 
 
 async def schedule_live_activity_update(hub: Hub, event_type: str) -> None:
@@ -146,14 +144,14 @@ async def schedule_live_activity_update(hub: Hub, event_type: str) -> None:
     global _live_activity_tail
     if event_type not in {"turn.started", "turn.waiting", "turn.finished", "agent.updated"}:
         return
-    try:
+    state: dict[str, object] | None = None
+    with suppress(Exception):
         if Settings.load().edge.url is None:
             return
         if not await has_live_activity_tokens():
             return
         state = await live_activity_state()
-    except Exception as exc:  # noqa: BLE001 - auxiliary UI must never fail event emission
-        logger.opt(exception=exc).error("live activity state lookup failed")
+    if state is None:
         return
     event = "end" if state.get("running_count") == 0 else "update"
     previous = _live_activity_tail

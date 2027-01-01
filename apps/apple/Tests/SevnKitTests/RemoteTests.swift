@@ -634,6 +634,7 @@ final class RemoteTests: XCTestCase {
             await ws.send(json.dumps({"type": "answer", "sdp": "v=0 answer"}))
             await asyncio.sleep(0.25)
             await ws.send(json.dumps({"type": "candidate", "candidate": {"candidate": "late-candidate"}}))
+            await ws.send(json.dumps({"type": "answer", "sdp": "v=0 duplicate", "candidates": ["late-answer-candidate"]}))
         async def main():
             async with websockets.serve(handler, "127.0.0.1", port):
                 print("READY", flush=True)
@@ -669,11 +670,176 @@ final class RemoteTests: XCTestCase {
         )
         XCTAssertEqual(result["answer_sdp"]?.stringValue, "v=0 answer")
         let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline, !arrivals.values.contains("late-candidate") {
+        while Date() < deadline, arrivals.values.count < 2 {
             try? await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertEqual(arrivals.values, ["late-candidate"])
+        XCTAssertEqual(arrivals.values, ["late-candidate", "late-answer-candidate"])
         await connection.removeHostCandidateObserver(observer)
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testCoalescedForegroundRunDoesNotInvalidateGeneration() async throws {
+        let profile = RemoteHostProfile(
+            hostID: "host_a",
+            name: "A",
+            hostPubkey: DeviceSigningKey().publicKeyBase64URL,
+            hostPubkeyFp: "fp",
+            deviceID: "dev_a",
+            scope: .member,
+            directURL: "wss://a.example/ws"
+        )
+        let controller = LoggingController(hostID: "host_a")
+        let manager = RemoteLifecycleManager(
+            profilesProvider: {
+                try? await Task.sleep(for: .milliseconds(80))
+                return [profile]
+            },
+            controllerFactory: { _ in controller }
+        )
+        let first = Task { await manager.enterForeground() }
+        try? await Task.sleep(for: .milliseconds(10))
+        let second = Task { await manager.enterForeground() }
+        await first.value
+        await second.value
+        XCTAssertEqual(controller.recordedEvents, ["resume"])
+    }
+
+    func testEdgePeerReconnectsAfterSocketDrop() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            try:
+                await ws.recv()
+                await ws.send(json.dumps({"t": "hello.ok"}))
+                await ws.send(json.dumps({"t": "peer.accepted"}))
+                await ws.recv()
+                await ws.send(json.dumps({"type": "answer", "sdp": "v=0 answer"}))
+                await asyncio.sleep(0.05)
+                await ws.close()
+            except Exception:
+                pass
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        let first = try await connection.request(
+            method: "link.offer",
+            params: ["sdp": .string("v=0 offer")],
+            opId: nil
+        )
+        XCTAssertEqual(first["answer_sdp"]?.stringValue, "v=0 answer")
+        let deadline = Date().addingTimeInterval(2)
+        var status = await connection.status()
+        while Date() < deadline, status == .connected {
+            try? await Task.sleep(for: .milliseconds(20))
+            status = await connection.status()
+        }
+        XCTAssertNotEqual(status, .connected, "a dropped edge socket must leave connected state")
+        try await connection.connect()
+        let second = try await connection.request(
+            method: "link.offer",
+            params: ["sdp": .string("v=0 offer 2")],
+            opId: nil
+        )
+        XCTAssertEqual(second["answer_sdp"]?.stringValue, "v=0 answer")
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgePeerReplacesPendingOfferWaiter() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await ws.send(json.dumps({"t": "peer.accepted"}))
+            await ws.recv()
+            await ws.recv()
+            await ws.send(json.dumps({"type": "answer", "sdp": "second-answer"}))
+            await asyncio.sleep(0.5)
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        let first = Task {
+            try await connection.request(
+                method: "link.offer",
+                params: ["sdp": .string("first-offer")],
+                opId: nil
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        let second = try await connection.request(
+            method: "link.offer",
+            params: ["sdp": .string("second-offer")],
+            opId: nil
+        )
+        XCTAssertEqual(second["answer_sdp"]?.stringValue, "second-answer")
+        let settled = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                do {
+                    _ = try await first.value
+                    return false
+                } catch {
+                    return true
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return false
+            }
+            let result = await group.next() ?? false
+            group.cancelAll()
+            return result
+        }
+        XCTAssertTrue(settled, "a replaced offer waiter must be resumed with an error")
         #else
         throw XCTSkip("needs a local Python websocket server process")
         #endif

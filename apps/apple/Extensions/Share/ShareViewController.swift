@@ -78,7 +78,9 @@ final class ShareModel: ObservableObject {
             if !listed.contains(where: { $0.id == botID }) {
                 botID = listed.first?.id ?? ""
             }
-            if status == "Could not load bots." { status = nil }
+            if let current = status, current.hasPrefix("Could not load bots") {
+                status = nil
+            }
         } catch {
             if selectedHostID == profile.hostID {
                 bots = []

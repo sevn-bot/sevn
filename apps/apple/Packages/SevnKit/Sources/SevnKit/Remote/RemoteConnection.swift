@@ -198,6 +198,10 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
             handle(frame)
         }
         failPending(ConnectionError.transport("signalling_closed"))
+        guard self.socket === socket else { return }
+        self.socket = nil
+        socket.close()
+        setStatus(.closed)
     }
 
     private func failPending(_ error: Error) {
@@ -249,8 +253,11 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
                 } else {
                     waiter.continuation.resume(returning: (answer, candidates))
                 }
-            } else if !answer.isEmpty {
-                // A late duplicate answer is ignored; candidates are still delivered.
+            } else {
+                // A late duplicate answer is ignored; its candidates are still delivered.
+                for candidate in candidates {
+                    deliver(candidate: candidate)
+                }
             }
             return
         }
@@ -328,6 +335,11 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
             await self?.timeoutOffer(id)
         }
         defer { timer.cancel() }
+        if let previous = offerWaiter {
+            offerWaiter = nil
+            offerCandidates.removeAll()
+            previous.continuation.resume(throwing: ConnectionError.transport("offer replaced"))
+        }
         return try await withCheckedThrowingContinuation { continuation in
             offerWaiter = (id, continuation)
             offerCandidates = []
@@ -503,18 +515,21 @@ public actor RemoteLifecycleManager {
     /// Foreground: connect to every profile concurrently (render from GRDB, then `sync.since`).
     /// Bootstrap and a scenePhase `.active` event can call this together; callers share one run.
     public func enterForeground() async {
-        generation += 1
         await cancelBackground()
         if let existing = foregroundTask {
+            // Coalesce with the in-flight run; bumping generation here would make its
+            // child resume tasks skip resuming the hosts.
             await existing.value
             return
         }
+        generation += 1
+        let current = generation
         let id = UUID()
         foregroundID = id
         let task = Task { [weak self] in
             guard let self else { return }
             let profiles = await self.profilesProvider()
-            await self.resumeAll(profiles, generation: await self.generation)
+            await self.resumeAll(profiles, generation: current)
         }
         foregroundTask = task
         await task.value
