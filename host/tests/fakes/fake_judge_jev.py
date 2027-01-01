@@ -8,7 +8,7 @@ existing file (the ``--input`` payload) as one JSON line, prints
 The verdict and log path are baked into the shim, so a caller that strips the
 environment still reaches this fake. No network.
 
-Each run also records ``key_sha256``: the SHA-256 of its ``TYPESAFE_API_KEY``, or
+Each run records a salted scrypt verifier for the synthetic ``TYPESAFE_API_KEY``, or
 ``None`` when that is not set; and ``env_names``, the names of its environment
 variables. No environment value is ever written.
 """
@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shlex
 import sys
 from pathlib import Path
@@ -46,9 +47,19 @@ def calls(log: Path) -> list[dict[str, object]]:
     return found
 
 
-def key_hash(key: str) -> str:
-    """The ``key_sha256`` a run records when it is given ``key``."""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+def _derive(key: str, salt: bytes) -> str:
+    return hashlib.scrypt(key.encode(), salt=salt, n=2**14, r=8, p=1).hex()
+
+
+def matches_key(record: dict[str, object], expected: str | None) -> bool:
+    """Check a synthetic key without recording the key or a stable fingerprint."""
+    proof = record["key_proof"]
+    if expected is None:
+        return proof is None
+    if not isinstance(proof, str):
+        return False
+    salt, digest = proof.split(":")
+    return secrets.compare_digest(_derive(expected, bytes.fromhex(salt)), digest)
 
 
 def _main(argv: list[str]) -> int:
@@ -61,11 +72,12 @@ def _main(argv: list[str]) -> int:
             files[item] = path.read_text(encoding="utf-8", errors="replace")
     stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
     key = os.environ.get("TYPESAFE_API_KEY")
+    salt = secrets.token_bytes(16)
     record = {
         "argv": rest,
         "files": files,
         "stdin": stdin,
-        "key_sha256": None if key is None else key_hash(key),
+        "key_proof": None if key is None else f"{salt.hex()}:{_derive(key, salt)}",
         "env_names": sorted(os.environ),
     }
     with log.open("a", encoding="utf-8") as handle:

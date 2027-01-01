@@ -26,7 +26,7 @@ import json
 import os
 import subprocess
 import sys
-import urllib.request
+from http.client import HTTPSConnection
 from pathlib import Path
 from typing import Any
 
@@ -70,20 +70,30 @@ Rules:
 """
 
 
-def _git(*args: str, cwd: Path) -> str:
+def _git_bytes(*args: str, cwd: Path) -> bytes:
+    # CI runs on Ubuntu. Only read Git objects via the system binary, without
+    # a shell, external diff drivers, model-selected commands or auth tokens.
+    if args[0] not in {"diff", "cat-file"}:
+        raise ValueError("Unexpected Git command")
     result = subprocess.run(  # noqa: S603 - fixed git argv, no shell
-        ["git", *args],  # noqa: S607
+        ["/usr/bin/git", "--no-pager", *args],
         cwd=cwd,
         check=True,
         capture_output=True,
-        text=True,
+        env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
     )
     return result.stdout
+
+
+def _git(*args: str, cwd: Path) -> str:
+    return _git_bytes(*args, cwd=cwd).decode("utf-8")
 
 
 def _changed_files(root: Path, base: str, head: str) -> list[dict[str, Any]]:
     out = _git(
         "diff",
+        "--no-ext-diff",
+        "--no-textconv",
         "--no-renames",
         "--numstat",
         f"{base}...{head}",
@@ -123,12 +133,7 @@ def _head_file_lines(root: Path, head: str, path: str) -> list[str] | str:
         return f"error: {path!r} does not exist at the pull request's head"
     if kind != "blob":
         return f"error: {path!r} is a {kind}, not a file"
-    raw = subprocess.run(  # noqa: S603 - fixed git argv, no shell
-        ["git", "cat-file", "blob", spec],  # noqa: S607
-        cwd=root,
-        check=True,
-        capture_output=True,
-    ).stdout
+    raw = _git_bytes("cat-file", "blob", spec, cwd=root)
     if len(raw) > MAX_FILE_BYTES:
         return f"error: {path!r} is larger than {MAX_FILE_BYTES} bytes"
     if b"\x00" in raw:
@@ -159,7 +164,16 @@ def _build_agent(root: Path, base: str, head: str, changed: list[str]) -> Any:
         """Return the unified diff of one changed file (base...head)."""
         if path not in changed_set:
             return f"error: {path!r} is not a changed file; call list_changed_files"
-        text = _git("diff", "--no-renames", f"{base}...{head}", "--", path, cwd=root)
+        text = _git(
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            f"{base}...{head}",
+            "--",
+            path,
+            cwd=root,
+        )
         if len(text) > MAX_FILE_DIFF_CHARS:
             return (
                 text[:MAX_FILE_DIFF_CHARS]
@@ -314,19 +328,27 @@ def _render(report: dict[str, Any], head_sha: str) -> tuple[str, str, str]:
 
 
 def _github(method: str, path: str, payload: dict[str, Any]) -> None:
-    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
-    request = urllib.request.Request(  # noqa: S310 - fixed https API base
-        f"{api}{path}",
-        data=json.dumps(payload).encode(),
-        method=method,
-        headers={
-            "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+    # Send the token only to GitHub. Never follow redirects with credentials.
+    api = HTTPSConnection("api.github.com", timeout=30)
+    try:
+        api.request(
+            method,
+            path,
+            body=json.dumps(payload).encode(),
+            headers={
+                "User-Agent": "sevn-mergecraft-review",
+                "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                "Content-Type": "application/json",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        response = api.getresponse()
         response.read()
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"GitHub review publication failed (HTTP {response.status})")
+    finally:
+        api.close()
 
 
 def _post(args: argparse.Namespace) -> int:
