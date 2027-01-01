@@ -28,7 +28,20 @@ if [ -z "$device" ]; then
     device="iPhone 16"
   fi
 fi
-if ! xcrun simctl list devices available | grep -q "$device ("; then
+# A name can match one device per installed runtime. Take the newest, and use its
+# id from here on, so the simulator booted below is the one the tests run on.
+udid=$(xcrun simctl list devices available --json | python3 -I -c '
+import json, re, sys
+
+found = [
+    ([int(part) for part in re.findall(r"\d+", runtime.rsplit(".", 1)[-1])], item["udid"])
+    for runtime, items in json.load(sys.stdin)["devices"].items()
+    for item in items
+    if item["name"] == sys.argv[1]
+]
+print(max(found)[1] if found else "")
+' "$device")
+if [ -z "$udid" ]; then
   echo "no iOS Simulator device named $device is available" >&2
   exit 1
 fi
@@ -44,6 +57,10 @@ sock.close()
 PY
 )
 cleanup() {
+  if [ -n "${boot_pid:-}" ]; then
+    kill "$boot_pid" 2>/dev/null || true
+    wait "$boot_pid" 2>/dev/null || true
+  fi
   if [ -n "${host_pid:-}" ]; then
     kill "$host_pid" 2>/dev/null || true
     wait "$host_pid" 2>/dev/null || true
@@ -86,16 +103,42 @@ token=$(cat "$home/run/token")
 url="ws://127.0.0.1:$port/ws"
 run_marked="${SEVN_RUN_MARKED:-0}"
 
+run_xcodebuild() {
+  xcodebuild "$@" \
+    -project "$root/apps/apple/Sevn.xcodeproj" \
+    -scheme Sevn-iOS \
+    -destination "platform=iOS Simulator,id=$udid" \
+    -derivedDataPath "${SEVN_XCODE_IOS_DERIVED:-$root/link/target/xcode-ios-derived}" \
+    -skipPackagePluginValidation -skipMacroValidation \
+    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+}
+
+# Boot while the tests compile, so most of the start-up work is done by then.
+xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
+boot_pid=$!
+run_xcodebuild build-for-testing
+booted=0
+wait "$boot_pid" || booted=$?
+boot_pid=
+if [ "$booted" -ne 0 ]; then
+  cat "$home/boot.log" >&2
+  echo "iOS Simulator $device ($udid) did not boot" >&2
+  exit 1
+fi
+# "Booted" comes minutes before the start-up work ends; see wait_settled.py.
+SEVN_HOME="$home" uv run python "$root/apps/apple/scripts/tests/wait_settled.py" \
+  "${SEVN_IOS_SETTLE_SECONDS:-900}"
+
+status=0
 TEST_RUNNER_SEVN_RUN_MARKED="$run_marked" \
 TEST_RUNNER_SEVN_LINK_TEST_HOST_URL="$url" \
 TEST_RUNNER_SEVN_LINK_TEST_HOST_TOKEN="$token" \
 SEVN_RUN_MARKED="$run_marked" \
 SEVN_LINK_TEST_HOST_URL="$url" \
 SEVN_LINK_TEST_HOST_TOKEN="$token" \
-  xcodebuild test \
-    -project "$root/apps/apple/Sevn.xcodeproj" \
-    -scheme Sevn-iOS \
-    -destination "platform=iOS Simulator,name=$device" \
-    -derivedDataPath "${SEVN_XCODE_IOS_DERIVED:-$root/link/target/xcode-ios-derived}" \
-    -skipPackagePluginValidation -skipMacroValidation \
-    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+  run_xcodebuild test-without-building || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "host log:" >&2
+  cat "$log" >&2 || true
+fi
+exit "$status"

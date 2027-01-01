@@ -49,9 +49,11 @@ typecheck:
 
 test: test-host test-web test-link test-edge test-apple test-linux-app
 
+# In parallel mode a worker stuck for faulthandler_timeout exits: xdist then fails its test by
+# name. Without the restart limit it would run the stuck test again in every new worker.
 test-host:
 	@parallel=""; \
-	if [ -n "$$SEVN_PYTEST_XDIST" ] && uv run python -c "import xdist" 2>/dev/null; then parallel="-n auto --dist loadfile"; fi; \
+	if [ -n "$$SEVN_PYTEST_XDIST" ] && uv run python -c "import xdist" 2>/dev/null; then parallel="-n auto --dist loadfile -o faulthandler_exit_on_timeout=true --max-worker-restart=0"; fi; \
 	status=0; \
 	uv run pytest $$parallel $(PYTEST_FLAGS) $(PYTEST_ARGS) || status=$$?; \
 	if [ $$status -eq 5 ]; then exit 0; fi; \

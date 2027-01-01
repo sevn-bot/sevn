@@ -2385,8 +2385,10 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(updated)
         let messages = await MainActor.run { session.messages(forBot: "bot_1") }
         XCTAssertEqual(messages.map(\.id), ["msg_old", "msg_live_1", "msg_live_2"])
-        XCTAssertFalse(messages[1].created_at.isEmpty)
-        XCTAssertLessThan(messages[1].created_at, messages[2].created_at)
+        let first = try XCTUnwrap(messages.first { $0.id == "msg_live_1" })
+        let second = try XCTUnwrap(messages.first { $0.id == "msg_live_2" })
+        XCTAssertFalse(first.created_at.isEmpty)
+        XCTAssertLessThan(first.created_at, second.created_at)
         await session.stop()
     }
 
@@ -2622,8 +2624,58 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(updated)
         let messages = await MainActor.run { session.messages(forBot: "bot_1") }
         XCTAssertEqual(messages.map(\.id), ["msg_live_1", "msg_live_2"])
-        XCTAssertLessThan(messages[0].created_at, messages[1].created_at)
-        XCTAssertNotEqual(messages[0].created_at, messages[1].created_at)
+        let first = try XCTUnwrap(messages.first { $0.id == "msg_live_1" })
+        let second = try XCTUnwrap(messages.first { $0.id == "msg_live_2" })
+        XCTAssertLessThan(first.created_at, second.created_at)
+        await session.stop()
+    }
+
+    func testLastSeqAdvancesOnlyAfterTheEventIsVisible() async throws {
+        let (log, directory) = try temporaryEventLog()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let newAgent = sampleAgent(
+            id: "agent_new",
+            botID: "bot_1",
+            threadID: "thread_new",
+            title: "New lane"
+        )
+        let base = snapshotHandler(bots: [sampleBot()], agents: [])
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        let connection = FakeConnection { method, params in
+            if method == "agents.get" {
+                // Hold the message's projection at the lookup of its unknown agent.
+                for await _ in gate {}
+                return encodedObject(newAgent)
+            }
+            return try await base(method, params)
+        }
+        let session = await MainActor.run { Session(connection: connection, eventLog: log) }
+        try await session.start()
+        await connection.emitEvent(
+            seq: 1,
+            kind: "message.created",
+            data: [
+                "message_id": .string("msg_new"),
+                "thread_id": .string("thread_new"),
+                "turn_id": .string("turn_new"),
+                "agent_id": .string("agent_new"),
+                "role": .string("user"),
+                "parts": .array([.object(["type": .string("text"), "text": .string("first")])]),
+            ]
+        )
+        var lookedUp = false
+        for _ in 0..<500 where !lookedUp {
+            lookedUp = await connection.requests.contains { $0.method == "agents.get" }
+            if !lookedUp { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        XCTAssertTrue(lookedUp)
+        let early = await MainActor.run { session.lastSeq }
+        XCTAssertEqual(early, 0, "the cursor must not pass an event whose message is not visible yet")
+        release.finish()
+        let advanced = await waitUntil { session.lastSeq == 1 }
+        XCTAssertTrue(advanced)
+        let ids = await MainActor.run { session.messages(forBot: "bot_1").map(\.id) }
+        XCTAssertEqual(ids, ["msg_new"])
         await session.stop()
     }
 

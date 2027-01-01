@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -242,6 +243,7 @@ async def test_handoff_excludes_pending_and_later_turns(
         start = datetime.now(UTC)
         earlier = start - timedelta(seconds=1)
         later = start + timedelta(seconds=1)
+        current = ""
         async with open_session() as session:
             for label, status, began, ended in (
                 ("previous", "done", earlier, earlier),
@@ -250,6 +252,7 @@ async def test_handoff_excludes_pending_and_later_turns(
                 ("following", "queued", later, None),
                 ("paused", "waiting", earlier, None),
                 ("failed", "failed", earlier, earlier),
+                ("hidden", "done", earlier, earlier),
                 ("overlap", "done", earlier, later),
                 ("future", "done", later, later),
             ):
@@ -267,6 +270,8 @@ async def test_handoff_excludes_pending_and_later_turns(
                     started_at=began,
                     finished_at=ended,
                 )
+                if label == "current":
+                    current = turn.id
                 session.add(
                     Message(
                         id=mint_id("msg_"),
@@ -277,11 +282,12 @@ async def test_handoff_excludes_pending_and_later_turns(
                         author="user",
                         parts=[{"type": "text", "text": f"request-{label}"}],
                         created_at=began,
+                        hidden=label == "hidden",
                     )
                 )
             await session.commit()
 
-        packet = await transfer_for(agent, bot, before=start)
-        assert "user: request-previous" in packet
-        assert "tool-previous" in packet
-        assert packet.count("request-") == packet.count("tool-") == 1
+        packet = await transfer_for(agent, bot, current)
+        # A failed turn is over too, so its request stays part of the conversation.
+        assert set(re.findall(r"user: request-(\w+)", packet)) == {"previous", "failed"}
+        assert set(re.findall(r"tool-(\w+)", packet)) == {"previous", "failed", "hidden"}

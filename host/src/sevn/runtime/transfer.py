@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
 from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import case, not_, select
 
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.session import open_session
 from sevn.log import redact_string
+from sevn.runtime.turn_store import finished_before, has_archive
 from sevn.store.models import Message, Turn
 
 _BUDGET = 32_000
@@ -57,39 +57,68 @@ def _dict(value: object) -> dict[str, object]:
     return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
-async def transfer_for(agent: AgentRecord, bot: BotRecord, *, before: datetime) -> str:
-    # Routing persists queued messages before the worker starts. Bound both
-    # queries to the same completed history, even if opening the runtime took time.
-    completed = (
-        Turn.agent_id == agent.id,
-        Turn.thread_id == agent.thread_id,
-        Turn.status == "done",
-        Turn.started_at < before,
-        Turn.finished_at <= before,
+def _text(message: Message) -> str:
+    return " ".join(
+        body for item in message.parts if isinstance(body := _dict(item).get("text"), str)
     )
+
+
+async def steering_for(agent: AgentRecord, turn_id: str) -> list[str]:
+    """What the user sent into the turn ``turn_id`` while another runtime ran it.
+
+    That runtime took the messages and then stopped, so they are neither queued nor part of
+    an earlier turn.
+    """
+    async with open_session() as session:
+        found = await session.scalars(
+            select(Message)
+            .join(Turn, Turn.id == Message.turn_id)
+            .where(
+                Turn.agent_id == agent.id,
+                Turn.id != turn_id,
+                Turn.status == "done",
+                not_(finished_before(turn_id)),
+                Message.role == "user",
+            )
+            .order_by(Message.created_at, Message.id)
+        )
+        return [redact_string(text) for message in found if (text := _text(message))]
+
+
+async def transfer_for(agent: AgentRecord, bot: BotRecord, turn_id: str) -> str:
+    """The lane's conversation up to the turn ``turn_id``, for the runtime that runs it.
+
+    A message is stored when it is queued, so the thread also holds this turn's request and
+    any that wait behind it. Only turns that were over when this one began count.
+    """
+    # A message that waited joins the conversation when its turn starts, after the reply it
+    # waited for. A steering message joins it when it was sent, inside the turn it steered.
+    joined = case((Turn.started_at > Message.created_at, Turn.started_at), else_=Message.created_at)
     async with open_session() as session:
         recent = list(
             await session.scalars(
                 select(Message)
-                .join(Message.turn)
-                .where(*completed, Message.thread_id == agent.thread_id, Message.hidden.is_(False))
-                .order_by(Message.created_at.desc(), Message.id.desc())
+                .join(Turn, Turn.id == Message.turn_id)
+                .where(
+                    Message.thread_id == agent.thread_id,
+                    Message.hidden.is_(False),
+                    finished_before(turn_id),
+                )
+                .order_by(joined.desc(), Message.created_at.desc(), Message.id.desc())
                 .limit(250)
             )
         )
         saved = list(
             await session.scalars(
                 select(Turn.model_messages)
-                .where(*completed)
+                .where(Turn.agent_id == agent.id, finished_before(turn_id), has_archive())
                 .order_by(Turn.started_at.desc())
                 .limit(20)
             )
         )
     conversation: list[str] = []
     for message in reversed(recent):
-        text = " ".join(
-            body for item in message.parts if isinstance(body := _dict(item).get("text"), str)
-        )
+        text = _text(message)
         if text:
             conversation.append(f"{message.role}: {text}")
     steps: list[str] = []

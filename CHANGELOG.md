@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Web: finish an MCP server sign-in only on the host that started it, refuse a used or expired sign-in link, and clear its code from the address bar right away.
+- Runtime handoff: leave messages hidden from the conversation out of the packet a new runtime gets.
+- macOS and iOS apps: count an event as processed only once its change is visible. The event counter used to move first, so a reader could see the new number without the message.
+- Stopping a turn or shutting down the host no longer waits forever when it interrupts a turn that is writing to the database. The same hang stopped the host tests in CI, and a stuck host test there now fails by name after 5 minutes instead of using up the job's time limit.
+- CI: the backup pull-request review sends its GitHub token only to `api.github.com`, starts no diff program named in git's config, and no longer puts a path the model chose on git's command line. It also sees changed files whose names git quotes, such as `évil.py`, which it used to miss.
 - Dependabot: propose only minor, patch and security updates. Major versions are upgraded by hand.
+- CI: when the pull-request review stops at its usage limit, review with a second OpenCode Go subscription (the `LLM_PROVIDER_10_API_KEY` secret) before trying OpenAI.
 - CI: give the browser tests up to 5 minutes, stop stuck host and browser test jobs early, and print where a host test is stuck after 5 minutes.
 - CI: run the Apple jobs on `test` again. The workflow pinned two artifact actions to commits that do not exist.
 - Docker images: pin the C++ compiler that builds `sevn-link`.
@@ -32,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Load `libX11.so.6` at run time for Linux screen capture so headless hosts without libX11 keep remote access.
 - Report Stop bot cancellation failures instead of claiming the bot is idle.
 - Add the Computer panel on web and macOS: live screen video through sevn-link (macOS VideoToolbox or OpenH264, Linux X11/Xvfb and Docker display, the bot browser source, and a deterministic test pattern), 1 fps snapshot thumbnails, Expand in a separate window, owner-only Take control over normalized pointer/keyboard/scroll/paste input, a bot activity overlay with Stop bot, an indicator window, durable `screen_sessions` audit rows/events, and Screen Recording/Accessibility permission fallbacks. Taking control pauses computer-use calls across Pydantic AI, Claude, Codex, ACP and the MCP bridge with `paused_by_user`, including calls already waiting for approval; typed text is never audited or logged and sessions release held input and control when their connection ends.
+- Hand over the right conversation when a lane changes runtime. The new runtime used to see messages that were still waiting, and the current request twice. It now gets only the turns that were over, in the order they ran, and a return to the main runtime after a failover is no longer missed when the failed-over turn was steered.
 - Keep the conversation after you steer a running turn. The next message in that lane used to reach the model without any history, and so did the first message after a lane was refused a path another lane had locked. Lanes already affected recover with their next message, as long as no newer turn has run without the history.
 - Memory search, history search, the memories a turn adds and its history excerpts no longer match on function words alone ("what", "is", "the"; English, German, French and Spanish), so a question without a stored answer usually finds nothing instead of unrelated rows.
 - After a compaction or a trimmed history, add short excerpts of matching earlier messages to the turn. They are screened, labelled as untrusted data and switched off with `memory.history_recall = false`. Add `sevn evals run retrieval`, which scores memory and history search with Recall@5 and nDCG@10.

@@ -1,21 +1,20 @@
 //! Shared helpers for the plan 0072 integration tests. Every test binary compiles the whole
-//! module, so items one binary does not use are allowed to be dead there.
+//! module, and no single binary uses every helper.
 
-#[allow(dead_code)] // Shared by several integration test binaries; not every one uses each helper.
+// dead_code is checked per test binary, so a helper only `portals` uses counts as dead in `keys`.
+// The cost: an unused helper is not reported either. Take this line out to look for one; a real
+// leftover is then reported for every binary that declares `mod support`.
+#![allow(dead_code)]
+
 pub mod ids;
-#[allow(dead_code)]
 pub mod portal;
-#[allow(dead_code)]
 pub mod secret_service;
-#[allow(dead_code)]
 pub mod vectors;
-#[allow(dead_code)]
 pub mod watcher;
 
 use sevn_app::error::{AppError, ErrorCode};
 
 /// Asserts `result` failed with `code`, and returns the error for further checks.
-#[allow(dead_code)]
 #[track_caller]
 pub fn expect_code<T: std::fmt::Debug>(result: Result<T, AppError>, code: ErrorCode) -> AppError {
     match result {
@@ -32,7 +31,6 @@ pub fn expect_code<T: std::fmt::Debug>(result: Result<T, AppError>, code: ErrorC
 }
 
 /// Unwraps an `AppResult` with the error in the panic message.
-#[allow(dead_code)]
 #[track_caller]
 pub fn ok<T>(result: Result<T, AppError>, what: &str) -> T {
     match result {

@@ -16,17 +16,19 @@ reviewer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(reviewer)
 
 
-def test_git_reader_only_runs_object_and_diff_commands(monkeypatch, tmp_path):
+def test_git_gets_no_credentials(monkeypatch, tmp_path):
     run = Mock()
-    run.return_value.stdout = b"blob\n"
+    run.return_value.stdout = b""
     monkeypatch.setattr(reviewer.subprocess, "run", run)
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
-    with pytest.raises(ValueError):
-        reviewer._git("push", cwd=tmp_path)
-    run.assert_not_called()
-    assert reviewer._git("cat-file", "-t", "HEAD:README.md", cwd=tmp_path) == "blob\n"
-    assert run.call_args.args[0][:3] == ["/usr/bin/git", "--no-pager", "cat-file"]
-    assert "OPENAI_API_KEY" not in run.call_args.kwargs["env"]
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic")
+    reviewer._changed_files(tmp_path, "base", "head")
+    reviewer._file_diff(tmp_path, "base", "head", "a.py")
+    reviewer._head_file_lines(tmp_path, "head", "a.py")
+    assert run.call_count == 3
+    for call in run.call_args_list:
+        assert call.args[0][0] == "/usr/bin/git"
+        assert set(call.kwargs["env"]) == {"PATH", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"}
 
 
 def test_publication_rejects_redirects(monkeypatch):
