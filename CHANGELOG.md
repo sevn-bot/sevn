@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Host logs: keep private text out if the log level is ever lowered to debug. At that level libraries write whole model requests, socket messages and database values, so their debug messages no longer reach the log. `sevn serve` logs at info level, where this did not happen.
 - macOS and iOS apps: count an event as processed only once its change is visible. The event counter used to move first, so a reader could see the new number without the message.
 - Stopping a turn or shutting down the host no longer waits forever when it interrupts a turn that is writing to the database. The same hang stopped the host tests in CI, and a stuck host test there now fails by name after 5 minutes instead of using up the job's time limit.
 - CI: the backup pull-request review sends its GitHub token only to `api.github.com`, starts no diff program named in git's config, and no longer puts a path the model chose on git's command line. It also sees changed files whose names git quotes, such as `évil.py`, which it used to miss.
