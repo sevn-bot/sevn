@@ -19,7 +19,10 @@ let package = Package(
         .target(
             name: "SevnLink",
             dependencies: binaryTargets.map { .target(name: $0.name) },
-            path: "Sources/SevnLink"
+            path: "Sources/SevnLink",
+            linkerSettings: [
+                .linkedLibrary("c++"),
+            ]
         ),
     ]
 )

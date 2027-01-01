@@ -44,7 +44,7 @@ private final class LinkAttempt {
     let client: LinkClient
     let listenerBridge: LinkListenerBridge
     let signalingBridge: LinkSignaling
-    let signer: UnusedHandshakeSigner
+    let signer: any HandshakeSigner
     let video: LinkVideo?
     let continuation: AsyncStream<LinkEvent>.Continuation
     var pumpTask: Task<Void, Never>?
@@ -55,7 +55,7 @@ private final class LinkAttempt {
         client: LinkClient,
         listenerBridge: LinkListenerBridge,
         signalingBridge: LinkSignaling,
-        signer: UnusedHandshakeSigner,
+        signer: any HandshakeSigner,
         video: LinkVideo?,
         continuation: AsyncStream<LinkEvent>.Continuation
     ) {
@@ -137,6 +137,7 @@ public actor LinkConnection: Connection {
     private let clientName: String
     private let caps: [String]
     private let video: LinkVideo?
+    private let handshakeSigner: (any HandshakeSigner)?
     private let handshakeTimeout: Duration
     private let requestTimeout: Duration
     private let reconnectBaseMillis: UInt64
@@ -164,6 +165,7 @@ public actor LinkConnection: Connection {
         clientName: String = "apple-sevnkit",
         caps: [String] = ["files"],
         video: LinkVideo? = nil,
+        signer: (any HandshakeSigner)? = nil,
         handshakeTimeout: Duration = .seconds(10),
         requestTimeout: Duration = .seconds(30),
         reconnectBaseMillis: UInt64 = 500,
@@ -174,6 +176,7 @@ public actor LinkConnection: Connection {
         self.clientName = clientName
         self.caps = Self.sanitizedCaps(caps)
         self.video = video
+        self.handshakeSigner = signer
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
         self.reconnectBaseMillis = reconnectBaseMillis
@@ -185,6 +188,7 @@ public actor LinkConnection: Connection {
         clientName: String = "apple-sevnkit",
         caps: [String] = ["files"],
         video: LinkVideo? = nil,
+        signer: (any HandshakeSigner)? = nil,
         handshakeTimeout: Duration = .seconds(10),
         requestTimeout: Duration = .seconds(30),
         reconnectBaseMillis: UInt64 = 500,
@@ -196,6 +200,7 @@ public actor LinkConnection: Connection {
         self.clientName = clientName
         self.caps = sanitized
         self.video = video
+        self.handshakeSigner = signer
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
         self.reconnectBaseMillis = reconnectBaseMillis
@@ -513,7 +518,7 @@ public actor LinkConnection: Connection {
         ) { error in
             continuation.yield(.failure(error))
         }
-        let signer = UnusedHandshakeSigner()
+        let signer: any HandshakeSigner = handshakeSigner ?? UnusedHandshakeSigner()
         do {
             try client.connect(signaling: signalingBridge, signer: signer)
         } catch {
