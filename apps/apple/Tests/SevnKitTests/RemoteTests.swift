@@ -205,7 +205,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testDeviceKeyPerHostInKeychain() throws {
-        try redGate("W2")
         let store = makeKeyStore()
         defer { store.deleteAllKeys() }
         let keyA = try store.signingKey(for: "host_a")
@@ -224,7 +223,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testX25519KeyIsIndependentOfSigningKey() throws {
-        try redGate("W2")
         let store = makeKeyStore()
         defer { store.deleteAllKeys() }
         let signing = try store.signingKey(for: "host_x")
@@ -242,7 +240,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testPairingFromQRStoresProfileInAppGroup() async throws {
-        try redGate("W2")
         let (profileStore, directory) = makePairStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let keyStore = makeKeyStore()
@@ -280,7 +277,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testPairingFallsBackToEdgeOnlyWhenDirectNeverOpened() async throws {
-        try redGate("W2")
         let (profileStore, directory) = makePairStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let keyStore = makeKeyStore()
@@ -324,7 +320,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testReinstallWithoutProfileClearsStaleKeychain() throws {
-        try redGate("W2")
         let keyStore = makeKeyStore()
         defer { keyStore.deleteAllKeys() }
         _ = try keyStore.signingKey(for: "host_stale")
@@ -356,7 +351,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testHandshakeVectorsSwift() throws {
-        try redGate("W2")
         let vectors = try JSONDecoder().decode(
             HandshakeVectors.self,
             from: vectorData(handshakeVectorPath)
@@ -414,7 +408,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testHandshakeSignerMatchesVectors() throws {
-        try redGate("W2")
         let vectors = try JSONDecoder().decode(
             HandshakeVectors.self,
             from: vectorData(handshakeVectorPath)
@@ -453,7 +446,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testEdgePairingCryptoMatchesVector() throws {
-        try redGate("W2")
         let vectors = try JSONDecoder().decode(
             PairEdgeVectors.self,
             from: vectorData(pairEdgeVectorPath)
@@ -505,7 +497,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testPairLinkRejectsUntrustedFields() throws {
-        try redGate("W2")
         let good = "sevn://pair?h=host_abc&k=fp&t=ticket&d=wss%3A%2F%2Fmac.example%2Fws"
         let link = try PairLink.parse(good)
         XCTAssertEqual(link.hostID, "host_abc")
@@ -531,7 +522,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testBackgroundDisconnectAndForegroundSync() async throws {
-        try redGate("W2")
         let profiles = [
             RemoteHostProfile(
                 hostID: "host_a",
@@ -617,7 +607,6 @@ final class RemoteTests: XCTestCase {
     }
 
     func testBGRefreshSyncsActiveHost() async throws {
-        try redGate("W2")
         let hostKey = DeviceSigningKey()
         let fingerprint = HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey)
         let profiles = ["host_a", "host_b"].map { hostID in
