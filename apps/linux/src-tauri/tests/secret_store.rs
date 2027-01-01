@@ -311,7 +311,11 @@ async fn store_list_returns_only_the_requested_kind() {
     assert!(!profiles_listed.iter().any(|(id, _)| id == &key_id));
 }
 
-const TEMP_PASSWORD: &[u8] = b"sevn-test-only-collection-password";
+fn collection_password() -> String {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).expect("generate a throwaway collection password");
+    hex::encode(bytes)
+}
 
 /// Unmarked: proves the harness can lock and unlock a collection without a prompt, so the
 /// locked test below fails only on product behaviour.
@@ -319,15 +323,16 @@ const TEMP_PASSWORD: &[u8] = b"sevn-test-only-collection-password";
 async fn harness_locks_and_unlocks_a_throwaway_collection() {
     let _shared = STORE_LOCK.read().await;
     let bus = bus().await;
+    let password = collection_password();
     let temp = bus
-        .create_collection("sevn test (harness)", TEMP_PASSWORD)
+        .create_collection("sevn test (harness)", password.as_bytes())
         .await
         .expect("create a throwaway collection");
     let fresh = bus.is_locked(&temp.as_ref()).await;
     let locked = bus.lock(&temp.as_ref()).await;
     let after_lock = bus.is_locked(&temp.as_ref()).await;
     let unlocked = bus
-        .unlock_with_password(&temp.as_ref(), TEMP_PASSWORD)
+        .unlock_with_password(&temp.as_ref(), password.as_bytes())
         .await;
     let after_unlock = bus.is_locked(&temp.as_ref()).await;
     let deleted = bus.delete_collection(&temp.as_ref()).await;
@@ -355,8 +360,9 @@ async fn locked_collection_returns_keyring_locked() {
     let _exclusive = STORE_LOCK.write().await;
     let bus = bus().await;
     let previous = bus.read_alias("default").await.expect("ReadAlias default");
+    let password = collection_password();
     let temp = bus
-        .create_collection("sevn test (locked)", TEMP_PASSWORD)
+        .create_collection("sevn test (locked)", password.as_bytes())
         .await
         .expect("create a throwaway collection");
     bus.set_alias("default", &temp.as_ref())
@@ -391,7 +397,7 @@ async fn locked_collection_returns_keyring_locked() {
     }
     let still_locked = bus.is_locked(&temp.as_ref()).await;
     let unlocked = bus
-        .unlock_with_password(&temp.as_ref(), TEMP_PASSWORD)
+        .unlock_with_password(&temp.as_ref(), password.as_bytes())
         .await;
     if let Ok(store) = &store {
         steps.push((

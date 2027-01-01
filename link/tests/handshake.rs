@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
+use rand_core::{OsRng, RngCore};
 use serde_json::Value;
 use sevn_link::client::HandshakeSigner;
 use sevn_link::handshake::{
@@ -29,6 +30,12 @@ fn seed(hex_text: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&bytes);
     out
+}
+
+fn random_bytes() -> [u8; 32] {
+    let mut bytes = [0; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes
 }
 
 fn pubkey(seed_bytes: &[u8; 32]) -> [u8; 32] {
@@ -141,9 +148,9 @@ fn fingerprints_taken_from_dtls_stack_not_sdp() {
 
     // The host signs the fingerprint taken from the stack; a client told the SDP value
     // (the malicious-signalling-server swap) rejects with 4001.
-    let host_seed = [7u8; 32];
+    let host_seed = random_bytes();
     let host_pub = pubkey(&host_seed);
-    let nonce = [9u8; 32];
+    let nonce = random_bytes();
     let sig = sign_challenge(&host_seed, &nonce, &from_stack, &from_sdp).unwrap();
     verify_challenge(&host_pub, &nonce, &from_stack, &from_sdp, &sig).expect("stack fps");
     let rejected = verify_challenge(&host_pub, &nonce, &from_sdp, &from_sdp, &sig).unwrap_err();
@@ -185,11 +192,11 @@ impl HandshakeSigner for TestSigner {
 
 #[test]
 fn client_mode_handshake_via_signer_callbacks() {
-    let device_seed = [11u8; 32];
-    let host_seed = [13u8; 32];
+    let device_seed = random_bytes();
+    let host_seed = random_bytes();
     let host_pub = pubkey(&host_seed);
     let device_pub = pubkey(&device_seed);
-    let nonce = [17u8; 32];
+    let nonce = random_bytes();
     let local_fp = "aa".repeat(32);
     let remote_fp = "bb".repeat(32);
     let challenge = dtls_challenge_message(&nonce, &local_fp, &remote_fp).unwrap();
@@ -224,7 +231,7 @@ fn client_mode_handshake_via_signer_callbacks() {
         signed: Mutex::new(Vec::new()),
         verified: Mutex::new(Vec::new()),
     };
-    let bad = sign_challenge(&[99u8; 32], &nonce, &local_fp, &remote_fp).unwrap();
+    let bad = sign_challenge(&random_bytes(), &nonce, &local_fp, &remote_fp).unwrap();
     let err = answer_challenge(&rejecting, &nonce, &local_fp, &remote_fp, &bad).unwrap_err();
     assert!(matches!(err, HandshakeError::BadSignature));
     assert_eq!(err.close_code(), 4001);

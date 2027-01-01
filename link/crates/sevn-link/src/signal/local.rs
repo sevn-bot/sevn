@@ -84,25 +84,18 @@ pub fn host_candidates(rtc: &mut Rtc, addresses: &[SocketAddr]) -> Vec<String> {
 
 pub(crate) fn local_ipv4s() -> Vec<std::net::Ipv4Addr> {
     let mut ips = vec![std::net::Ipv4Addr::LOCALHOST];
-    // SAFETY: getifaddrs writes a linked list we walk and free with freeifaddrs.
-    unsafe {
-        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut head) != 0 || head.is_null() {
-            return ips;
-        }
-        let mut cursor = head;
-        while !cursor.is_null() {
-            let item = &*cursor;
-            if !item.ifa_addr.is_null() && (*item.ifa_addr).sa_family as i32 == libc::AF_INET {
-                let addr = &*(item.ifa_addr as *const libc::sockaddr_in);
-                let ip = std::net::Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
-                if !ip.is_unspecified() && !ips.contains(&ip) {
-                    ips.push(ip);
-                }
+    let Ok(interfaces) = nix::ifaddrs::getifaddrs() else {
+        return ips;
+    };
+    for interface in interfaces {
+        if let Some(address) = interface.address
+            && let Some(ipv4) = address.as_sockaddr_in()
+        {
+            let ip = ipv4.ip();
+            if !ip.is_unspecified() && !ips.contains(&ip) {
+                ips.push(ip);
             }
-            cursor = item.ifa_next;
         }
-        libc::freeifaddrs(head);
     }
     ips
 }
