@@ -402,15 +402,17 @@ def test_cli_run_agents_does_nothing_while_evals_are_off(
     assert not work_dir(tmp_path).exists()
 
 
-@pytest.mark.parametrize("value", ["0", "5"])
+@pytest.mark.parametrize(("value", "bound"), [("0", "1"), ("5", "4")])
 def test_cli_concurrency_is_bounded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, bound: str
 ) -> None:
     bot_id = _cli_home(tmp_path, monkeypatch)
     result = _cli("evals", "run", "agents", "--bot", bot_id, "--concurrency", value)
     assert result.exit_code == 2, result.output
     assert "concurrency" in result.output.lower(), "the usage error is about the bound"
-    assert value in result.output
+    # Typer reports the violated limit and may style the error with ANSI colors.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert re.search(rf"\b{bound}\b", plain), plain
     assert runs(tmp_path) == []
 
 
