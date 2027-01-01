@@ -68,7 +68,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testNSEOpensSealedPayload() throws {
-        try redGate("W3")
         let (keyStore, profileStore, replay, _, _) = try makeStores()
         let presentation = NotificationContentBuilder.prepare(
             userInfo: userInfo(),
@@ -97,7 +96,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testNSEFallbackTextWhenKeyMissing() throws {
-        try redGate("W3")
         let (keyStore, profileStore, replay, _, _) = try makeStores(withKey: false)
         let presentation = NotificationContentBuilder.prepare(
             userInfo: userInfo(),
@@ -116,7 +114,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testNSERejectsExpiredAndReplayedEnvelope() throws {
-        try redGate("W3")
         let (keyStore, profileStore, replay, _, _) = try makeStores()
         // Expired: now is past exp.
         let expired = NotificationContentBuilder.prepare(
@@ -158,7 +155,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testNSEFailureShowsGenericText() throws {
-        try redGate("W3")
         let (keyStore, profileStore, replay, _, _) = try makeStores()
         var tampered = makeFixtureEnvelope()
         var ct = tampered["ct"] as? String ?? ""
@@ -196,7 +192,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testLiveActivityStartUpdateEnd() throws {
-        try redGate("W3")
         var coordinator = LiveActivityCoordinator(hostID: "host_1")
         XCTAssertNil(try coordinator.agentsChanged(runningCount: 0, botName: "Builder", status: "idle"))
         let start = try XCTUnwrap(
@@ -223,7 +218,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testLiveActivityContentStateHasNoMessageText() throws {
-        try redGate("W3")
         let state = try LiveActivityState(
             runningCount: 2,
             botName: "Builder",
@@ -263,7 +257,6 @@ final class NotificationServiceTests: XCTestCase {
     }
 
     func testActivityTokenReRegisteredOnUpdate() async throws {
-        try redGate("W3")
         let recorder = TokenRecorder()
         let registration = LiveActivityTokenRegistration { deviceID, token in
             recorder.record(deviceID, token)
