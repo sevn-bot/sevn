@@ -113,31 +113,6 @@ run_xcodebuild() {
     CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 }
 
-# The first boot of a simulator starts hundreds of system services. On a hosted
-# runner they starve everything else for minutes: the host needed 40 s for one
-# WebSocket upgrade, so any connect or request of any test could time out.
-# "Booted" comes long before that ends, so wait until there is CPU to spare too.
-settle_limit="${SEVN_IOS_SETTLE_SECONDS:-900}"
-wait_until_settled() {
-  began=$(date +%s)
-  calm=0
-  while [ "$calm" -lt 3 ]; do
-    # The first of the two samples covers the time since boot; only the last counts.
-    idle=$(top -l 2 -s 5 -n 0 | awk '/^CPU usage/ { value = int($7) } END { print value + 0 }')
-    waited=$(($(date +%s) - began))
-    echo "simulator settling: ${idle}% CPU idle after ${waited}s"
-    if [ "$idle" -ge 30 ]; then
-      calm=$((calm + 1))
-    else
-      calm=0
-    fi
-    if [ "$calm" -lt 3 ] && [ "$waited" -ge "$settle_limit" ]; then
-      echo "warning: still busy after ${waited}s; link tests may time out for lack of CPU" >&2
-      return 0
-    fi
-  done
-}
-
 # Boot while the tests compile, so most of the start-up work is done by then.
 xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
 boot_pid=$!
@@ -150,7 +125,9 @@ if [ "$booted" -ne 0 ]; then
   echo "iOS Simulator $device ($udid) did not boot" >&2
   exit 1
 fi
-wait_until_settled
+# "Booted" comes minutes before the start-up work ends; see wait_settled.py.
+SEVN_HOME="$home" uv run python "$root/apps/apple/scripts/tests/wait_settled.py" \
+  "${SEVN_IOS_SETTLE_SECONDS:-900}"
 
 status=0
 TEST_RUNNER_SEVN_RUN_MARKED="$run_marked" \
