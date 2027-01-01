@@ -30,7 +30,9 @@ test("OAuth routing rejects changed hosts, expired and legacy records", async ()
   vi.spyOn(Date, "now").mockReturnValue(now);
   await rememberOAuthHost("host_a", "state");
   const record = JSON.parse(localStorage.getItem(key) ?? "{}");
-  localStorage.setItem(key, JSON.stringify({ ...record, hostId: "host_b" }));
+  vi.spyOn(Storage.prototype, "getItem").mockReturnValueOnce(
+    JSON.stringify({ ...record, hostId: "host_b" }),
+  );
   expect(await consumeOAuthHost("state")).toBeNull();
   localStorage.setItem(
     key,

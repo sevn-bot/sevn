@@ -260,7 +260,9 @@ def test_turn_endpoint_refuses_unknown_peers_and_sets_attributable_username(
         import hmac as hmac_mod
 
         expected = base64.b64encode(
-            hmac_mod.digest(edge.turn_secret.encode(), body["username"].encode(), "sha1")
+            hmac_mod.new(
+                edge.turn_secret.encode(), body["username"].encode(), hashlib.sha1
+            ).digest()
         ).decode()
         assert body["credential"] == expected
         host.close()
