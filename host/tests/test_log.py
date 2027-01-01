@@ -9,7 +9,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import aiosqlite
 import pytest
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import ServerConnection, serve
 
 if TYPE_CHECKING:
     from loguru import Message
@@ -188,3 +191,81 @@ def test_share_link_secrets_are_redacted_from_access_lines(
     blob = "\n".join([*messages, log_path.read_text(encoding="utf-8")])
     assert value not in blob
     assert sum("/share/shr_abc/«redacted»" in message for message in messages) == 2
+
+
+def _everything(found: list[Message], log_path: Path) -> str:
+    from sevn.log import logger
+
+    logger.complete()
+    return "\n".join([*(str(item) for item in found), log_path.read_text(encoding="utf-8")])
+
+
+@pytest.mark.parametrize(
+    "name", ["openai", "anthropic", "mcp.client.streamable_http", "uvicorn.error", "any.library"]
+)
+@pytest.mark.parametrize("own_level", [False, True])
+def test_library_debug_records_stay_out_at_debug_level(
+    name: str,
+    own_level: bool,
+    captured_log: tuple[list[Message], Path],
+) -> None:
+    """Libraries dump request bodies at DEBUG, also when one turns its own logger up."""
+    found, log_path = captured_log
+    text = secrets.token_hex(16)
+    library = logging.getLogger(name)
+    before = library.level
+    if own_level:
+        library.setLevel(logging.DEBUG)
+    try:
+        library.debug("Request options: %s", {"messages": [text]})
+        library.info("status line")
+    finally:
+        library.setLevel(before)
+    blob = _everything(found, log_path)
+    assert text not in blob
+    assert "status line" in blob
+
+
+async def test_database_and_socket_text_stays_out_at_debug_level(
+    tmp_path: Path, captured_log: tuple[list[Message], Path]
+) -> None:
+    """The real libraries: SQL parameters and uvicorn's websocket frames."""
+    found, log_path = captured_log
+    text = secrets.token_hex(16)
+
+    async with aiosqlite.connect(tmp_path / "probe.db") as db:
+        cursor = await db.execute("SELECT ?", (text,))
+        assert await cursor.fetchone() == (text,)
+
+    async def echo(peer: ServerConnection) -> None:
+        await peer.send(await peer.recv())
+
+    # uvicorn hands this logger to the websockets library.
+    log = logging.getLogger("uvicorn.error")
+    async with serve(echo, "127.0.0.1", 0, logger=log) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        async with connect(f"ws://127.0.0.1:{port}", logger=log) as client:
+            await client.send(text)
+            assert await client.recv() == text
+    assert text not in _everything(found, log_path)
+
+
+def test_sevn_debug_records_are_kept(captured_log: tuple[list[Message], Path]) -> None:
+    from sevn.log import logger
+
+    found, log_path = captured_log
+    logger.debug("own detail")
+    assert "own detail" in _everything(found, log_path)
+
+
+def test_library_records_follow_a_higher_level(tmp_path: Path) -> None:
+    from sevn.log import logger, setup
+
+    log_path = tmp_path / "sevnd.log"
+    setup(level="WARNING", json_file=log_path)
+    logging.getLogger("any.library").info("quiet")
+    logging.getLogger("any.library").warning("loud")
+    logger.complete()
+    text = log_path.read_text(encoding="utf-8")
+    assert "quiet" not in text
+    assert "loud" in text

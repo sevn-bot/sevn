@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: when the pull-request review stops at its usage limit, review with a second OpenCode Go subscription (the `LLM_PROVIDER_10_API_KEY` secret) before trying OpenAI.
 - CI: give the browser tests up to 5 minutes, stop stuck host and browser test jobs early, and print where a host test is stuck after 5 minutes.
 - CI: run the Apple jobs on `test` again. The workflow pinned two artifact actions to commits that do not exist.
+- Host logs: keep private text out if the log level is ever lowered to debug. At that level libraries write whole model requests, socket messages and database values, so their debug messages no longer reach the log. `sevn serve` logs at info level, where this did not happen.
 - Docker images: pin the C++ compiler that builds `sevn-link`.
 - Computer panel: keep the bot paused when a second view takes control while the first one gives it up.
 - macOS app: do not show text of a finished reply again after switching from the backup connection to the direct link.

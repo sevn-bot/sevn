@@ -34,6 +34,9 @@ _EXCEPTION_KEY = "_exception_text"
 _HIDDEN_EXTRA = frozenset({_JSON_KEY, _EXCEPTION_KEY})
 _STD_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access", "sqlalchemy", "httpx")
 _QUIET_LOGGERS = frozenset({"sqlalchemy"})
+# Libraries dump whole requests, socket frames and SQL parameters at DEBUG: conversation text
+# that redaction cannot recognize. A DEBUG setup covers sevn's own records only.
+_LIBRARY_FLOOR = logging.INFO
 _PRETTY = (
     "<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | "
     "<level>{level: <8}</level> | "
@@ -162,7 +165,9 @@ class InterceptHandler(logging.Handler):
 
 def _install_intercept(level: str) -> None:
     handler = InterceptHandler()
-    numeric = logger.level(level).no
+    numeric = max(logger.level(level).no, _LIBRARY_FLOOR)
+    # Also on the handler: a library or uvicorn may set its own logger to DEBUG later.
+    handler.setLevel(numeric)
     logging.root.handlers = [handler]
     logging.root.setLevel(numeric)
     for name in _STD_LOGGERS:
