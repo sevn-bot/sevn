@@ -1,4 +1,5 @@
 import BackgroundTasks
+import Combine
 import Foundation
 import SevnContracts
 import SevnKit
@@ -24,8 +25,14 @@ public final class IOSAppModel: ObservableObject {
 
     private var sessions: [String: Session] = [:]
     private var connections: [String: any Connection] = [:]
+    private var sessionCancellables: [String: AnyCancellable] = [:]
     private var backgroundTask: Task<Void, Never>?
     private var pendingPushOpen: (hostID: String, agentID: String)?
+
+    private lazy var liveActivityController = IOSLiveActivityController { [weak self] deviceID, token in
+        guard let self else { return }
+        await self.registerActivityToken(deviceID: deviceID, token: token)
+    }
 
     public init(
         profileStore: AppGroupProfileStore = AppGroupProfileStore(),
@@ -60,6 +67,34 @@ public final class IOSAppModel: ObservableObject {
                 UIApplication.shared.registerForRemoteNotifications()
             }
         }
+    }
+
+    private func registerActivityToken(deviceID: String, token: String) async {
+        guard let profile = profiles.first(where: { $0.deviceID == deviceID }),
+              let connection = connections[profile.hostID] else { return }
+        _ = try? await PushRegistrar(connection: connection).registerActivityToken(
+            deviceID: deviceID,
+            activityToken: token
+        )
+    }
+
+    private func refreshLiveActivity(for profile: RemoteHostProfile, session: Session) async {
+        let running = session.agentsByBot.values
+            .flatMap { $0 }
+            .filter { $0.status == .running }
+        let runningCount = running.count
+        let runningBotID = running.first?.bot_id
+        let botName = session.bots.first(where: { $0.id == runningBotID })?.name
+            ?? session.bots.first?.name
+            ?? "sevn"
+        let status = runningCount > 0 ? "running" : "idle"
+        _ = try? await liveActivityController.update(
+            hostID: profile.hostID,
+            deviceID: profile.deviceID,
+            runningCount: runningCount,
+            botName: botName,
+            status: status
+        )
     }
 
     public func registerAPNsToken(_ data: Data) {
@@ -106,8 +141,18 @@ public final class IOSAppModel: ObservableObject {
             )
             sessions[profile.hostID] = created
             connections[profile.hostID] = connection
+            sessionCancellables[profile.hostID] = created.objectWillChange
+                .sink { [weak self, weak created] _ in
+                    Task { @MainActor in
+                        guard let self, let created else { return }
+                        // objectWillChange fires before the mutation lands; yield once.
+                        await Task.yield()
+                        await self.refreshLiveActivity(for: profile, session: created)
+                    }
+                }
             try await created.start()
             await registerPushTokens()
+            await refreshLiveActivity(for: profile, session: created)
             if let activeProfile, activeProfile.hostID == profile.hostID {
                 session = created
             }
@@ -139,11 +184,18 @@ public final class IOSAppModel: ObservableObject {
 
     private func disconnectAll() async {
         for id in Array(sessions.keys) {
+            if let profile = profiles.first(where: { $0.hostID == id }) {
+                _ = try? await liveActivityController.hostOffline(
+                    hostID: profile.hostID,
+                    deviceID: profile.deviceID
+                )
+            }
             if let current = sessions[id] {
                 await current.stop()
             }
             await connections[id]?.close()
         }
+        sessionCancellables.removeAll()
         sessions.removeAll()
         connections.removeAll()
     }

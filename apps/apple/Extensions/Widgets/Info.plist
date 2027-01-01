@@ -23,5 +23,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>SevnKeychainAccessGroup</key>
+	<string>$(AppIdentifierPrefix)bot.sevn.shared</string>
 </dict>
 </plist>

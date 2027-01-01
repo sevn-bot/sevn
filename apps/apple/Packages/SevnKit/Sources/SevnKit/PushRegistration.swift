@@ -264,6 +264,8 @@ public enum NotificationContentBuilder {
         isFallback: true
     )
 
+    private static let replayLock = NSLock()
+
     /// Build the notification content from the APNs userInfo. Any failure shows the generic
     /// text and never exposes the raw payload (plan 0090 D4).
     public static func prepare(
@@ -272,6 +274,24 @@ public enum NotificationContentBuilder {
         profileStore: AppGroupProfileStore,
         replayStore: PushReplayStore,
         now: Int = Int(Date().timeIntervalSince1970)
+    ) -> Presentation {
+        replayLock.withLock {
+            prepareLocked(
+                userInfo: userInfo,
+                keyStore: keyStore,
+                profileStore: profileStore,
+                replayStore: replayStore,
+                now: now
+            )
+        }
+    }
+
+    private static func prepareLocked(
+        userInfo: [AnyHashable: Any],
+        keyStore: DeviceKeyStore,
+        profileStore: AppGroupProfileStore,
+        replayStore: PushReplayStore,
+        now: Int
     ) -> Presentation {
         guard let rawEnvelope = userInfo["sevn"] else {
             return fallback

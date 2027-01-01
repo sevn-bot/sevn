@@ -25,5 +25,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).NotificationService</string>
 	</dict>
+	<key>SevnKeychainAccessGroup</key>
+	<string>$(AppIdentifierPrefix)bot.sevn.shared</string>
 </dict>
 </plist>

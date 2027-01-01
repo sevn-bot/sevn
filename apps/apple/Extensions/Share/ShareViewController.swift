@@ -65,7 +65,11 @@ final class ShareModel: ObservableObject {
                     if url.isFileURL {
                         let mime = UTType(filenameExtension: url.pathExtension)?
                             .preferredMIMEType ?? "application/octet-stream"
-                        if let data = try? Data(contentsOf: url) {
+                        let size = (try? FileManager.default
+                            .attributesOfItem(atPath: url.path)[.size] as? NSNumber)?
+                            .intValue ?? Int.max
+                        if size <= ShareExtensionService.maxFileBytes,
+                           let data = try? Data(contentsOf: url) {
                             continuation.resume(returning: .data(data, mime))
                             return
                         }
