@@ -180,10 +180,10 @@ export async function sendApns(
   fetchImpl: typeof fetch = fetch,
   now = Math.floor(Date.now() / 1000),
 ): Promise<Response> {
-  const base = (env.APNS_BASE_URL ?? "https://api.push.apple.com").replace(
-    /\/+$/,
-    "",
-  );
+  const endpoint = env.APNS_BASE_URL ?? "https://api.push.apple.com";
+  let end = endpoint.length;
+  while (end > 0 && endpoint[end - 1] === "/") end--;
+  const base = endpoint.slice(0, end);
   const jwt = await apnsJwt(env, now);
   return fetchImpl(`${base}/3/device/${encodeURIComponent(token)}`, {
     method: "POST",

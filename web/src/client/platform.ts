@@ -199,8 +199,8 @@ export function newKeyId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(KEY_ID_TOKEN));
   let token = "";
   for (const byte of bytes) {
-    // 256 is a multiple of 32, so every character is equally likely.
-    token += BASE32[byte % BASE32.length];
+    // Each independent byte contributes five uniformly random bits.
+    token += BASE32[byte & 0x1f];
   }
   return `dk_${token}`;
 }

@@ -138,7 +138,9 @@ def mint_turn(
 ) -> dict[str, object]:
     exp = unix_now() + TURN_TTL_S
     username = f"{exp}:{host_id}:{who}"
-    digest = hmac.new(turn_secret.encode(), username.encode(), hashlib.sha1).digest()
+    # coturn's TURN REST shared-secret protocol specifies HMAC-SHA1 over
+    # the expiring username. The digest is a wire credential, not stored data.
+    digest = hmac.digest(turn_secret.encode(), username.encode(), "sha1")
     return {
         "urls": list(turn_urls),
         "username": username,
