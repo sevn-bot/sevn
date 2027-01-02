@@ -181,6 +181,7 @@ private final class ConnectRace: @unchecked Sendable {
 /// serialized into an `AsyncStream` so they never block a Rust thread; every state change
 /// runs on this actor.
 public actor LinkConnection: Connection {
+    static let maximumAllocationTimeout: Duration = .seconds(8)
     private let signaling: any Connection
     let ownsSignaling: Bool
     private let clientName: String
@@ -699,7 +700,10 @@ public actor LinkConnection: Connection {
                 ttl: credentials.ttl
             )
         }
-        let allocationMillis = max(1, UInt64(Self.seconds(remaining) * 1000))
+        let allocationTimeout = remaining < Self.maximumAllocationTimeout
+            ? remaining
+            : Self.maximumAllocationTimeout
+        let allocationMillis = max(1, UInt64(Self.seconds(allocationTimeout) * 1000))
         let config = LinkConfig(
             clientName: clientName,
             relay: relay,

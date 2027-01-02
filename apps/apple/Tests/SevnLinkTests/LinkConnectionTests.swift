@@ -1029,8 +1029,105 @@ final class LinkConnectionTests: XCTestCase {
         try await connecting.value
         let config = try XCTUnwrap(captured.withLock { $0 })
         let timeout = try XCTUnwrap(config.connectTimeoutMs)
-        XCTAssertGreaterThan(timeout, 1_000, "remaining time must be passed to allocation")
+        XCTAssertGreaterThan(timeout, 1_500, "short remaining budget must be passed down")
         XCTAssertLessThanOrEqual(timeout, 2_000, "allocation must stay inside the attempt deadline")
+        await link.close()
+    }
+
+    func testLinkConnectionCapsAllocationBudgetAtEightSeconds() async throws {
+        let credentials = EdgeRelayCredentials(
+            hostID: "host_cap",
+            deviceID: "dev_cap",
+            urls: ["turn:relay.example:3478?transport=udp"],
+            username: "cap-user",
+            credential: "cap-pass",
+            ttl: 3600
+        )
+        let signaling = RecordingRelayCredentialsSignalingConnection(results: [.success(credentials)])
+        let fake = FakeLinkClient()
+        let captured = TestBox<LinkConfig?>(nil)
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(60),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { config in
+                captured.withLock { $0 = config }
+                return fake
+            }
+        )
+        let connecting = Task { try await link.connect() }
+        let attemptReady = await waitForCondition {
+            await link.hasCurrentAttempt && fake.connectCount == 1
+        }
+        XCTAssertTrue(attemptReady)
+        fake.emitState(.connected)
+        try await connecting.value
+        let config = try XCTUnwrap(captured.withLock { $0 })
+        XCTAssertEqual(
+            config.connectTimeoutMs,
+            8_000,
+            "an edge attempt must cap stalled TURN allocation at 8 seconds"
+        )
+        await link.close()
+    }
+
+    func testLinkConnectionRetriesStalledAllocationWithFreshCredentials() async throws {
+        let firstCredentials = EdgeRelayCredentials(
+            hostID: "host_retry",
+            deviceID: "dev_retry",
+            urls: ["turn:first.example:3478?transport=udp"],
+            username: "first-user",
+            credential: "first-pass",
+            ttl: 3600
+        )
+        let secondCredentials = EdgeRelayCredentials(
+            hostID: "host_retry",
+            deviceID: "dev_retry",
+            urls: ["turn:second.example:3478?transport=udp"],
+            username: "second-user",
+            credential: "second-pass",
+            ttl: 3600
+        )
+        let signaling = RecordingRelayCredentialsSignalingConnection(
+            results: [.success(firstCredentials), .success(secondCredentials)]
+        )
+        let firstClient = FakeLinkClient()
+        firstClient.failConnect(
+            after: 0.25,
+            error: LinkError.ConnectFailed("relay allocation failed")
+        )
+        let secondClient = FakeLinkClient()
+        let clients = TestBox<[FakeLinkClient]>([firstClient, secondClient])
+        let configs = TestBox<[LinkConfig]>([])
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(3),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { config in
+                configs.withLock { $0.append(config) }
+                return clients.withLock { list in list.removeFirst() }
+            }
+        )
+        let clock = ContinuousClock()
+        let started = clock.now
+        let connecting = Task { try await link.connect() }
+        let secondStarted = await waitForCondition {
+            await secondClient.connectCount == 1
+        }
+        XCTAssertTrue(secondStarted, "a failed allocation must retry within the attempt deadline")
+        secondClient.emitState(.connected)
+        try await connecting.value
+        XCTAssertLessThan(clock.now - started, .seconds(3))
+        let captured = configs.withLock { $0 }
+        XCTAssertEqual(captured.count, 2)
+        XCTAssertEqual(captured[0].relay?.urls, firstCredentials.urls)
+        XCTAssertEqual(captured[1].relay?.urls, secondCredentials.urls)
+        XCTAssertEqual(captured[0].relay?.username, "first-user")
+        XCTAssertEqual(captured[1].relay?.username, "second-user")
+        let fetches = await signaling.relayCallCount
+        XCTAssertEqual(fetches, 2, "the retry must fetch fresh TURN credentials")
         await link.close()
     }
 
@@ -1073,6 +1170,8 @@ private final class FakeLinkClient: LinkClientProtocol, @unchecked Sendable {
     private var binaries = 0
     private var connectCalls = 0
     private var closeCalls = 0
+    private var connectDelay: TimeInterval = 0
+    private var connectFailure: Error?
 
     var connectCount: Int { lock.withLock { connectCalls } }
     var closeCount: Int { lock.withLock { closeCalls } }
@@ -1082,11 +1181,25 @@ private final class FakeLinkClient: LinkClientProtocol, @unchecked Sendable {
         lock.withLock { listener }
     }
 
-    func connect(signaling: Signaling, signer: HandshakeSigner) throws {
+    func failConnect(after delay: TimeInterval, error: Error) {
         lock.withLock {
+            connectDelay = delay
+            connectFailure = error
+        }
+    }
+
+    func connect(signaling: Signaling, signer: HandshakeSigner) throws {
+        let outcome: (TimeInterval, Error?) = lock.withLock {
             self.signaling = signaling
             self.signer = signer
             connectCalls += 1
+            return (connectDelay, connectFailure)
+        }
+        if outcome.0 > 0 {
+            Thread.sleep(forTimeInterval: outcome.0)
+        }
+        if let error = outcome.1 {
+            throw error
         }
     }
 
@@ -1156,6 +1269,8 @@ private final class RecordingRelayCredentialsSignalingConnection: RecordingSigna
         self.results = results
         super.init()
     }
+
+    var relayCallCount: Int { relayLock.withLock { calls } }
 
     func relayCredentials() async throws -> EdgeRelayCredentials {
         let result = relayLock.withLock {
