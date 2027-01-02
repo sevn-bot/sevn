@@ -52,6 +52,8 @@ pub struct LinkConfig {
     pub client_name: String,
     #[uniffi(default)]
     pub relay: Option<LinkRelayCredentials>,
+    #[uniffi(default)]
+    pub connect_timeout_ms: Option<u64>,
 }
 
 impl From<LinkConfig> for core::LinkConfig {
@@ -59,6 +61,9 @@ impl From<LinkConfig> for core::LinkConfig {
         Self {
             client_name: config.client_name,
             relay: config.relay.map(Into::into),
+            connect_timeout: config
+                .connect_timeout_ms
+                .map(std::time::Duration::from_millis),
         }
     }
 }

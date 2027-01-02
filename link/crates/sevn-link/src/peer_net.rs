@@ -78,7 +78,16 @@ pub(crate) async fn relay_net(
     rtc: &mut Rtc,
     credentials: &TurnCredentials,
 ) -> Result<(PeerNet, Vec<String>), String> {
-    let bringup = turn::allocate(credentials, None)
+    relay_net_with_timeout(rtc, credentials, turn::ALLOCATION_TIMEOUT).await
+}
+
+/// Allocate one relay within `timeout` and add only its relay candidate to `rtc`.
+pub(crate) async fn relay_net_with_timeout(
+    rtc: &mut Rtc,
+    credentials: &TurnCredentials,
+    timeout: std::time::Duration,
+) -> Result<(PeerNet, Vec<String>), String> {
+    let bringup = turn::allocate_with_timeout(credentials, None, timeout)
         .await
         .map_err(|err| err.to_string())?;
     let relayed = bringup.side.relayed();

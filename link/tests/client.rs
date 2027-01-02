@@ -342,6 +342,7 @@ impl ClientSession {
         let client = Arc::new(LinkClient::new(LinkConfig {
             client_name: "client-tests".to_owned(),
             relay: None,
+            connect_timeout: None,
         }));
         client.set_listener(Arc::new(listener.clone()));
         let reader = spawn_reader(
@@ -804,6 +805,7 @@ fn client_receives_h264_nal_units_with_timestamps() {
     let client = Arc::new(LinkClient::new(LinkConfig {
         client_name: "video-test".to_owned(),
         relay: None,
+        connect_timeout: None,
     }));
     client.set_listener(Arc::new(listener.clone()));
     client.start_video(Arc::new(video.clone()));
@@ -1133,6 +1135,7 @@ async fn run_relay_session(
             device_id: RELAY_DEVICE_ID.to_owned(),
             credentials: client_credentials,
         }),
+        connect_timeout: None,
     }));
     client.set_listener(Arc::new(listener.clone()));
     let (offer_tx, mut offer_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1463,6 +1466,7 @@ async fn relay_allocation_failure_is_a_clean_connect_error() {
                 ttl: 3600,
             },
         }),
+        connect_timeout: None,
     }));
     client.set_listener(Arc::new(listener.clone()));
     let (offer_tx, mut offer_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1505,6 +1509,500 @@ async fn relay_allocation_failure_is_a_clean_connect_error() {
     client.close();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecurityMode {
+    WrongKey,
+    NoChallenge,
+    Good,
+}
+
+struct SecurityOutcome {
+    events: Vec<Recorded>,
+    host_verified_auth: bool,
+    host_saw_queued_text: bool,
+    queued_text_before_welcome: bool,
+    host_saw_queued_binary: bool,
+}
+
+const EARLY_QUEUED_TEXT: &str = "queued-before-welcome";
+const EARLY_QUEUED_BINARY: [u8; 5] = [1, 2, 3, 4, 5];
+const MALICIOUS_BINARY: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
+
+async fn run_relay_security_session(turn: &TestTurnServer, mode: SecurityMode) -> SecurityOutcome {
+    let host_seed = [31_u8; 32];
+    let wrong_seed = [99_u8; 32];
+    let device_seed = [47_u8; 32];
+    let host_key = SigningKey::from_bytes(&host_seed);
+    let host_pubkey = VerifyingKey::from(&host_key);
+    let device_key = SigningKey::from_bytes(&device_seed);
+    let device_pubkey = VerifyingKey::from(&device_key).to_bytes();
+
+    let client_credentials = turn.credentials("client-user", "client-pass");
+    let host_credentials = turn.credentials("host-user", "host-pass");
+    let listener = Recorder::new();
+    let client = Arc::new(LinkClient::new(LinkConfig {
+        client_name: "relay-security-test".to_owned(),
+        relay: Some(RelayConfig {
+            host_id: RELAY_HOST_ID.to_owned(),
+            device_id: RELAY_DEVICE_ID.to_owned(),
+            credentials: client_credentials,
+        }),
+        connect_timeout: None,
+    }));
+    client.set_listener(Arc::new(listener.clone()));
+    let (offer_tx, mut offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (candidate_tx, mut candidate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let candidates = Arc::new(Mutex::new(Vec::new()));
+    let signaling = Arc::new(RelaySignal {
+        offer_tx,
+        candidate_tx,
+        offers: Arc::clone(&offers),
+        candidates: Arc::clone(&candidates),
+    });
+    let signer = Arc::new(RelayTestSigner {
+        host_pubkey,
+        device_key,
+    });
+    client
+        .connect(signaling, signer)
+        .expect("client connect starts");
+    let offer_sdp = tokio::time::timeout(Duration::from_secs(5), offer_rx.recv())
+        .await
+        .expect("offer timeout")
+        .expect("offer");
+
+    let (host_cmd_tx, host_cmd_rx) = tokio::sync::mpsc::channel(64);
+    let (host_event_tx, mut host_event_rx) = tokio::sync::mpsc::channel(256);
+    let host_task = sevn_link::peer::spawn(
+        "relay-security-peer".to_owned(),
+        json!({"kind": "offer", "sdp": offer_sdp}),
+        host_cmd_rx,
+        host_event_tx,
+        Some(CaptureSource::Disabled),
+        Some(host_credentials),
+    );
+
+    // App commands queued as soon as the offer is out, before the host is verified.
+    client.send_text(Channel::Rpc, EARLY_QUEUED_TEXT.to_owned());
+    client.send_binary(Channel::Files, EARLY_QUEUED_BINARY.to_vec());
+    let _early_stream = client.open_stream("early".to_owned());
+
+    let malicious_evt = json!({
+        "t": "evt",
+        "s": 99,
+        "k": "turn.delta",
+        "d": {"agent_id": "agent_evil", "text": "injected"},
+    })
+    .to_string();
+    let malicious_welcome = json!({
+        "t": "welcome",
+        "proto": 1,
+        "host_seq": 0,
+        "caps": [],
+    })
+    .to_string();
+    let mut host_fps: Option<(String, String)> = None;
+    let challenge_nonce = [7_u8; 32];
+    let mut malicious_sent = false;
+    let mut challenge_sent = false;
+    let mut auth_verified = false;
+    let mut auth_seen_at: Option<Instant> = None;
+    let mut welcome_sent = false;
+    let mut welcome_sent_at: Option<Instant> = None;
+    let mut saw_queued_text = false;
+    let mut queued_before_welcome = false;
+    let mut saw_queued_binary = false;
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        let events = listener.events();
+        let closed_unauthorized = events
+            .iter()
+            .any(|event| matches!(event, Recorded::Close(4001, _)))
+            || (events.contains(&Recorded::State(LinkState::Closed))
+                && !events.contains(&Recorded::State(LinkState::Connected)));
+        match mode {
+            SecurityMode::WrongKey if closed_unauthorized => break,
+            SecurityMode::NoChallenge
+                if malicious_sent && started.elapsed() >= Duration::from_millis(700) =>
+            {
+                break;
+            }
+            SecurityMode::Good
+                if events.contains(&Recorded::State(LinkState::Connected))
+                    && saw_queued_text
+                    && saw_queued_binary
+                    && welcome_sent_at
+                        .is_some_and(|at| at.elapsed() >= Duration::from_millis(250)) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+        if mode == SecurityMode::Good
+            && auth_verified
+            && !welcome_sent
+            && auth_seen_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(250))
+        {
+            welcome_sent = true;
+            welcome_sent_at = Some(Instant::now());
+            let _ = host_cmd_tx
+                .send(PeerCommand::Text {
+                    text: malicious_welcome.clone(),
+                })
+                .await;
+            continue;
+        }
+        tokio::select! {
+            Some(candidate) = candidate_rx.recv() => {
+                let _ = host_cmd_tx
+                    .send(PeerCommand::Signal(json!({
+                        "kind": "candidate",
+                        "candidate": candidate,
+                        "sdp_mid": "0",
+                        "sdp_mline_index": 0,
+                    })))
+                    .await;
+            }
+            Some(envelope) = host_event_rx.recv() => {
+                match envelope.event {
+                    PeerEvent::Signal(value) if value["kind"] == "answer" => {
+                        let sdp = value["sdp"].as_str().expect("answer sdp").to_owned();
+                        let candidates = value["candidates"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        let lines: Vec<String> = candidates
+                            .into_iter()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect();
+                        client.on_answer(sdp, lines);
+                    }
+                    PeerEvent::Signal(value) if value["kind"] == "candidate" => {
+                        if let Some(line) = value["candidate"].as_str() {
+                            client.on_candidate(line.to_owned());
+                        }
+                    }
+                    PeerEvent::Open { client_fp, host_fp } => {
+                        if let (Some(client_fp), Some(host_fp)) = (client_fp, host_fp) {
+                            host_fps = Some((client_fp, host_fp));
+                        }
+                        if !malicious_sent {
+                            malicious_sent = true;
+                            let _ = host_cmd_tx
+                                .send(PeerCommand::TextOn {
+                                    channel: "events".to_owned(),
+                                    text: malicious_evt.clone(),
+                                })
+                                .await;
+                            let _ = host_cmd_tx
+                                .send(PeerCommand::TextOn {
+                                    channel: "events".to_owned(),
+                                    text: malicious_welcome.clone(),
+                                })
+                                .await;
+                            let _ = host_cmd_tx
+                                .send(PeerCommand::Binary {
+                                    channel: "files".to_owned(),
+                                    bytes: MALICIOUS_BINARY.to_vec(),
+                                })
+                                .await;
+                        }
+                    }
+                    PeerEvent::Text { text } => {
+                        if text == EARLY_QUEUED_TEXT {
+                            saw_queued_text = true;
+                            if !welcome_sent {
+                                queued_before_welcome = true;
+                            }
+                            continue;
+                        }
+                        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        match frame.get("t").and_then(Value::as_str) {
+                            Some("hello") if mode != SecurityMode::NoChallenge => {
+                                let (client_fp, host_fp) = host_fps
+                                    .clone()
+                                    .expect("DTLS fingerprints before challenge");
+                                let sign_seed = if matches!(mode, SecurityMode::WrongKey) {
+                                    &wrong_seed
+                                } else {
+                                    &host_seed
+                                };
+                                let signature = sign_challenge(
+                                    sign_seed,
+                                    &challenge_nonce,
+                                    &client_fp,
+                                    &host_fp,
+                                )
+                                .expect("sign challenge");
+                                let challenge = json!({
+                                    "t": "challenge",
+                                    "nonce": b64u_encode(&challenge_nonce),
+                                    "host": RELAY_HOST_ID,
+                                    "host_sig": signature,
+                                });
+                                let _ = host_cmd_tx
+                                    .send(PeerCommand::Text { text: challenge.to_string() })
+                                    .await;
+                                challenge_sent = true;
+                            }
+                            Some("auth") if matches!(mode, SecurityMode::Good) => {
+                                assert!(challenge_sent);
+                                let (client_fp, host_fp) = host_fps
+                                    .clone()
+                                    .expect("DTLS fingerprints for auth");
+                                let signature = frame
+                                    .get("device_sig")
+                                    .and_then(Value::as_str)
+                                    .expect("device_sig");
+                                verify_device_auth(
+                                    &device_pubkey,
+                                    &challenge_nonce,
+                                    &host_fp,
+                                    &client_fp,
+                                    signature,
+                                )
+                                .expect("client auth verifies");
+                                auth_verified = true;
+                                auth_seen_at = Some(Instant::now());
+                            }
+                            _ => {}
+                        }
+                    }
+                    PeerEvent::Binary { channel: None, bytes } if bytes == EARLY_QUEUED_BINARY => {
+                        saw_queued_binary = true;
+                    }
+                    _ => {}
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+    }
+
+    let events = listener.events();
+    client.close();
+    host_task.abort();
+    let _ = host_task.await;
+    SecurityOutcome {
+        events,
+        host_verified_auth: auth_verified,
+        host_saw_queued_text: saw_queued_text,
+        queued_text_before_welcome: queued_before_welcome,
+        host_saw_queued_binary: saw_queued_binary,
+    }
+}
+
+fn assert_no_pre_verification_leaks(outcome: &SecurityOutcome) {
+    assert!(
+        !outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, Recorded::Text(Channel::Events, _))),
+        "events text crossed before host verification: {:?}",
+        outcome.events
+    );
+    assert!(
+        !outcome.events.iter().any(|event| matches!(
+            event,
+            Recorded::Text(_, text)
+                if text.contains("\"t\":\"welcome\"") || text.contains("\"t\":\"evt\"")
+        )),
+        "fake handshake/event frame reached the app: {:?}",
+        outcome.events
+    );
+    assert!(
+        !outcome.events.iter().any(|event| matches!(
+            event,
+            Recorded::Binary(Channel::Files, bytes) if bytes == &MALICIOUS_BINARY
+        )),
+        "binary files data crossed before host verification: {:?}",
+        outcome.events
+    );
+    let connected = outcome
+        .events
+        .iter()
+        .position(|event| matches!(event, Recorded::State(LinkState::Connected)));
+    if let Some(opened) = outcome.events.iter().position(
+        |event| matches!(event, Recorded::Open(Channel::Stream(handle)) if handle.id == "early"),
+    ) {
+        assert!(
+            connected.is_some_and(|position| opened > position),
+            "peer-created stream opened before the host was verified: {:?}",
+            outcome.events
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_wrong_key_host_cannot_inject_before_verification() {
+    let turn = TestTurnServer::start().await;
+    let outcome = run_relay_security_session(&turn, SecurityMode::WrongKey).await;
+    assert!(!outcome.host_verified_auth);
+    assert!(
+        !outcome
+            .events
+            .contains(&Recorded::State(LinkState::Connected)),
+        "wrong host key must never report connected: {:?}",
+        outcome.events
+    );
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, Recorded::Close(4001, _))),
+        "wrong host key must close with 4001: {:?}",
+        outcome.events
+    );
+    assert_no_pre_verification_leaks(&outcome);
+    assert!(
+        !outcome.host_saw_queued_text && !outcome.host_saw_queued_binary,
+        "queued app data reached the unverified host: text={} binary={}",
+        outcome.host_saw_queued_text,
+        outcome.host_saw_queued_binary
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_host_without_challenge_cannot_inject_or_receive_queued_app_data() {
+    let turn = TestTurnServer::start().await;
+    let outcome = run_relay_security_session(&turn, SecurityMode::NoChallenge).await;
+    assert!(!outcome.host_verified_auth);
+    assert!(
+        !outcome
+            .events
+            .contains(&Recorded::State(LinkState::Connected)),
+        "a host that never challenged must never report connected: {:?}",
+        outcome.events
+    );
+    assert_no_pre_verification_leaks(&outcome);
+    assert!(
+        !outcome.host_saw_queued_text && !outcome.host_saw_queued_binary,
+        "queued app data reached the host without verification: text={} binary={}",
+        outcome.host_saw_queued_text,
+        outcome.host_saw_queued_binary
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_good_host_receives_queued_app_data_only_after_welcome() {
+    let turn = TestTurnServer::start().await;
+    let outcome = run_relay_security_session(&turn, SecurityMode::Good).await;
+    assert!(outcome.host_verified_auth);
+    assert!(
+        outcome
+            .events
+            .contains(&Recorded::State(LinkState::Connected)),
+        "good host must connect: {:?}",
+        outcome.events
+    );
+    assert_no_pre_verification_leaks(&outcome);
+    assert!(
+        outcome.host_saw_queued_text,
+        "queued app text must arrive after welcome: {:?}",
+        outcome.events
+    );
+    assert!(
+        outcome.host_saw_queued_binary,
+        "queued app binary must arrive after welcome: {:?}",
+        outcome.events
+    );
+    assert!(
+        !outcome.queued_text_before_welcome,
+        "app text was written before the host sent welcome"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_cancels_a_silent_turn_allocation_promptly() {
+    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind silent TURN");
+    let addr = sock.local_addr().expect("silent TURN addr");
+    let received = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&received);
+    let server = tokio::spawn(async move {
+        let mut buf = [0_u8; 2048];
+        loop {
+            if sock.recv_from(&mut buf).await.is_ok() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    let listener = Recorder::new();
+    let client = Arc::new(LinkClient::new(LinkConfig {
+        client_name: "silent-turn".to_owned(),
+        relay: Some(RelayConfig {
+            host_id: RELAY_HOST_ID.to_owned(),
+            device_id: RELAY_DEVICE_ID.to_owned(),
+            credentials: TurnCredentials {
+                urls: vec![format!("turn:127.0.0.1:{}?transport=udp", addr.port())],
+                username: "silent-user".to_owned(),
+                credential: "silent-pass".to_owned(),
+                ttl: 3600,
+            },
+        }),
+        connect_timeout: None,
+    }));
+    client.set_listener(Arc::new(listener.clone()));
+    let (offer_tx, mut offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (candidate_tx, _candidate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let candidates = Arc::new(Mutex::new(Vec::new()));
+    let signaling = Arc::new(RelaySignal {
+        offer_tx,
+        candidate_tx,
+        offers,
+        candidates,
+    });
+    let signer = Arc::new(RelayTestSigner {
+        host_pubkey: VerifyingKey::from(&SigningKey::from_bytes(&[31_u8; 32])),
+        device_key: SigningKey::from_bytes(&[47_u8; 32]),
+    });
+    let connect_client = Arc::clone(&client);
+    let connecting = std::thread::spawn(move || connect_client.connect(signaling, signer));
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while received.load(Ordering::SeqCst) == 0 && Instant::now() < wait_deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        received.load(Ordering::SeqCst) > 0,
+        "client never started TURN allocation"
+    );
+    let started = Instant::now();
+    client.close();
+    let result = tokio::task::spawn_blocking(move || connecting.join().expect("connect thread"))
+        .await
+        .expect("join task");
+    let elapsed = started.elapsed();
+    assert!(
+        result.is_err(),
+        "connect must fail when close cancels allocation, got {result:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(700),
+        "close took {elapsed:?} to cancel a silent TURN allocation"
+    );
+    assert!(
+        offer_rx.try_recv().is_err(),
+        "a cancelled allocation must not send an offer"
+    );
+    assert!(
+        !listener
+            .events()
+            .contains(&Recorded::State(LinkState::Connected)),
+        "a cancelled allocation must never report connected"
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        offer_rx.try_recv().is_err(),
+        "no offer may appear after close returned"
+    );
+    server.abort();
+}
+
 #[test]
 fn turn_credentials_debug_redacts_secrets() {
     let credentials = TurnCredentials {
@@ -1523,6 +2021,7 @@ fn turn_credentials_debug_redacts_secrets() {
             device_id: RELAY_DEVICE_ID.to_owned(),
             credentials,
         }),
+        connect_timeout: None,
     };
     let debug = format!("{config:?}");
     assert!(!debug.contains("hidden-username"), "{debug}");

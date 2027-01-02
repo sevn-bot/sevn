@@ -31,7 +31,7 @@ use tokio_rustls::client::TlsStream;
 pub const MAX_TTL_S: u64 = 3600;
 /// Total allocation budget shared by every TURN URL and resolved address, below the browser's
 /// 15 second edge ICE/handshake timer.
-const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(8);
+pub const ALLOCATION_TIMEOUT: Duration = Duration::from_secs(8);
 /// Bound queued relay payloads while a CreatePermission transaction is in flight.
 const MAX_QUEUED_RELAY_PACKETS: usize = 64;
 
@@ -503,6 +503,15 @@ pub async fn allocate(
     credentials: &TurnCredentials,
     prefer: Option<TurnEndpoint>,
 ) -> Result<RelayBringup, CredentialsError> {
+    allocate_with_timeout(credentials, prefer, ALLOCATION_TIMEOUT).await
+}
+
+/// Allocate one relay using the edge credentials within `timeout`.
+pub async fn allocate_with_timeout(
+    credentials: &TurnCredentials,
+    prefer: Option<TurnEndpoint>,
+    timeout: Duration,
+) -> Result<RelayBringup, CredentialsError> {
     let endpoints = match prefer {
         Some(value) => vec![value],
         None => credentials.endpoints(),
@@ -510,7 +519,7 @@ pub async fn allocate(
     if endpoints.is_empty() {
         return Err(CredentialsError::Invalid("no usable urls".into()));
     }
-    let deadline = Instant::now() + ALLOCATION_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut attempts = FuturesUnordered::new();
     for endpoint in endpoints {
         attempts.push(allocate_endpoint(

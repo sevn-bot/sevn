@@ -25,6 +25,7 @@ pub struct RelayConfig {
 pub struct LinkConfig {
     pub client_name: String,
     pub relay: Option<RelayConfig>,
+    pub connect_timeout: Option<std::time::Duration>,
 }
 
 impl Default for LinkConfig {
@@ -32,6 +33,7 @@ impl Default for LinkConfig {
         Self {
             client_name: "sevn".to_owned(),
             relay: None,
+            connect_timeout: None,
         }
     }
 }

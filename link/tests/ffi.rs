@@ -372,6 +372,7 @@ fn callbacks_invoked_off_caller_thread() {
     let client = LinkClient::new(LinkConfig {
         client_name: "ffi-thread-test".to_owned(),
         relay: None,
+        connect_timeout_ms: None,
     });
     client.set_listener(Box::new(RecordingListener { log: log.clone() }));
     client.start_video(Box::new(NoopVideo));
@@ -430,6 +431,7 @@ fn ffi_relay_credentials_debug_redacts_secrets() {
     let config = LinkConfig {
         client_name: "ffi-debug".to_owned(),
         relay: Some(relay),
+        connect_timeout_ms: None,
     };
     let debug = format!("{config:?}");
     assert!(!debug.contains("hidden-username"), "{debug}");

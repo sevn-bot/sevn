@@ -35,6 +35,11 @@ pub enum PeerCommand {
     Text {
         text: String,
     },
+    /// Send text on an explicit channel (used by relay-handshake tests).
+    TextOn {
+        channel: String,
+        text: String,
+    },
     Binary {
         channel: String,
         bytes: Vec<u8>,
@@ -373,6 +378,9 @@ async fn run_peer(
                             channel: channel_for_text(&text).to_owned(),
                             text,
                         });
+                    }
+                    Some(PeerCommand::TextOn { channel, text }) => {
+                        outbound.push_back(Outbound::Text { channel, text });
                     }
                     Some(PeerCommand::Binary { channel, bytes }) => {
                         if !channels.iter().any(|item| item.label == channel) {
