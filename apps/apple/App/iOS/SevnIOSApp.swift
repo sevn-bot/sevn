@@ -435,7 +435,11 @@ public final class IOSAppModel: ObservableObject {
     }
 
     private func tearDownHost(hostID: String, oldDeviceID: String?) async {
+        // Drop the cached controller before the first await. Otherwise a foreground
+        // transition during teardown can resume the old profile through the stale controller.
+        await lifecycle.forget(hostID: hostID)
         let oldSession = sessions.removeValue(forKey: hostID)
+        let oldConnection = connections.removeValue(forKey: hostID)
         sessionCancellables.removeValue(forKey: hostID)?.cancel()
         startTasks.removeValue(forKey: hostID)?.cancel()
         startingHosts.remove(hostID)
@@ -446,14 +450,12 @@ public final class IOSAppModel: ObservableObject {
         if sessionHostID == hostID {
             showSession(nil, for: hostID)
         }
+        await liveActivityController.forgetHost(hostID: hostID)
         if let oldSession {
             await oldSession.stop()
+        } else if let oldConnection {
+            await oldConnection.close()
         }
-        if let connection = connections.removeValue(forKey: hostID), oldSession == nil {
-            await connection.close()
-        }
-        await lifecycle.forget(hostID: hostID)
-        await liveActivityController.forgetHost(hostID: hostID)
     }
 
     public func pair(link: PairLink, deviceName: String) async -> RemoteHostProfile? {

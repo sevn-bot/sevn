@@ -23,6 +23,7 @@ final class ShareModel: ObservableObject {
     @Published var caption = ""
     @Published var entries: [ShareEntry] = []
     @Published var tooLarge: [String] = []
+    @Published var loadErrors: [String] = []
     @Published var status: String?
     @Published var sending = false
 
@@ -54,8 +55,16 @@ final class ShareModel: ObservableObject {
         let loaded = await ShareItemLoader.load(providers: providers)
         entries = loaded.items.map { ShareEntry(item: $0) }
         tooLarge = loaded.tooLarge
+        loadErrors = loaded.errors
+        var problems: [String] = []
+        if !loaded.errors.isEmpty {
+            problems.append(loaded.errors.joined(separator: "\n"))
+        }
         if !tooLarge.isEmpty {
-            status = "Too large (not sent): \(tooLarge.joined(separator: ", "))"
+            problems.append("Too large (not sent): \(tooLarge.joined(separator: ", "))")
+        }
+        if !problems.isEmpty {
+            status = problems.joined(separator: "\n")
         } else if entries.isEmpty {
             status = "Nothing to share"
         }
@@ -192,6 +201,10 @@ struct ShareView: View {
                     }
                     ForEach(model.tooLarge, id: \.self) { name in
                         Text("\(name): too large (over 25 MiB), not sent")
+                            .foregroundStyle(.red)
+                    }
+                    ForEach(model.loadErrors, id: \.self) { message in
+                        Text(message)
                             .foregroundStyle(.red)
                     }
                 }

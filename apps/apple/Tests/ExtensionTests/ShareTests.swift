@@ -322,6 +322,55 @@ final class ShareStreamingTests: XCTestCase {
         XCTAssertEqual(afterLarge, beforeLarge, "oversized files must not be copied into temp storage")
     }
 
+    func testLoaderUsesSafeTemporaryCopyNamesForLongDisplayNames() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-share-long-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.pdf")
+        try Data("%PDF-1.4 long".utf8).write(to: source)
+        let longName = String(repeating: "n", count: 246) + ".pdf"
+        let provider = NSItemProvider(contentsOf: source)!
+        provider.suggestedName = longName
+        let loaded = await ShareItemLoader.load(providers: [provider])
+        XCTAssertTrue(loaded.errors.isEmpty)
+        XCTAssertEqual(loaded.items.count, 1)
+        guard case .fileURL(let name, let mime, let url, let size) = try XCTUnwrap(loaded.items.first) else {
+            return XCTFail("expected a copied file URL")
+        }
+        XCTAssertEqual(name, longName, "the display name is carried separately")
+        XCTAssertEqual(mime, "application/pdf")
+        XCTAssertEqual(size, Data("%PDF-1.4 long".utf8).count)
+        let component = url.lastPathComponent
+        let uuid = component.split(separator: ".").first.map(String.init) ?? ""
+        XCTAssertNotNil(UUID(uuidString: uuid), "temporary copy must be named by UUID: \(component)")
+        XCTAssertTrue(component.hasSuffix(".pdf"))
+        XCTAssertLessThanOrEqual(component.utf8.count, 64)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func testLoaderReportsCopyFailureInsteadOfDroppingItem() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sevn-share-fail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.pdf")
+        try Data("%PDF".utf8).write(to: source)
+        let provider = NSItemProvider(contentsOf: source)!
+        provider.suggestedName = "broken.pdf"
+        var operations = ShareItemLoader.liveOperations
+        operations.copyItem = { _, _ in throw ShareExtensionError.fileUnavailable("broken.pdf") }
+        let loaded = await ShareItemLoader.load(
+            providers: [provider],
+            maxBytes: ShareExtensionService.maxFileBytes,
+            operations: operations
+        )
+        XCTAssertTrue(loaded.items.isEmpty)
+        XCTAssertEqual(loaded.errors.count, 1)
+        XCTAssertTrue(loaded.errors[0].contains("broken.pdf"), loaded.errors[0])
+    }
+
     func testFileAndBotLimitsMatchHostAndShortenLongNames() async throws {
         let longName = String(repeating: "a", count: 300) + ".pdf"
         let (shortened, mime) = try ShareExtensionService.validateFile(

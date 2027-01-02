@@ -1039,6 +1039,69 @@ final class IOSAppTests: XCTestCase {
         XCTAssertEqual(app.sessionHostID, "host_1")
     }
 
+    func testRepairingHostForgetsLifecycleControllerBeforeTeardownAwaits() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let oldProfile = try fixture.profile(hostID: "host_order", deviceID: "dev_old")
+        let connectionOld = FakeConnection(handler: snapshotHandler())
+        let connectionNew = FakeConnection(handler: snapshotHandler())
+        let newKey = DeviceSigningKey()
+        let newProfile = RemoteHostProfile(
+            hostID: "host_order",
+            name: "New Host",
+            hostPubkey: newKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: newKey.rawPublicKey),
+            deviceID: "dev_new",
+            scope: .member,
+            directURL: "wss://host.example/ws"
+        )
+        let requested = LockedBox<[String]>([])
+        let store = fixture.store
+        let app = IOSAppModel(
+            profileStore: store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { profile, _ in
+                requested.withLock { $0.append(profile.deviceID) }
+                return profile.deviceID == "dev_new" ? connectionNew : connectionOld
+            },
+            backgroundExecution: RecordingBackgroundExecution(),
+            liveActivityController: RecordingLiveActivity(),
+            pairing: { _, _ in
+                try store.upsert(newProfile)
+                return newProfile
+            }
+        )
+        app.profiles = [oldProfile]
+        app.activeProfile = oldProfile
+        await app.openProfile(oldProfile)
+        let oldSession = try XCTUnwrap(app.session)
+        await connectionOld.blockClose()
+
+        let link = try PairLink.parse(
+            "sevn://pair?h=host_order&k=fp&t=ticket&d=wss%3A%2F%2Fhost.example%2Fws"
+        )
+        let pairing = Task { await app.pair(link: link, deviceName: "Phone") }
+        let stopping = await waitForCondition {
+            await connectionOld.isWaitingForClose
+        }
+        XCTAssertTrue(stopping)
+        await app.enterForeground()
+        await connectionOld.releaseClose()
+        _ = await pairing.value
+
+        let oldProfileRequests = requested.withLock { $0.filter { $0 == "dev_old" } }
+        XCTAssertEqual(
+            oldProfileRequests.count,
+            1,
+            "foreground during teardown must not start the old profile again"
+        )
+        let newSession = try XCTUnwrap(app.session)
+        XCTAssertNotEqual(newSession.instanceID, oldSession.instanceID)
+        XCTAssertEqual(app.activeProfile, newProfile)
+        XCTAssertEqual(app.sessionHostID, "host_order")
+        XCTAssertTrue(requested.withLock { $0.contains("dev_new") })
+    }
+
     func testAdoptedStaleLiveActivityRefreshesOnIdenticalFirstState() async throws {
         let state = LiveActivityState(runningCount: 1, botName: "Builder", status: "running")
         let handle = FakeLiveActivityHandle(

@@ -249,6 +249,8 @@ public actor WebSocketConnection: Connection {
     private let reconnectMaxMillis: UInt64
     private let handshakeTimeout: Duration
     private let requestTimeout: Duration
+    private let handshakeTimeoutProvider: (@Sendable () -> Duration)?
+    private let requestTimeoutProvider: (@Sendable (String) -> Duration)?
 
     private var currentStatus: ConnectionStatus = .idle
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
@@ -283,7 +285,9 @@ public actor WebSocketConnection: Connection {
         profileError: HostProfileError? = nil,
         handshakeTimeout: Duration = .seconds(10),
         requestTimeout: Duration = .seconds(30),
-        deviceAuth: DeviceAuthConfiguration? = nil
+        deviceAuth: DeviceAuthConfiguration? = nil,
+        handshakeTimeoutProvider: (@Sendable () -> Duration)? = nil,
+        requestTimeoutProvider: (@Sendable (String) -> Duration)? = nil
     ) {
         self.url = url
         self.tokenProvider = tokenProvider
@@ -297,6 +301,8 @@ public actor WebSocketConnection: Connection {
         self.profileError = profileError
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
+        self.handshakeTimeoutProvider = handshakeTimeoutProvider
+        self.requestTimeoutProvider = requestTimeoutProvider
     }
 
     public init(
@@ -310,7 +316,9 @@ public actor WebSocketConnection: Connection {
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000,
         handshakeTimeout: Duration = .seconds(10),
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        handshakeTimeoutProvider: (@Sendable () -> Duration)? = nil,
+        requestTimeoutProvider: (@Sendable (String) -> Duration)? = nil
     ) {
         let url = URL(string: profile.url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
         let source = profile.tokenSource
@@ -328,7 +336,9 @@ public actor WebSocketConnection: Connection {
             reconnectMaxMillis: reconnectMaxMillis,
             profileError: validationError,
             handshakeTimeout: handshakeTimeout,
-            requestTimeout: requestTimeout
+            requestTimeout: requestTimeout,
+            handshakeTimeoutProvider: handshakeTimeoutProvider,
+            requestTimeoutProvider: requestTimeoutProvider
         )
     }
 
@@ -344,7 +354,9 @@ public actor WebSocketConnection: Connection {
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000,
         handshakeTimeout: Duration = .seconds(10),
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        handshakeTimeoutProvider: (@Sendable () -> Duration)? = nil,
+        requestTimeoutProvider: (@Sendable (String) -> Duration)? = nil
     ) {
         self.init(
             url: url,
@@ -356,7 +368,9 @@ public actor WebSocketConnection: Connection {
             reconnectBaseMillis: reconnectBaseMillis,
             reconnectMaxMillis: reconnectMaxMillis,
             handshakeTimeout: handshakeTimeout,
-            requestTimeout: requestTimeout
+            requestTimeout: requestTimeout,
+            handshakeTimeoutProvider: handshakeTimeoutProvider,
+            requestTimeoutProvider: requestTimeoutProvider
         )
     }
 
@@ -477,7 +491,7 @@ public actor WebSocketConnection: Connection {
         nextID += 1
         let req = Req(id: id, m: method, p: body)
         let text = try FrameCodec.encode(.req(req))
-        let timeout = requestTimeout
+        let timeout = requestTimeoutProvider?(method) ?? requestTimeout
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONObject, Error>) in
             pending[id] = continuation
             requestTimeoutTasks[id] = Task { [weak self] in
@@ -625,7 +639,7 @@ public actor WebSocketConnection: Connection {
     private func waitForWelcome() async throws {
         if welcomed { return }
         if let receiveFailure { throw receiveFailure }
-        let timeout = handshakeTimeout
+        let timeout = handshakeTimeoutProvider?() ?? handshakeTimeout
         let timeoutTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: timeout)

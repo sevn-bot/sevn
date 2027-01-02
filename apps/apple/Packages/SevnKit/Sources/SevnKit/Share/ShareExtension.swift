@@ -522,10 +522,12 @@ public struct ConnectionShareTransport: ShareTransport, Sendable {
 public struct ShareLoadedItems: Equatable, Sendable {
     public var items: [ShareItem]
     public var tooLarge: [String]
+    public var errors: [String]
 
-    public init(items: [ShareItem], tooLarge: [String]) {
+    public init(items: [ShareItem], tooLarge: [String], errors: [String] = []) {
         self.items = items
         self.tooLarge = tooLarge
+        self.errors = errors
     }
 }
 
@@ -545,18 +547,51 @@ private final class ResumeOnce<Value>: @unchecked Sendable {
 /// `ShareItem.fileURL` pointing at a private extension-owned temporary copy.
 @MainActor
 public enum ShareItemLoader {
+    nonisolated struct FileOperations: Sendable {
+        var createDirectory: @Sendable (URL) throws -> Void
+        var copyItem: @Sendable (URL, URL) throws -> Void
+        var writeData: @Sendable (Data, URL) throws -> Void
+        var removeItem: @Sendable (URL) throws -> Void
+    }
+
+    nonisolated static let liveOperations = FileOperations(
+        createDirectory: { url in
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        },
+        copyItem: { source, destination in
+            try FileManager.default.copyItem(at: source, to: destination)
+        },
+        writeData: { data, url in
+            try data.write(to: url, options: .atomic)
+        },
+        removeItem: { url in
+            try FileManager.default.removeItem(at: url)
+        }
+    )
+
     public static func load(
         providers: [NSItemProvider],
         maxBytes: Int = ShareExtensionService.maxFileBytes
     ) async -> ShareLoadedItems {
-        var result = ShareLoadedItems(items: [], tooLarge: [])
+        await load(providers: providers, maxBytes: maxBytes, operations: liveOperations)
+    }
+
+    static func load(
+        providers: [NSItemProvider],
+        maxBytes: Int,
+        operations: FileOperations
+    ) async -> ShareLoadedItems {
+        var result = ShareLoadedItems(items: [], tooLarge: [], errors: [])
         for provider in providers {
-            let loaded = await load(provider: provider, maxBytes: maxBytes)
+            let loaded = await load(provider: provider, maxBytes: maxBytes, operations: operations)
             if let item = loaded.item {
                 result.items.append(item)
             }
             if let name = loaded.tooLarge {
                 result.tooLarge.append(name)
+            }
+            if let error = loaded.error {
+                result.errors.append(error)
             }
         }
         return result
@@ -565,9 +600,20 @@ public enum ShareItemLoader {
     private struct SingleResult: Sendable {
         var item: ShareItem?
         var tooLarge: String?
+        var error: String?
+
+        init(item: ShareItem? = nil, tooLarge: String? = nil, error: String? = nil) {
+            self.item = item
+            self.tooLarge = tooLarge
+            self.error = error
+        }
     }
 
-    private static func load(provider: NSItemProvider, maxBytes: Int) async -> SingleResult {
+    private static func load(
+        provider: NSItemProvider,
+        maxBytes: Int,
+        operations: FileOperations
+    ) async -> SingleResult {
         let types = provider.registeredTypeIdentifiers
         if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
            let url = await loadURL(provider, type: UTType.fileURL.identifier) {
@@ -577,7 +623,8 @@ public enum ShareItemLoader {
                 provider: provider,
                 type: fileType,
                 maxBytes: maxBytes,
-                preferredName: url.lastPathComponent
+                preferredName: url.lastPathComponent,
+                operations: operations
             )
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
@@ -588,48 +635,65 @@ public enum ShareItemLoader {
                     provider: provider,
                     type: UTType(filenameExtension: url.pathExtension),
                     maxBytes: maxBytes,
-                    preferredName: url.lastPathComponent
+                    preferredName: url.lastPathComponent,
+                    operations: operations
                 )
             }
-            return SingleResult(item: .url(url), tooLarge: nil)
+            return SingleResult(item: .url(url))
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
            let text = await loadText(provider, type: UTType.plainText.identifier) {
-            return SingleResult(item: .text(text), tooLarge: nil)
+            return SingleResult(item: .text(text))
         }
         let typeID = types.first { identifier in
             guard let type = UTType(identifier) else { return false }
             return type.conforms(to: .item)
         } ?? types.first
-        guard let typeID else { return SingleResult() }
+        guard let typeID else {
+            return SingleResult(error: "This item could not be loaded")
+        }
         let type = UTType(typeID)
         if let representation = await loadFileRepresentation(
             provider,
             typeIdentifier: typeID,
             type: type,
-            maxBytes: maxBytes
+            maxBytes: maxBytes,
+            operations: operations
         ) {
             if let tooLarge = representation.tooLarge {
-                return SingleResult(item: nil, tooLarge: tooLarge)
+                return SingleResult(tooLarge: tooLarge)
             }
-            guard let url = representation.url else { return SingleResult() }
+            if let error = representation.error {
+                return SingleResult(error: error)
+            }
+            guard let url = representation.url else {
+                return SingleResult(error: "\(representation.name): could not load the shared file")
+            }
             return await fileItem(
                 source: url,
                 provider: provider,
                 type: type,
                 maxBytes: maxBytes,
                 preferredName: representation.name,
-                alreadyCopied: true
+                alreadyCopied: true,
+                operations: operations
             )
         }
         if let data = await loadData(provider, type: typeID) {
             let name = fileName(provider: provider, type: type, fallbackURL: nil)
             if data.count > maxBytes {
-                return SingleResult(item: nil, tooLarge: name)
+                return SingleResult(tooLarge: name)
             }
-            return copyToTemporaryFile(data: data, name: name, mime: mimeType(type), maxBytes: maxBytes)
+            return copyToTemporaryFile(
+                data: data,
+                name: name,
+                mime: mimeType(type),
+                maxBytes: maxBytes,
+                operations: operations
+            )
         }
-        return SingleResult()
+        let name = fileName(provider: provider, type: type, fallbackURL: nil)
+        return SingleResult(error: "\(name): could not load the shared file")
     }
 
     private static func fileItem(
@@ -638,7 +702,8 @@ public enum ShareItemLoader {
         type: UTType?,
         maxBytes: Int,
         preferredName: String? = nil,
-        alreadyCopied: Bool = false
+        alreadyCopied: Bool = false,
+        operations: FileOperations
     ) async -> SingleResult {
         let name = fileName(
             provider: provider,
@@ -649,42 +714,53 @@ public enum ShareItemLoader {
         if alreadyCopied {
             let size = fileSize(of: source) ?? 0
             if size > maxBytes {
-                try? FileManager.default.removeItem(at: source)
-                return SingleResult(item: nil, tooLarge: name)
+                try? operations.removeItem(source)
+                return SingleResult(tooLarge: name)
             }
             let mime = mimeType(type ?? UTType(filenameExtension: source.pathExtension))
             return SingleResult(
-                item: .fileURL(name: name, mime: mime, url: source, size: size),
-                tooLarge: nil
+                item: .fileURL(name: name, mime: mime, url: source, size: size)
             )
         }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let size = fileSize(of: source) ?? 0
         if size > maxBytes {
-            return SingleResult(item: nil, tooLarge: name)
+            return SingleResult(tooLarge: name)
         }
         do {
             let directory = temporaryDirectory()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let destination = directory.appendingPathComponent(UUID().uuidString + "-" + name)
+            try operations.createDirectory(directory)
+            let destination = temporaryCopyURL(for: name, in: directory)
             if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+                try? operations.removeItem(destination)
             }
-            try FileManager.default.copyItem(at: source, to: destination)
+            try operations.copyItem(source, destination)
             let copiedSize = fileSize(of: destination) ?? size
             if copiedSize > maxBytes {
-                try? FileManager.default.removeItem(at: destination)
-                return SingleResult(item: nil, tooLarge: name)
+                try? operations.removeItem(destination)
+                return SingleResult(tooLarge: name)
             }
             let mime = mimeType(type ?? UTType(filenameExtension: source.pathExtension))
             return SingleResult(
-                item: .fileURL(name: name, mime: mime, url: destination, size: copiedSize),
-                tooLarge: nil
+                item: .fileURL(name: name, mime: mime, url: destination, size: copiedSize)
             )
         } catch {
-            return SingleResult()
+            return SingleResult(error: "\(name): could not copy the shared file")
         }
+    }
+
+    nonisolated private static func temporaryCopyURL(for name: String, in directory: URL) -> URL {
+        let ext = (name as NSString).pathExtension
+        let safeExt = !ext.isEmpty
+            && ext.utf8.count <= 16
+            && ext.unicodeScalars.allSatisfy { scalar in
+                scalar.isASCII
+                    && (CharacterSet.alphanumerics.contains(scalar) || scalar == "_" || scalar == "-")
+            }
+            ? ".\(ext)"
+            : ""
+        return directory.appendingPathComponent(UUID().uuidString.lowercased() + safeExt)
     }
 
     nonisolated private static func fileSize(of url: URL) -> Int? {
@@ -701,22 +777,22 @@ public enum ShareItemLoader {
         data: Data,
         name: String,
         mime: String,
-        maxBytes: Int
+        maxBytes: Int,
+        operations: FileOperations
     ) -> SingleResult {
         guard data.count <= maxBytes else {
-            return SingleResult(item: nil, tooLarge: name)
+            return SingleResult(tooLarge: name)
         }
         do {
             let directory = temporaryDirectory()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let destination = directory.appendingPathComponent(UUID().uuidString + "-" + name)
-            try data.write(to: destination, options: .atomic)
+            try operations.createDirectory(directory)
+            let destination = temporaryCopyURL(for: name, in: directory)
+            try operations.writeData(data, destination)
             return SingleResult(
-                item: .fileURL(name: name, mime: mime, url: destination, size: data.count),
-                tooLarge: nil
+                item: .fileURL(name: name, mime: mime, url: destination, size: data.count)
             )
         } catch {
-            return SingleResult()
+            return SingleResult(error: "\(name): could not copy the shared file")
         }
     }
 
@@ -789,13 +865,22 @@ public enum ShareItemLoader {
         let url: URL?
         let name: String
         let tooLarge: String?
+        let error: String?
+
+        init(url: URL?, name: String, tooLarge: String? = nil, error: String? = nil) {
+            self.url = url
+            self.name = name
+            self.tooLarge = tooLarge
+            self.error = error
+        }
     }
 
     private static func loadFileRepresentation(
         _ provider: NSItemProvider,
         typeIdentifier: String,
         type: UTType?,
-        maxBytes: Int
+        maxBytes: Int,
+        operations: FileOperations
     ) async -> Representation? {
         await withCheckedContinuation { continuation in
             let once = ResumeOnce<Representation?>()
@@ -821,19 +906,20 @@ public enum ShareItemLoader {
                 }
                 do {
                     let directory = temporaryDirectory()
-                    try FileManager.default.createDirectory(
-                        at: directory,
-                        withIntermediateDirectories: true
-                    )
-                    let destination = directory.appendingPathComponent(
-                        UUID().uuidString + "-" + original
-                    )
-                    try FileManager.default.copyItem(at: url, to: destination)
+                    try operations.createDirectory(directory)
+                    let destination = temporaryCopyURL(for: name, in: directory)
+                    try operations.copyItem(url, destination)
                     continuation.resume(
-                        returning: Representation(url: destination, name: original, tooLarge: nil)
+                        returning: Representation(url: destination, name: original)
                     )
                 } catch {
-                    continuation.resume(returning: nil)
+                    continuation.resume(
+                        returning: Representation(
+                            url: nil,
+                            name: original,
+                            error: "\(original): could not copy the shared file"
+                        )
+                    )
                 }
             }
         }

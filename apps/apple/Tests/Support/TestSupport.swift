@@ -30,6 +30,9 @@ actor FakeConnection: Connection {
     private var updatesWaiting = false
     private var connectBlocked = false
     private var connectWaiters: [CheckedContinuation<Void, Never>] = []
+    private var closeBlocked = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var closeWaitingFlag = false
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
@@ -86,6 +89,11 @@ actor FakeConnection: Connection {
     }
 
     func close() async {
+        if closeBlocked {
+            closeWaitingFlag = true
+            await withCheckedContinuation { closeWaiters.append($0) }
+            closeWaitingFlag = false
+        }
         currentStatus = .closed
         emit(.status(.closed))
         for continuation in continuations.values {
@@ -164,6 +172,21 @@ actor FakeConnection: Connection {
 
     func blockConnect() {
         connectBlocked = true
+    }
+
+    var isWaitingForClose: Bool { closeWaitingFlag }
+
+    func blockClose() {
+        closeBlocked = true
+    }
+
+    func releaseClose() {
+        closeBlocked = false
+        let waiters = closeWaiters
+        closeWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     func releaseConnect() {
@@ -336,7 +359,7 @@ final class MemoryKeychain: KeychainClient, @unchecked Sendable {
 
 /// Minimal signaling transport double: records connect/close/requests and can deliver
 /// host ICE candidates through `HostCandidateDelivering`.
-final class RecordingSignalingConnection: Connection, HostCandidateDelivering, @unchecked Sendable {
+class RecordingSignalingConnection: Connection, HostCandidateDelivering, @unchecked Sendable {
     private let lock = NSLock()
     private var statusValue: ConnectionStatus = .idle
     private var closeCountValue = 0
