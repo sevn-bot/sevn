@@ -9,8 +9,8 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sevn_link_ffi::{
-    Channel, HandshakeSigner, LinkClient, LinkConfig, LinkListener, LinkState, Signaling,
-    VideoListener,
+    Channel, HandshakeSigner, LinkClient, LinkConfig, LinkListener, LinkRelayCredentials,
+    LinkState, Signaling, VideoListener,
 };
 
 fn repo_root() -> PathBuf {
@@ -371,6 +371,8 @@ fn callbacks_invoked_off_caller_thread() {
     let signer_calls = Arc::new(Mutex::new(0_usize));
     let client = LinkClient::new(LinkConfig {
         client_name: "ffi-thread-test".to_owned(),
+        relay: None,
+        connect_timeout_ms: None,
     });
     client.set_listener(Box::new(RecordingListener { log: log.clone() }));
     client.start_video(Box::new(NoopVideo));
@@ -411,4 +413,27 @@ fn callbacks_invoked_off_caller_thread() {
     );
     assert_eq!(*signer_calls.lock().expect("signer calls"), 0);
     client.close();
+}
+
+#[test]
+fn ffi_relay_credentials_debug_redacts_secrets() {
+    let relay = LinkRelayCredentials {
+        host_id: "host_ffi".to_owned(),
+        device_id: "dev_ffi".to_owned(),
+        urls: vec!["turn:relay.example:3478?transport=udp".to_owned()],
+        username: "hidden-username".to_owned(),
+        credential: "hidden-credential".to_owned(),
+        ttl: 3600,
+    };
+    let debug = format!("{relay:?}");
+    assert!(!debug.contains("hidden-username"), "{debug}");
+    assert!(!debug.contains("hidden-credential"), "{debug}");
+    let config = LinkConfig {
+        client_name: "ffi-debug".to_owned(),
+        relay: Some(relay),
+        connect_timeout_ms: None,
+    };
+    let debug = format!("{config:?}");
+    assert!(!debug.contains("hidden-username"), "{debug}");
+    assert!(!debug.contains("hidden-credential"), "{debug}");
 }

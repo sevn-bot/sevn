@@ -34,6 +34,12 @@ public final class EventLog: @unchecked Sendable {
         queue = try DatabaseQueue(path: path.path)
         try migrate()
         try PrivateStorage.restrictFile(path)
+        if path.lastPathComponent != "clients" {
+            var databaseURL = path
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? databaseURL.setResourceValues(values)
+        }
     }
 
     public convenience init(directory: URL, hostID: String) throws {

@@ -160,6 +160,24 @@ final class FakeTransport: FrameTransport, @unchecked Sendable {
     }
 }
 
+private final class TimeoutSequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private let values: [Duration]
+    private var index = 0
+
+    init(_ values: [Duration]) {
+        self.values = values
+    }
+
+    func next() -> Duration {
+        lock.withLock {
+            let value = values[min(index, values.count - 1)]
+            index += 1
+            return value
+        }
+    }
+}
+
 final class ConnectionTests: XCTestCase {
     private func waitForSyncRequest(
         _ connection: FakeConnection,
@@ -1214,6 +1232,7 @@ final class ConnectionTests: XCTestCase {
 
     func testCloseResetsConnectionStateForFreshReconnectTimeout() async throws {
         let server = FakeServer()
+        let timeouts = TimeoutSequence([.seconds(2), .milliseconds(60)])
         let connection = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:8787/ws")!,
             token: "t",
@@ -1221,7 +1240,8 @@ final class ConnectionTests: XCTestCase {
             reconnectBaseMillis: 5,
             reconnectMaxMillis: 10,
             handshakeTimeout: .milliseconds(60),
-            requestTimeout: .milliseconds(60)
+            requestTimeout: .milliseconds(60),
+            handshakeTimeoutProvider: { timeouts.next() }
         )
         let initial = Task { try await connection.connect() }
         let maybeFirst = await server.waitForTransport()
@@ -1251,6 +1271,7 @@ final class ConnectionTests: XCTestCase {
 
     func testInitialHandshakeTimeoutFailsConnectAndClosesTransport() async throws {
         let server = FakeServer()
+        let timeouts = TimeoutSequence([.milliseconds(60), .seconds(2)])
         let connection = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:8787/ws")!,
             token: "t",
@@ -1258,7 +1279,8 @@ final class ConnectionTests: XCTestCase {
             reconnectBaseMillis: 5,
             reconnectMaxMillis: 10,
             handshakeTimeout: .milliseconds(60),
-            requestTimeout: .milliseconds(60)
+            requestTimeout: .milliseconds(60),
+            handshakeTimeoutProvider: { timeouts.next() }
         )
         let task = Task { try await connection.connect() }
         let maybeTransport = await server.waitForTransport()
@@ -1275,27 +1297,14 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(status, .closed)
         XCTAssertEqual(server.count, 1, "initial welcome timeout must surface instead of retrying forever")
 
-        // A later connect must succeed. It runs under the same 60 ms limit, so on a stalled
-        // machine the welcome below can come too late and that connect times out as well.
-        // Then connect again: only a connect that never succeeds is a failure.
-        var welcomed = false
-        for _ in 0..<20 where !welcomed {
-            let before = server.count
-            let retry = Task { try await connection.connect() }
-            let retried = await server.waitForCount(before + 1)
-            XCTAssertTrue(retried)
-            let next = try XCTUnwrap(server.latest)
-            _ = await server.waitForSent(2)
-            // If this connect already timed out, the closed transport just drops the frame.
-            try next.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
-            do {
-                try await retry.value
-                welcomed = true
-            } catch let error as ConnectionError where error == .timeout {
-                continue
-            }
-        }
-        XCTAssertTrue(welcomed, "a connect after the welcome timeout never succeeded")
+        // A later connect gets a normal timeout and succeeds deterministically.
+        let retry = Task { try await connection.connect() }
+        let retried = await server.waitForCount(2)
+        XCTAssertTrue(retried)
+        let next = try XCTUnwrap(server.latest)
+        _ = await server.waitForSent(2)
+        try next.push(ProtocolFrame.welcome(Welcome(caps: [], host_seq: 0, proto: 1)))
+        try await retry.value
         let connected = await connection.status()
         XCTAssertEqual(connected, .connected)
         await connection.close()
@@ -1303,6 +1312,11 @@ final class ConnectionTests: XCTestCase {
 
     func testReconnectWelcomeTimeoutClosesTransportAndRetries() async throws {
         let server = FakeServer()
+        let timeouts = TimeoutSequence([
+            .seconds(2),
+            .milliseconds(60),
+            .seconds(2),
+        ])
         let connection = WebSocketConnection(
             url: URL(string: "ws://127.0.0.1:8787/ws")!,
             token: "t",
@@ -1310,7 +1324,8 @@ final class ConnectionTests: XCTestCase {
             reconnectBaseMillis: 5,
             reconnectMaxMillis: 10,
             handshakeTimeout: .milliseconds(60),
-            requestTimeout: .milliseconds(60)
+            requestTimeout: .milliseconds(60),
+            handshakeTimeoutProvider: { timeouts.next() }
         )
         let initial = Task { try await connection.connect() }
         let maybeFirst = await server.waitForTransport()
@@ -1356,8 +1371,11 @@ final class ConnectionTests: XCTestCase {
             transportFactory: server.make,
             reconnectBaseMillis: 5,
             reconnectMaxMillis: 10,
-            handshakeTimeout: .milliseconds(200),
-            requestTimeout: .milliseconds(60)
+            handshakeTimeout: .seconds(2),
+            requestTimeout: .milliseconds(60),
+            requestTimeoutProvider: { method in
+                method == "bots.list" ? .milliseconds(60) : .seconds(5)
+            }
         )
         let initial = Task { try await connection.connect() }
         let maybeTransport = await server.waitForTransport()
@@ -2893,6 +2911,36 @@ final class ConnectionTests: XCTestCase {
         await host.stop()
     }
 
+    func testLinkConnectionOwnsSignalingOnClose() async throws {
+        let defaultSignal = RecordingSignalingConnection()
+        let defaultLink = LinkConnection(signaling: defaultSignal)
+        await defaultLink.close()
+        XCTAssertEqual(
+            defaultSignal.closeCount,
+            0,
+            "existing callers keep ownership of the signaling connection"
+        )
+
+        let directSignal = RecordingSignalingConnection()
+        let direct = LinkConnection(signaling: directSignal, ownsSignaling: true)
+        await direct.close()
+        XCTAssertEqual(directSignal.closeCount, 1)
+
+        let edgeSignal = RecordingSignalingConnection()
+        let edge = LinkConnection(signaling: edgeSignal, ownsSignaling: true)
+        await edge.close()
+        XCTAssertEqual(edgeSignal.closeCount, 1)
+
+        let primarySignal = RecordingSignalingConnection()
+        let fallbackSignal = RecordingSignalingConnection()
+        let primary = LinkConnection(signaling: primarySignal, ownsSignaling: true)
+        let fallback = LinkConnection(signaling: fallbackSignal, ownsSignaling: true)
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        await connection.close()
+        XCTAssertEqual(primarySignal.closeCount, 1)
+        XCTAssertEqual(fallbackSignal.closeCount, 1)
+    }
+
 #if os(macOS)
     private func fallbackProfile(_ host: TestHost) -> HostProfile {
         HostProfile(
@@ -3308,8 +3356,13 @@ final class ConnectionTests: XCTestCase {
         let collector = SequenceCollector()
         let pump = Task {
             for await update in updates {
-                if case .frame(.evt(let event)) = update {
+                switch update {
+                case .frame(.evt(let event)):
                     await collector.append(event.s)
+                case .frame(.tick(let tick)):
+                    await collector.appendTick(tick.k)
+                default:
+                    break
                 }
             }
         }
@@ -3318,6 +3371,7 @@ final class ConnectionTests: XCTestCase {
         let sawOne = await waitUntilAsync { await collector.seqs.contains(1) }
         XCTAssertTrue(sawOne)
 
+        await primary.blockConnect()
         await primary.emitStatus(.reconnecting)
         let fallbackConnected = await waitForStatus(fallback, .connected)
         XCTAssertTrue(fallbackConnected)
@@ -3325,6 +3379,13 @@ final class ConnectionTests: XCTestCase {
             kind: "turn.delta",
             data: ["agent_id": .string("agent_1"), "text": .string("holding")]
         )
+        // Wait for the fallback pump to observe the holding tick before the primary
+        // retry can promote; otherwise the test races promotion and does not test overflow.
+        let holdingObserved = await waitUntilAsync {
+            await collector.ticks.contains("turn.delta")
+        }
+        XCTAssertTrue(holdingObserved, "the fallback must process the holding tick")
+        await primary.releaseConnect()
         let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
         XCTAssertTrue(primaryStandby)
         try await Task.sleep(nanoseconds: 30_000_000)
@@ -3633,11 +3694,17 @@ actor CallCounter {
 
 actor SequenceCollector {
     private var values: [Int] = []
+    private var tickKinds: [String] = []
 
     var seqs: [Int] { values }
+    var ticks: [String] { tickKinds }
 
     func append(_ value: Int) {
         values.append(value)
+    }
+
+    func appendTick(_ kind: String) {
+        tickKinds.append(kind)
     }
 }
 

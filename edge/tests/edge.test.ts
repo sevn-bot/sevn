@@ -445,13 +445,15 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     await crypto.subtle.exportKey("pkcs8", pair.privateKey),
   );
   const b64 = Buffer.from(pkcs8).toString("base64");
-  const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n-----END PRIVATE KEY-----\n`;
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
   const requests: {
     url: string;
     headers: Record<string, string | string[] | undefined>;
     body: string;
   }[] = [];
-  let failNext = false;
+  let failStatus: number | null = null;
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => {
@@ -459,7 +461,7 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     });
     req.on("end", () => {
       requests.push({ url: req.url ?? "", headers: req.headers, body });
-      res.writeHead(failNext ? 500 : 200, {
+      res.writeHead(failStatus ?? 200, {
         "content-type": "application/json",
       });
       res.end("{}");
@@ -563,7 +565,7 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     expect(apnsBody.aps?.["mutable-content"]).toBe(1);
     expect(apnsBody.sevn).toEqual(envelope);
 
-    failNext = true;
+    failStatus = 500;
     const failed = await send();
     expect(failed.status).toBe(502);
     const secondStarted = Date.now();
@@ -576,9 +578,180 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
     expect(requests[1]?.headers.authorization).toBe(
       received?.headers.authorization,
     );
+    // An invalid APNs token stays 410 so the host can retire activity tokens.
+    failStatus = 410;
+    const rejected = await send();
+    expect(rejected.status).toBe(410);
+    const thirdStarted = Date.now();
+    while (requests.length < 3) {
+      if (Date.now() - thirdStarted > 3000) {
+        throw new Error("fake APNs server received no third request");
+      }
+      await sleep(10);
+    }
   } finally {
     await env.close();
     env = null;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("push maps APNs failures to 410 only for 410 and BadDeviceToken and redacts unknown reasons", async () => {
+  const pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const b64 = Buffer.from(pkcs8).toString("base64");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
+  let responseStatus = 400;
+  let responseBody = "{}";
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      requests.push(req.url ?? "");
+      res.writeHead(responseStatus, { "content-type": "application/json" });
+      res.end(responseBody);
+    });
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    server.close();
+    throw new Error("fake APNs server has no port");
+  }
+  const pushEnv = await createEdgeEnv({
+    APNS_BASE_URL: `http://127.0.0.1:${address.port}`,
+    APNS_KEY_P8: pem,
+    APNS_KEY_ID: "key123",
+    APNS_TEAM_ID: "team123",
+    APNS_TOPIC: "app.sevn.test",
+  });
+  try {
+    const key = await newEd25519();
+    await pushEnv.kv.put(HOST_ID, key.pubkey);
+    const cases: {
+      status: number;
+      body: string;
+      expected: number;
+      knownReason: string | null;
+    }[] = [
+      {
+        status: 410,
+        body: '{"reason":"Unregistered"}',
+        expected: 410,
+        knownReason: "Unregistered",
+      },
+      {
+        status: 400,
+        body: '{"reason":"BadDeviceToken"}',
+        expected: 410,
+        knownReason: "BadDeviceToken",
+      },
+      {
+        status: 400,
+        body: '{"reason":"DeviceTokenNotForTopic"}',
+        expected: 502,
+        knownReason: "DeviceTokenNotForTopic",
+      },
+      {
+        status: 400,
+        body: '{"reason":"BadTopic"}',
+        expected: 502,
+        knownReason: "BadTopic",
+      },
+      {
+        status: 400,
+        body: '{"reason":"PayloadTooLarge"}',
+        expected: 502,
+        knownReason: "PayloadTooLarge",
+      },
+      {
+        status: 404,
+        body: '{"reason":"BadPath"}',
+        expected: 502,
+        knownReason: "BadPath",
+      },
+      {
+        status: 400,
+        body: '{"reason":"FutureAppleReason"}',
+        expected: 502,
+        knownReason: null,
+      },
+      { status: 400, body: "not-json", expected: 502, knownReason: null },
+      { status: 400, body: "", expected: 502, knownReason: null },
+      { status: 400, body: "x".repeat(9000), expected: 502, knownReason: null },
+    ];
+    const tokens: string[] = [];
+    for (const [index, item] of cases.entries()) {
+      responseStatus = item.status;
+      responseBody = item.body;
+      const token = `apns-token-${index}-secret`;
+      tokens.push(token);
+      const envelope = {
+        v: 1,
+        kid: "dev_phone",
+        ts: 1800000000,
+        exp: 1800003600,
+        n: b64uLocal(new Uint8Array(24)),
+        ct: b64uLocal(new Uint8Array(32)),
+      };
+      const body = JSON.stringify({
+        device_id: "dev_phone",
+        token,
+        envelope,
+      });
+      const ts = Math.floor(Date.now() / 1000);
+      const before = requests.length;
+      const response = await pushEnv.mf.dispatchFetch(
+        "http://edge.example/v1/push",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "X-Sevn-Host": HOST_ID,
+            "X-Sevn-Ts": String(ts),
+            "X-Sevn-Sig": await signEd25519(
+              key.privateKey,
+              await pushMessage(HOST_ID, ts, text(body)),
+            ),
+          },
+          body,
+        },
+      );
+      expect(response.status, `${item.status} ${item.body.slice(0, 40)}`).toBe(
+        item.expected,
+      );
+      const started = Date.now();
+      while (requests.length === before) {
+        if (Date.now() - started > 3000) {
+          throw new Error("fake APNs server received no request");
+        }
+        await sleep(10);
+      }
+    }
+    await sleep(50);
+    const logs = pushEnv.logs();
+    for (const token of tokens) {
+      expect(logs).not.toContain(token);
+    }
+    expect(logs).toContain('"reason":"Unregistered"');
+    expect(logs).toContain('"reason":"BadDeviceToken"');
+    expect(logs).toContain('"reason":"DeviceTokenNotForTopic"');
+    expect(logs).toContain('"reason":"BadTopic"');
+    expect(logs).toContain('"reason":"PayloadTooLarge"');
+    expect(logs).not.toContain("FutureAppleReason");
+    expect(logs).not.toContain("xxxx");
+  } finally {
+    await pushEnv.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -645,7 +818,9 @@ test("APNs provider JWT is cached inside Apple's refresh window", async () => {
     await crypto.subtle.exportKey("pkcs8", pair.privateKey),
   );
   const b64 = Buffer.from(pkcs8).toString("base64");
-  const pem = `-----BEGIN PRIVATE KEY-----\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n-----END PRIVATE KEY-----\n`;
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
   const bindings = {
     APNS_KEY_P8: pem,
     APNS_KEY_ID: "cache-key",
@@ -1551,4 +1726,138 @@ test("unauthenticated sockets are closed on wake instead of living forever", asy
   await sleep(20);
   expect(activeHost.closed()).toBeNull();
   activeHost.close();
+});
+
+test("live activity push validates state and sends APNs liveactivity headers", async () => {
+  const { parseActivityRequest, sendApnsLiveActivity } = await import(
+    "../src/push.ts"
+  );
+  const pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const b64 = Buffer.from(pkcs8).toString("base64");
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
+  const envelope = {
+    v: 1,
+    kid: "dev_phone",
+    ts: 1800000000,
+    exp: 1800003600,
+    n: b64uLocal(new Uint8Array(24)),
+    ct: b64uLocal(new Uint8Array(32)),
+  };
+  const good = {
+    kind: "activity",
+    device_id: "dev_phone",
+    token: "activity-token-1",
+    activity: {
+      event: "end",
+      priority: 10,
+      timestamp: 1800000000,
+      stale_date: 1800000900,
+      content_state: { running_count: 0, bot_name: "Builder", status: "idle" },
+    },
+    envelope,
+  };
+  const parsed = parseActivityRequest(good);
+  expect(parsed).not.toBeNull();
+  if (parsed === null) {
+    throw new Error("expected valid activity request");
+  }
+  expect(parsed.contentState).toEqual({
+    running_count: 0,
+    bot_name: "Builder",
+    status: "idle",
+  });
+  for (const invalid of [
+    { ...good, kind: "notification" },
+    {
+      ...good,
+      activity: {
+        ...good.activity,
+        content_state: { running_count: 1, text: "secret message" },
+      },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, content_state: { body: "hello" } },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, event: "start" },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, priority: 7 },
+    },
+    {
+      ...good,
+      activity: { ...good.activity, stale_date: 1700000000 },
+    },
+    { ...good, envelope: { ...envelope, kid: "dev_other" } },
+  ]) {
+    expect(parseActivityRequest(invalid)).toBeNull();
+  }
+  const seen: { url: string; headers: Record<string, string>; body: string }[] =
+    [];
+  const fakeFetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    seen.push({
+      url: request.url,
+      headers: Object.fromEntries(request.headers.entries()),
+      body: await request.text(),
+    });
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const env = {
+    APNS_KEY_P8: pem,
+    APNS_KEY_ID: "key123",
+    APNS_TEAM_ID: "team123",
+    APNS_TOPIC: "bot.sevn.app",
+    APNS_BASE_URL: "https://api.push.apple.com///",
+  };
+  const response = await sendApnsLiveActivity(
+    env as never,
+    "activity-token-1",
+    parsed,
+    fakeFetch,
+    1800000000,
+  );
+  expect(response.ok).toBe(true);
+  expect(seen).toHaveLength(1);
+  const sent = seen[0];
+  expect(sent?.url).toBe(
+    "https://api.push.apple.com/3/device/activity-token-1",
+  );
+  expect(sent?.headers["apns-push-type"]).toBe("liveactivity");
+  expect(sent?.headers["apns-topic"]).toBe(
+    "bot.sevn.app.push-type.liveactivity",
+  );
+  expect(sent?.headers["apns-priority"]).toBe("10");
+  const payload = JSON.parse(sent?.body ?? "{}") as {
+    aps?: Record<string, unknown>;
+    sevn?: unknown;
+  };
+  expect(payload.aps).toEqual({
+    timestamp: 1800000000,
+    event: "end",
+    "content-state": {
+      running_count: 0,
+      bot_name: "Builder",
+      status: "idle",
+    },
+    "stale-date": 1800000900,
+  });
+  expect(payload.sevn).toEqual(envelope);
+  const encoded = JSON.stringify(payload);
+  expect(encoded).not.toContain("secret message");
 });

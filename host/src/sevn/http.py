@@ -417,6 +417,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
     control_server: _ControlServer | None = None
     expiry: asyncio.Task[None] | None = None
     routines: asyncio.Task[None] | None = None
+    upload_cleanup: asyncio.Task[None] | None = None
     worker: Worker | None = None
     link_supervisor: LinkSupervisor | None = None
     resumes: list[asyncio.Task[None]] = []
@@ -430,6 +431,7 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
         await recover_peer_replies()
         expiry = asyncio.create_task(_expire_loop())
         routines = asyncio.create_task(Scheduler(state.hub).run())
+        upload_cleanup = asyncio.create_task(files_api.upload_cleanup_loop())
         for item in recovered.resume:
             logger.info("resuming answered turn {turn_id}", turn_id=item.turn_id)
             resumes.append(
@@ -487,6 +489,10 @@ async def _host_lifespan(app: ASGIApp) -> AsyncGenerator[None]:
             routines.cancel()
             with suppress(asyncio.CancelledError):
                 await routines
+        if upload_cleanup is not None:
+            upload_cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await upload_cleanup
         if worker is not None:
             await worker.aclose()
         await online_evals.drain_for(_ONLINE_EVALS_DRAIN_S)

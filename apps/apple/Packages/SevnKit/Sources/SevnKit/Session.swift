@@ -38,6 +38,9 @@ public struct SyncAbortedError: Error, Equatable, Sendable {
 /// The app's one host session: durable event log + live protocol connection (D5).
 @MainActor
 public final class Session: ObservableObject {
+    /// Stable identity for this Session object (not the host id); SwiftUI uses it to
+    /// recreate per-session state when a host gets a fresh Session.
+    public let instanceID = UUID()
     public let connection: any Connection
     public let eventLog: EventLog
     public let calls: Calls
@@ -67,6 +70,10 @@ public final class Session: ObservableObject {
 
     public var computerActivityPublisher: AnyPublisher<[String: JSONObject], Never> {
         $computerActivity.eraseToAnyPublisher()
+    }
+
+    public var agentsPublisher: AnyPublisher<[String: [AgentRecord]], Never> {
+        $agentsByBot.eraseToAnyPublisher()
     }
 
     private let clock: () -> Date

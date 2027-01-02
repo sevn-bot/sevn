@@ -13,6 +13,8 @@ packages:
     path: Packages/SevnKit
   SevnUI:
     path: Packages/SevnUI
+  SevnLink:
+    path: Packages/SevnLink
   ViewInspector:
     url: https://github.com/nalexn/ViewInspector
     exactVersion: 0.10.0
@@ -69,11 +71,18 @@ targets:
       - path: App/iOS
         excludes:
           - Info.plist
+          - Sevn-iOS.entitlements
       - path: App/Assets.xcassets
     dependencies:
       - package: SevnContracts
       - package: SevnKit
       - package: SevnUI
+      - target: SevnNotificationService
+        embed: true
+      - target: SevnShare
+        embed: true
+      - target: SevnWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.app
@@ -88,7 +97,108 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: App/iOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/iOS/Sevn-iOS.entitlements
         ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+  SevnNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/NotificationService
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.app.notificationservice
+        PRODUCT_NAME: SevnNotificationService
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Extensions/NotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/iOS/Sevn-iOS.entitlements
+        SKIP_INSTALL: YES
+  SevnShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/Share
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+      - package: SevnUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.app.share
+        PRODUCT_NAME: SevnShare
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Extensions/Share/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/iOS/Sevn-iOS.entitlements
+        SKIP_INSTALL: YES
+  SevnWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/Widgets
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: SevnContracts
+      - package: SevnKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.app.widgets
+        PRODUCT_NAME: SevnWidgets
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Extensions/Widgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/iOS/Sevn-iOS.entitlements
+        SKIP_INSTALL: YES
+  SevnAppTests-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/Support/Red.swift
+      - path: Tests/Support/Support.swift
+      - path: Tests/Support/TestSupport.swift
+      - path: Tests/SevnKitTests/RemoteTests.swift
+      - path: Tests/SevnUITests/TouchControlTests.swift
+      - path: Tests/SevnUITests/IOSAppTests.swift
+      - path: Tests/ExtensionTests
+    dependencies:
+      - target: Sevn-iOS
+      - package: SevnContracts
+      - package: SevnKit
+      - package: SevnUI
+      - package: ViewInspector
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.ios.app
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Sevn.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Sevn"
+        BUNDLE_LOADER: "$(TEST_HOST)"
   SevnKitTests:
     type: bundle.unit-test
     platform: macOS
@@ -112,6 +222,8 @@ targets:
     sources:
       - path: Tests/Support
       - path: Tests/SevnUITests
+        excludes:
+          - IOSAppTests.swift
     dependencies:
       - package: SevnContracts
       - package: SevnKit
@@ -161,6 +273,7 @@ targets:
     dependencies:
       - package: SevnContracts
       - package: SevnKit
+      - package: SevnLink
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.link
@@ -186,6 +299,7 @@ targets:
     dependencies:
       - package: SevnContracts
       - package: SevnKit
+      - package: SevnLink
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.link.ios
@@ -214,6 +328,8 @@ schemes:
       targets:
         Sevn-iOS: all
         SevnLinkTests-iOS: [test]
+        SevnAppTests-iOS: [test]
     test:
       targets:
         - SevnLinkTests-iOS
+        - SevnAppTests-iOS

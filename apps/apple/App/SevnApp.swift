@@ -41,12 +41,32 @@
     }
 #else
     import SwiftUI
+    import UIKit
 
     @main
     struct SevnApp: App {
+        @UIApplicationDelegateAdaptor(IOSPushDelegate.self) private var appDelegate
+        @StateObject private var model = IOSAppModel()
+        @Environment(\.scenePhase) private var scenePhase
+
         var body: some Scene {
             WindowGroup("sevn") {
-                IOSRootView()
+                IOSRootView(app: model)
+                    .task { await model.bootstrap() }
+                    .onAppear { appDelegate.model = model }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .active:
+                    Task { await model.enterForeground() }
+                case .background:
+                    Task { await model.enterBackground() }
+                    model.scheduleBackgroundRefresh()
+                case .inactive:
+                    break
+                @unknown default:
+                    break
+                }
             }
         }
     }

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SevnContracts
 import SevnKit
 
@@ -29,6 +30,13 @@ actor FakeConnection: Connection {
     private var updatesWaiting = false
     private var connectBlocked = false
     private var connectWaiters: [CheckedContinuation<Void, Never>] = []
+    private var deferNextConnectStatus = false
+    private var heldConnectStatus = false
+    private var deferredWelcome: Welcome?
+    private var connectCompletedCount = 0
+    private var closeBlocked = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var closeWaitingFlag = false
     private let welcomeHostSeq: Int
     private let welcomeOnConnect: Bool
 
@@ -53,7 +61,24 @@ actor FakeConnection: Connection {
     var requests: [RecordedRequest] { recorded }
     var lastSeqValue: Int { seq }
     var connectCount: Int { connects }
+    var connectCompleted: Int { connectCompletedCount }
     var operations: [String] { operationLog }
+
+    /// Make the next successful `connect()` return before emitting `.connected`/welcome.
+    func delayNextConnectStatus() {
+        deferNextConnectStatus = true
+    }
+
+    /// Emit the status/welcome updates held by `delayNextConnectStatus()`.
+    func releaseConnectStatus() {
+        guard heldConnectStatus else { return }
+        heldConnectStatus = false
+        emit(.status(.connected))
+        if let welcome = deferredWelcome {
+            deferredWelcome = nil
+            emit(.frame(.welcome(welcome)))
+        }
+    }
 
     func failNextConnect(_ error: Error) {
         connectErrors.append(error)
@@ -77,14 +102,30 @@ actor FakeConnection: Connection {
             throw connectErrors.removeFirst()
         }
         currentStatus = .connected
-        emit(.status(.connected))
-        if welcomeOnConnect {
-            let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
-            emit(.frame(.welcome(welcome)))
+        if deferNextConnectStatus {
+            deferNextConnectStatus = false
+            heldConnectStatus = true
+            if welcomeOnConnect {
+                deferredWelcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
+            }
+        } else {
+            emit(.status(.connected))
+            if welcomeOnConnect {
+                let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
+                emit(.frame(.welcome(welcome)))
+            }
         }
+        connectCompletedCount += 1
     }
 
     func close() async {
+        heldConnectStatus = false
+        deferredWelcome = nil
+        if closeBlocked {
+            closeWaitingFlag = true
+            await withCheckedContinuation { closeWaiters.append($0) }
+            closeWaitingFlag = false
+        }
         currentStatus = .closed
         emit(.status(.closed))
         for continuation in continuations.values {
@@ -163,6 +204,21 @@ actor FakeConnection: Connection {
 
     func blockConnect() {
         connectBlocked = true
+    }
+
+    var isWaitingForClose: Bool { closeWaitingFlag }
+
+    func blockClose() {
+        closeBlocked = true
+    }
+
+    func releaseClose() {
+        closeBlocked = false
+        let waiters = closeWaiters
+        closeWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
     }
 
     func releaseConnect() {
@@ -267,4 +323,163 @@ func temporaryEventLog() throws -> (EventLog, URL) {
         .appendingPathComponent("sevn-log-\(UUID().uuidString)", isDirectory: true)
     let log = try EventLog(directory: directory, hostID: "test")
     return (log, directory)
+}
+
+/// In-memory keychain used by logic tests so they do not depend on a login keychain.
+final class MemoryKeychain: KeychainClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    private(set) var deletedAccounts: [String] = []
+    private(set) var updatedAccounts: [String] = []
+    var failureStatus: OSStatus?
+
+    private func key(_ service: String, _ account: String, _ group: String?) -> String {
+        "\(service)\u{0}\(account)\u{0}\(group ?? "")"
+    }
+
+    func read(service: String, account: String, accessGroup: String?) throws -> Data? {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            return items[key(service, account, accessGroup)]
+        }
+    }
+
+    func save(_ data: Data, service: String, account: String, accessGroup: String?) throws {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            let itemKey = key(service, account, accessGroup)
+            if items[itemKey] != nil {
+                updatedAccounts.append(account)
+            }
+            items[itemKey] = data
+        }
+    }
+
+    func delete(service: String, account: String, accessGroup: String?) throws {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            deletedAccounts.append(account)
+            items.removeValue(forKey: key(service, account, accessGroup))
+        }
+    }
+
+    func accounts(service: String, accessGroup: String?) throws -> [String] {
+        try lock.withLock {
+            if let failureStatus { throw DeviceIdentityError.keychain(failureStatus) }
+            let prefix = "\(service)\u{0}"
+            let groupSuffix = "\u{0}\(accessGroup ?? "")"
+            return items.keys.compactMap { itemKey in
+                guard itemKey.hasPrefix(prefix), itemKey.hasSuffix(groupSuffix) else { return nil }
+                let rest = itemKey.dropFirst(prefix.count)
+                return String(rest.dropLast(groupSuffix.count))
+            }.sorted()
+        }
+    }
+
+    func resetActivity() {
+        lock.withLock {
+            deletedAccounts.removeAll()
+            updatedAccounts.removeAll()
+        }
+    }
+
+    func hasItem(service: String, account: String, accessGroup: String? = nil) -> Bool {
+        lock.withLock { items[key(service, account, accessGroup)] != nil }
+    }
+}
+
+
+/// Minimal signaling transport double: records connect/close/requests and can deliver
+/// host ICE candidates through `HostCandidateDelivering`.
+class RecordingSignalingConnection: Connection, HostCandidateDelivering, @unchecked Sendable {
+    private let lock = NSLock()
+    private var statusValue: ConnectionStatus = .idle
+    private var closeCountValue = 0
+    private var connectCountValue = 0
+    private var recorded: [RecordedRequest] = []
+    private var handler: (@Sendable (String, JSONObject) async throws -> JSONObject)?
+    private var observers: [UUID: @Sendable (String) -> Void] = [:]
+    private var continuations: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
+
+    var status: ConnectionStatus { lock.withLock { statusValue } }
+    var closeCount: Int { lock.withLock { closeCountValue } }
+    var connectCount: Int { lock.withLock { connectCountValue } }
+    var requests: [RecordedRequest] { lock.withLock { recorded } }
+    var observerCount: Int { lock.withLock { observers.count } }
+
+    func setHandler(_ handler: @escaping @Sendable (String, JSONObject) async throws -> JSONObject) {
+        lock.withLock { self.handler = handler }
+    }
+
+    func connect() async throws {
+        lock.withLock {
+            connectCountValue += 1
+            statusValue = .connected
+        }
+        emit(.status(.connected))
+    }
+
+    func close() async {
+        lock.withLock {
+            closeCountValue += 1
+            statusValue = .closed
+        }
+        emit(.status(.closed))
+    }
+
+    func request(method: String, params: JSONObject, opId: String?) async throws -> JSONObject {
+        lock.withLock { recorded.append(RecordedRequest(method: method, params: params, opId: opId)) }
+        let current = lock.withLock { handler }
+        guard let current else { return [:] }
+        return try await current(method, params)
+    }
+
+    func send(_ frame: ProtocolFrame) async throws {}
+
+    func status() async -> ConnectionStatus { status }
+
+    func lastTerminalError() async -> ConnectionError? { nil }
+
+    func updates() async -> AsyncStream<ConnectionUpdate> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            lock.withLock {
+                continuations[id] = continuation
+                continuation.yield(.status(statusValue))
+            }
+            continuation.onTermination = { [weak self] _ in
+                self?.lock.withLock { self?.continuations.removeValue(forKey: id) }
+            }
+        }
+    }
+
+    func setLastSeq(_ seq: Int) async {}
+    func resetLastSeq(to seq: Int) async {}
+    func liveVideoUnavailableReason() async -> String? { nil }
+
+    private func emit(_ update: ConnectionUpdate) {
+        let targets = lock.withLock { Array(continuations.values) }
+        for continuation in targets {
+            continuation.yield(update)
+        }
+    }
+
+    func addHostCandidateObserver(
+        _ handler: @escaping @Sendable (String) -> Void
+    ) async -> UUID {
+        let id = UUID()
+        lock.withLock { observers[id] = handler }
+        return id
+    }
+
+    func removeHostCandidateObserver(_ id: UUID) async {
+        lock.withLock { observers.removeValue(forKey: id) }
+    }
+
+    func deliverHostCandidate(_ candidate: String) {
+        let handlers = lock.withLock { Array(observers.values) }
+        for handler in handlers {
+            handler(candidate)
+        }
+    }
 }

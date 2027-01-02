@@ -886,6 +886,9 @@ jobs:
             -destination 'generic/platform=iOS' -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 
+      - name: Test the iOS archive
+        run: make test-ios-archive
+
   gate:
     name: CI gate
     if: always()

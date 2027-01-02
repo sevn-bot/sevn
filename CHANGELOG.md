@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- iOS app: remote client with sealed push, live activities, share extension, touch control.
 - Routines: one made with `sevn routine create`, or along with a new bot, starts within 30 seconds of its time while the host runs. The scheduler used to sleep until another routine changed or the next known run came up.
 - Devices: "Always allow for this bot" stores the permission together with the answer, so a Deny that gets in first leaves no permission behind. When two answers to one request arrive at once, only the first counts.
 - Docker images: fix the known vulnerabilities that have an update. The Ubuntu image installs Ubuntu's pending security updates and drops an unused copy of pip, and the Debian image ships pip 26.3.1.
@@ -20,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: mergeCraft reviews run v0.1.0a10. It refuses web search up front, so a review no longer breaks off when the model asks for one. With `review.coverage.onIncomplete: warn`, a change that was not read in full is no longer approved.
 - Web: finish an MCP server sign-in only on the host that started it, refuse a used or expired sign-in link, and clear its code from the address bar right away.
 - Runtime handoff: leave messages hidden from the conversation out of the packet a new runtime gets.
-- CI: a macOS connection test no longer fails when the runner stalls. Its second connect ran under the same 60 ms limit as the timeout it checks, and now tries again when that connect times out too.
+- CI: a macOS connection test no longer fails when the runner stalls: only the request under test uses the short timeout, and the successful requests get a normal timeout.
+- iOS app: edge connections fetch fresh TURN credentials per attempt, offer only a relay candidate, and complete the DTLS-bound host handshake over the relay; share temporary copies use safe names and report failures, and re-pairing forgets the old lifecycle controller first.
+- iOS app and edge push: nothing from the wire reaches the app before the relayed host is verified and queued app frames wait for welcome; closing an edge link cancels a stalled TURN allocation promptly; edge connects share one overall deadline (direct stays 10 s); fallback connect waits for its own connected status; APNs token retirement happens only on 410, with only known APNs reasons logged; and a cancelled chunked upload releases its reservation.
 - macOS and iOS apps: count an event as processed only once its change is visible. The event counter used to move first, so a reader could see the new number without the message.
 - Stopping a turn or shutting down the host no longer waits forever when it interrupts a turn that is writing to the database. The same hang stopped the host tests in CI, and a stuck host test there now fails by name after 5 minutes instead of using up the job's time limit.
 - CI: the backup pull-request review sends its GitHub token only to `api.github.com`, starts no diff program named in git's config, and no longer puts a path the model chose on git's command line. It also sees changed files whose names git quotes, such as `évil.py`, which it used to miss.

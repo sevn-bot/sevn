@@ -9,15 +9,61 @@ use sevn_link::client as core;
 
 uniffi::setup_scaffolding!();
 
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LinkRelayCredentials {
+    pub host_id: String,
+    pub device_id: String,
+    pub urls: Vec<String>,
+    pub username: String,
+    pub credential: String,
+    pub ttl: u64,
+}
+
+impl std::fmt::Debug for LinkRelayCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkRelayCredentials")
+            .field("host_id", &self.host_id)
+            .field("device_id", &self.device_id)
+            .field("urls", &self.urls)
+            .field("username", &"<redacted>")
+            .field("credential", &"<redacted>")
+            .field("ttl", &self.ttl)
+            .finish()
+    }
+}
+
+impl From<LinkRelayCredentials> for core::RelayConfig {
+    fn from(value: LinkRelayCredentials) -> Self {
+        Self {
+            host_id: value.host_id,
+            device_id: value.device_id,
+            credentials: sevn_link::turn::TurnCredentials {
+                urls: value.urls,
+                username: value.username,
+                credential: value.credential,
+                ttl: value.ttl,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LinkConfig {
     pub client_name: String,
+    #[uniffi(default)]
+    pub relay: Option<LinkRelayCredentials>,
+    #[uniffi(default)]
+    pub connect_timeout_ms: Option<u64>,
 }
 
 impl From<LinkConfig> for core::LinkConfig {
     fn from(config: LinkConfig) -> Self {
         Self {
             client_name: config.client_name,
+            relay: config.relay.map(Into::into),
+            connect_timeout: config
+                .connect_timeout_ms
+                .map(std::time::Duration::from_millis),
         }
     }
 }

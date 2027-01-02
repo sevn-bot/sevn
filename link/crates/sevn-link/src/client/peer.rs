@@ -1,14 +1,13 @@
 //! Offerer peer loop for the sevn-link client (plan 0068 W2.1, D2–D6).
 
 use std::collections::{HashSet, VecDeque};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::ChannelId;
 use str0m::media::{Direction, MediaKind};
-use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -19,7 +18,7 @@ use crate::client::{
     Channel, ClientCommand, HandshakeSigner, LinkConfig, LinkError, LinkState, Shared, Signaling,
     StreamHandle,
 };
-use crate::peer::{TaskGuard, dynamic_channel_config};
+use crate::peer::dynamic_channel_config;
 use crate::signal;
 
 const SCTP_BUFFER: usize = 4 * 1024 * 1024;
@@ -46,8 +45,28 @@ struct ClientState {
     channels: Vec<ChannelState>,
     closed_streams: HashSet<String>,
     superseded: HashSet<ChannelId>,
+    pending_streams: Vec<StreamHandle>,
     video_rx: VideoReceiver,
     connected_emitted: bool,
+    handshake: Option<EdgeHandshake>,
+}
+
+fn handshake_pending(state: &ClientState) -> bool {
+    state
+        .handshake
+        .as_ref()
+        .is_some_and(|handshake| !handshake.ready)
+}
+
+fn handshake_ready(state: &ClientState) -> bool {
+    !handshake_pending(state)
+}
+
+struct EdgeHandshake {
+    started: bool,
+    challenge_seen: bool,
+    challenge_verified: bool,
+    ready: bool,
 }
 
 pub(crate) fn run_worker(
@@ -103,21 +122,12 @@ async fn run_client(
     signaling: Arc<dyn Signaling>,
     signer: Arc<dyn HandshakeSigner>,
     reply: Reply,
-    pending_streams: Vec<StreamHandle>,
+    mut pending_streams: Vec<StreamHandle>,
     cmd_rx: &mut mpsc::UnboundedReceiver<ClientCommand>,
     shared: &Arc<Shared>,
 ) {
     let _keep_signaling = signaling.clone();
     let _keep_signer = signer.clone();
-
-    let sockets = match signal::local::bind_udp_sockets() {
-        Ok(sockets) => sockets,
-        Err(err) => {
-            let _ = reply.send(Err(LinkError::ConnectFailed(err)));
-            return;
-        }
-    };
-    let local_addrs: Vec<SocketAddr> = sockets.iter().map(|(addr, _)| *addr).collect();
 
     let mut builder = Rtc::builder()
         .set_sctp_max_buffered_amount(SCTP_BUFFER)
@@ -129,7 +139,49 @@ async fn run_client(
         H264_PROFILE_LEVEL_ID,
     );
     let mut rtc = builder.build(Instant::now());
-    let candidate_sdps = signal::local::host_candidates(&mut rtc, &local_addrs);
+    let mut held_commands: VecDeque<ClientCommand> = VecDeque::new();
+    let (mut net, candidate_sdps) = if let Some(relay) = config.relay.as_ref() {
+        let timeout = config
+            .connect_timeout
+            .unwrap_or(crate::turn::ALLOCATION_TIMEOUT);
+        let allocation =
+            crate::peer_net::relay_net_with_timeout(&mut rtc, &relay.credentials, timeout);
+        tokio::pin!(allocation);
+        let outcome = loop {
+            tokio::select! {
+                result = &mut allocation => break result,
+                command = cmd_rx.recv() => match command {
+                    None | Some(ClientCommand::Close) => {
+                        emit_closed(shared, 1000, "closed");
+                        let _ = reply.send(Err(LinkError::Stopped));
+                        return;
+                    }
+                    Some(ClientCommand::Connect { reply: extra, .. }) => {
+                        let _ = extra.send(Err(LinkError::AlreadyConnected));
+                    }
+                    Some(ClientCommand::OpenStream { handle }) => {
+                        pending_streams.push(handle);
+                    }
+                    Some(other) => held_commands.push_back(other),
+                }
+            }
+        };
+        match outcome {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = reply.send(Err(LinkError::ConnectFailed(err)));
+                return;
+            }
+        }
+    } else {
+        match crate::peer_net::local_net(&mut rtc) {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = reply.send(Err(LinkError::ConnectFailed(err)));
+                return;
+            }
+        }
+    };
 
     let mut change = rtc.sdp_api();
     let mut channels: Vec<ChannelState> = Vec::with_capacity(CHANNEL_SPECS.len());
@@ -174,43 +226,85 @@ async fn run_client(
         return;
     }
 
-    let (packet_tx, mut packet_rx) = mpsc::unbounded_channel::<(SocketAddr, Vec<u8>, SocketAddr)>();
-    let readers = signal::local::spawn_packet_readers(&sockets, packet_tx);
-    let _readers = TaskGuard(readers);
-
     let mut outbound: VecDeque<Outbound> = VecDeque::new();
+    let mut handshake_outbound: VecDeque<Outbound> = VecDeque::new();
     let mut pending: Option<SdpPendingOffer> = Some(pending);
     let mut pending_candidates: Vec<String> = Vec::new();
-    let mut pending_streams = pending_streams;
     let mut state = ClientState {
         channels,
         closed_streams: HashSet::new(),
         superseded: HashSet::new(),
+        pending_streams,
         video_rx: VideoReceiver::new(),
         connected_emitted: false,
+        handshake: config.relay.as_ref().map(|_| EdgeHandshake {
+            started: false,
+            challenge_seen: false,
+            challenge_verified: false,
+            ready: false,
+        }),
     };
+    while let Some(command) = held_commands.pop_front() {
+        match command {
+            ClientCommand::SendText { channel, text } => {
+                outbound.push_back(Outbound::Text { channel, text });
+            }
+            ClientCommand::SendBinary { channel, bytes } => {
+                outbound.push_back(Outbound::Binary { channel, bytes });
+            }
+            ClientCommand::OpenStream { handle } => state.pending_streams.push(handle),
+            ClientCommand::Candidate { candidate } => pending_candidates.push(candidate),
+            ClientCommand::Connect { reply: extra, .. } => {
+                let _ = extra.send(Err(LinkError::AlreadyConnected));
+            }
+            ClientCommand::Close => {
+                emit_closed(shared, 1000, "closed");
+                return;
+            }
+            ClientCommand::Answer { .. } => {}
+        }
+    }
     let mut answer_applied = false;
     let mut closed_notified = false;
     let mut local_close = false;
     let mut close_deadline: Option<Instant> = None;
 
     loop {
+        if let Err(err) = crate::peer_net::flush_relay(&mut net).await {
+            warn!(error = %err, "client relay flush failed");
+            emit_closed_once(shared, &mut closed_notified, 1011, "relay error");
+            return;
+        }
         let next_timeout = loop {
             match rtc.poll_output() {
                 Ok(Output::Timeout(at)) => break Some(at),
                 Ok(Output::Transmit(transmit)) => {
-                    signal::local::send_transmit(
-                        &sockets,
+                    if let Err(err) = crate::peer_net::send_transmit(
+                        &mut net,
                         transmit.source,
                         transmit.destination,
                         &transmit.contents,
                     )
-                    .await;
+                    .await
+                    {
+                        warn!(error = %err, "client relay transmit failed");
+                        emit_closed_once(shared, &mut closed_notified, 1011, "relay error");
+                        return;
+                    }
                 }
                 Ok(Output::Event(event)) => {
-                    if let Some((code, reason)) =
-                        handle_event(event, &mut rtc, &mut state, shared, local_close)
-                    {
+                    if let Some((code, reason)) = handle_event(
+                        event,
+                        &mut rtc,
+                        &mut state,
+                        &EventContext {
+                            shared,
+                            config: &config,
+                            signer: &signer,
+                            local_close,
+                        },
+                        &mut handshake_outbound,
+                    ) {
                         emit_closed_once(shared, &mut closed_notified, code, &reason);
                         return;
                     }
@@ -224,7 +318,7 @@ async fn run_client(
         };
 
         if !local_close {
-            match pump_outbound(&mut rtc, &mut state, &mut outbound) {
+            match pump_outbound(&mut rtc, &mut state, &mut handshake_outbound, &mut outbound) {
                 // A write only queues the message in str0m; poll again to put it on the
                 // wire now instead of after the idle timer.
                 Ok(true) => continue,
@@ -246,7 +340,7 @@ async fn run_client(
         let now = Instant::now();
         let cap = close_deadline.unwrap_or(now + Duration::from_millis(200));
         let mut wake = next_timeout.map_or(cap, |at| at.min(cap));
-        if !outbound.is_empty() {
+        if !handshake_outbound.is_empty() || (handshake_ready(&state) && !outbound.is_empty()) {
             wake = wake.min(now + Duration::from_millis(10));
         }
 
@@ -254,11 +348,18 @@ async fn run_client(
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake)) => {
                 let _ = rtc.handle_input(Input::Timeout(Instant::now()));
             }
-            packet = packet_rx.recv() => {
-                if let Some((destination, data, source)) = packet
-                    && let Ok(message) = Receive::new(Protocol::Udp, source, destination, &data)
-                {
-                    let _ = rtc.handle_input(Input::Receive(Instant::now(), message));
+            input = crate::peer_net::next_input(&mut net) => {
+                match crate::peer_net::handle_net_input(&mut net, &mut rtc, input).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        emit_closed_once(shared, &mut closed_notified, 1000, "closed");
+                        return;
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "client relay input failed");
+                        emit_closed_once(shared, &mut closed_notified, 1011, "relay error");
+                        return;
+                    }
                 }
             }
             command = cmd_rx.recv() => {
@@ -278,10 +379,20 @@ async fn run_client(
                                 Ok(()) => {
                                     answer_applied = true;
                                     for candidate in candidates.into_iter().chain(pending_candidates.drain(..)) {
-                                        add_remote_candidate(&mut rtc, &candidate);
+                                        if let Err(err) = crate::peer_net::add_remote_candidate(
+                                            &mut net,
+                                            &mut rtc,
+                                            &candidate,
+                                        )
+                                        .await
+                                        {
+                                            warn!(error = %err, "client relay candidate failed");
+                                            emit_closed_once(shared, &mut closed_notified, 1011, "relay error");
+                                            return;
+                                        }
                                     }
-                                    for handle in pending_streams.drain(..) {
-                                        ensure_stream_channel(&mut rtc, &mut state, &handle.id);
+                                    if handshake_ready(&state) {
+                                        flush_pending_streams(&mut rtc, &mut state);
                                     }
                                 }
                                 Err(err) => {
@@ -294,7 +405,17 @@ async fn run_client(
                     }
                     Some(ClientCommand::Candidate { candidate }) => {
                         if answer_applied {
-                            add_remote_candidate(&mut rtc, &candidate);
+                            if let Err(err) = crate::peer_net::add_remote_candidate(
+                                &mut net,
+                                &mut rtc,
+                                &candidate,
+                            )
+                            .await
+                            {
+                                warn!(error = %err, "client relay candidate failed");
+                                emit_closed_once(shared, &mut closed_notified, 1011, "relay error");
+                                return;
+                            }
                         } else {
                             pending_candidates.push(candidate);
                         }
@@ -306,10 +427,10 @@ async fn run_client(
                         outbound.push_back(Outbound::Binary { channel, bytes });
                     }
                     Some(ClientCommand::OpenStream { handle }) => {
-                        if answer_applied {
+                        if answer_applied && handshake_ready(&state) {
                             ensure_stream_channel(&mut rtc, &mut state, &handle.id);
                         } else {
-                            pending_streams.push(handle);
+                            state.pending_streams.push(handle);
                         }
                     }
                     Some(ClientCommand::Close) => {
@@ -359,12 +480,6 @@ fn apply_answer(rtc: &mut Rtc, pending: Option<SdpPendingOffer>, sdp: &str) -> R
         .map_err(|err| err.to_string())
 }
 
-fn add_remote_candidate(rtc: &mut Rtc, candidate: &str) {
-    if let Err(err) = signal::local::add_candidate(rtc, candidate) {
-        warn!(error = %err, "ignoring malformed remote candidate");
-    }
-}
-
 fn is_fixed_label(label: &str) -> bool {
     CHANNEL_LABELS.contains(&label)
 }
@@ -410,16 +525,151 @@ fn ensure_stream_channel(rtc: &mut Rtc, state: &mut ClientState, id: &str) {
     });
 }
 
+fn flush_pending_streams(rtc: &mut Rtc, state: &mut ClientState) {
+    let handles = std::mem::take(&mut state.pending_streams);
+    for handle in handles {
+        ensure_stream_channel(rtc, state, &handle.id);
+    }
+}
+
+fn start_edge_handshake(
+    config: &LinkConfig,
+    state: &mut ClientState,
+    handshake_outbound: &mut VecDeque<Outbound>,
+) {
+    let Some(relay) = config.relay.as_ref() else {
+        return;
+    };
+    let Some(handshake) = state.handshake.as_mut() else {
+        return;
+    };
+    if handshake.started {
+        return;
+    }
+    handshake.started = true;
+    let hello = json!({
+        "t": "hello",
+        "proto": [1, 1],
+        "client": config.client_name,
+        "device": relay.device_id,
+        "last_seq": 0,
+        "caps": ["files"],
+    });
+    handshake_outbound.push_back(Outbound::Text {
+        channel: Channel::Rpc,
+        text: hello.to_string(),
+    });
+}
+
+fn handle_edge_handshake(
+    text: &str,
+    rtc: &mut Rtc,
+    state: &mut ClientState,
+    shared: &Arc<Shared>,
+    config: &LinkConfig,
+    signer: &Arc<dyn HandshakeSigner>,
+    handshake_outbound: &mut VecDeque<Outbound>,
+) -> Option<(u16, String)> {
+    let relay = config.relay.as_ref()?;
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return None;
+    };
+    let kind = value.get("t").and_then(Value::as_str).unwrap_or("");
+    if kind == "challenge" {
+        let (nonce, host, host_sig) = {
+            let handshake = state.handshake.as_mut()?;
+            if handshake.challenge_seen || handshake.ready {
+                return Some((4001, "unauthorized".to_owned()));
+            }
+            handshake.challenge_seen = true;
+            (
+                value
+                    .get("nonce")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                value
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                value
+                    .get("host_sig")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        };
+        if host != relay.host_id {
+            return Some((4001, "unauthorized".to_owned()));
+        }
+        let Ok(nonce) = crate::handshake::b64u_decode(&nonce) else {
+            return Some((4001, "unauthorized".to_owned()));
+        };
+        let Ok(prints) = crate::handshake::fingerprints_from_rtc(rtc) else {
+            return Some((4001, "unauthorized".to_owned()));
+        };
+        let Ok(device_sig) = crate::client::edge::respond_to_challenge(
+            signer.as_ref(),
+            &nonce,
+            &prints.local,
+            &prints.remote,
+            &host_sig,
+        ) else {
+            return Some((4001, "unauthorized".to_owned()));
+        };
+        if let Some(handshake) = state.handshake.as_mut() {
+            handshake.challenge_verified = true;
+        }
+        handshake_outbound.push_back(Outbound::Text {
+            channel: Channel::Rpc,
+            text: json!({"t": "auth", "device_sig": device_sig}).to_string(),
+        });
+        return None;
+    }
+    if kind == "welcome" {
+        let handshake = state.handshake.as_mut()?;
+        if !handshake.challenge_verified || handshake.ready {
+            return Some((4001, "unauthorized".to_owned()));
+        }
+        handshake.ready = true;
+        state.connected_emitted = true;
+        flush_pending_streams(rtc, state);
+        if let Some(listener) = shared.listener() {
+            listener.on_state(LinkState::Connected);
+        }
+        return None;
+    }
+    None
+}
+
+struct EventContext<'a> {
+    shared: &'a Arc<Shared>,
+    config: &'a LinkConfig,
+    signer: &'a Arc<dyn HandshakeSigner>,
+    local_close: bool,
+}
+
 fn handle_event(
     event: Event,
     rtc: &mut Rtc,
     state: &mut ClientState,
-    shared: &Arc<Shared>,
-    local_close: bool,
+    context: &EventContext<'_>,
+    handshake_outbound: &mut VecDeque<Outbound>,
 ) -> Option<(u16, String)> {
+    let shared = context.shared;
+    let config = context.config;
+    let signer = context.signer;
+    let local_close = context.local_close;
     match event {
         Event::ChannelOpen(id, label) => {
             if state.superseded.contains(&id) {
+                return None;
+            }
+            if handshake_pending(state) && !is_fixed_label(&label) {
+                // The edge can create data channels before the host key is verified.
+                // Drop and close any peer-created stream without announcing it.
+                rtc.direct_api().close_data_channel(id);
                 return None;
             }
             let mut announce: Option<String> = None;
@@ -456,9 +706,13 @@ fn handle_event(
                 listener.on_open(channel);
             }
             if !state.connected_emitted && fixed_channels_open(&state.channels) {
-                state.connected_emitted = true;
-                if let Some(listener) = shared.listener() {
-                    listener.on_state(LinkState::Connected);
+                if state.handshake.is_some() {
+                    start_edge_handshake(config, state, handshake_outbound);
+                } else {
+                    state.connected_emitted = true;
+                    if let Some(listener) = shared.listener() {
+                        listener.on_state(LinkState::Connected);
+                    }
                 }
             }
         }
@@ -469,6 +723,21 @@ fn handle_event(
                 .find(|channel| channel.id == data.id)
                 .and_then(|channel| Channel::from_label(&channel.label));
             if let Some(channel) = channel {
+                if handshake_pending(state) {
+                    if data.binary || !matches!(channel, Channel::Rpc) {
+                        return None;
+                    }
+                    let text = String::from_utf8_lossy(&data.data).into_owned();
+                    return handle_edge_handshake(
+                        &text,
+                        rtc,
+                        state,
+                        shared,
+                        config,
+                        signer,
+                        handshake_outbound,
+                    );
+                }
                 if data.binary {
                     if let Some(listener) = shared.listener() {
                         listener.on_binary(channel, data.data);
@@ -513,6 +782,9 @@ fn handle_event(
             }
         }
         Event::MediaData(data) => {
+            if handshake_pending(state) {
+                return None;
+            }
             if let Some(listener) = shared.video() {
                 state
                     .video_rx
@@ -527,6 +799,19 @@ fn handle_event(
 }
 
 fn pump_outbound(
+    rtc: &mut Rtc,
+    state: &mut ClientState,
+    handshake_outbound: &mut VecDeque<Outbound>,
+    outbound: &mut VecDeque<Outbound>,
+) -> Result<bool, String> {
+    let mut progressed = pump_queue(rtc, state, handshake_outbound)?;
+    if handshake_ready(state) {
+        progressed |= pump_queue(rtc, state, outbound)?;
+    }
+    Ok(progressed)
+}
+
+fn pump_queue(
     rtc: &mut Rtc,
     state: &mut ClientState,
     outbound: &mut VecDeque<Outbound>,

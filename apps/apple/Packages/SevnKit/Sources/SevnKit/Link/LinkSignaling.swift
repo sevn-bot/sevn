@@ -4,7 +4,31 @@ import SevnLink
 
 private enum LinkSignalEvent: Sendable {
     case offer(String)
-    case candidate(String)
+    case localCandidate(String)
+    case remoteCandidate(String)
+}
+
+protocol LinkSignalingClient: AnyObject, Sendable {
+    func onAnswer(sdp: String, candidates: [String])
+    func onCandidate(candidate: String)
+}
+
+extension LinkClient: LinkSignalingClient {}
+
+final class LinkClientSignalingAdapter: LinkSignalingClient, @unchecked Sendable {
+    private let client: any LinkClientProtocol
+
+    init(client: any LinkClientProtocol) {
+        self.client = client
+    }
+
+    func onAnswer(sdp: String, candidates: [String]) {
+        client.onAnswer(sdp: sdp, candidates: candidates)
+    }
+
+    func onCandidate(candidate: String) {
+        client.onCandidate(candidate: candidate)
+    }
 }
 
 /// `SevnLink.Signaling` over an existing authenticated `Connection` (plan 0068 D7).
@@ -14,14 +38,18 @@ private enum LinkSignalEvent: Sendable {
 /// awaits the signalling RPCs in order on the connection actor.
 public final class LinkSignaling: Signaling, @unchecked Sendable {
     private let connection: any Connection
-    private weak var client: LinkClient?
+    private weak var client: (any LinkSignalingClient)?
     private let onFailure: @Sendable (ConnectionError) -> Void
     private let continuation: AsyncStream<LinkSignalEvent>.Continuation
     private var pumpTask: Task<Void, Never>?
+    private let observerLock = NSLock()
+    private var candidateObserver: (source: any HostCandidateDelivering, id: UUID)?
+    private var answerDelivered = false
+    private var pendingRemoteCandidates: [String] = []
 
     init(
         connection: any Connection,
-        client: LinkClient,
+        client: any LinkSignalingClient,
         onFailure: @escaping @Sendable (ConnectionError) -> Void
     ) {
         self.connection = connection
@@ -35,11 +63,30 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
                 await self.handle(event)
             }
         }
+        if let source = connection as? any HostCandidateDelivering {
+            let continuation = self.continuation
+            Task { [weak self] in
+                let id = await source.addHostCandidateObserver { candidate in
+                    continuation.yield(.remoteCandidate(candidate))
+                }
+                guard let self else {
+                    await source.removeHostCandidateObserver(id)
+                    return
+                }
+                self.observerLock.withLock {
+                    self.candidateObserver = (source, id)
+                }
+            }
+        }
     }
 
     deinit {
         continuation.finish()
         pumpTask?.cancel()
+        let observer = observerLock.withLock { candidateObserver }
+        if let observer {
+            Task { await observer.source.removeHostCandidateObserver(observer.id) }
+        }
     }
 
     public func sendOffer(sdp: String) {
@@ -47,7 +94,7 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
     }
 
     public func sendCandidate(candidate: String) {
-        continuation.yield(.candidate(candidate))
+        continuation.yield(.localCandidate(candidate))
     }
 
     func sendClose() async {
@@ -72,15 +119,28 @@ public final class LinkSignaling: Signaling, @unchecked Sendable {
                     return
                 }
                 client.onAnswer(sdp: answer, candidates: candidates)
+                answerDelivered = true
+                let pending = pendingRemoteCandidates
+                pendingRemoteCandidates.removeAll()
+                for candidate in pending {
+                    client.onCandidate(candidate: candidate)
+                }
             } catch {
                 onFailure(ConnectionError.mapped(from: error))
             }
-        case .candidate(let candidate):
+        case .localCandidate(let candidate):
             _ = try? await connection.request(
                 method: "link.candidate",
                 params: ["candidate": .string(candidate)],
                 opId: nil
             )
+        case .remoteCandidate(let candidate):
+            guard let client else { return }
+            if answerDelivered {
+                client.onCandidate(candidate: candidate)
+            } else {
+                pendingRemoteCandidates.append(candidate)
+            }
         }
     }
 }

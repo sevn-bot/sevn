@@ -67,7 +67,40 @@ DEFAULT_TURN_URLS = (
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 APNS_JWT_REFRESH_S = 40 * 60
 _APNS_JWT_CACHE: dict[str, tuple[int, str]] = {}
-_ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
+MAX_APNS_ERROR_BODY = 8 * 1024
+APNS_KNOWN_REASONS = frozenset(
+    {
+        "BadCollapseId",
+        "BadDeviceToken",
+        "BadExpirationDate",
+        "BadMessageId",
+        "BadPriority",
+        "BadTopic",
+        "DeviceTokenNotForTopic",
+        "DuplicateHeaders",
+        "IdleTimeout",
+        "MissingDeviceToken",
+        "MissingTopic",
+        "PayloadEmpty",
+        "TopicDisallowed",
+        "BadCertificate",
+        "BadCertificateEnvironment",
+        "ExpiredProviderToken",
+        "Forbidden",
+        "InvalidProviderToken",
+        "MissingProviderToken",
+        "BadPath",
+        "MethodNotAllowed",
+        "PayloadTooLarge",
+        "TooManyProviderTokenUpdates",
+        "TooManyRequests",
+        "InternalServerError",
+        "ServiceUnavailable",
+        "Shutdown",
+        "Unregistered",
+    }
+)
+_ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code", "reason"})
 
 
 def _ws_frame_too_large(raw: str) -> bool:
@@ -181,6 +214,93 @@ def validate_push(payload: object) -> bool:
         return False
     token = payload.get("token")
     return token is None or isinstance(token, str)
+
+
+def parse_activity_push(payload: object) -> dict[str, object] | None:
+    """Validate one D5 Live Activity update request from the host (plan 0090)."""
+    if not isinstance(payload, dict):
+        return None
+    device_id = payload.get("device_id")
+    if payload.get("kind") != "activity" or not isinstance(device_id, str) or device_id == "":
+        return None
+    envelope = payload.get("envelope")
+    if not isinstance(envelope, dict):
+        return None
+    if (
+        envelope.get("v") != 1
+        or envelope.get("kid") != device_id
+        or not isinstance(envelope.get("kid"), str)
+        or not isinstance(envelope.get("ts"), int)
+        or isinstance(envelope.get("ts"), bool)
+        or not isinstance(envelope.get("exp"), int)
+        or isinstance(envelope.get("exp"), bool)
+        or not isinstance(envelope.get("n"), str)
+        or not isinstance(envelope.get("ct"), str)
+    ):
+        return None
+    ts = int(envelope["ts"])
+    exp = int(envelope["exp"])
+    if exp <= ts or exp > ts + 3600:
+        return None
+    try:
+        if len(unb64u(str(envelope["n"]))) != 24 or len(unb64u(str(envelope["ct"]))) == 0:
+            return None
+    except ValueError:
+        return None
+    token = payload.get("token")
+    if token is not None and not isinstance(token, str):
+        return None
+    activity = payload.get("activity")
+    if not isinstance(activity, dict):
+        return None
+    event = activity.get("event")
+    if event not in {"update", "end"}:
+        return None
+    timestamp = activity.get("timestamp")
+    stale_date = activity.get("stale_date")
+    if (
+        not isinstance(timestamp, int)
+        or isinstance(timestamp, bool)
+        or not isinstance(stale_date, int)
+        or isinstance(stale_date, bool)
+        or stale_date <= timestamp
+        or stale_date > timestamp + 86_400
+    ):
+        return None
+    priority = activity.get("priority")
+    if priority not in {5, 10} or isinstance(priority, bool):
+        return None
+    state = activity.get("content_state")
+    if not isinstance(state, dict) or not state:
+        return None
+    if not set(state).issubset({"running_count", "bot_name", "status"}):
+        return None
+    cleaned: dict[str, object] = {}
+    if "running_count" in state:
+        count = state["running_count"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return None
+        cleaned["running_count"] = count
+    if "bot_name" in state:
+        name = state["bot_name"]
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            return None
+        cleaned["bot_name"] = name
+    if "status" in state:
+        status = state["status"]
+        if not isinstance(status, str) or not status.strip() or len(status) > 32:
+            return None
+        cleaned["status"] = status
+    return {
+        "device_id": device_id,
+        "token": token,
+        "event": event,
+        "content_state": cleaned,
+        "timestamp": timestamp,
+        "stale_date": stale_date,
+        "priority": priority,
+        "envelope": envelope,
+    }
 
 
 def validate_presence(params: Any) -> tuple[str, int, str, str] | None:
@@ -436,6 +556,64 @@ async def _send_apns(
         )
 
 
+async def _send_apns_live_activity(
+    config: dict[str, str], token: str, activity: dict[str, object]
+) -> httpx.Response:
+    base = config.get("base_url", "https://api.push.apple.com").rstrip("/")
+    jwt = _apns_jwt(config)
+    topic = config.get("live_activity_topic", "")
+    if not topic:
+        base_topic = config.get("topic", "")
+        topic = (
+            f"{base_topic}.push-type.liveactivity"
+            if base_topic
+            else "bot.sevn.app.push-type.liveactivity"
+        )
+    payload = {
+        "aps": {
+            "timestamp": activity["timestamp"],
+            "event": activity["event"],
+            "content-state": activity["content_state"],
+            "stale-date": activity["stale_date"],
+        },
+        "sevn": activity["envelope"],
+    }
+    async with httpx.AsyncClient(http2=True, timeout=10.0) as client:
+        return await client.post(
+            f"{base}/3/device/{token}",
+            headers={
+                "authorization": f"bearer {jwt}",
+                "apns-topic": topic,
+                "apns-push-type": "liveactivity",
+                "apns-priority": str(activity["priority"]),
+                "content-type": "application/json",
+            },
+            json=payload,
+        )
+
+
+def _apns_failure_reason(response: httpx.Response) -> str | None:
+    content = response.content
+    if not content or len(content) > MAX_APNS_ERROR_BODY:
+        return None
+    try:
+        parsed = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    reason = parsed.get("reason")
+    return reason if isinstance(reason, str) else None
+
+
+def _apns_host_status(status: int, reason: str | None) -> int:
+    if status == 410:
+        return 410
+    if status == 400 and reason == "BadDeviceToken":
+        return 410
+    return 502
+
+
 def create_app(
     *,
     db_path: Path | None = None,
@@ -459,6 +637,7 @@ def create_app(
         "key_id": os.environ.get("APNS_KEY_ID", ""),
         "team_id": os.environ.get("APNS_TEAM_ID", ""),
         "topic": os.environ.get("APNS_TOPIC", ""),
+        "live_activity_topic": os.environ.get("APNS_LIVE_ACTIVITY_TOPIC", ""),
         "base_url": os.environ.get("APNS_BASE_URL", "https://api.push.apple.com"),
     }
     apns_enabled = bool(
@@ -686,7 +865,12 @@ def create_app(
             payload = json.loads(raw.decode("utf-8"))
         except ValueError:
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
-        if not validate_push(payload):
+        is_activity = isinstance(payload, dict) and payload.get("kind") == "activity"
+        activity = parse_activity_push(payload) if is_activity else None
+        if is_activity:
+            if activity is None:
+                return JSONResponse({"error": "invalid_envelope"}, status_code=400)
+        elif not validate_push(payload):
             return JSONResponse({"error": "invalid_envelope"}, status_code=400)
         if apns_enabled:
             token = payload.get("token") if isinstance(payload, dict) else None
@@ -694,15 +878,26 @@ def create_app(
                 return JSONResponse({"error": "missing_token"}, status_code=400)
             envelope = payload.get("envelope") if isinstance(payload, dict) else None
             try:
-                response = await _send_apns(
-                    apns_config, token, envelope if isinstance(envelope, dict) else {}
-                )
+                if activity is not None:
+                    response = await _send_apns_live_activity(apns_config, token, activity)
+                else:
+                    response = await _send_apns(
+                        apns_config, token, envelope if isinstance(envelope, dict) else {}
+                    )
             except (httpx.HTTPError, OSError, ValueError):
                 log_event("push.apns_failed", host_id=host_id, status=502)
                 return JSONResponse({"error": "apns_failed"}, status_code=502)
             if response.status_code >= 400:
-                log_event("push.apns_failed", host_id=host_id, status=response.status_code)
-                return JSONResponse({"error": "apns_failed"}, status_code=502)
+                reason = _apns_failure_reason(response)
+                fields: dict[str, object] = {
+                    "host_id": host_id,
+                    "status": response.status_code,
+                }
+                if reason in APNS_KNOWN_REASONS:
+                    fields["reason"] = reason
+                log_event("push.apns_failed", **fields)
+                status_code = _apns_host_status(response.status_code, reason)
+                return JSONResponse({"error": "apns_failed"}, status_code=status_code)
         log_event("push.queued", host_id=host_id, status=202)
         return JSONResponse({"queued": True}, status_code=202)
 

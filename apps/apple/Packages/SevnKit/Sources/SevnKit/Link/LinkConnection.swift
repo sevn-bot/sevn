@@ -41,30 +41,79 @@ private final class LinkListenerBridge: LinkListener, @unchecked Sendable {
 
 private final class LinkAttempt {
     let token = UUID()
-    let client: LinkClient
+    let client: any LinkClientProtocol
     let listenerBridge: LinkListenerBridge
     let signalingBridge: LinkSignaling
-    let signer: UnusedHandshakeSigner
+    let signalingAdapter: LinkClientSignalingAdapter
+    let signer: any HandshakeSigner
     let video: LinkVideo?
     let continuation: AsyncStream<LinkEvent>.Continuation
     var pumpTask: Task<Void, Never>?
     var timeoutTask: Task<Void, Never>?
     var endContinuation: CheckedContinuation<ConnectionError, Never>?
+    var linkConnected = false
 
     init(
-        client: LinkClient,
+        client: any LinkClientProtocol,
         listenerBridge: LinkListenerBridge,
         signalingBridge: LinkSignaling,
-        signer: UnusedHandshakeSigner,
+        signalingAdapter: LinkClientSignalingAdapter,
+        signer: any HandshakeSigner,
         video: LinkVideo?,
         continuation: AsyncStream<LinkEvent>.Continuation
     ) {
         self.client = client
         self.listenerBridge = listenerBridge
         self.signalingBridge = signalingBridge
+        self.signalingAdapter = signalingAdapter
         self.signer = signer
         self.video = video
         self.continuation = continuation
+    }
+}
+
+private final class RelayCredentialRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<EdgeRelayCredentials, Error>?
+    private var result: Result<EdgeRelayCredentials, Error>?
+    private var tasks: [Task<Void, Never>] = []
+
+    func install(_ continuation: CheckedContinuation<EdgeRelayCredentials, Error>) {
+        lock.lock()
+        if let result {
+            lock.unlock()
+            continuation.resume(with: result)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func setTasks(_ tasks: [Task<Void, Never>]) {
+        lock.lock()
+        if result != nil {
+            lock.unlock()
+            for task in tasks { task.cancel() }
+            return
+        }
+        self.tasks = tasks
+        lock.unlock()
+    }
+
+    func finish(_ result: Result<EdgeRelayCredentials, Error>) {
+        lock.lock()
+        if self.result != nil {
+            lock.unlock()
+            return
+        }
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        let tasks = self.tasks
+        self.tasks = []
+        lock.unlock()
+        for task in tasks { task.cancel() }
+        continuation?.resume(with: result)
     }
 }
 
@@ -132,15 +181,18 @@ private final class ConnectRace: @unchecked Sendable {
 /// serialized into an `AsyncStream` so they never block a Rust thread; every state change
 /// runs on this actor.
 public actor LinkConnection: Connection {
+    static let maximumAllocationTimeout: Duration = .seconds(8)
     private let signaling: any Connection
-    private let ownsSignaling: Bool
+    let ownsSignaling: Bool
     private let clientName: String
     private let caps: [String]
     private let video: LinkVideo?
+    private let handshakeSigner: (any HandshakeSigner)?
     private let handshakeTimeout: Duration
     private let requestTimeout: Duration
     private let reconnectBaseMillis: UInt64
     private let reconnectMaxMillis: UInt64
+    private let clientFactory: @Sendable (LinkConfig) -> any LinkClientProtocol
 
     private var currentStatus: ConnectionStatus = .idle
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
@@ -161,23 +213,53 @@ public actor LinkConnection: Connection {
 
     public init(
         signaling: any Connection,
+        ownsSignaling: Bool = false,
         clientName: String = "apple-sevnkit",
         caps: [String] = ["files"],
         video: LinkVideo? = nil,
+        signer: (any HandshakeSigner)? = nil,
         handshakeTimeout: Duration = .seconds(10),
         requestTimeout: Duration = .seconds(30),
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000
     ) {
         self.signaling = signaling
-        self.ownsSignaling = false
+        self.ownsSignaling = ownsSignaling
         self.clientName = clientName
         self.caps = Self.sanitizedCaps(caps)
         self.video = video
+        self.handshakeSigner = signer
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
         self.reconnectBaseMillis = reconnectBaseMillis
         self.reconnectMaxMillis = reconnectMaxMillis
+        self.clientFactory = { config in LinkClient(config: config) }
+    }
+
+    init(
+        signaling: any Connection,
+        ownsSignaling: Bool = false,
+        clientName: String = "apple-sevnkit",
+        caps: [String] = ["files"],
+        video: LinkVideo? = nil,
+        signer: (any HandshakeSigner)? = nil,
+        handshakeTimeout: Duration = .seconds(10),
+        requestTimeout: Duration = .seconds(30),
+        reconnectBaseMillis: UInt64 = 500,
+        reconnectMaxMillis: UInt64 = 10_000,
+        clientFactory: @escaping @Sendable (LinkConfig) -> any LinkClientProtocol
+    ) {
+        self.signaling = signaling
+        self.ownsSignaling = ownsSignaling
+        self.clientName = clientName
+        self.caps = Self.sanitizedCaps(caps)
+        self.video = video
+        self.handshakeSigner = signer
+        self.handshakeTimeout = handshakeTimeout
+        self.requestTimeout = requestTimeout
+        self.reconnectBaseMillis = reconnectBaseMillis
+        self.reconnectMaxMillis = reconnectMaxMillis
+        self.clientFactory = clientFactory
     }
 
     public init(
@@ -185,6 +267,7 @@ public actor LinkConnection: Connection {
         clientName: String = "apple-sevnkit",
         caps: [String] = ["files"],
         video: LinkVideo? = nil,
+        signer: (any HandshakeSigner)? = nil,
         handshakeTimeout: Duration = .seconds(10),
         requestTimeout: Duration = .seconds(30),
         reconnectBaseMillis: UInt64 = 500,
@@ -196,14 +279,24 @@ public actor LinkConnection: Connection {
         self.clientName = clientName
         self.caps = sanitized
         self.video = video
+        self.handshakeSigner = signer
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
         self.reconnectBaseMillis = reconnectBaseMillis
         self.reconnectMaxMillis = reconnectMaxMillis
+        self.clientFactory = { config in LinkClient(config: config) }
     }
 
     private static func sanitizedCaps(_ caps: [String]) -> [String] {
         caps.filter { $0 != "agui_events" }
+    }
+
+    var hasCurrentAttempt: Bool {
+        currentAttempt != nil
+    }
+
+    var configuredHandshakeTimeout: Duration {
+        handshakeTimeout
     }
 
     public func status() async -> ConnectionStatus {
@@ -268,9 +361,28 @@ public actor LinkConnection: Connection {
         }
     }
 
-    private func cancelHandshakeWaiter(_ id: UUID) {
-        if let waiter = handshakeWaiters.removeValue(forKey: id) {
-            waiter.resume(throwing: CancellationError())
+    private func cancelHandshakeWaiter(_ id: UUID) async {
+        guard let waiter = handshakeWaiters.removeValue(forKey: id) else { return }
+        waiter.resume(throwing: CancellationError())
+        guard handshakeWaiters.isEmpty, currentStatus != .connected else { return }
+        shouldRun = false
+        runGeneration += 1
+        let activeRun = runTask
+        activeRun?.cancel()
+        runTask = nil
+        if let attempt = currentAttempt {
+            await attempt.signalingBridge.sendClose()
+            terminateAttempt(attempt, error: .closed)
+        }
+        if ownsSignaling {
+            await signaling.close()
+        }
+        if let activeRun {
+            await activeRun.value
+        }
+        failPending(ConnectionError.closed)
+        if currentStatus != .closed {
+            setStatus(.closed)
         }
     }
 
@@ -374,7 +486,7 @@ public actor LinkConnection: Connection {
                 : Date().addingTimeInterval(Self.seconds(handshakeTimeout))
             guard let signalingBudget = Self.remaining(until: attemptDeadline) else {
                 if !everConnected {
-                    finishInitialHandshakeTimeout(generation: generation)
+                    await finishInitialHandshakeTimeout(generation: generation)
                     break
                 }
                 if await retryBackoff(generation: generation) { break }
@@ -391,11 +503,11 @@ public actor LinkConnection: Connection {
                         break
                     }
                     if mapped == .timeout, !everConnected {
-                        finishInitialHandshakeTimeout(generation: generation)
+                        await finishInitialHandshakeTimeout(generation: generation)
                         break
                     }
                     if !everConnected, Date() >= attemptDeadline {
-                        finishInitialHandshakeTimeout(generation: generation)
+                        await finishInitialHandshakeTimeout(generation: generation)
                         break
                     }
                     if await retryBackoff(generation: generation) { break }
@@ -405,7 +517,7 @@ public actor LinkConnection: Connection {
             if !shouldRun || runGeneration != generation { break }
             guard let attemptBudget = Self.remaining(until: attemptDeadline) else {
                 if !everConnected {
-                    finishInitialHandshakeTimeout(generation: generation)
+                    await finishInitialHandshakeTimeout(generation: generation)
                     break
                 }
                 if await retryBackoff(generation: generation) { break }
@@ -419,11 +531,11 @@ public actor LinkConnection: Connection {
                 break
             }
             if error == .timeout, !everConnected {
-                finishInitialHandshakeTimeout(generation: generation)
+                await finishInitialHandshakeTimeout(generation: generation)
                 break
             }
             if !everConnected, Date() >= attemptDeadline {
-                finishInitialHandshakeTimeout(generation: generation)
+                await finishInitialHandshakeTimeout(generation: generation)
                 break
             }
             if await retryBackoff(generation: generation) { break }
@@ -440,9 +552,12 @@ public actor LinkConnection: Connection {
         }
     }
 
-    private func finishInitialHandshakeTimeout(generation: Int) {
+    private func finishInitialHandshakeTimeout(generation: Int) async {
         finishHandshake(.timeout)
         terminalError = .timeout
+        if ownsSignaling {
+            await signaling.close()
+        }
         setStatus(.closed)
         shouldRun = false
         if runGeneration == generation {
@@ -476,7 +591,11 @@ public actor LinkConnection: Connection {
                 race.install(continuation)
                 let connectTask = Task {
                     do {
-                        try await signaling.connect()
+                        if let timed = signaling as? any TimeoutAwareConnecting {
+                            try await timed.connect(within: timeout)
+                        } else {
+                            try await signaling.connect()
+                        }
                         race.finish(.success(()))
                     } catch {
                         race.finish(.failure(error))
@@ -497,34 +616,119 @@ public actor LinkConnection: Connection {
         }
     }
 
+    static func relayCredentials(
+        from signaling: any Connection
+    ) async throws -> EdgeRelayCredentials? {
+        guard let source = signaling as? any RelayCredentialsDelivering else {
+            return nil
+        }
+        return try await source.relayCredentials()
+    }
+
+    static func relayCredentials(
+        from signaling: any Connection,
+        within timeout: Duration
+    ) async throws -> EdgeRelayCredentials? {
+        guard let source = signaling as? any RelayCredentialsDelivering else {
+            return nil
+        }
+        if timeout <= .zero {
+            throw ConnectionError.timeout
+        }
+        if let timed = source as? any TimeoutAwareRelayCredentialsDelivering {
+            return try await timed.relayCredentials(within: timeout)
+        }
+        let race = RelayCredentialRace()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<EdgeRelayCredentials, Error>) in
+                race.install(continuation)
+                let fetchTask = Task {
+                    do {
+                        let result = try await source.relayCredentials()
+                        race.finish(.success(result))
+                    } catch let error as ConnectionError {
+                        race.finish(.failure(error))
+                    } catch {
+                        race.finish(.failure(ConnectionError.mapped(from: error)))
+                    }
+                }
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                    } catch {
+                        return
+                    }
+                    race.finish(.failure(ConnectionError.timeout))
+                }
+                race.setTasks([fetchTask, timeoutTask])
+            }
+        } onCancel: {
+            race.finish(.failure(CancellationError()))
+        }
+    }
+
     private func runAttempt(timeout attemptTimeout: Duration) async -> ConnectionError {
         welcomed = false
         probeInFlight = false
-        let client = LinkClient(config: LinkConfig(clientName: clientName))
+        let deadline = Date().addingTimeInterval(Self.seconds(attemptTimeout))
+        let relayCredentials: EdgeRelayCredentials?
+        do {
+            guard let remaining = Self.remaining(until: deadline) else {
+                return .timeout
+            }
+            relayCredentials = try await Self.relayCredentials(
+                from: signaling,
+                within: remaining
+            )
+        } catch let error as ConnectionError {
+            return error
+        } catch is CancellationError {
+            return .closed
+        } catch {
+            return ConnectionError.mapped(from: error)
+        }
+        guard let remaining = Self.remaining(until: deadline) else {
+            return .timeout
+        }
+        let relay = relayCredentials.map { credentials in
+            LinkRelayCredentials(
+                hostId: credentials.hostID,
+                deviceId: credentials.deviceID,
+                urls: credentials.urls,
+                username: credentials.username,
+                credential: credentials.credential,
+                ttl: credentials.ttl
+            )
+        }
+        let allocationTimeout = remaining < Self.maximumAllocationTimeout
+            ? remaining
+            : Self.maximumAllocationTimeout
+        let allocationMillis = max(1, UInt64(Self.seconds(allocationTimeout) * 1000))
+        let config = LinkConfig(
+            clientName: clientName,
+            relay: relay,
+            connectTimeoutMs: allocationMillis
+        )
+        let client = clientFactory(config)
         let (stream, continuation) = AsyncStream.makeStream(of: LinkEvent.self)
         let listenerBridge = LinkListenerBridge(continuation)
         client.setListener(listener: listenerBridge)
         if let video {
             client.startVideo(listener: video)
         }
+        let signalingAdapter = LinkClientSignalingAdapter(client: client)
         let signalingBridge = LinkSignaling(
             connection: signaling,
-            client: client
+            client: signalingAdapter
         ) { error in
             continuation.yield(.failure(error))
         }
-        let signer = UnusedHandshakeSigner()
-        do {
-            try client.connect(signaling: signalingBridge, signer: signer)
-        } catch {
-            continuation.finish()
-            client.close()
-            return Self.mapLinkError(error)
-        }
+        let signer: any HandshakeSigner = handshakeSigner ?? UnusedHandshakeSigner()
         let attempt = LinkAttempt(
             client: client,
             listenerBridge: listenerBridge,
             signalingBridge: signalingBridge,
+            signalingAdapter: signalingAdapter,
             signer: signer,
             video: video,
             continuation: continuation
@@ -539,21 +743,42 @@ public actor LinkConnection: Connection {
                     await self?.handle(event, token: token)
                 }
             }
+            let timeout = Self.remaining(until: deadline) ?? .zero
             attempt.timeoutTask = Task { [weak self] in
                 do {
-                    try await Task.sleep(for: attemptTimeout)
+                    try await Task.sleep(for: timeout)
                 } catch {
                     return
                 }
                 guard !Task.isCancelled else { return }
                 await self?.handshakeTimedOut(token: token)
             }
+            Task.detached { [weak self] in
+                let result: Result<Void, Error>
+                do {
+                    try client.connect(signaling: signalingBridge, signer: signer)
+                    result = .success(())
+                } catch {
+                    result = .failure(error)
+                }
+                await self?.connectFinished(result, token: token)
+            }
+        }
+    }
+
+    private func connectFinished(_ result: Result<Void, Error>, token: UUID) {
+        guard let attempt = currentAttempt, attempt.token == token else { return }
+        if case .failure(let error) = result {
+            terminateAttempt(attempt, error: Self.mapLinkError(error))
         }
     }
 
     private func handshakeTimedOut(token: UUID) async {
         guard let attempt = currentAttempt, attempt.token == token, !welcomed else { return }
         terminateAttempt(attempt, error: .timeout)
+        if ownsSignaling {
+            await signaling.close()
+        }
     }
 
     private func terminateAttempt(_ attempt: LinkAttempt, error: ConnectionError) {
@@ -578,6 +803,7 @@ public actor LinkConnection: Connection {
         case .state(.connecting):
             break
         case .state(.connected):
+            attempt.linkConnected = true
             guard !welcomed, !probeInFlight else { break }
             probeInFlight = true
             Task { [weak self] in
@@ -599,6 +825,7 @@ public actor LinkConnection: Connection {
         case .failure(let error):
             terminateAttempt(attempt, error: error)
         case .text(_, let text):
+            guard attempt.linkConnected else { return }
             do {
                 let frame = try FrameCodec.decode(text)
                 handle(frame: frame)
@@ -653,6 +880,9 @@ public actor LinkConnection: Connection {
             pruneDeliveredSeqs(around: event.s)
             emit(.frame(.evt(event)))
             releasePendingSync(for: event.s)
+        case .welcome:
+            // The link authenticates the host and LinkConnection emits its own welcome.
+            return
         default:
             emit(.frame(frame))
         }

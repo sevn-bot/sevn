@@ -727,6 +727,8 @@ class PushRegistration(Base):
     )
     pubkey_x25519: Mapped[str | None] = mapped_column(String, nullable=True)
     token: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Plan 0090 D5: the Live Activity push token, registered separately from the alert token.
+    activity_token: Mapped[str | None] = mapped_column(String, nullable=True)
     platform: Mapped[str] = mapped_column(String, nullable=False, default="web")
     created_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(_IsoDateTime, nullable=False)

@@ -831,11 +831,15 @@ public func FfiConverterTypeLinkClient_lift(_ handle: UInt64) throws -> LinkClie
 
 public struct LinkConfig: Equatable, Hashable {
     public var clientName: String
+    public var relay: LinkRelayCredentials?
+    public var connectTimeoutMs: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(clientName: String) {
+    public init(clientName: String, relay: LinkRelayCredentials? = nil, connectTimeoutMs: UInt64? = nil) {
         self.clientName = clientName
+        self.relay = relay
+        self.connectTimeoutMs = connectTimeoutMs
     }
 
     
@@ -854,12 +858,16 @@ public struct FfiConverterTypeLinkConfig: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkConfig {
         return
             try LinkConfig(
-                clientName: FfiConverterString.read(from: &buf)
+                clientName: FfiConverterString.read(from: &buf), 
+                relay: FfiConverterOptionTypeLinkRelayCredentials.read(from: &buf), 
+                connectTimeoutMs: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: LinkConfig, into buf: inout [UInt8]) {
         FfiConverterString.write(value.clientName, into: &buf)
+        FfiConverterOptionTypeLinkRelayCredentials.write(value.relay, into: &buf)
+        FfiConverterOptionUInt64.write(value.connectTimeoutMs, into: &buf)
     }
 }
 
@@ -876,6 +884,76 @@ public func FfiConverterTypeLinkConfig_lift(_ buf: RustBuffer) throws -> LinkCon
 #endif
 @Sendable public func FfiConverterTypeLinkConfig_lower(_ value: LinkConfig) -> RustBuffer {
     return FfiConverterTypeLinkConfig.lower(value)
+}
+
+
+public struct LinkRelayCredentials: Equatable, Hashable {
+    public var hostId: String
+    public var deviceId: String
+    public var urls: [String]
+    public var username: String
+    public var credential: String
+    public var ttl: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(hostId: String, deviceId: String, urls: [String], username: String, credential: String, ttl: UInt64) {
+        self.hostId = hostId
+        self.deviceId = deviceId
+        self.urls = urls
+        self.username = username
+        self.credential = credential
+        self.ttl = ttl
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LinkRelayCredentials: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinkRelayCredentials: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkRelayCredentials {
+        return
+            try LinkRelayCredentials(
+                hostId: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                urls: FfiConverterSequenceString.read(from: &buf), 
+                username: FfiConverterString.read(from: &buf), 
+                credential: FfiConverterString.read(from: &buf), 
+                ttl: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LinkRelayCredentials, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.hostId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterSequenceString.write(value.urls, into: &buf)
+        FfiConverterString.write(value.username, into: &buf)
+        FfiConverterString.write(value.credential, into: &buf)
+        FfiConverterUInt64.write(value.ttl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkRelayCredentials_lift(_ buf: RustBuffer) throws -> LinkRelayCredentials {
+    return try FfiConverterTypeLinkRelayCredentials.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeLinkRelayCredentials_lower(_ value: LinkRelayCredentials) -> RustBuffer {
+    return FfiConverterTypeLinkRelayCredentials.lower(value)
 }
 
 
@@ -1910,6 +1988,54 @@ public func FfiConverterCallbackInterfaceVideoListener_lift(_ handle: UInt64) th
 #endif
 @Sendable public func FfiConverterCallbackInterfaceVideoListener_lower(_ v: VideoListener) -> UInt64 {
     return FfiConverterCallbackInterfaceVideoListener.lower(v)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt64: FfiConverterRustBuffer {
+    typealias SwiftType = UInt64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLinkRelayCredentials: FfiConverterRustBuffer {
+    typealias SwiftType = LinkRelayCredentials?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLinkRelayCredentials.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLinkRelayCredentials.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
 }
 
 #if swift(>=5.8)

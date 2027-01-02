@@ -149,6 +149,7 @@ class Hub:
     async def emit(self, type: str, entity: str, payload: Mapping[str, object]) -> Event:
         event = await self.outbox.append(type, entity, payload, op=_current_op())
         await self._fanout(_event_frame(event))
+        await self._notify_event(event)
         return event
 
     def stage_op_result(self, session: AsyncSession, result: Mapping[str, object]) -> None:
@@ -163,6 +164,13 @@ class Hub:
     async def relay(self, event: Event) -> None:
         """Fan out an event that was already committed with the turn."""
         await self._fanout(_event_frame(event))
+        await self._notify_event(event)
+
+    async def _notify_event(self, event: Event) -> None:
+        if event.type in {"turn.started", "turn.waiting", "turn.finished", "agent.updated"}:
+            from sevn.notify import schedule_live_activity_update
+
+            await schedule_live_activity_update(self, event.type)
 
     def tick(self, kind: str, key: str, data: Mapping[str, object]) -> None:
         self._ticks.add(kind, key, _as_json_object(data))

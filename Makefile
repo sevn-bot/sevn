@@ -1,7 +1,7 @@
 # W0 toolchain. Later waves append targets; they do not rename these.
 # pytest exits 5 when it collects nothing. The empty skeleton treats that as success.
 
-.PHONY: setup format lint typecheck test test-host test-web test-link test-link-ios test-edge test-apple build-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link build-xcframework
+.PHONY: setup format lint typecheck test test-host test-web test-link test-link-ios test-edge test-apple test-ios-archive build-apple db-heads ci-fast ci contracts contracts-check e2e dev build-web build build-link build-xcframework
 
 PYTEST_ARGS ?=
 RUN_MARKED ?=
@@ -83,10 +83,15 @@ test-link-ios: build-xcframework
 test-apple: build-xcframework
 	@if [ ! -f apps/apple/Sevn.xcodeproj/project.pbxproj ]; then echo "skip: apple not present"; exit 0; fi; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "skip: apple needs macOS"; exit 0; fi; \
+	apps/apple/scripts/tests/test_testflight.sh && \
 	cargo build --manifest-path link/Cargo.toml --bin sevn-link && \
 	SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_RUN_MARKED="$(RUN_MARKED)" TEST_RUNNER_SEVN_LIVE="$(LIVE)" xcodebuild test -project apps/apple/Sevn.xcodeproj -scheme Sevn-macOS -destination 'platform=macOS' -skipPackagePluginValidation -skipMacroValidation CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= && \
 	$(MAKE) --no-print-directory build-apple && \
-	apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app
+	apps/apple/scripts/tests/test_bundle.sh apps/apple/build/Build/Products/Release/Sevn.app && \
+	$(MAKE) --no-print-directory test-link-ios
+
+test-ios-archive:
+	apps/apple/scripts/tests/test_ios_archive.sh
 
 build-apple: build-xcframework
 	@if [ ! -d apps/apple ]; then echo "skip: apple not present"; exit 0; fi; \

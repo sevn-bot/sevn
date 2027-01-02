@@ -1,0 +1,80 @@
+name: release-ios
+
+# Plan 0090 D8: manual dispatch only. Archives, signs with the App Store Connect API key
+# and uploads to TestFlight. Secrets live only in the protected ios-signing environment;
+# the workflow never prints or writes them into the repository.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-ios:
+    if: startsWith(github.ref, 'refs/tags/v')
+    environment: ios-signing
+    permissions:
+      contents: read
+      actions: read
+    runs-on: macos-15
+    steps:
+      - name: Require a protected release environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/ios-signing" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true and
+              any(.protection_rules[]; .type == "required_reviewers" and
+                (.reviewers | length) > 0)' >/dev/null
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: false
+          python-version: "3.13"
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+
+      - name: Select an Xcode 16.4 toolchain
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+
+      - name: Build the sevn-link XCFramework
+        run: link/scripts/build_xcframework.sh
+
+      - name: Validate the release script
+        run: bash -n apps/apple/scripts/testflight.sh && bash -n apps/apple/scripts/tests/test_ios_archive.sh
+
+      - name: Archive, sign and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_TEAM_ID: ${{ secrets.ASC_TEAM_ID }}
+          IOS_DIST_CERT_P12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_MARKETING_VERSION: ${{ github.ref_name }}
+          IOS_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          # A tag ref (refs/tags/vX.Y.Z) is required, or set IOS_MARKETING_VERSION from a tag.
+          version="${IOS_MARKETING_VERSION#v}"
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "dispatch this workflow from a release tag (vX.Y.Z)" >&2
+            exit 2
+          fi
+          apps/apple/scripts/testflight.sh

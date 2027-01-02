@@ -757,6 +757,68 @@ class PairingStartResult(BaseModel):
     expires_at: datetime
 
 
+class FilesUploadParams(BaseModel):
+    """Upload one shared file into a bot's workspace (plan 0090 D6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=160)
+    mime: str = Field(min_length=1, max_length=120)
+    data: str
+    op_id: str | None = None
+
+
+class FilesUploadResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attachment_id: str
+    path: str
+    size: int
+
+
+class FilesUploadBeginParams(BaseModel):
+    """Start a chunked shared-file upload (plan 0090 D6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bot_id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=160)
+    mime: str = Field(min_length=1, max_length=120)
+    size: int | None = Field(default=None, ge=0)
+    op_id: str | None = None
+
+
+class FilesUploadBeginResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str
+    received: int
+    chunk_size: int
+
+
+class FilesUploadAppendParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str = Field(min_length=1, max_length=128)
+    data: str
+    op_id: str | None = None
+
+
+class FilesUploadAppendResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str
+    received: int
+
+
+class FilesUploadFinishParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    upload_id: str = Field(min_length=1, max_length=128)
+    op_id: str | None = None
+
+
 class PushRegisterParams(BaseModel):
     """Register this device's push key / APNs token with the host (plan 0080 D7)."""
 
@@ -769,6 +831,23 @@ class PushRegisterParams(BaseModel):
 
 
 class PushRegisterResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str
+    registered: bool = True
+
+
+class PushRegisterActivityParams(BaseModel):
+    """Register this device's Live Activity push token with the host (plan 0090 D5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=64)
+    activity_token: str = Field(min_length=1, max_length=512)
+    op_id: str | None = None
+
+
+class PushRegisterActivityResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     device_id: str
@@ -1139,6 +1218,15 @@ METHODS: dict[str, MethodSpec] = {
         _spec("system.info", SystemInfoParams, SystemInfoResult, mutating=False),
         _spec("files.read", WorkspacePath, FilePreview, mutating=False),
         _spec("files.list", WorkspacePath, FilesList, mutating=False),
+        _spec("files.upload", FilesUploadParams, FilesUploadResult, mutating=True),
+        _spec("files.upload_begin", FilesUploadBeginParams, FilesUploadBeginResult, mutating=True),
+        _spec(
+            "files.upload_append",
+            FilesUploadAppendParams,
+            FilesUploadAppendResult,
+            mutating=True,
+        ),
+        _spec("files.upload_finish", FilesUploadFinishParams, FilesUploadResult, mutating=True),
         _spec("history.read", HistoryParams, HistoryResult, mutating=False),
         _spec("system.ping", SystemPingParams, SystemPingResult, mutating=True),
         _spec("link.offer", LinkOfferParams, LinkOfferResult, mutating=False),
@@ -1199,6 +1287,12 @@ METHODS: dict[str, MethodSpec] = {
         _spec("devices.revoke", DevicesRevokeParams, DeviceRecord, mutating=True),
         _spec("devices.self", DevicesSelfParams, DeviceRecord, mutating=False),
         _spec("push.register", PushRegisterParams, PushRegisterResult, mutating=True),
+        _spec(
+            "push.register_activity",
+            PushRegisterActivityParams,
+            PushRegisterActivityResult,
+            mutating=True,
+        ),
         _spec("device_grants.list", DeviceGrantsListParams, DeviceGrantsListResult, mutating=False),
         _spec("device_grants.grant", DeviceGrantParams, DeviceGrantRecord, mutating=True),
         _spec("device_grants.revoke", DeviceGrantRevokeParams, DeviceGrantRecord, mutating=True),

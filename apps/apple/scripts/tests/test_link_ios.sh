@@ -116,6 +116,8 @@ run_xcodebuild() {
 # Boot while the tests compile, so most of the start-up work is done by then.
 xcrun simctl bootstatus "$udid" -b >"$home/boot.log" 2>&1 &
 boot_pid=$!
+# Build once so package build-tool plugins (A2UI codegen) run under the custom derived path.
+run_xcodebuild build
 run_xcodebuild build-for-testing
 booted=0
 wait "$boot_pid" || booted=$?

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SevnContracts
 
@@ -209,6 +210,32 @@ public actor WebSocketFrameTransport: FrameTransport {
     }
 }
 
+/// Paired-device WebSocket authentication (plan 0090 D2, 0055 D3).
+public struct DeviceAuthConfiguration: Sendable {
+    public let deviceID: String
+    public let expectedHostID: String
+    public let hostPublicKey: Data
+    public let hostFingerprint: String
+    public let deviceKey: DeviceSigningKey
+    public let origin: String
+
+    public init(
+        deviceID: String,
+        expectedHostID: String,
+        hostPublicKey: Data,
+        hostFingerprint: String,
+        deviceKey: DeviceSigningKey,
+        origin: String
+    ) {
+        self.deviceID = deviceID
+        self.expectedHostID = expectedHostID
+        self.hostPublicKey = hostPublicKey
+        self.hostFingerprint = hostFingerprint
+        self.deviceKey = deviceKey
+        self.origin = origin
+    }
+}
+
 /// `SevnKit.Connection` (D3): WebSocket to `ws://127.0.0.1:<port>/ws` with the token file.
 public actor WebSocketConnection: Connection {
     private let url: URL
@@ -216,11 +243,14 @@ public actor WebSocketConnection: Connection {
     private let client: String
     private let device: String
     private let caps: [String]
+    private let deviceAuth: DeviceAuthConfiguration?
     private let transportFactory: @Sendable (URL) -> any FrameTransport
     private let reconnectBaseMillis: UInt64
     private let reconnectMaxMillis: UInt64
     private let handshakeTimeout: Duration
     private let requestTimeout: Duration
+    private let handshakeTimeoutProvider: (@Sendable () -> Duration)?
+    private let requestTimeoutProvider: (@Sendable (String) -> Duration)?
 
     private var currentStatus: ConnectionStatus = .idle
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
@@ -254,19 +284,25 @@ public actor WebSocketConnection: Connection {
         reconnectMaxMillis: UInt64 = 10_000,
         profileError: HostProfileError? = nil,
         handshakeTimeout: Duration = .seconds(10),
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        deviceAuth: DeviceAuthConfiguration? = nil,
+        handshakeTimeoutProvider: (@Sendable () -> Duration)? = nil,
+        requestTimeoutProvider: (@Sendable (String) -> Duration)? = nil
     ) {
         self.url = url
         self.tokenProvider = tokenProvider
         self.client = client
         self.device = device
         self.caps = caps
+        self.deviceAuth = deviceAuth
         self.transportFactory = transportFactory
         self.reconnectBaseMillis = reconnectBaseMillis
         self.reconnectMaxMillis = reconnectMaxMillis
         self.profileError = profileError
         self.handshakeTimeout = handshakeTimeout
         self.requestTimeout = requestTimeout
+        self.handshakeTimeoutProvider = handshakeTimeoutProvider
+        self.requestTimeoutProvider = requestTimeoutProvider
     }
 
     public init(
@@ -280,7 +316,9 @@ public actor WebSocketConnection: Connection {
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000,
         handshakeTimeout: Duration = .seconds(10),
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        handshakeTimeoutProvider: (@Sendable () -> Duration)? = nil,
+        requestTimeoutProvider: (@Sendable (String) -> Duration)? = nil
     ) {
         let url = URL(string: profile.url) ?? URL(string: "ws://127.0.0.1:8787/ws")!
         let source = profile.tokenSource
@@ -298,7 +336,9 @@ public actor WebSocketConnection: Connection {
             reconnectMaxMillis: reconnectMaxMillis,
             profileError: validationError,
             handshakeTimeout: handshakeTimeout,
-            requestTimeout: requestTimeout
+            requestTimeout: requestTimeout,
+            handshakeTimeoutProvider: handshakeTimeoutProvider,
+            requestTimeoutProvider: requestTimeoutProvider
         )
     }
 
@@ -314,7 +354,9 @@ public actor WebSocketConnection: Connection {
         reconnectBaseMillis: UInt64 = 500,
         reconnectMaxMillis: UInt64 = 10_000,
         handshakeTimeout: Duration = .seconds(10),
-        requestTimeout: Duration = .seconds(30)
+        requestTimeout: Duration = .seconds(30),
+        handshakeTimeoutProvider: (@Sendable () -> Duration)? = nil,
+        requestTimeoutProvider: (@Sendable (String) -> Duration)? = nil
     ) {
         self.init(
             url: url,
@@ -326,7 +368,9 @@ public actor WebSocketConnection: Connection {
             reconnectBaseMillis: reconnectBaseMillis,
             reconnectMaxMillis: reconnectMaxMillis,
             handshakeTimeout: handshakeTimeout,
-            requestTimeout: requestTimeout
+            requestTimeout: requestTimeout,
+            handshakeTimeoutProvider: handshakeTimeoutProvider,
+            requestTimeoutProvider: requestTimeoutProvider
         )
     }
 
@@ -447,7 +491,7 @@ public actor WebSocketConnection: Connection {
         nextID += 1
         let req = Req(id: id, m: method, p: body)
         let text = try FrameCodec.encode(.req(req))
-        let timeout = requestTimeout
+        let timeout = requestTimeoutProvider?(method) ?? requestTimeout
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONObject, Error>) in
             pending[id] = continuation
             requestTimeoutTasks[id] = Task { [weak self] in
@@ -496,21 +540,35 @@ public actor WebSocketConnection: Connection {
                 await self?.receiveLoop(transport)
             }
             do {
-                let token: String
-                do {
-                    token = try await tokenProvider()
-                } catch {
-                    throw Self.tokenConfigurationError(error)
+                if let deviceAuth {
+                    let hello = Hello(
+                        caps: caps,
+                        client: client,
+                        device: deviceAuth.deviceID,
+                        last_seq: lastSeq,
+                        origin: deviceAuth.origin,
+                        proto: [1, 1]
+                    )
+                    try await transport.send(try FrameCodec.encode(.hello(hello)))
+                } else {
+                    let token: String
+                    do {
+                        token = try await tokenProvider()
+                    } catch {
+                        throw Self.tokenConfigurationError(error)
+                    }
+                    let hello = Hello(
+                        caps: caps,
+                        client: client,
+                        device: device,
+                        last_seq: lastSeq,
+                        proto: [1, 1]
+                    )
+                    try await transport.send(try FrameCodec.encode(.hello(hello)))
+                    try await transport.send(
+                        try FrameCodec.encode(.authToken(AuthToken(token: token)))
+                    )
                 }
-                let hello = Hello(
-                    caps: caps,
-                    client: client,
-                    device: device,
-                    last_seq: lastSeq,
-                    proto: [1, 1]
-                )
-                try await transport.send(try FrameCodec.encode(.hello(hello)))
-                try await transport.send(try FrameCodec.encode(.authToken(AuthToken(token: token))))
                 try await waitForWelcome()
                 attempt = 0
                 await recvTask.value
@@ -581,7 +639,7 @@ public actor WebSocketConnection: Connection {
     private func waitForWelcome() async throws {
         if welcomed { return }
         if let receiveFailure { throw receiveFailure }
-        let timeout = handshakeTimeout
+        let timeout = handshakeTimeoutProvider?() ?? handshakeTimeout
         let timeoutTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: timeout)
@@ -653,7 +711,11 @@ public actor WebSocketConnection: Connection {
                 finishHandshake(nil)
             }
             emit(.frame(.welcome(welcome)))
-        case .challenge:
+        case .challenge(let challenge):
+            if let deviceAuth, !welcomed {
+                await answerDeviceChallenge(challenge, auth: deviceAuth)
+                return
+            }
             emit(.frame(frame))
             shouldRun = false
             setStatus(.unauthorized)
@@ -684,6 +746,55 @@ public actor WebSocketConnection: Connection {
              .deviceCancel, .deviceResult, .streamOpen, .streamClose, .req,
              .hello, .authToken, .authDevice:
             emit(.frame(frame))
+        }
+    }
+
+    private func answerDeviceChallenge(
+        _ challenge: Challenge,
+        auth: DeviceAuthConfiguration
+    ) async {
+        guard challenge.host == auth.expectedHostID,
+              let nonce = try? Base64URL.decode(challenge.nonce),
+              nonce.count == 32,
+              let signature = try? Base64URL.decode(challenge.host_sig),
+              let hostKey = try? Curve25519.Signing.PublicKey(rawRepresentation: auth.hostPublicKey) else {
+            await failDeviceAuth()
+            return
+        }
+        let challengeMessage = HandshakeVectorLayout.challengeMessage(
+            nonce: nonce,
+            origin: auth.origin
+        )
+        guard hostKey.isValidSignature(signature, for: challengeMessage) else {
+            await failDeviceAuth()
+            return
+        }
+        let authMessage = HandshakeVectorLayout.authMessage(
+            nonce: nonce,
+            origin: auth.origin,
+            hostFingerprint: auth.hostFingerprint
+        )
+        guard let deviceSignature = try? auth.deviceKey.sign(authMessage),
+              let transport = currentTransport else {
+            await failDeviceAuth()
+            return
+        }
+        do {
+            let frame = AuthDevice(device_sig: Base64URL.encode(deviceSignature))
+            try await transport.send(try FrameCodec.encode(.authDevice(frame)))
+            emit(.frame(.challenge(challenge)))
+        } catch {
+            await failDeviceAuth()
+        }
+    }
+
+    private func failDeviceAuth() async {
+        shouldRun = false
+        setStatus(.unauthorized)
+        finishHandshake(.unauthorized)
+        failPending(ConnectionError.unauthorized)
+        if let transport = currentTransport {
+            await transport.close(code: 1000, reason: "unauthorized")
         }
     }
 

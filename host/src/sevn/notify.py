@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Literal
 
-from sevn.api.push import dispatch_notifications
+from sevn.api.push import (
+    dispatch_live_activity_all,
+    dispatch_notifications,
+    has_live_activity_tokens,
+    live_activity_state,
+)
+from sevn.config import Settings
 from sevn.decisions.base import redact_text
 from sevn.decisions.jev import score_value
 from sevn.log import logger
@@ -108,5 +115,52 @@ async def publish_turn_notification(
             seq=event.seq,
         )
     )
+    _push_tasks.add(task)
+    task.add_done_callback(_push_task_done)
+
+
+_live_activity_tail: asyncio.Task[None] | None = None
+
+
+async def _dispatch_live_activity(
+    hub: Hub,
+    *,
+    event: str,
+    state: dict[str, object],
+    previous: asyncio.Task[None] | None,
+) -> None:
+    if previous is not None:
+        await asyncio.gather(previous, return_exceptions=True)
+    await dispatch_live_activity_all(hub, event=event, state=state)
+
+
+async def schedule_live_activity_update(hub: Hub, event_type: str) -> None:
+    """Capture current running-agent state and queue an ordered Live Activity refresh.
+
+    This runs inside ``Hub.emit``/``Hub.relay`` after the event is durable, so any
+    failure here (configuration, database, or scheduling) is logged and swallowed:
+    the optional Live Activity feature must never fail a turn event.
+    """
+    global _live_activity_tail
+    if event_type not in {"turn.started", "turn.waiting", "turn.finished", "agent.updated"}:
+        return
+    state: dict[str, object] | None = None
+    with suppress(Exception):
+        if Settings.load().edge.url is None:
+            return
+        if not await has_live_activity_tokens():
+            return
+        state = await live_activity_state()
+    if state is None:
+        return
+    event = "end" if state.get("running_count") == 0 else "update"
+    previous = _live_activity_tail
+    if previous is not None and previous.get_loop() is not asyncio.get_running_loop():
+        # A new event loop (tests, or a restarted host in-process) cannot await the old task.
+        previous = None
+    task = asyncio.create_task(
+        _dispatch_live_activity(hub, event=event, state=state, previous=previous)
+    )
+    _live_activity_tail = task
     _push_tasks.add(task)
     task.add_done_callback(_push_task_done)

@@ -16,6 +16,7 @@ services:
       APNS_KEY_ID: ${APNS_KEY_ID:-}
       APNS_TEAM_ID: ${APNS_TEAM_ID:-}
       APNS_TOPIC: ${APNS_TOPIC:-}
+      APNS_LIVE_ACTIVITY_TOPIC: ${APNS_LIVE_ACTIVITY_TOPIC:-}
       APNS_BASE_URL: ${APNS_BASE_URL:-https://api.push.apple.com}
     volumes:
       - ./app:/app:ro
