@@ -12,7 +12,7 @@
 # regular API, not the Codex CLI. The model defaults to openai/gpt-5.6-terra;
 # set the MERGECRAFT_AGENTS_SDK_MODEL repository variable to change it. Without
 # the secret the backup is skipped.
-# The pin is the v0.1.0a7 release commit; its action.yml pins the signed reviewer
+# The pin is the v0.1.0a10 release commit; its action.yml pins the signed reviewer
 # image by digest. Bump it with docs/upgrade.md in alexhawat/mergeCraft.
 #
 # The pull_request event keeps repository secrets out of fork runs. The
@@ -158,7 +158,7 @@ jobs:
         # A failure here hands the review to the backup below; the last step
         # fails the job when no run produced a review.
         continue-on-error: true
-        uses: alexhawat/mergeCraft@ca65b4c95c7afbbefa58033cea1b31b1197d0372 # v0.1.0a7
+        uses: alexhawat/mergeCraft@ed2987f083efb4db735b19dc01755a67e61caa52 # v0.1.0a10
         with:
           prompt: >
             ${{ github.event_name == 'pull_request'
@@ -180,7 +180,7 @@ jobs:
           timeout: 40m
         env:
           # Keep equal to the uses: commit above. The container cannot read it.
-          MERGECRAFT_ACTION_SHA: ca65b4c95c7afbbefa58033cea1b31b1197d0372
+          MERGECRAFT_ACTION_SHA: ed2987f083efb4db735b19dc01755a67e61caa52
           LLM_PROVIDER_9: opencode-go
           OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
 
@@ -223,7 +223,7 @@ jobs:
         id: review_opencode_go_backup
         if: steps.decide_go.outputs.need == 'true'
         continue-on-error: true
-        uses: alexhawat/mergeCraft@ca65b4c95c7afbbefa58033cea1b31b1197d0372 # v0.1.0a7
+        uses: alexhawat/mergeCraft@ed2987f083efb4db735b19dc01755a67e61caa52 # v0.1.0a10
         with:
           prompt: >
             ${{ github.event_name == 'pull_request'
@@ -241,7 +241,7 @@ jobs:
           status_checks: enabled
           timeout: 40m
         env:
-          MERGECRAFT_ACTION_SHA: ca65b4c95c7afbbefa58033cea1b31b1197d0372
+          MERGECRAFT_ACTION_SHA: ed2987f083efb4db735b19dc01755a67e61caa52
           LLM_PROVIDER_9: opencode-go
           OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_10_API_KEY }}
 
@@ -268,7 +268,7 @@ jobs:
         if: steps.decide.outputs.need == 'true'
         run: |
           python3 -I -m venv "${RUNNER_TEMP}/mergecraft-sdk"
-          "${RUNNER_TEMP}/mergecraft-sdk/bin/pip" install --quiet 'mergecraft-action[agents]==0.1.0a7'
+          "${RUNNER_TEMP}/mergecraft-sdk/bin/pip" install --quiet 'mergecraft-action[agents]==0.1.0a10'
 
       # Sees OPENAI_API_KEY but no GitHub token; the post step below is the reverse.
       - name: Review with the OpenAI Agents SDK (backup)

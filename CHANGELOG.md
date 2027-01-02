@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- CI: mergeCraft reviews run v0.1.0a10. It refuses web search up front, so a review no longer breaks off when the model asks for one. With `review.coverage.onIncomplete: warn`, a change that was not read in full is no longer approved.
 - Web: finish an MCP server sign-in only on the host that started it, refuse a used or expired sign-in link, and clear its code from the address bar right away.
 - Runtime handoff: leave messages hidden from the conversation out of the packet a new runtime gets.
 - CI: a macOS connection test no longer fails when the runner stalls. Its second connect ran under the same 60 ms limit as the timeout it checks, and now tries again when that connect times out too.
