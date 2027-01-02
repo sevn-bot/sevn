@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Routines: one made with `sevn routine create`, or along with a new bot, starts within 30 seconds of its time while the host runs. The scheduler used to sleep until another routine changed or the next known run came up.
 - Devices: "Always allow for this bot" stores the permission together with the answer, so a Deny that gets in first leaves no permission behind. When two answers to one request arrive at once, only the first counts.
+- Docker images: fix the known vulnerabilities that have an update. The Ubuntu image installs Ubuntu's pending security updates and drops an unused copy of pip, and the Debian image ships pip 26.3.1.
 - Chat: keep ordinary words such as "risk-management-strategy" or "Bearer authentication" in messages and answers. They used to be replaced with `«redacted»`. Saved secrets and real key shapes are still removed.
 - Routines: accept `@daily`, `@weekly` and the other short schedule forms, and count the upcoming runs of interval and one-time routines on the Upcoming panel.
 - Deleting a bot also deletes the secrets saved for it and its agents. If the secret store refuses, the bot stays.
