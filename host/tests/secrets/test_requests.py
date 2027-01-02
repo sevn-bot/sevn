@@ -135,6 +135,66 @@ async def test_scope_agent_deleted_when_agent_done(tmp_path, monkeypatch):
         assert_absent(secret, reply)
 
 
+@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("scope", ["bot", "agent"])
+async def test_deleting_a_bot_deletes_its_secrets(tmp_path, monkeypatch, scope, purge):
+    from sevn.secrets.errors import SecretNotFound
+    from sevn.secrets.refs import backend
+
+    secret, shared = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        for owner_scope, value in (("host", shared), (scope, secret)):
+            with scripted_turn(secret_call(scope=owner_scope)):
+                bot_id, job_id = await start_turn(host, client)
+                ok(await submit(client, await pending_secret(tmp_path), value))
+                await poll_rows(
+                    tmp_path,
+                    "SELECT status FROM jobs WHERE id=?",
+                    (job_id,),
+                    lambda rows: rows[0]["status"] == "done",
+                )
+        rows = fetch_all(tmp_path, "SELECT scope, store_key FROM secret_refs")
+        keys = {row["scope"]: row["store_key"] for row in rows}
+        assert backend().get(keys[scope]) == secret
+        reply = (
+            await request(
+                client,
+                "bots.delete",
+                {"bot_id": bot_id, "purge": purge, "op_id": mint_id("op_")},
+            )
+        )[0]
+        ok(reply)
+        left = fetch_all(tmp_path, "SELECT scope FROM secret_refs")
+        assert [row["scope"] for row in left] == ["host"]
+        with pytest.raises(SecretNotFound):
+            backend().get(keys[scope])
+        assert backend().get(keys["host"]) == shared
+        assert_absent(secret, reply)
+
+
+async def test_a_bot_stays_when_its_secrets_cannot_be_deleted(tmp_path, monkeypatch):
+    from sevn.secrets import refs
+    from sevn.secrets.errors import SecretsLocked
+
+    def locked():
+        raise SecretsLocked
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        with scripted_turn(secret_call(scope="bot")):
+            bot_id, _job_id = await start_turn(host, client)
+            ok(await submit(client, await pending_secret(tmp_path), secrets.token_urlsafe(24)))
+        monkeypatch.setattr(refs, "backend", locked)
+        reply = (
+            await request(
+                client, "bots.delete", {"bot_id": bot_id, "purge": True, "op_id": mint_id("op_")}
+            )
+        )[0]
+        assert reply["e"]["code"] == "secrets_locked"
+        assert "locked" in reply["e"]["message"]
+        assert fetch_all(tmp_path, "SELECT id FROM bots WHERE id=?", (bot_id,))
+        assert fetch_all(tmp_path, "SELECT name FROM secret_refs WHERE owner_id=?", (bot_id,))
+
+
 async def test_secrets_list_never_has_values(tmp_path, monkeypatch):
     secret = secrets.token_urlsafe(24)
     async with connected(tmp_path, monkeypatch) as (host, client):

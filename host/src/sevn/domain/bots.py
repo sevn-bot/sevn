@@ -234,7 +234,10 @@ class BotService:
             return _record(row), applied
 
     async def delete(self, bot_id: str, *, purge: bool) -> str:
+        from sevn.secrets.refs import remove_bot_refs
+
         async with open_session() as session:
+            await session.execute(text("BEGIN IMMEDIATE"))
             row = await session.get(BotRow, bot_id)
             if row is None:
                 raise DomainError("not_found", "bot not found")
@@ -244,6 +247,8 @@ class BotService:
                 agent_ids = list(
                     await session.scalars(select(AgentRow.id).where(AgentRow.bot_id == bot_id))
                 )
+            # Secrets have no foreign key to the bot. If the store refuses, the bot stays.
+            await remove_bot_refs(session, bot_id)
             await session.execute(delete(BotRow).where(BotRow.id == bot_id))
             await session.commit()
         if purge:

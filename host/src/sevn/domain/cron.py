@@ -54,9 +54,14 @@ class CronSpec:
     weekdays_any: bool
 
 
+def expand(expr: str) -> str:
+    """The five-field text of ``expr``, with a short form such as ``@daily`` written out."""
+    return _MACROS.get(expr.strip().lower(), expr.strip())
+
+
 def parse(expr: str) -> CronSpec:
     """Parse ``expr``. ``ValueError`` names what is wrong."""
-    text = _MACROS.get(expr.strip().lower(), expr.strip())
+    text = expand(expr)
     if text.startswith("@"):
         raise ValueError(f"unknown schedule {expr!r}")
     fields = text.split()

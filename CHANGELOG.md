@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Chat: keep ordinary words such as "risk-management-strategy" or "Bearer authentication" in messages and answers. They used to be replaced with `«redacted»`. Saved secrets and real key shapes are still removed.
+- Routines: accept `@daily`, `@weekly` and the other short schedule forms, and count the upcoming runs of interval and one-time routines on the Upcoming panel.
+- Deleting a bot also deletes the secrets saved for it and its agents. If the secret store refuses, the bot stays.
+- Host control: the audit log records the old and new value of each changed setting, not only its name.
+- MCP Apps: a tool call that worked stays successful when its app cannot be loaded or saved. The error used to make the model run the tool again.
 - CI: mergeCraft reviews pull requests into `test` only, and the review is no longer required on `main`. A promotion is the sum of pull requests already reviewed on their way into `test`; the reviewer is shown at most 50,000 lines of it, so its review could never pass. This replaces the earlier instruction to read the whole diff on promotions.
 - CI: an edge pairing test waits for the second cancel message instead of pausing a fixed 50 ms, which was too short on a slow runner.
 - CI: mergeCraft reviews run v0.1.0a10. It refuses web search up front, so a review no longer breaks off when the model asks for one. With `review.coverage.onIncomplete: warn`, a change that was not read in full is no longer approved.
