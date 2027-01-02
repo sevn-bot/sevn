@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from contextlib import asynccontextmanager
 
 import pytest
 from support.http_app import running_app
@@ -85,14 +86,16 @@ async def test_apps_resource_fetch_timeout_and_size_limit(tmp_path, monkeypatch,
         assert problem in str(caught.value).lower() or "large" in str(caught.value).lower()
 
 
-async def test_registry_tool_result_attaches_real_mcp_resource(tmp_path, monkeypatch):
+@asynccontextmanager
+async def panel_tool(tmp_path, monkeypatch):
+    """A running turn that is allowed to call the real fixture server's ``panel`` tool."""
     import sys
 
     from sevn.domain.agents import AgentService
     from sevn.domain.bots import BotService
-    from sevn.mcp.toolsets import call_remote, discover_tools
+    from sevn.mcp.toolsets import discover_tools
     from sevn.tools.registry import TurnDeps
-    from support.chat import connected, fetch_all, insert_job, insert_turn, mint_id, ok, request
+    from support.chat import connected, insert_job, insert_turn, mint_id, ok, request
     from support.repo import repo_root
 
     async with connected(tmp_path, monkeypatch) as (_, client):
@@ -140,15 +143,60 @@ async def test_registry_tool_result_attaches_real_mcp_resource(tmp_path, monkeyp
         [allowed] = await McpRegistry().allowed(bot.id)
         tools = await discover_tools(bot.id, allowed, agent_id=agent.id)
         panel = next(tool for tool in tools if tool.name == "panel")
-        result = await call_remote(
-            bot.id, panel, {}, deps=TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id=turn)
-        )
+        yield panel, TurnDeps(bot_id=bot.id, agent_id=agent.id, turn_id=turn)
+
+
+async def test_registry_tool_result_attaches_real_mcp_resource(tmp_path, monkeypatch):
+    from sevn.mcp.toolsets import call_remote
+    from support.chat import fetch_all
+
+    async with panel_tool(tmp_path, monkeypatch) as (panel, deps):
+        result = await call_remote(deps.bot_id, panel, {}, deps=deps)
         assert "Opened the fixture panel" in result.model_dump_json()
         assert HTML not in result.model_dump_json()
         [entry] = fetch_all(tmp_path, "SELECT id, html FROM mcp_app_attachments")
         assert entry["html"] == HTML
-        [message] = fetch_all(tmp_path, "SELECT parts FROM messages WHERE turn_id=?", (turn,))
+        [message] = fetch_all(
+            tmp_path, "SELECT parts FROM messages WHERE turn_id=?", (deps.turn_id,)
+        )
         assert entry["id"] in message["parts"]
+
+
+@pytest.mark.parametrize("problem", ["resource", "timeout", "database"])
+async def test_app_failure_keeps_the_successful_tool_result(tmp_path, monkeypatch, problem):
+    """The tool already ran: an error here would make the model run it a second time."""
+    from sevn.genui import mcp_apps
+    from sevn.log import logger
+    from sevn.mcp import toolsets
+
+    canary = secrets.token_urlsafe(24)
+    real_store = toolsets.store_ui_resource
+
+    async def read_app(_session, _uri):
+        if problem == "timeout":
+            await asyncio.sleep(10)
+        raise RuntimeError(canary)
+
+    async def store(**kwargs):
+        if problem == "database":
+            raise OSError(canary)
+        return await real_store(**kwargs)
+
+    async with panel_tool(tmp_path, monkeypatch) as (panel, deps):
+        monkeypatch.setattr(mcp_apps, "RESOURCE_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(toolsets, "read_app", read_app)
+        monkeypatch.setattr(toolsets, "store_ui_resource", store)
+        lines = []
+        sink = logger.add(lines.append, level="DEBUG")
+        try:
+            result = await toolsets.call_remote(deps.bot_id, panel, {}, deps=deps)
+        finally:
+            logger.remove(sink)
+    assert not result.is_error
+    assert "Opened the fixture panel" in result.model_dump_json()
+    logged = "".join(lines)
+    assert "MCP App" in logged
+    assert canary not in logged
 
 
 async def test_attachment_read_checks_session_message_and_bot(tmp_path, monkeypatch):

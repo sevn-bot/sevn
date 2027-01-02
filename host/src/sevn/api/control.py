@@ -1,6 +1,7 @@
 """Owner controls and durable permission audits."""
 
 import asyncio
+import json
 
 from sevn.api.errors import raise_protocol
 from sevn.config import HostControlSettings, Settings
@@ -97,6 +98,7 @@ async def _apply(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
             detail={
                 "fields": ",".join(sorted(params.patch.model_fields_set)),
                 "level": after.profile.level,
+                **_changes(before, after, params.patch.model_fields_set),
             },
             outcome="pending",
         )
@@ -112,6 +114,16 @@ async def _apply(ctx: Ctx, params: ControlSetParams) -> ProfileResult:
         await session.commit()
     await ctx.hub.emit("audit", "host", {"action": "control.set", "level": after.profile.level})
     return after
+
+
+def _changes(before: ProfileResult, after: ProfileResult, fields: set[str]) -> dict[str, str]:
+    """The effective value of each patched field, before and after, as JSON or plain text."""
+    values: dict[str, str] = {}
+    for when, result in (("before", before), ("after", after)):
+        profile_values = result.profile.model_dump(mode="json", include=fields)
+        for field, value in profile_values.items():
+            values[f"{field}.{when}"] = value if isinstance(value, str) else json.dumps(value)
+    return values
 
 
 @method("audit.list", params=AuditListParams, result=AuditPage, mutating=False, scope="owner")

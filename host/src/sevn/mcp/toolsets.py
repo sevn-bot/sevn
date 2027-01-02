@@ -16,7 +16,7 @@ from pydantic_core import SchemaValidator, core_schema
 
 from sevn.contracts.mcp import ServerRecord
 from sevn.genui.mcp_apps import MCP_APP_MIME, McpAppError, resource_uri, store_ui_resource
-from sevn.log import redact_string
+from sevn.log import logger, redact_string
 from sevn.mcp.registry import McpRegistry
 from sevn.secrets.redact_tools import redact_tool_result
 from sevn.tools.case_guard import in_case, not_run
@@ -76,31 +76,51 @@ async def call_remote(
         # The host cannot tell what an upstream tool changes, so an eval case calls none.
         answer = types.TextContent(type="text", text=not_run(tool.exposed.name))
         return types.CallToolResult(content=[answer], is_error=False)
-    async with (
-        asyncio.timeout(60),
-        McpRegistry().open(
-            bot_id,
-            tool.server_id,
-            agent_id=deps.agent_id if deps is not None else None,
-        ) as session,
-    ):
-        result = await session.call_tool(tool.name, args)
-        uri = resource_uri(result.meta) or resource_uri(tool.exposed.meta)
-        if uri is not None and deps is not None and deps.turn_id and not result.is_error:
-            from sevn.runtime.worker import current
+    result: types.CallToolResult | None = None
+    try:
+        async with (
+            asyncio.timeout(60),
+            McpRegistry().open(
+                bot_id,
+                tool.server_id,
+                agent_id=deps.agent_id if deps is not None else None,
+            ) as session,
+        ):
+            result = await session.call_tool(tool.name, args)
+            if deps is not None and not result.is_error:
+                await _attach_app(session, tool, result, deps)
+    except Exception as exc:
+        if result is None:
+            raise
+        # The tool has already run. An error here would make the model run it again.
+        logger.warning("MCP App or connection close failed after a tool call: {}", _reason(exc))
+    return types.CallToolResult.model_validate(redact_tool_result(result))
 
-            async def read_resource(target: str) -> str:
-                return await read_app(session, target)
 
-            worker = current()
-            await store_ui_resource(
-                uri=uri,
-                agent_id=deps.agent_id,
-                turn_id=deps.turn_id,
-                read_resource=read_resource,
-                hub=worker.hub if worker is not None else None,
-            )
-        return types.CallToolResult.model_validate(redact_tool_result(result))
+def _reason(exc: Exception) -> str:
+    """The error's code or type. Its text may hold data from the server."""
+    return exc.code if isinstance(exc, McpAppError) else type(exc).__name__
+
+
+async def _attach_app(
+    session: ClientSession, tool: RemoteTool, result: types.CallToolResult, deps: TurnDeps
+) -> None:
+    uri = resource_uri(result.meta) or resource_uri(tool.exposed.meta)
+    if uri is None or not deps.turn_id:
+        return
+    from sevn.runtime.worker import current
+
+    async def read_resource(target: str) -> str:
+        return await read_app(session, target)
+
+    worker = current()
+    await store_ui_resource(
+        uri=uri,
+        agent_id=deps.agent_id,
+        turn_id=deps.turn_id,
+        read_resource=read_resource,
+        hub=worker.hub if worker is not None else None,
+    )
 
 
 async def read_app(session: ClientSession, uri: str) -> str:

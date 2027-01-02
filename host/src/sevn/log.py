@@ -18,13 +18,26 @@ from sevn.secrets.registry import registered_secrets
 if TYPE_CHECKING:
     from loguru import Record
 
+_GITHUB_KEY = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}")
+_SLACK_KEY = re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}")
+_AWS_KEY = re.compile(r"AKIA[0-9A-Z]{16}")
 _PATTERNS = (
     re.compile(r"sk-ant-[A-Za-z0-9_-]{16,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
+    _GITHUB_KEY,
+    _SLACK_KEY,
     re.compile(r"Bearer\s+\S{8,}"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),
+    _AWS_KEY,
+)
+# Chat text holds ordinary words the broad log patterns also match: "risk-management-strategy"
+# contains "sk-", and "Bearer authentication" looks like a header. Here "sk-" must start a
+# word, and a bearer value needs a digit or the length of a token.
+_MESSAGE_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"),
+    _GITHUB_KEY,
+    _SLACK_KEY,
+    re.compile(r"Bearer\s+(?=\S*\d|\S{24})\S{8,}"),
+    _AWS_KEY,
 )
 # A share link is a bearer URL: /share/<id>/<secret>. uvicorn's access log
 # writes the path, so the secret segment is masked wherever a path is logged.
@@ -47,11 +60,15 @@ _PRETTY = (
 _managed_sinks: list[int] = []
 
 
-def _redact_text(text: str, secrets: tuple[tuple[str, str], ...]) -> str:
+def _redact_text(
+    text: str,
+    secrets: tuple[tuple[str, str], ...],
+    patterns: tuple[re.Pattern[str], ...] = _PATTERNS,
+) -> str:
     for value, name in secrets:
         if value in text:
             text = text.replace(value, f"«redacted:{name}»")
-    for pattern in _PATTERNS:
+    for pattern in patterns:
         text = pattern.sub("«redacted»", text)
     return _SHARE_PATH.sub(r"\1«redacted»", text)
 
@@ -85,6 +102,11 @@ def _exception_text(record: Record, secrets: tuple[tuple[str, str], ...]) -> str
 def redact_string(text: str) -> str:
     """Apply the log redaction rules to one string outside a log record."""
     return _redact_text(text, registered_secrets())
+
+
+def redact_message(text: str) -> str:
+    """Redact a chat message: registered secrets and key shapes, but not ordinary words."""
+    return _redact_text(text, registered_secrets(), _MESSAGE_PATTERNS)
 
 
 def contains_secret(text: str) -> bool:
@@ -222,6 +244,7 @@ __all__ = [
     "logger",
     "patch_record",
     "redact",
+    "redact_message",
     "redact_string",
     "setup",
 ]

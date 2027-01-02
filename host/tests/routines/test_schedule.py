@@ -61,3 +61,26 @@ def test_dst_nonexistent_and_repeated_times(start: str, expected: str) -> None:
     assert schedule.next_cron_run(
         "30 2 * * *", "Europe/Amsterdam", datetime.fromisoformat(start)
     ) == (datetime.fromisoformat(expected))
+
+
+@pytest.mark.parametrize(
+    ("macro", "cron"),
+    [
+        ("@hourly", "0 * * * *"),
+        ("@daily", "0 0 * * *"),
+        ("@midnight", "0 0 * * *"),
+        (" @Weekly ", "0 0 * * 0"),
+        ("@monthly", "0 0 1 * *"),
+        ("@yearly", "0 0 1 1 *"),
+    ],
+)
+def test_cron_macros_are_accepted(macro: str, cron: str) -> None:
+    schedule = import_module("sevn.routines.schedule")
+    assert schedule.validate_cron(macro) == cron
+
+
+@pytest.mark.parametrize("bad", ["@fortnightly", "@", "daily@25:00", "sometimes@09:00"])
+def test_unknown_macros_and_presets_are_rejected(bad: str) -> None:
+    schedule = import_module("sevn.routines.schedule")
+    with pytest.raises(ValueError, match="invalid cron"):
+        schedule.validate_cron(bad)
