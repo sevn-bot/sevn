@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from acp import run_agent, update_agent_message_text
+from acp import run_agent, update_agent_message_text, update_agent_thought_text
 from acp.schema import (
     AgentCapabilities,
     InitializeResponse,
@@ -76,7 +76,12 @@ class FixtureAgent:
                 ],
             )
             self.note("permission-result", outcome=outcome.model_dump(mode="json"))
-        await self.client.session_update(session_id, update_agent_message_text("fixture ACP reply"))
+        # A test picks the reply by writing it between << and >>.
+        _, marked, said = text.partition("<<")
+        reply = said.partition(">>")[0] if marked else "fixture ACP reply"
+        if marked:
+            await self.client.session_update(session_id, update_agent_thought_text(reply))
+        await self.client.session_update(session_id, update_agent_message_text(reply))
         if "hold" in text and "steer" not in text:
             await self.cancelled.wait()
             self.cancelled.clear()

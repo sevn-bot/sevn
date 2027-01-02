@@ -172,6 +172,35 @@ async def test_deleting_a_bot_deletes_its_secrets(tmp_path, monkeypatch, scope, 
         assert_absent(secret, reply)
 
 
+@pytest.mark.parametrize("end", ["delete", "done"])
+async def test_a_rotation_prompt_ends_with_its_agent(tmp_path, monkeypatch, end):
+    """Answering it later must not store a secret for an agent that is over."""
+    from sevn.domain.agents import AgentService
+
+    async with connected(tmp_path, monkeypatch) as (host, client):
+        with scripted_turn(secret_call(scope="agent")):
+            bot_id, job_id = await start_turn(host, client)
+            ok(await submit(client, await pending_secret(tmp_path), secrets.token_urlsafe(24)))
+            [job] = await poll_rows(
+                tmp_path,
+                "SELECT agent_id, status FROM jobs WHERE id=?",
+                (job_id,),
+                lambda rows: rows[0]["status"] == "done",
+            )
+        agent_id = job["agent_id"]
+        params = {"name": "demo-key", "scope": "agent", "owner_id": agent_id}
+        frame, _ = await request(client, "secrets.rotate", {**params, "op_id": mint_id("op_")})
+        rotation = ok(frame)["request_id"]
+        if end == "done":
+            await AgentService().set_status(agent_id, "done")
+        else:
+            params = {"bot_id": bot_id, "purge": False, "op_id": mint_id("op_")}
+            ok((await request(client, "bots.delete", params))[0])
+        late = await submit(client, rotation, secrets.token_urlsafe(24))
+        assert error_body(late) == {"code": "not_found", "message": "secret request not found"}
+        assert not fetch_all(tmp_path, "SELECT name FROM secret_refs")
+
+
 async def test_a_bot_stays_when_its_secrets_cannot_be_deleted(tmp_path, monkeypatch):
     from sevn.secrets import refs
     from sevn.secrets.errors import SecretsLocked

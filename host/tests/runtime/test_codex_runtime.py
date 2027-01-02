@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -125,6 +126,21 @@ async def test_events_mapped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         events = [event async for event in _events(runtime, bot, agent, "hello")]
         assert [event.text for event in events if event.kind == "text_delta"] == ["fixture reply"]
         assert events[-1].kind == "turn_finished"
+
+
+async def test_reply_keeps_words_and_loses_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from sevn.secrets.registry import register
+
+    secret = secrets.token_urlsafe(24)
+    register("fixture", secret)
+    words = "a risk-management-strategy-draft, Bearer authentication is standard"
+    async with _case(tmp_path, monkeypatch) as (runtime, bot, agent, _, _):
+        prompt = f"<<{words} {secret}>>"
+        events = [event async for event in _events(runtime, bot, agent, prompt)]
+    for kind in ("text_delta", "thinking_delta"):
+        assert [event.text for event in events if event.kind == kind] == [
+            f"{words} «redacted:fixture»"
+        ]
 
 
 async def test_context_transfer_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

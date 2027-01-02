@@ -44,7 +44,7 @@ from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord, BotService
 from sevn.domain.session import open_session
 from sevn.domain.workspace import placed
-from sevn.log import redact_string
+from sevn.log import redact_message, redact_string
 from sevn.mcp_bridge.server import open_bridge
 from sevn.protocol.hub import Hub
 from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext, requested_model
@@ -84,7 +84,7 @@ class _Client:
             if isinstance(update.content, TextContentBlock):
                 kind = "text_delta" if isinstance(update, AgentMessageChunk) else "thinking_delta"
                 self.events.put_nowait(
-                    RuntimeEvent(kind=kind, text=redact_string(update.content.text))
+                    RuntimeEvent(kind=kind, text=redact_message(update.content.text))
                 )
             return
         if isinstance(update, ToolCallStart):

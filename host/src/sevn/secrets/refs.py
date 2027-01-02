@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import ColumnElement, and_, delete, or_, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
@@ -95,28 +95,32 @@ def delete_backend(store: SecretBackend, key: str) -> None:
 
 
 async def remove_agent_refs(session: AsyncSession, agent_id: str) -> None:
-    await _remove_refs(session, SecretRef.scope == "agent", SecretRef.owner_id == agent_id)
+    await _remove_owned(session, "agent", [agent_id])
 
 
 async def remove_bot_refs(session: AsyncSession, bot_id: str) -> None:
     """Delete the secrets of a bot and of its agents. Call it before the rows are deleted."""
-    agents = select(Agent.id).where(Agent.bot_id == bot_id)
-    await _remove_refs(
-        session,
-        or_(
-            and_(SecretRef.scope == "bot", SecretRef.owner_id == bot_id),
-            and_(SecretRef.scope == "agent", SecretRef.owner_id.in_(agents)),
-        ),
-    )
-    # A rotation prompt has no agent, so nothing cascades to it. Saving into it
-    # later would store a secret for a bot that is gone.
+    await _remove_owned(session, "bot", [bot_id])
+    await _remove_owned(session, "agent", select(Agent.id).where(Agent.bot_id == bot_id))
+
+
+async def _remove_owned(
+    session: AsyncSession, scope: SecretScope, owners: list[str] | Select[str]
+) -> None:
+    # A rotation prompt names no agent, so nothing cascades to it. Answering it
+    # later would store a secret for an owner that is gone.
     await session.execute(
-        delete(SecretRequest).where(SecretRequest.scope == "bot", SecretRequest.owner_id == bot_id)
+        delete(SecretRequest).where(
+            SecretRequest.scope == scope,
+            SecretRequest.owner_id.in_(owners),
+            SecretRequest.agent_id.is_(None),
+        )
     )
-
-
-async def _remove_refs(session: AsyncSession, *where: ColumnElement[bool]) -> None:
-    rows = list(await session.scalars(select(SecretRef).where(*where)))
+    rows = list(
+        await session.scalars(
+            select(SecretRef).where(SecretRef.scope == scope, SecretRef.owner_id.in_(owners))
+        )
+    )
     if not rows:
         return
     store = await asyncio.to_thread(backend)

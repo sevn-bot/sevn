@@ -10,7 +10,7 @@ from sqlalchemy import case, not_, select
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.session import open_session
-from sevn.log import redact_string
+from sevn.log import redact_message
 from sevn.runtime.turn_store import finished_before, has_archive
 from sevn.store.models import Message, Turn
 
@@ -22,9 +22,9 @@ _INSTRUCTIONS = "\n\nInstructions\n"
 
 
 def build_transfer(*, messages: Sequence[str], work_steps: Sequence[str], instructions: str) -> str:
-    steps = redact_string("\n".join(work_steps))[-2000:]
-    instructions = redact_string(instructions)[:2000]
-    history = [redact_string(message) for message in messages]
+    steps = redact_message("\n".join(work_steps))[-2000:]
+    instructions = redact_message(instructions)[:2000]
+    history = [redact_message(message) for message in messages]
     base = _BUDGET - len(_RECENT + _OLDER + _WORK + _INSTRUCTIONS)
     recent_limit = base - 4000 - len(steps) - len(instructions)
     recent: list[str] = []
@@ -82,7 +82,7 @@ async def steering_for(agent: AgentRecord, turn_id: str) -> list[str]:
             )
             .order_by(Message.created_at, Message.id)
         )
-        return [redact_string(text) for message in found if (text := _text(message))]
+        return [redact_message(text) for message in found if (text := _text(message))]
 
 
 async def transfer_for(agent: AgentRecord, bot: BotRecord, turn_id: str) -> str:
