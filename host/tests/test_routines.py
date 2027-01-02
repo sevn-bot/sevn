@@ -704,3 +704,27 @@ async def test_a_paused_bot_has_no_runs_ahead(
     item = next(entry for entry in body["upcoming"] if entry["id"] == routine["id"])
     assert item["runs_next_7d"] == 0
     assert body["projection_7d_usd"] == 0
+
+
+async def test_runs_ahead_follow_the_trigger_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interval and one-time routines have no cron text, and still have runs ahead."""
+    load_modules(*_MODULES)
+    now = datetime.now(UTC)
+    async with connected(tmp_path, monkeypatch) as (_host, client):
+        bot_id = await _bot(client, "Timer")
+        every = await _create(
+            client, bot_id, name="Every", schedule="", trigger_kind="interval", interval_s=6 * 3600
+        )
+        for name, days in (("Soon", 2), ("Later", 20)):
+            once_at = (now + timedelta(days=days)).isoformat()
+            await _create(
+                client, bot_id, name=name, schedule="", trigger_kind="once", once_at=once_at
+            )
+        await _routine_turn(tmp_path, every["id"], bot_id, now - timedelta(days=1), cost=0.5)
+        body = ok(await _call(client, "fleet.overview"))
+    ahead = {item["name"]: item["runs_next_7d"] for item in body["upcoming"]}
+    # The first run is six hours after creation, a moment after ``now`` was read.
+    assert ahead == {"Every": 28, "Soon": 1, "Later": 0}
+    assert body["projection_7d_usd"] == pytest.approx(0.5 * 28)

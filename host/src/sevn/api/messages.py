@@ -19,7 +19,7 @@ from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.jobs import page_messages
 from sevn.domain.routing import RoutedMessage, deliver, reroute
-from sevn.log import redact_string
+from sevn.log import redact_message
 from sevn.observability.spans import job_span
 from sevn.protocol.registry import Ctx, method
 from sevn.runtime.worker import current
@@ -35,7 +35,7 @@ from sevn.store.db import utcnow
 )
 async def messages_send(ctx: Ctx, params: MessagesSendParams) -> MessagesSendResult:
     job_id = new_id("job_")
-    safe_text = redact_string(params.text)
+    safe_text = redact_message(params.text)
     message = RoutedMessage(
         text=safe_text,
         author="user",
