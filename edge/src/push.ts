@@ -387,6 +387,107 @@ function liveActivityTopic(env: EdgeEnv): string {
   return "bot.sevn.app.push-type.liveactivity";
 }
 
+const MAX_APNS_ERROR_BODY = 8 * 1024;
+
+const APNS_KNOWN_REASONS = new Set([
+  "BadCollapseId",
+  "BadDeviceToken",
+  "BadExpirationDate",
+  "BadMessageId",
+  "BadPriority",
+  "BadTopic",
+  "DeviceTokenNotForTopic",
+  "DuplicateHeaders",
+  "IdleTimeout",
+  "MissingDeviceToken",
+  "MissingTopic",
+  "PayloadEmpty",
+  "TopicDisallowed",
+  "BadCertificate",
+  "BadCertificateEnvironment",
+  "ExpiredProviderToken",
+  "Forbidden",
+  "InvalidProviderToken",
+  "MissingProviderToken",
+  "BadPath",
+  "MethodNotAllowed",
+  "PayloadTooLarge",
+  "TooManyProviderTokenUpdates",
+  "TooManyRequests",
+  "InternalServerError",
+  "ServiceUnavailable",
+  "Shutdown",
+  "Unregistered",
+]);
+
+/** Read the bounded APNs error reason, tolerating a missing, oversized or invalid body. */
+export async function readApnsReason(
+  response: Response,
+): Promise<string | null> {
+  const body = response.body;
+  if (body === null) {
+    return null;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > MAX_APNS_ERROR_BODY) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // stream already cancelled or released
+    }
+  }
+  const raw = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    raw.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
+    if (typeof parsed !== "object" || parsed === null) {
+      return null;
+    }
+    const reason = (parsed as Record<string, unknown>).reason;
+    return typeof reason === "string" ? reason : null;
+  } catch {
+    return null;
+  }
+}
+
+export function knownApnsReason(reason: string | null): string | null {
+  return reason !== null && APNS_KNOWN_REASONS.has(reason) ? reason : null;
+}
+
+export function apnsHostStatus(status: number, reason: string | null): number {
+  if (status === 410) {
+    return 410;
+  }
+  if (status === 400 && reason === "BadDeviceToken") {
+    return 410;
+  }
+  return 502;
+}
+
 /** Send one sealed Live Activity update through APNs (plan 0090 D5). */
 export async function sendApnsLiveActivity(
   env: EdgeEnv,

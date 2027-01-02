@@ -67,7 +67,40 @@ DEFAULT_TURN_URLS = (
 _HEX = re.compile(r"^[0-9a-f]{64}$")
 APNS_JWT_REFRESH_S = 40 * 60
 _APNS_JWT_CACHE: dict[str, tuple[int, str]] = {}
-_ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code"})
+MAX_APNS_ERROR_BODY = 8 * 1024
+APNS_KNOWN_REASONS = frozenset(
+    {
+        "BadCollapseId",
+        "BadDeviceToken",
+        "BadExpirationDate",
+        "BadMessageId",
+        "BadPriority",
+        "BadTopic",
+        "DeviceTokenNotForTopic",
+        "DuplicateHeaders",
+        "IdleTimeout",
+        "MissingDeviceToken",
+        "MissingTopic",
+        "PayloadEmpty",
+        "TopicDisallowed",
+        "BadCertificate",
+        "BadCertificateEnvironment",
+        "ExpiredProviderToken",
+        "Forbidden",
+        "InvalidProviderToken",
+        "MissingProviderToken",
+        "BadPath",
+        "MethodNotAllowed",
+        "PayloadTooLarge",
+        "TooManyProviderTokenUpdates",
+        "TooManyRequests",
+        "InternalServerError",
+        "ServiceUnavailable",
+        "Shutdown",
+        "Unregistered",
+    }
+)
+_ALLOWED_LOG_FIELDS = frozenset({"host_id", "route_id", "peer", "status", "code", "reason"})
 
 
 def _ws_frame_too_large(raw: str) -> bool:
@@ -559,6 +592,28 @@ async def _send_apns_live_activity(
         )
 
 
+def _apns_failure_reason(response: httpx.Response) -> str | None:
+    content = response.content
+    if not content or len(content) > MAX_APNS_ERROR_BODY:
+        return None
+    try:
+        parsed = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    reason = parsed.get("reason")
+    return reason if isinstance(reason, str) else None
+
+
+def _apns_host_status(status: int, reason: str | None) -> int:
+    if status == 410:
+        return 410
+    if status == 400 and reason == "BadDeviceToken":
+        return 410
+    return 502
+
+
 def create_app(
     *,
     db_path: Path | None = None,
@@ -833,10 +888,15 @@ def create_app(
                 log_event("push.apns_failed", host_id=host_id, status=502)
                 return JSONResponse({"error": "apns_failed"}, status_code=502)
             if response.status_code >= 400:
-                log_event("push.apns_failed", host_id=host_id, status=response.status_code)
-                status_code = (
-                    response.status_code if response.status_code in {400, 404, 410} else 502
-                )
+                reason = _apns_failure_reason(response)
+                fields: dict[str, object] = {
+                    "host_id": host_id,
+                    "status": response.status_code,
+                }
+                if reason in APNS_KNOWN_REASONS:
+                    fields["reason"] = reason
+                log_event("push.apns_failed", **fields)
+                status_code = _apns_host_status(response.status_code, reason)
                 return JSONResponse({"error": "apns_failed"}, status_code=status_code)
         log_event("push.queued", host_id=host_id, status=202)
         return JSONResponse({"queued": True}, status_code=202)

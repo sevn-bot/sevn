@@ -9,8 +9,11 @@ import { MAX_HOOK_BODY } from "./hooks.ts";
 import { HostDO } from "./host_do.ts";
 import { log } from "./log.ts";
 import {
+  apnsHostStatus,
+  knownApnsReason,
   parseActivityRequest,
   parsePushRequest,
+  readApnsReason,
   sendApns,
   sendApnsLiveActivity,
 } from "./push.ts";
@@ -188,14 +191,17 @@ async function handlePush(request: Request, env: EdgeEnv): Promise<Response> {
         return json({ error: "invalid_envelope" }, 400);
       }
       if (!response.ok) {
+        const reason = await readApnsReason(response);
+        const loggedReason = knownApnsReason(reason);
         log("push.apns_failed", {
           host_id: hostAuth.hostId,
           status: response.status,
+          ...(loggedReason !== null ? { reason: loggedReason } : {}),
         });
-        const status = [400, 404, 410].includes(response.status)
-          ? response.status
-          : 502;
-        return json({ error: "apns_failed" }, status);
+        return json(
+          { error: "apns_failed" },
+          apnsHostStatus(response.status, reason),
+        );
       }
     } catch {
       log("push.apns_failed", { host_id: hostAuth.hostId, status: 502 });

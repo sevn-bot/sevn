@@ -596,6 +596,166 @@ test("push dispatches sealed envelopes to APNs with a bearer JWT", async () => {
   }
 });
 
+test("push maps APNs failures to 410 only for 410 and BadDeviceToken and redacts unknown reasons", async () => {
+  const pair = (await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const pemBegin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+  const pemEnd = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+  const b64 = Buffer.from(pkcs8).toString("base64");
+  const pem = `${pemBegin}\n${b64.match(/.{1,64}/g)?.join("\n") ?? b64}\n${pemEnd}\n`;
+  let responseStatus = 400;
+  let responseBody = "{}";
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      requests.push(req.url ?? "");
+      res.writeHead(responseStatus, { "content-type": "application/json" });
+      res.end(responseBody);
+    });
+  });
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    server.close();
+    throw new Error("fake APNs server has no port");
+  }
+  const pushEnv = await createEdgeEnv({
+    APNS_BASE_URL: `http://127.0.0.1:${address.port}`,
+    APNS_KEY_P8: pem,
+    APNS_KEY_ID: "key123",
+    APNS_TEAM_ID: "team123",
+    APNS_TOPIC: "app.sevn.test",
+  });
+  try {
+    const key = await newEd25519();
+    await pushEnv.kv.put(HOST_ID, key.pubkey);
+    const cases: {
+      status: number;
+      body: string;
+      expected: number;
+      knownReason: string | null;
+    }[] = [
+      {
+        status: 410,
+        body: '{"reason":"Unregistered"}',
+        expected: 410,
+        knownReason: "Unregistered",
+      },
+      {
+        status: 400,
+        body: '{"reason":"BadDeviceToken"}',
+        expected: 410,
+        knownReason: "BadDeviceToken",
+      },
+      {
+        status: 400,
+        body: '{"reason":"DeviceTokenNotForTopic"}',
+        expected: 502,
+        knownReason: "DeviceTokenNotForTopic",
+      },
+      {
+        status: 400,
+        body: '{"reason":"BadTopic"}',
+        expected: 502,
+        knownReason: "BadTopic",
+      },
+      {
+        status: 400,
+        body: '{"reason":"PayloadTooLarge"}',
+        expected: 502,
+        knownReason: "PayloadTooLarge",
+      },
+      {
+        status: 404,
+        body: '{"reason":"BadPath"}',
+        expected: 502,
+        knownReason: "BadPath",
+      },
+      {
+        status: 400,
+        body: '{"reason":"FutureAppleReason"}',
+        expected: 502,
+        knownReason: null,
+      },
+      { status: 400, body: "not-json", expected: 502, knownReason: null },
+      { status: 400, body: "", expected: 502, knownReason: null },
+      { status: 400, body: "x".repeat(9000), expected: 502, knownReason: null },
+    ];
+    const tokens: string[] = [];
+    for (const [index, item] of cases.entries()) {
+      responseStatus = item.status;
+      responseBody = item.body;
+      const token = `apns-token-${index}-secret`;
+      tokens.push(token);
+      const envelope = {
+        v: 1,
+        kid: "dev_phone",
+        ts: 1800000000,
+        exp: 1800003600,
+        n: b64uLocal(new Uint8Array(24)),
+        ct: b64uLocal(new Uint8Array(32)),
+      };
+      const body = JSON.stringify({
+        device_id: "dev_phone",
+        token,
+        envelope,
+      });
+      const ts = Math.floor(Date.now() / 1000);
+      const before = requests.length;
+      const response = await pushEnv.mf.dispatchFetch(
+        "http://edge.example/v1/push",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "X-Sevn-Host": HOST_ID,
+            "X-Sevn-Ts": String(ts),
+            "X-Sevn-Sig": await signEd25519(
+              key.privateKey,
+              await pushMessage(HOST_ID, ts, text(body)),
+            ),
+          },
+          body,
+        },
+      );
+      expect(response.status, `${item.status} ${item.body.slice(0, 40)}`).toBe(
+        item.expected,
+      );
+      const started = Date.now();
+      while (requests.length === before) {
+        if (Date.now() - started > 3000) {
+          throw new Error("fake APNs server received no request");
+        }
+        await sleep(10);
+      }
+    }
+    await sleep(50);
+    const logs = pushEnv.logs();
+    for (const token of tokens) {
+      expect(logs).not.toContain(token);
+    }
+    expect(logs).toContain('"reason":"Unregistered"');
+    expect(logs).toContain('"reason":"BadDeviceToken"');
+    expect(logs).toContain('"reason":"DeviceTokenNotForTopic"');
+    expect(logs).toContain('"reason":"BadTopic"');
+    expect(logs).toContain('"reason":"PayloadTooLarge"');
+    expect(logs).not.toContain("FutureAppleReason");
+    expect(logs).not.toContain("xxxx");
+  } finally {
+    await pushEnv.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 function b64uLocal(bytes: Uint8Array): string {
   let value = "";
   for (const byte of bytes) {
