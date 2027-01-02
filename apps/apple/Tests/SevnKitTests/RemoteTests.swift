@@ -556,6 +556,275 @@ final class RemoteTests: XCTestCase {
         }
     }
 
+    func testEdgeURLPathPrefixIsPreservedForPairingSignallingAndTurn() throws {
+        let cases: [(edge: String, prefix: String)] = [
+            ("https://edge.example", ""),
+            ("https://edge.example/", ""),
+            ("https://edge.example/sevn", "/sevn"),
+            ("https://edge.example/sevn/", "/sevn"),
+            ("https://edge.example/edge/sevn/", "/edge/sevn"),
+            ("https://edge.example/my%20edge", "/my%20edge"),
+            ("https://edge.example/my%20edge/", "/my%20edge"),
+        ]
+        for item in cases {
+            let edgeURL = try XCTUnwrap(URL(string: item.edge), item.edge)
+            let peerURL = try EdgeWebSocketPairingClient.peerURL(
+                edgeURL: edgeURL,
+                hostID: "host_prefix"
+            )
+            XCTAssertEqual(
+                peerURL.absoluteString,
+                "wss://edge.example\(item.prefix)/v1/peer/host_prefix",
+                "pairing URL for \(item.edge)"
+            )
+            let request = try EdgePeerSignallingConnection.relayRequest(
+                edgeURL: edgeURL,
+                hostID: "host_prefix",
+                deviceID: "dev_prefix"
+            )
+            XCTAssertEqual(
+                request.url?.absoluteString,
+                "https://edge.example\(item.prefix)/v1/turn",
+                "TURN URL for \(item.edge)"
+            )
+            XCTAssertEqual(
+                peerURL.absoluteString,
+                "wss://edge.example\(item.prefix)/v1/peer/host_prefix",
+                "peer URL and TURN URL must use the same prefix for \(item.edge)"
+            )
+        }
+    }
+
+    func testProfileSaveAndReloadKeepsEdgeURLPathPrefix() throws {
+        let (store, directory) = makePairStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hostKey = DeviceSigningKey()
+        let rawEdgeURL = "https://edge.example/nested/sevn%20edge/"
+        let profile = RemoteHostProfile(
+            hostID: "host_edge_prefix",
+            name: "Edge prefix",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge_prefix",
+            scope: .member,
+            edgeURL: rawEdgeURL
+        )
+        try store.save([profile])
+        let loaded = try store.load()
+        XCTAssertEqual(loaded, [profile])
+        let edgeURL = try XCTUnwrap(loaded.first?.resolvedEdgeURL)
+        XCTAssertEqual(edgeURL.absoluteString, rawEdgeURL)
+        let peerURL = try EdgeWebSocketPairingClient.peerURL(
+            edgeURL: edgeURL,
+            hostID: profile.hostID
+        )
+        XCTAssertEqual(
+            peerURL.absoluteString,
+            "wss://edge.example/nested/sevn%20edge/v1/peer/host_edge_prefix"
+        )
+        let request = try EdgePeerSignallingConnection.relayRequest(
+            edgeURL: edgeURL,
+            hostID: profile.hostID,
+            deviceID: profile.deviceID
+        )
+        XCTAssertEqual(
+            request.url?.absoluteString,
+            "https://edge.example/nested/sevn%20edge/v1/turn"
+        )
+    }
+
+    private func nextPairingMessage(_ state: PairingReceiveState) async -> String? {
+        await withCheckedContinuation { continuation in
+            state.install(UUID(), continuation)
+        }
+    }
+
+    func testPairingReceiveQueueDeliversAllQueuedMessagesBeforeRemoteEnd() async {
+        let state = PairingReceiveState()
+        state.enqueue("one")
+        state.enqueue("two")
+        state.enqueue("three")
+        state.finish()
+        let first = await nextPairingMessage(state)
+        let second = await nextPairingMessage(state)
+        let third = await nextPairingMessage(state)
+        let end = await nextPairingMessage(state)
+        XCTAssertEqual(first, "one")
+        XCTAssertEqual(second, "two")
+        XCTAssertEqual(third, "three")
+        XCTAssertNil(end, "queued messages must be delivered before the end sentinel")
+        let afterEnd = await nextPairingMessage(state)
+        XCTAssertNil(afterEnd)
+    }
+
+    func testPairingReceiveQueueLocalCloseDiscardsQueuedMessages() async {
+        let state = PairingReceiveState()
+        state.enqueue("discarded")
+        state.close()
+        let value = await nextPairingMessage(state)
+        XCTAssertNil(value, "local close must discard queued messages")
+    }
+
+    func testPairingReceiveQueueIgnoresMessagesEnqueuedAfterEnd() async {
+        let state = PairingReceiveState()
+        state.enqueue("kept")
+        state.finish()
+        state.enqueue("ignored")
+        let first = await nextPairingMessage(state)
+        let second = await nextPairingMessage(state)
+        XCTAssertEqual(first, "kept")
+        XCTAssertNil(second)
+    }
+
+    func testPairingReceiveQueueEndsPendingWaiterWithNil() async {
+        let state = PairingReceiveState()
+        let value = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+            state.install(UUID(), continuation)
+            state.finish()
+        }
+        XCTAssertNil(value)
+    }
+
+    func testDirectPairingRefusalSurvivesImmediateClose() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            try:
+                await ws.recv()
+                await ws.recv()
+                await ws.send(json.dumps({"t": "error", "message": "refused"}))
+            finally:
+                await ws.close()
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let link = try PairLink.parse(
+            "sevn://pair?h=host_direct_refuse&k=fp&t=ticket&d=ws%3A%2F%2F127.0.0.1%3A\(server.port)%2Fws"
+        )
+        let hello = PairingHello(
+            ticket: "ticket",
+            devicePubkeyEd25519: "device-ed",
+            devicePubkeyX25519: "device-x",
+            deviceName: "Phone",
+            platform: "ios"
+        )
+        let client = DirectWebSocketPairingClient(
+            connectTimeout: .seconds(3),
+            replyTimeout: .seconds(3)
+        )
+        for _ in 0..<10 {
+            let outcome = try await client.pair(link: link, hello: hello)
+            XCTAssertEqual(outcome, .failed("refused"))
+        }
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgePairingRefusalSurvivesImmediateClose() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            try:
+                await ws.recv()
+                await ws.send(json.dumps({"t": "pair.reject"}))
+            finally:
+                await ws.close()
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let link = try PairLink.parse(
+            "sevn://pair?h=host_edge_refuse&k=fp&t=ticket&e=ws%3A%2F%2F127.0.0.1%3A\(server.port)"
+        )
+        let hello = PairingHello(
+            ticket: "ticket",
+            devicePubkeyEd25519: DeviceSigningKey().publicKeyBase64URL,
+            devicePubkeyX25519: DevicePushKey().publicKeyBase64URL,
+            deviceName: "Phone",
+            platform: "ios"
+        )
+        let client = EdgeWebSocketPairingClient(timeout: .seconds(3))
+        for _ in 0..<10 {
+            do {
+                _ = try await client.pair(link: link, hello: hello, nonce: Data(repeating: 7, count: 32))
+                XCTFail("expected edge pairing refusal")
+            } catch let error as DeviceIdentityError {
+                XCTAssertEqual(error, .pairingFailed("the host refused this pairing link"))
+            }
+        }
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgePeerRejectedAndRetrySurviveImmediateClose() async throws {
+        #if os(macOS)
+        func runCase(
+            kind: String,
+            expected: ConnectionError
+        ) async throws {
+            let server = try PythonWebSocketServer(script: """
+            import asyncio, json, sys, websockets
+            port = int(sys.argv[1])
+            async def handler(ws):
+                try:
+                    await ws.recv()
+                    await ws.send(json.dumps({"t": "hello.ok"}))
+                    await ws.send(json.dumps({"t": "\(kind)"}))
+                finally:
+                    await ws.close()
+            async def main():
+                async with websockets.serve(handler, "127.0.0.1", port):
+                    print("READY", flush=True)
+                    await asyncio.Future()
+            asyncio.run(main())
+            """)
+            defer { server.stop() }
+            let hostKey = DeviceSigningKey()
+            let profile = RemoteHostProfile(
+                hostID: "host_edge_\(kind)",
+                name: "Edge",
+                hostPubkey: hostKey.publicKeyBase64URL,
+                hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+                deviceID: "dev_edge_\(kind)",
+                scope: .member,
+                edgeURL: "ws://127.0.0.1:\(server.port)"
+            )
+            for _ in 0..<10 {
+                let connection = EdgePeerSignallingConnection(
+                    profile: profile,
+                    signingKey: DeviceSigningKey(),
+                    hostPublicKey: hostKey.rawPublicKey
+                )
+                defer { Task { await connection.close() } }
+                do {
+                    try await connection.connect(within: .seconds(2))
+                    XCTFail("expected \(kind) to fail connect")
+                } catch let error as ConnectionError {
+                    XCTAssertEqual(error, expected, kind)
+                }
+                await connection.close()
+            }
+        }
+        try await runCase(kind: "peer.rejected", expected: .unauthorized)
+        try await runCase(kind: "peer.retry", expected: .transport("peer_retry"))
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
     func testLifecycleManagerUsesBackgroundTaskAndCancelsOnForeground() async throws {
         let profile = RemoteHostProfile(
             hostID: "host_a",

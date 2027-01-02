@@ -237,6 +237,17 @@ public final class DirectWebSocketPairingClient: DirectPairingClient, @unchecked
     }
 }
 
+/// The edge's base path, shared by pairing, signalling and TURN URLs.
+enum EdgeURLPathPrefix {
+    static func trimmed(from components: URLComponents) -> String {
+        var path = components.percentEncodedPath
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        return path
+    }
+}
+
 // MARK: - Edge WebSocket pairing
 
 public final class EdgeWebSocketPairingClient: EdgePairingClient, @unchecked Sendable {
@@ -262,7 +273,8 @@ public final class EdgeWebSocketPairingClient: EdgePairingClient, @unchecked Sen
         url.scheme = wsScheme
         url.host = host
         url.port = components.port
-        url.path = "/v1/peer/\(hostID)"
+        url.percentEncodedPath = EdgeURLPathPrefix.trimmed(from: components)
+            + "/v1/peer/\(hostID)"
         guard let built = url.url else { throw DeviceIdentityError.invalidLink }
         return built
     }
@@ -412,7 +424,7 @@ private final class OpenState: NSObject, URLSessionWebSocketDelegate, @unchecked
     }
 }
 
-private final class PairingReceiveState: @unchecked Sendable {
+final class PairingReceiveState: @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [String] = []
     private var waiters: [(id: UUID, continuation: CheckedContinuation<String?, Never>)] = []
@@ -464,7 +476,20 @@ private final class PairingReceiveState: @unchecked Sendable {
         continuation?.resume(returning: nil)
     }
 
+    /// The remote side ended the connection: deliver queued messages first, then nil.
     func finish() {
+        lock.lock()
+        closed = true
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for waiter in pending {
+            waiter.continuation.resume(returning: nil)
+        }
+    }
+
+    /// Local close discards anything not yet delivered.
+    func close() {
         lock.lock()
         closed = true
         let pending = waiters
@@ -549,6 +574,6 @@ final class PairingSocket: @unchecked Sendable {
         task.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
         state.close()
-        receiver.finish()
+        receiver.close()
     }
 }

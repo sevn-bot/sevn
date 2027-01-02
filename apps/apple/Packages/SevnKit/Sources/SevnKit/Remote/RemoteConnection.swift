@@ -259,15 +259,12 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
         default:
             throw ConnectionError.transport("turn_failed")
         }
-        var path = components.path
-        while path.hasSuffix("/") {
-            path.removeLast()
-        }
+        let path = EdgeURLPathPrefix.trimmed(from: components)
         var target = URLComponents()
         target.scheme = httpScheme
         target.host = host
         target.port = components.port
-        target.path = path + "/v1/turn"
+        target.percentEncodedPath = path + "/v1/turn"
         guard let url = target.url else {
             throw ConnectionError.transport("turn_failed")
         }
@@ -895,7 +892,8 @@ public enum RemoteConnectionFactoryError: Error, Equatable, Sendable {
 
 public enum RemoteConnectionFactory {
     static let directHandshakeTimeout: Duration = .seconds(10)
-    /// Covers socket open (8 s) + peer.accepted (15 s) + TURN fetch (8 s) + allocation (8 s)
+    /// Covers socket open (8 s) + peer.accepted (15 s) + TURN fetch (8 s) + allocation
+    /// (capped at 8 s, so a stalled allocation left room for a retry with fresh credentials)
     /// plus the WebRTC offer/answer and handshake within one overall attempt deadline.
     static let edgeHandshakeTimeout: Duration = .seconds(60)
 
