@@ -203,6 +203,14 @@ def test_ubuntu_image_applies_security_updates_before_adding_debian() -> None:
     assert body.index("apt-get upgrade -y") < body.index("deb.debian.org")
 
 
+def test_ubuntu_image_takes_chromium_from_debian_security() -> None:
+    _from, final = _final(_dockerfile("Dockerfile.ubuntu"))
+    body = "\n".join(final)
+    source = "deb.debian.org/debian-security bookworm-security main"
+    assert source in body
+    assert body.index(source) < body.index("--no-install-recommends chromium")
+
+
 def test_images_do_not_ship_the_base_pythons_outdated_pip() -> None:
     _from, debian = _final(_dockerfile("Dockerfile"))
     assert any(re.search(r"uv pip install --system .*\bpip==\d", line) for line in debian), debian

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Ubuntu Docker image: install Chromium with Debian's security updates. The image used to ship a version several releases behind.
 - Docker images: fix the known vulnerabilities that have an update. The Ubuntu image installs Ubuntu's pending security updates and drops an unused copy of pip, and the Debian image ships pip 26.3.1.
 - Chat: keep ordinary words such as "risk-management-strategy" or "Bearer authentication" in messages and answers. They used to be replaced with `«redacted»`. Saved secrets and real key shapes are still removed.
 - Routines: accept `@daily`, `@weekly` and the other short schedule forms, and count the upcoming runs of interval and one-time routines on the Upcoming panel.
