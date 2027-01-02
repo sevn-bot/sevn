@@ -37,11 +37,19 @@ def main(log: Path) -> None:
             turn = f"fixture-turn-{turns}"
             thread = params["threadId"]
             send(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            prompt = "".join(part.get("text", "") for part in params["input"])
+            # A test picks the reply by writing it between << and >>.
+            _, marked, said = prompt.partition("<<")
+            reply = said.partition(">>")[0] if marked else "fixture reply"
+            if marked:
+                send(
+                    method="item/reasoning/textDelta",
+                    params={"threadId": thread, "turnId": turn, "delta": reply},
+                )
             send(
                 method="item/agentMessage/delta",
-                params={"threadId": thread, "turnId": turn, "delta": "fixture reply"},
+                params={"threadId": thread, "turnId": turn, "delta": reply},
             )
-            prompt = "".join(part.get("text", "") for part in params["input"])
             if "approval" in prompt:
                 request_id = f"approval-{turn}"
                 pending[request_id] = (thread, turn)

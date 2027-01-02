@@ -30,6 +30,20 @@ def test_ordinary_words_are_kept(text: str) -> None:
     assert _question_answer(options, option_id="one", text=None)[0] == text
 
 
+@pytest.mark.parametrize("text", _PROSE)
+def test_words_survive_a_handoff_and_a_bot_message(text: str) -> None:
+    from sevn.runtime.transfer import build_transfer
+    from sevn.secrets.registry import scoped_secret
+    from sevn.tools.bots import new_peer_job
+
+    secret = secrets.token_urlsafe(24)
+    with scoped_secret("fixture", secret):
+        packet = build_transfer(messages=[f"user: {text} {secret}"], work_steps=[], instructions="")
+        job = new_peer_job("bot_fixture", "agent_fixture", f"{text} {secret}")
+    assert f"user: {text} «redacted:fixture»" in packet
+    assert job.text == f"{text} «redacted:fixture»"
+
+
 @pytest.mark.parametrize(
     "value",
     [

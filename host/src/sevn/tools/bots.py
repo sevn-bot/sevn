@@ -21,7 +21,7 @@ from sevn.domain.errors import DomainError
 from sevn.domain.ids import new_id
 from sevn.domain.routing import RoutedMessage, RouterContext, register_source_rule, route
 from sevn.domain.session import open_session
-from sevn.log import logger, redact_string
+from sevn.log import logger, redact_message, redact_string
 from sevn.observability.spans import job_traceparent
 from sevn.secrets.redact_tools import redact_tool_result
 from sevn.store.db import utcnow
@@ -106,7 +106,7 @@ def new_peer_job(
         agent_id=agent_id,
         route_decision_id=decision_id,
         origin=origin,
-        text=redact_string(body),
+        text=redact_message(body),
         attachments=[],
         reply_to=reply_to,
         expects_reply=expects_reply,
@@ -196,7 +196,7 @@ async def bot_message(
         root = parent.id
 
     bot = await BotService().get(to_bot_id)
-    body = redact_string(text)
+    body = redact_message(text)
     routed = RoutedMessage(
         text=body,
         author=deps.bot_id,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -114,6 +115,21 @@ async def test_steer_cancels_and_reprompts(tmp_path: Path, monkeypatch: pytest.M
         assert _traffic(log, "session/cancel")
         prompts = _traffic(log, "session/prompt")
         assert len(prompts) == 2 and "steer in the new direction" in prompts[1]["text"]
+
+
+async def test_reply_keeps_words_and_loses_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from sevn.secrets.registry import register
+
+    secret = secrets.token_urlsafe(24)
+    register("fixture", secret)
+    words = "a risk-management-strategy-draft, Bearer authentication is standard"
+    async with _case(tmp_path, monkeypatch) as (runtime, bot, agent, _):
+        prompt = f"<<{words} {secret}>>"
+        events = [event async for event in _events(runtime, bot, agent, prompt)]
+    for kind in ("text_delta", "thinking_delta"):
+        assert [event.text for event in events if event.kind == kind] == [
+            f"{words} «redacted:fixture»"
+        ]
 
 
 async def test_generic_acp_agent_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -14,7 +14,7 @@ from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotService
 from sevn.domain.session import open_session
 from sevn.domain.workspace import placed
-from sevn.log import redact_string
+from sevn.log import redact_message, redact_string
 from sevn.mcp_bridge.server import open_bridge
 from sevn.protocol.hub import Hub
 from sevn.runtime.base import PendingAnswer, SessionRef, TurnContext, requested_model
@@ -325,11 +325,11 @@ class CodexRuntime:
                 continue
             if method == "item/agentMessage/delta":
                 yield RuntimeEvent(
-                    kind="text_delta", text=redact_string(_text(params.get("delta")))
+                    kind="text_delta", text=redact_message(_text(params.get("delta")))
                 )
             elif method in {"item/reasoning/summaryTextDelta", "item/reasoning/textDelta"}:
                 yield RuntimeEvent(
-                    kind="thinking_delta", text=redact_string(_text(params.get("delta")))
+                    kind="thinking_delta", text=redact_message(_text(params.get("delta")))
                 )
             elif method in {"item/started", "item/completed"}:
                 event = _tool_event(method, _body(params.get("item")))
