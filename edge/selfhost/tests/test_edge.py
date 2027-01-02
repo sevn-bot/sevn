@@ -552,6 +552,26 @@ def test_pending_peer_frames_are_capped_before_host_acceptance(tmp_path: Path) -
         host.close()
 
 
+def test_peer_hello_with_an_empty_device_id_never_reaches_the_host(tmp_path: Path) -> None:
+    key = Ed25519PrivateKey.generate()
+    with running_edge(tmp_path) as edge:
+        edge.register_host(HOST_ID, b64u(raw_public(key)))
+        host = hello_host(edge, HOST_ID, key)
+        peer = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        peer.send(json.dumps({"t": "hello", "device_id": "", "ts": int(time.time()), "sig": "x"}))
+        assert close_code(peer) == 4001
+        # The host sees the next real peer, and nothing for the refused one before it.
+        named = connect(f"{edge.ws}/v1/peer/{HOST_ID}")
+        named.send(
+            json.dumps({"t": "hello", "device_id": "dev_named", "ts": int(time.time()), "sig": "x"})
+        )
+        frame = json.loads(host.recv(timeout=3))
+        assert frame["t"] == "peer.hello"
+        assert frame["hello"]["device_id"] == "dev_named"
+        named.close()
+        host.close()
+
+
 def test_public_websocket_frames_are_size_limited(tmp_path: Path) -> None:
     import main as selfhost_main
 
