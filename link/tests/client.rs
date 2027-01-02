@@ -2004,6 +2004,61 @@ async fn close_cancels_a_silent_turn_allocation_promptly() {
 }
 
 #[test]
+fn allocation_timeout_caps_long_and_keeps_short_values() {
+    assert_eq!(
+        sevn_link::turn::allocation_timeout(Duration::from_secs(60)),
+        Duration::from_secs(8)
+    );
+    assert_eq!(
+        sevn_link::turn::allocation_timeout(Duration::from_millis(250)),
+        Duration::from_millis(250)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn allocation_timeout_is_capped_at_eight_seconds() {
+    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind silent TURN");
+    let addr = sock.local_addr().expect("silent TURN addr");
+    let server = tokio::spawn(async move {
+        let mut buf = [0_u8; 2048];
+        loop {
+            if sock.recv_from(&mut buf).await.is_err() {
+                return;
+            }
+        }
+    });
+    let credentials = TurnCredentials {
+        urls: vec![format!("turn:127.0.0.1:{}?transport=udp", addr.port())],
+        username: "cap-user".to_owned(),
+        credential: "cap-pass".to_owned(),
+        ttl: 3600,
+    };
+    let started = Instant::now();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(11),
+        sevn_link::turn::allocate_with_timeout(&credentials, None, Duration::from_secs(60)),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert!(
+        outcome.is_ok(),
+        "allocation with a 60s request must still stop near 8s"
+    );
+    assert!(outcome.expect("timed out").is_err());
+    assert!(
+        elapsed >= Duration::from_secs(7),
+        "allocation stopped too early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "allocation exceeded the cap: {elapsed:?}"
+    );
+    server.abort();
+}
+
+#[test]
 fn turn_credentials_debug_redacts_secrets() {
     let credentials = TurnCredentials {
         urls: vec!["turn:relay.example:3478?transport=udp".to_owned()],

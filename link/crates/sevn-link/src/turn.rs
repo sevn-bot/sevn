@@ -506,7 +506,13 @@ pub async fn allocate(
     allocate_with_timeout(credentials, prefer, ALLOCATION_TIMEOUT).await
 }
 
-/// Allocate one relay using the edge credentials within `timeout`.
+/// Bound a requested allocation timeout to [`ALLOCATION_TIMEOUT`].
+pub fn allocation_timeout(requested: Duration) -> Duration {
+    requested.min(ALLOCATION_TIMEOUT)
+}
+
+/// Allocate one relay using the edge credentials within `timeout` (capped by
+/// [`ALLOCATION_TIMEOUT`]).
 pub async fn allocate_with_timeout(
     credentials: &TurnCredentials,
     prefer: Option<TurnEndpoint>,
@@ -519,7 +525,7 @@ pub async fn allocate_with_timeout(
     if endpoints.is_empty() {
         return Err(CredentialsError::Invalid("no usable urls".into()));
     }
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + allocation_timeout(timeout);
     let mut attempts = FuturesUnordered::new();
     for endpoint in endpoints {
         attempts.push(allocate_endpoint(
