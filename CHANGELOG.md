@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Self-hosted edge: refuse a device that connects with an empty device id, as the hosted edge does. It used to pass the connection on to the host to refuse.
 - Chat: keep ordinary words such as "risk-management-strategy" or "Bearer authentication" in messages and answers. They used to be replaced with `«redacted»`. Saved secrets and real key shapes are still removed.
 - Routines: accept `@daily`, `@weekly` and the other short schedule forms, and count the upcoming runs of interval and one-time routines on the Upcoming panel.
 - Deleting a bot also deletes the secrets saved for it and its agents. If the secret store refuses, the bot stays.

@@ -565,6 +565,8 @@ def create_app(
                 first is None
                 or first.get("t") != "hello"
                 or not isinstance(first.get("device_id"), str)
+                # As the Worker does: an empty id names no device.
+                or first.get("device_id") == ""
             ):
                 await _safe_close(websocket, 4001, "unauthorized")
                 return
