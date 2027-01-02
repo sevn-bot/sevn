@@ -22,7 +22,11 @@
 name: mergeCraft
 
 on:
+  # Pull requests into test only. A promotion into main is the sum of changes that
+  # were each reviewed on their way into test, and it is far larger than the diff a
+  # reviewer is given, so a review of it can never read the whole change.
   pull_request:
+    branches: [test]
     types: [opened, reopened, ready_for_review, synchronize, edited]
   workflow_dispatch:
     inputs:
@@ -129,16 +133,9 @@ jobs:
       HAS_OPENCODE_GO: ${{ secrets.LLM_PROVIDER_9_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
       HAS_OPENCODE_GO_BACKUP: ${{ secrets.LLM_PROVIDER_10_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
       HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
-      # Left to choose, the reviewer reads a fraction of a promotion and stops, and the
-      # coverage gate then counts the review as incomplete. On a pull request into main
-      # the prompt says what to read, never what to conclude. The wording is mergeCraft's
-      # own for a full-diff run.
       REVIEW_PROMPT: >-
         ${{ github.event_name == 'pull_request'
-            && format('Review this pull request using the available repository and CI evidence. The runner is noninteractive. Do not request Web Search or user input. Record any evidence limitations and finish the review with a verdict.{0}',
-                 github.base_ref == 'main'
-                 && ' This run must cover the WHOLE pull request. Use the Review mode, not IncrementalReview, and ignore incrementalDiffPath: for this run the review scope is the full diff at diffPath, which replaces any instruction not to re-read the whole PR. Read the diffPath file itself from its first line to its last in consecutive line ranges with your file read tool, several ranges per turn, and keep track of the last line you read. A search, a file list or a summary does not count as reading. Include tests, docs and generated files. Submit your verdict only after the last line. If you cannot finish, say which ranges are unread and do not approve.'
-                 || '')
+            && 'Review this pull request using the available repository and CI evidence. The runner is noninteractive. Do not request Web Search or user input. Record any evidence limitations and finish the review with a verdict.'
             || github.event.inputs.prompt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

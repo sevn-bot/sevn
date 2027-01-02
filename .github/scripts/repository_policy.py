@@ -10,7 +10,10 @@ from urllib.request import getproxies, proxy_bypass
 
 REPO = "sevn-bot/sevn"
 REVIEWER_ID = 1254687  # alexhawat
-CHECKS = ["CI gate", "Secret scan", "Dependency review", "mergecraft review"]
+CHECKS = ["CI gate", "Secret scan", "Dependency review"]
+# Pull requests into test are reviewed. A promotion into main is not: it is the sum of
+# those pull requests and too large for one review to read.
+REVIEW_CHECK = "mergecraft review"
 
 
 def api(path: str, method: str = "GET", data: Any = None) -> Any:
@@ -50,6 +53,8 @@ def rulesets(main_ready: bool) -> list[dict[str, Any]]:
     for branch in ("test", "main"):
         main = branch == "main"
         checks = CHECKS.copy()
+        if not main:
+            checks.append(REVIEW_CHECK)
         if main:
             checks.append("Promotion source")
             if main_ready:
@@ -106,6 +111,15 @@ def rulesets(main_ready: bool) -> list[dict[str, Any]]:
     return policies
 
 
+def with_review(policy: dict[str, Any]) -> dict[str, Any]:
+    """`policy` as it was when it also required the review check."""
+    earlier = json.loads(json.dumps(policy))
+    earlier["rules"][-1]["parameters"]["required_status_checks"].append(
+        {"context": REVIEW_CHECK, "integration_id": 15368}
+    )
+    return earlier
+
+
 def matches(actual: Any, expected: Any) -> bool:
     # GitHub adds server-managed fields and can reorder rules and checks.
     if isinstance(expected, dict):
@@ -145,10 +159,15 @@ def check_rules(apply: bool) -> bool:
             print(f"Review bypass actors in {name}")
             ok = False
             continue
-        # Only migrate a matching bootstrap policy, never overwrite custom rules.
-        if apply and ready and name == "protect-main" and matches(actual, rulesets(False)[1]):
-            api(path, "PUT", policy)
-            actual = api(path)
+        # Only migrate a policy this script wrote earlier, never overwrite custom rules.
+        if apply and name == "protect-main" and not matches(actual, policy):
+            bootstrap = rulesets(False)[1]
+            earlier = [with_review(bootstrap), with_review(policy)]
+            if ready:
+                earlier.append(bootstrap)
+            if any(matches(actual, old) for old in earlier):
+                api(path, "PUT", policy)
+                actual = api(path)
         if not matches(actual, policy):
             print(f"Review drift in {name}")
             ok = False

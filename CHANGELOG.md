@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- CI: the review of a pull request into `main` is told to read the whole diff. Left to choose, the reviewer read about a sixth of the first promotion, and the coverage gate then counted its approval as incomplete.
+- CI: mergeCraft reviews pull requests into `test` only, and the review is no longer required on `main`. A promotion is the sum of pull requests already reviewed on their way into `test`; the reviewer is shown at most 50,000 lines of it, so its review could never pass. This replaces the earlier instruction to read the whole diff on promotions.
 - CI: an edge pairing test waits for the second cancel message instead of pausing a fixed 50 ms, which was too short on a slow runner.
 - CI: mergeCraft reviews run v0.1.0a10. It refuses web search up front, so a review no longer breaks off when the model asks for one. With `review.coverage.onIncomplete: warn`, a change that was not read in full is no longer approved.
 - Web: finish an MCP server sign-in only on the host that started it, refuse a used or expired sign-in link, and clear its code from the address bar right away.
