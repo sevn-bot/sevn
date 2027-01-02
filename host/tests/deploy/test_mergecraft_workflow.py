@@ -74,6 +74,19 @@ def test_both_subscriptions_run_the_same_review() -> None:
     assert {**first["env"], key: ""} == {**second["env"], key: ""}
 
 
+def test_a_promotion_review_is_told_to_read_the_whole_diff() -> None:
+    prompt = _JOB["env"]["REVIEW_PROMPT"]
+    for step in ("review_opencode_go", "review_opencode_go_backup"):
+        assert _STEPS[step]["with"]["prompt"] == "${{ env.REVIEW_PROMPT }}"
+    # Only a pull request into main gets the instruction; a manual run keeps its own prompt.
+    ordinary, rest = prompt.split("github.base_ref == 'main'")
+    assert "finish the review with a verdict.{0}'" in ordinary
+    assert "WHOLE pull request" not in ordinary
+    assert "This run must cover the WHOLE pull request" in rest
+    assert "do not approve" in rest
+    assert rest.rstrip().endswith("|| github.event.inputs.prompt }}")
+
+
 def test_the_job_outlasts_every_reviewer() -> None:
     reviews = [_STEPS[name] for name in ("review_opencode_go", "review_opencode_go_backup")]
     minutes = sum(int(step["with"]["timeout"].removesuffix("m")) for step in reviews)
