@@ -1433,12 +1433,14 @@ test("a disappeared pending pair tells the host to cancel, including late replie
     ct: "c2VhbGVk",
     sig: "c2ln",
   });
-  await sleep(50);
-  expect(
+  // The edge answers the late reply with a second cancel. Wait for it: a fixed
+  // pause is too short on a slow machine.
+  const cancels = () =>
     host.messages.filter(
       (message) => message.t === "pair.cancel" && message.peer === pairId,
-    ),
-  ).toHaveLength(2);
+    );
+  await host.waitFor(() => cancels().length >= 2);
+  expect(cancels()).toHaveLength(2);
   host.close();
 });
 
