@@ -7,6 +7,6 @@
     "test": "node --test tests/chrome.spec.ts tests/webkit.spec.ts tests/video.spec.ts tests/measure.spec.ts"
   },
   "devDependencies": {
-    "playwright": "1.63.0"
+    "playwright": "1.66.1"
   }
 }

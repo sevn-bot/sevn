@@ -40,11 +40,7 @@ const SCREEN_VIDEO_DRAIN_MS = 10_000;
 export type MethodName = keyof typeof methods;
 
 type RuntimeName =
-  | "pydantic_ai"
-  | "claude"
-  | "codex"
-  | "opencode"
-  | `acp:${string}`;
+  "pydantic_ai" | "claude" | "codex" | "opencode" | `acp:${string}`;
 type AccessName = "workspace" | "full" | "isolated";
 type ApprovalPolicy = "ask" | "auto" | "allow_all";
 type NetworkFlag = "on" | "off";
