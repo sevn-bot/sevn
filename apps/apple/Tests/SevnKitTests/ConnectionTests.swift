@@ -3371,6 +3371,7 @@ final class ConnectionTests: XCTestCase {
         let sawOne = await waitUntilAsync { await collector.seqs.contains(1) }
         XCTAssertTrue(sawOne)
 
+        await primary.blockConnect()
         await primary.emitStatus(.reconnecting)
         let fallbackConnected = await waitForStatus(fallback, .connected)
         XCTAssertTrue(fallbackConnected)
@@ -3384,6 +3385,7 @@ final class ConnectionTests: XCTestCase {
             await collector.ticks.contains("turn.delta")
         }
         XCTAssertTrue(holdingObserved, "the fallback must process the holding tick")
+        await primary.releaseConnect()
         let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
         XCTAssertTrue(primaryStandby)
         try await Task.sleep(nanoseconds: 30_000_000)
