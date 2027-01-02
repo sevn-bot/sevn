@@ -38,9 +38,15 @@ def test_words_survive_a_handoff_and_a_bot_message(text: str) -> None:
 
     secret = secrets.token_urlsafe(24)
     with scoped_secret("fixture", secret):
-        packet = build_transfer(messages=[f"user: {text} {secret}"], work_steps=[], instructions="")
+        packet = build_transfer(
+            messages=[f"user: {text} {secret}"],
+            work_steps=[f"read_file: {text} {secret}"],
+            instructions=text,
+        )
         job = new_peer_job("bot_fixture", "agent_fixture", f"{text} {secret}")
     assert f"user: {text} «redacted:fixture»" in packet
+    assert f"read_file: {text} «redacted:fixture»" in packet
+    assert packet.endswith(f"Instructions\n{text}")
     assert job.text == f"{text} «redacted:fixture»"
 
 

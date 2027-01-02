@@ -10,7 +10,7 @@ from sqlalchemy import case, not_, select
 from sevn.domain.agents import AgentRecord
 from sevn.domain.bots import BotRecord
 from sevn.domain.session import open_session
-from sevn.log import redact_message, redact_string
+from sevn.log import redact_message
 from sevn.runtime.turn_store import finished_before, has_archive
 from sevn.store.models import Message, Turn
 
@@ -22,7 +22,7 @@ _INSTRUCTIONS = "\n\nInstructions\n"
 
 
 def build_transfer(*, messages: Sequence[str], work_steps: Sequence[str], instructions: str) -> str:
-    steps = redact_string("\n".join(work_steps))[-2000:]
+    steps = redact_message("\n".join(work_steps))[-2000:]
     instructions = redact_message(instructions)[:2000]
     history = [redact_message(message) for message in messages]
     base = _BUDGET - len(_RECENT + _OLDER + _WORK + _INSTRUCTIONS)
