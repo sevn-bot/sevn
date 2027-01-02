@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Literal
 
 from sevn.domain.errors import DomainError
-from sevn.domain.pending import PendingRecord, PendingService
+from sevn.domain.pending import PendingRecord, PendingService, WithAnswer
 from sevn.protocol.hub import Hub
 from sevn.runtime.base import ToolDecision
 from sevn.runtime.live_approvals import release_live_approval
@@ -20,13 +20,17 @@ from sevn.runtime.worker import current
 type ApprovalAnswer = Literal["approve", "deny"]
 
 
-async def answer_approval(hub: Hub, pending_id: str, decision: ApprovalAnswer) -> PendingRecord:
+async def answer_approval(
+    hub: Hub, pending_id: str, decision: ApprovalAnswer, *, also: WithAnswer | None = None
+) -> PendingRecord:
     """Record ``decision`` and wake the runtime waiting on it, or resume the turn.
+
+    ``also`` writes in the same transaction as the decision.
 
     ``not_found`` when no live wait, no other open request and no worker can carry
     the answer forward.
     """
-    record = await PendingService().resolve(pending_id, decision)
+    record = await PendingService().resolve(pending_id, decision, also=also)
     live = release_live_approval(record.id, decision) or await release_permission(
         record.id, decision
     )
