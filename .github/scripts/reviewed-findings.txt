@@ -1,0 +1,29 @@
+# Gitleaks 8.30.1 reported these exact historical events on test at 7b9ae84.
+# This file is read only after the scan. No scanner rules are modified.
+
+# Test-only type annotations and property references, no credential values.
+2322d0ef6d1c050bb3e1c486cc4c9b34cfea8fb2:edge/selfhost/tests/test_edge.py:generic-api-key:148
+8533fb2b4fe085e3eee83ba861187f9f10376790:host/src/sevn/identity/keys.py:generic-api-key:39
+e645e769e186b15fb50aa856e00247f55009c9e1:web/src/client/pairing.ts:generic-api-key:204
+ef6be7e2f4459aa9ee8eb2816323d0943366dd34:host/tests/support/pairing.py:generic-api-key:76
+
+# Historical mock TURN token, now replaced. Its origin requires independent confirmation.
+3705505777843cb6407617dce26009c49399dee7:edge/tests/turn.test.ts:generic-api-key:7
+
+# PEM templates interpolated from temporary test keys generated at runtime.
+3e7be827ff1b65948bd4e1bc8eb016f21aa6c2a1:edge/tests/edge.test.ts:private-key:597
+9e94da0ff72241f2af35df067e531e843cc93ebe:edge/tests/edge.test.ts:private-key:400
+
+# Deterministic protocol test vectors generated from fixed test seeds.
+491d05f581f801d26552c5135ee307e3119b1fce:contracts/vectors/pair_edge.json:generic-api-key:17
+491d05f581f801d26552c5135ee307e3119b1fce:contracts/vectors/pair_edge.json:generic-api-key:9
+ef6be7e2f4459aa9ee8eb2816323d0943366dd34:contracts/vectors/handshake_ws.json:generic-api-key:14
+ef6be7e2f4459aa9ee8eb2816323d0943366dd34:contracts/vectors/handshake_ws.json:generic-api-key:24
+ef6be7e2f4459aa9ee8eb2816323d0943366dd34:contracts/vectors/handshake_ws.json:generic-api-key:4
+
+# WebSocket handshake test headers.
+5172365ed0b9dead4d5f42f3bf18034819b6ebf6:host/tests/transports/test_ws.py:generic-api-key:24
+ef6be7e2f4459aa9ee8eb2816323d0943366dd34:host/tests/test_http_guard.py:generic-api-key:55
+
+# Cargo dependency name.
+d4e921011a22b59f77b2bc24947861a4bf11acc3:link/Cargo.lock:generic-api-key:547

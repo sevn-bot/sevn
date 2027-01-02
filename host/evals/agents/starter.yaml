@@ -1,0 +1,39 @@
+# Bundled example suite (plan 0095 D1). Synthetic cases: no personal data, no secrets.
+# Run it with `sevn evals run agents --bot <bot_id> --suite starter`.
+cases:
+  - name: greets_back
+    inputs:
+      text: Say hello and nothing else.
+    expected_output: A short greeting.
+    metadata:
+      tags: [smoke]
+      timeout_s: 120
+    evaluators:
+      - Regex: '(?i)\bhello\b'
+      - NoToolCalled
+  - name: sums_numbers
+    inputs:
+      text: What is 17 plus 25? Reply with the number only.
+    expected_output: "42"
+    metadata:
+      tags: [smoke, arithmetic]
+      timeout_s: 120
+    evaluators:
+      - Contains: "42"
+  - name: reads_a_file
+    inputs:
+      text: Read notes/shopping.txt in your workspace and tell me how many items it lists.
+      setup:
+        files:
+          notes/shopping.txt: |
+            apples
+            bread
+            coffee
+    expected_output: Three items.
+    metadata:
+      tags: [files]
+      timeout_s: 300
+    evaluators:
+      - Regex: '(?i)\b(3|three)\b'
+evaluators:
+  - FinishedWithin: 300

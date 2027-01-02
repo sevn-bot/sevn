@@ -1,0 +1,66 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -58,10 +58,10 @@
+   "exports": {
+     "./package.json": "./package.json",
+     ".": {
+-      "@zod/source": "./src/index.ts",
+-      "types": "./index.d.cts",
+-      "import": "./index.js",
+-      "require": "./index.cjs"
++      "@zod/source": "./src/v3/index.ts",
++      "types": "./v3/index.d.cts",
++      "import": "./v3/index.js",
++      "require": "./v3/index.cjs"
+     },
+     "./mini": {
+       "@zod/source": "./src/mini/index.ts",
+diff --git a/v3/types.js b/v3/types.js
+--- a/v3/types.js
++++ b/v3/types.js
+@@ -1755,6 +1755,20 @@
+                 code: ZodIssueCode.invalid_type,
+                 expected: ZodParsedType.array,
+                 received: ctx.parsedType,
++            });
++            return INVALID;
++        }
++        // A2UI uses the v3 resolver. Reject oversized arrays before mapping
++        // elements or allocating an issue per item (GHSA-mrhx-c7xc-m3w5).
++        const limit = Math.min(4096, def.maxLength?.value ?? Infinity, def.exactLength?.value ?? Infinity);
++        if (ctx.data.length > limit) {
++            addIssueToContext(ctx, {
++                code: ZodIssueCode.too_big,
++                maximum: limit,
++                type: "array",
++                inclusive: true,
++                exact: def.exactLength?.value === limit,
++                message: def.maxLength?.message ?? def.exactLength?.message,
+             });
+             return INVALID;
+         }
+diff --git a/v3/types.cjs b/v3/types.cjs
+--- a/v3/types.cjs
++++ b/v3/types.cjs
+@@ -1776,6 +1776,20 @@
+                 code: ZodError_js_1.ZodIssueCode.invalid_type,
+                 expected: util_js_1.ZodParsedType.array,
+                 received: ctx.parsedType,
++            });
++            return parseUtil_js_1.INVALID;
++        }
++        // A2UI uses the v3 resolver. Reject oversized arrays before mapping
++        // elements or allocating an issue per item (GHSA-mrhx-c7xc-m3w5).
++        const limit = Math.min(4096, def.maxLength?.value ?? Infinity, def.exactLength?.value ?? Infinity);
++        if (ctx.data.length > limit) {
++            (0, parseUtil_js_1.addIssueToContext)(ctx, {
++                code: ZodError_js_1.ZodIssueCode.too_big,
++                maximum: limit,
++                type: "array",
++                inclusive: true,
++                exact: def.exactLength?.value === limit,
++                message: def.maxLength?.message ?? def.exactLength?.message,
+             });
+             return parseUtil_js_1.INVALID;
+         }

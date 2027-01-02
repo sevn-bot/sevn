@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=sevn
+GenericName=sevn desktop app
+Comment=Chat with your sevn hosts and answer their approvals
+Exec=sevn-app
+Icon=sevn-app
+Terminal=false
+Categories=Utility;
+StartupWMClass=sevn-app
+StartupNotify=true
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Show or hide sevn
+Exec=sevn-app --toggle

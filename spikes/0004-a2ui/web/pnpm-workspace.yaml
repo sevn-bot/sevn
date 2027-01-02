@@ -1,0 +1,10 @@
+allowBuilds:
+  esbuild: true
+overrides:
+  '@a2ui/react>zod': 4.6.7
+  '@a2ui/web_core>zod': 4.6.7
+  dompurify@<3.5.0: 3.5.2
+# A2UI 0.13 reads v3 schema internals. Use the v3 entry point and
+# bound array validation until A2UI supports the native v4 API.
+patchedDependencies:
+  zod@4.6.7: ../../../web/patches/zod-a2ui.patch

@@ -1,0 +1,28 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may call exactly the plan 0072 D3 commands and nothing else.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-keys-create",
+    "allow-keys-sign",
+    "allow-keys-delete",
+    "allow-profiles-list",
+    "allow-profiles-put",
+    "allow-profiles-delete",
+    "allow-notify",
+    "allow-tray-set",
+    "allow-autostart-get",
+    "allow-autostart-set",
+    "allow-hotkey-status",
+    "allow-portal-status",
+    "allow-portal-screenshot",
+    "allow-portal-screencast-start",
+    "allow-portal-screencast-stop",
+    "allow-portal-file-choose",
+    "allow-portal-camera-open",
+    "allow-portal-location-get",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

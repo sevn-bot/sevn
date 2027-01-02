@@ -1,0 +1,284 @@
+{
+  "catalogId": "https://sevn.bot/a2ui/catalog.json",
+  "components": {
+    "Table": {
+      "additionalProperties": false,
+      "description": "Renders a data-model list as table rows.",
+      "properties": {
+        "rows": {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "description": "JSON Pointer into the surface data model.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "rows"
+      ],
+      "type": "object"
+    },
+    "sevn.ApprovalCard": {
+      "additionalProperties": false,
+      "description": "Approve or deny a pending action.",
+      "properties": {
+        "profile": {
+          "additionalProperties": false,
+          "description": "Editable bot profile.",
+          "properties": {
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtime": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "scope": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "skills": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "title": {
+          "description": "What the operator is approving.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "sevn.AssistCard": {
+      "additionalProperties": false,
+      "description": "Offers the Open Computer panel action.",
+      "properties": {
+        "prompt": {
+          "description": "Short prompt shown on the card.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "type": "object"
+    },
+    "sevn.BotPicker": {
+      "additionalProperties": false,
+      "description": "Choose a bot.",
+      "properties": {
+        "bots": {
+          "items": {
+            "additionalProperties": false,
+            "description": "Available bot.",
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "label": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "bots"
+      ],
+      "type": "object"
+    },
+    "sevn.Chart": {
+      "additionalProperties": false,
+      "description": "Display a labeled numeric series.",
+      "properties": {
+        "points": {
+          "items": {
+            "additionalProperties": false,
+            "description": "Series point.",
+            "properties": {
+              "label": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "points"
+      ],
+      "type": "object"
+    },
+    "sevn.FileCard": {
+      "additionalProperties": false,
+      "description": "A file attachment.",
+      "properties": {
+        "attachmentId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "mimeType": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "attachmentId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "sevn.SecretField": {
+      "additionalProperties": false,
+      "description": "Masked secret input. The value is not part of the schema and must not enter the data model.",
+      "properties": {
+        "help": {
+          "description": "Help text shown beside the field.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "api_key",
+            "token",
+            "password",
+            "otp",
+            "oauth"
+          ]
+        },
+        "label": {
+          "description": "Field label.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "link": {
+          "description": "Link the operator can open, for example a provider page.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "Secret name handed back with the action.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "ownerId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "host",
+            "bot",
+            "agent"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "saved",
+            "cancelled"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "label"
+      ],
+      "type": "object"
+    },
+    "sevn.SignInCard": {
+      "additionalProperties": false,
+      "description": "Start provider sign-in.",
+      "properties": {
+        "code": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "runtime": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "complete",
+            "failed"
+          ]
+        },
+        "url": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "functions": {},
+  "protocolVersion": "v0.9"
+}

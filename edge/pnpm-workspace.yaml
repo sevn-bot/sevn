@@ -1,0 +1,11 @@
+allowBuilds:
+  esbuild: true
+  workerd: true
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+# Miniflare 4 pins old versions. Keep the v4 test harness API with patched dependencies.
+overrides:
+  ws@<8.23.4: 8.23.4
+  miniflare@4>sharp: 0.35.6
+  miniflare@4>undici: 7.30.5

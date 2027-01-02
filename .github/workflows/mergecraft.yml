@@ -1,0 +1,381 @@
+# mergeCraft PR review (BYOK). https://github.com/alexhawat/mergeCraft
+#
+# Reviewer: OpenCode Go subscription, model opencode-go/deepseek-v4.1-flash.
+# That is the primary rung in alexhawat/mergeCraft's own review workflow.
+# First backup: when that run fails without posting a verdict on a pull request
+# (for example, the Go plan's usage limit is reached), the same review runs again
+# on a second OpenCode Go subscription, the LLM_PROVIDER_10_API_KEY secret.
+# Without the secret it is skipped.
+# Last backup: when no OpenCode Go run posted a verdict, .github/scripts/
+# mergecraft_sdk_review.py reviews it through mergeCraft's OpenAI Agents SDK
+# integration on the runner, using the OPENAI_API_KEY secret with OpenAI's
+# regular API, not the Codex CLI. The model defaults to openai/gpt-5.6-terra;
+# set the MERGECRAFT_AGENTS_SDK_MODEL repository variable to change it. Without
+# the secret the backup is skipped.
+# The pin is the v0.1.0a10 release commit; its action.yml pins the signed reviewer
+# image by digest. Bump it with docs/upgrade.md in alexhawat/mergeCraft.
+#
+# The pull_request event keeps repository secrets out of fork runs. The
+# credential is passed only for workflow_dispatch and same-repo pull requests.
+# push and shell stay disabled: a review must not run pull-request scripts or
+# push commits.
+name: mergeCraft
+
+on:
+  # Pull requests into test only. A promotion into main is the sum of changes that
+  # were each reviewed on their way into test, and it is far larger than the diff a
+  # reviewer is given, so a review of it can never read the whole change.
+  pull_request:
+    branches: [test]
+    types: [opened, reopened, ready_for_review, synchronize, edited]
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: Prompt for the agent
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mergecraft-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Dependabot may be retriggered by a human. Route by PR author, never actor.
+  # Only the base branch verifier runs here, with a read-only token and no provider.
+  dependabot:
+    name: Verify Dependabot provenance
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout only the verifier from the trusted test commit
+        if: github.repository == 'sevn-bot/sevn' && github.base_ref == 'test'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts/dependabot_review.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Read current PR, signed commit and reviews
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="/repos/$GITHUB_REPOSITORY"
+          gh api "$repo/pulls/$PR" > pr.json
+          jq -e --arg head "$EXPECTED_HEAD" '.state == "open" and .draft == false and .head.sha == $head' pr.json
+          gh api "$repo/commits/$EXPECTED_HEAD" > commit.json
+          gh api --paginate "$repo/pulls/$PR/reviews?per_page=100" | jq -s 'add' > reviews.json
+          parent=$(jq -r '.parents[0].sha // empty' commit.json)
+          base=$(jq -r '.base.sha' pr.json)
+          ancestor=false
+          if [[ "$parent" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            status=$(gh api "$repo/compare/$parent...$base?per_page=1" --jq .status)
+            if [[ "$status" == identical || "$status" == ahead ]]; then ancestor=true; fi
+          fi
+          echo "ancestor=$ancestor" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the exact Dependabot change
+        id: verify
+        if: github.repository == 'sevn-bot/sevn' && github.base_ref == 'test'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          ANCESTOR: ${{ steps.evidence.outputs.ancestor }}
+        run: |
+          python3 -I .github/scripts/dependabot_review.py "$RUNNER_TEMP" "$EXPECTED_HEAD" "$ANCESTOR" >> "$GITHUB_OUTPUT"
+
+      - name: Require independent approval for changes outside the verified path
+        if: steps.verify.outputs.eligible != 'true'
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -e --arg head "$EXPECTED_HEAD" '
+            [ .[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED") ]
+            | group_by(.user.id) | map(last)
+            | all(.state != "CHANGES_REQUESTED") and
+              any(.user.login == "alexhawat" and .state == "APPROVED" and .commit_id == $head)
+          ' "$RUNNER_TEMP/reviews.json" ||
+            { echo "::error::This change needs independent approval of the current commit."; exit 1; }
+
+  review:
+    name: mergecraft review attempts
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    # Room for two 40-minute reviews plus the 30-minute backup: the action's
+    # timeout must end before the job's, or it never posts its completion check.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: write
+      # Lets the reviewer read this PR's and the base branch's CI runs, so a
+      # failure already on the base is not blamed on the PR.
+      actions: read
+    env:
+      # Fork pull_request runs receive an empty secret. The same-repo clause
+      # stays even if the trigger later changes.
+      HAS_OPENCODE_GO: ${{ secrets.LLM_PROVIDER_9_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      HAS_OPENCODE_GO_BACKUP: ${{ secrets.LLM_PROVIDER_10_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      REVIEW_PROMPT: >-
+        ${{ github.event_name == 'pull_request'
+            && 'Review this pull request using the available repository and CI evidence. The runner is noninteractive. Do not request Web Search or user input. Record any evidence limitations and finish the review with a verdict.'
+            || github.event.inputs.prompt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Do not persist the checkout token into .git/config: mergeCraft adds
+          # its own Authorization header, and git sends both on one request.
+          persist-credentials: false
+          # The backup review diffs the pull request against its base commit.
+          fetch-depth: 0
+
+      # Never execute the PR's copy with provider or GitHub credentials.
+      - name: Extract the trusted backup reviewer
+        if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          path=.github/scripts/mergecraft_sdk_review.py
+          # Before the first promotion main has no reviewer. Use the reviewed
+          # test commit in that case, never the incoming pull request.
+          if ! git cat-file -e "$BASE:$path"; then
+            BASE=74a61184fabd00daad9ced4a80a52daa66923994
+          fi
+          git show "$BASE:$path" > "$RUNNER_TEMP/reviewer.py"
+
+      - name: Run mergeCraft
+        id: review_opencode_go
+        if: env.HAS_OPENCODE_GO == 'true'
+        # A failure here hands the review to the backup below; the last step
+        # fails the job when no run produced a review.
+        continue-on-error: true
+        uses: alexhawat/mergeCraft@ed2987f083efb4db735b19dc01755a67e61caa52 # v0.1.0a10
+        with:
+          prompt: ${{ env.REVIEW_PROMPT }}
+          model: opencode-go/deepseek-v4.1-flash
+          # The Apple entries are generated: Protocol.swift from the host contracts
+          # and project.pbxproj from project.yml. Reading them exhausts the token
+          # budget. Keep this list equal to IGNORE_PATHSPECS in the backup script.
+          ignore_paths: |
+            host/evals/**/*.jsonl
+            CHANGELOG.md
+            apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift
+            apps/apple/Sevn.xcodeproj/project.pbxproj
+          model_pin: enabled
+          push: disabled
+          shell: disabled
+          status_checks: enabled
+          timeout: 40m
+        env:
+          # Keep equal to the uses: commit above. The container cannot read it.
+          MERGECRAFT_ACTION_SHA: ed2987f083efb4db735b19dc01755a67e61caa52
+          LLM_PROVIDER_9: opencode-go
+          OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_9_API_KEY }}
+
+      # Fall back only when the first review died before its own verdict. A second
+      # model must not override a finished review. decision.verdict cannot tell: it
+      # is derived from whatever was found before the run died. The packet itself
+      # stays out of env, where a large pull request's exceeds the size limit.
+      - name: Decide whether the second OpenCode Go subscription reviews
+        id: decide_go
+        if: github.event_name == 'pull_request' && env.HAS_OPENCODE_GO_BACKUP == 'true'
+        env:
+          OUTCOME: ${{ steps.review_opencode_go.outcome }}
+          VERDICT: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').agent_terminal_verdict }}
+        run: |
+          set -euo pipefail
+          need=false
+          if [ "${OUTCOME}" = "skipped" ] || { [ "${OUTCOME}" = "failure" ] && [ -z "${VERDICT}" ]; }; then
+            need=true
+            echo "::notice title=mergeCraft backup::No verdict from the first OpenCode Go subscription; reviewing with the second."
+          fi
+          echo "need=${need}" >> "${GITHUB_OUTPUT}"
+
+      # The first run leaves a changed, root-owned workspace and its provider login in
+      # the container home. The backup starts from neither.
+      - name: Clear what the first review left
+        if: steps.decide_go.outputs.need == 'true'
+        run: |
+          sudo find "${GITHUB_WORKSPACE:?}" -mindepth 1 -delete
+          sudo chown "$(id -u):$(id -g)" "${GITHUB_WORKSPACE}"
+          sudo rm -rf "${RUNNER_TEMP:?}/_github_home"
+
+      - name: Check out again for the backup
+        if: steps.decide_go.outputs.need == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run mergeCraft on the second OpenCode Go subscription (backup)
+        id: review_opencode_go_backup
+        if: steps.decide_go.outputs.need == 'true'
+        continue-on-error: true
+        uses: alexhawat/mergeCraft@ed2987f083efb4db735b19dc01755a67e61caa52 # v0.1.0a10
+        with:
+          prompt: ${{ env.REVIEW_PROMPT }}
+          model: opencode-go/deepseek-v4.1-flash
+          ignore_paths: |
+            host/evals/**/*.jsonl
+            CHANGELOG.md
+            apps/apple/Packages/SevnContracts/Sources/SevnContracts/Protocol.swift
+            apps/apple/Sevn.xcodeproj/project.pbxproj
+          model_pin: enabled
+          push: disabled
+          shell: disabled
+          status_checks: enabled
+          timeout: 40m
+        env:
+          MERGECRAFT_ACTION_SHA: ed2987f083efb4db735b19dc01755a67e61caa52
+          LLM_PROVIDER_9: opencode-go
+          OPENCODE_GO_API_KEY: ${{ secrets.LLM_PROVIDER_10_API_KEY }}
+
+      # OpenAI reviews only when neither OpenCode Go run reached a verdict.
+      - name: Decide whether the OpenAI backup reviews
+        id: decide
+        if: github.event_name == 'pull_request' && env.HAS_OPENAI == 'true'
+        env:
+          OUTCOME: ${{ steps.review_opencode_go.outcome }}
+          VERDICT: ${{ fromJSON(steps.review_opencode_go.outputs.evidence_packet || '{}').agent_terminal_verdict }}
+          BACKUP_OUTCOME: ${{ steps.review_opencode_go_backup.outcome }}
+          BACKUP_VERDICT: ${{ fromJSON(steps.review_opencode_go_backup.outputs.evidence_packet || '{}').agent_terminal_verdict }}
+        run: |
+          set -euo pipefail
+          no_verdict() { [ "$1" = "skipped" ] || { [ "$1" = "failure" ] && [ -z "$2" ]; }; }
+          need=false
+          if no_verdict "${OUTCOME}" "${VERDICT}" && no_verdict "${BACKUP_OUTCOME}" "${BACKUP_VERDICT}"; then
+            need=true
+            echo "::notice title=mergeCraft backup::No OpenCode Go run reached a verdict; reviewing with OpenAI."
+          fi
+          echo "need=${need}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install mergeCraft's Agents SDK integration
+        if: steps.decide.outputs.need == 'true'
+        run: |
+          python3 -I -m venv "${RUNNER_TEMP}/mergecraft-sdk"
+          "${RUNNER_TEMP}/mergecraft-sdk/bin/pip" install --quiet 'mergecraft-action[agents]==0.1.0a10'
+
+      # Sees OPENAI_API_KEY but no GitHub token; the post step below is the reverse.
+      - name: Review with the OpenAI Agents SDK (backup)
+        id: sdk_review
+        if: steps.decide.outputs.need == 'true'
+        timeout-minutes: 30
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MERGECRAFT_AGENTS_SDK_MODEL: ${{ vars.MERGECRAFT_AGENTS_SDK_MODEL || 'openai/gpt-5.6-terra' }}
+          # Keep pull-request content out of OpenAI's trace dashboard.
+          OPENAI_AGENTS_DISABLE_TRACING: '1'
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # The script reads the base and head commits from git objects, not the
+          # working tree, which the first review leaves root-owned and changed.
+          "${RUNNER_TEMP}/mergecraft-sdk/bin/python" -I "$RUNNER_TEMP/reviewer.py" review \
+            --base "${BASE_SHA}" --head "${HEAD_SHA}" --pr "${PR_NUMBER}" --title "${PR_TITLE}" \
+            --out "${RUNNER_TEMP}/mergecraft-sdk-report.json"
+
+      - name: Post the backup review
+        if: always() && steps.decide.outputs.need == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 -I "$RUNNER_TEMP/reviewer.py" post \
+            --report "${RUNNER_TEMP}/mergecraft-sdk-report.json" --pr "${PR_NUMBER}" --head-sha "${HEAD_SHA}"
+
+      # Also enforce the verdict when the base branch still has the old post
+      # command which exits successfully after posting blocking findings.
+      - name: Enforce backup findings
+        if: steps.decide.outputs.need == 'true'
+        run: |
+          jq -e '(.status == "reviewed" and (.findings | all(.severity != "Critical" and .severity != "Major")))
+            or (.status == "skipped" and .changed_files == 0)' "$RUNNER_TEMP/mergecraft-sdk-report.json"
+
+      - name: Fail when no run produced a review
+        if: >-
+          (steps.review_opencode_go.outcome == 'failure' || steps.review_opencode_go_backup.outcome == 'failure') &&
+          steps.review_opencode_go_backup.outcome != 'success' && steps.decide.outputs.need != 'true'
+        run: |
+          echo "::error title=mergeCraft::No OpenCode Go review succeeded and the OpenAI backup did not run (no OPENAI_API_KEY secret, not a pull request, or a failed run had already posted a verdict)."
+          exit 1
+
+      # Reads the packet of the run that succeeded, never that of a run that died.
+      - name: Require an affirmative OpenCode Go decision or an explicit ignored-files result
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.review_opencode_go.outcome == 'success' || steps.review_opencode_go_backup.outcome == 'success')
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          REVIEWED_HEAD: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').reviewed_head_sha }}
+          DECISION: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').decision.verdict }}
+          TIER: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').triage.tier }}
+          RECOGNIZER: ${{ fromJSON((steps.review_opencode_go_backup.outcome == 'success' && (steps.review_opencode_go_backup.outputs.evidence_packet || '{}')) || (steps.review_opencode_go.outcome == 'success' && steps.review_opencode_go.outputs.evidence_packet) || '{}').triage.recognizer }}
+        run: |
+          if [[ "$DECISION" == success && "$REVIEWED_HEAD" == "$EXPECTED_HEAD" ]]; then exit 0; fi
+          if [[ "$DECISION" == neutral && "$TIER" == skip && "$RECOGNIZER" == ignorePaths ]]; then exit 0; fi
+          echo "::error::No approving mergeCraft decision."
+          exit 1
+
+      - name: Require maintainer approval when provider secrets are unavailable
+        if: env.HAS_OPENCODE_GO != 'true' && env.HAS_OPENCODE_GO_BACKUP != 'true' && env.HAS_OPENAI != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PR" ]]; then echo "::error::No reviewer credentials"; exit 1; fi
+          gh api --paginate "/repos/$GITHUB_REPOSITORY/pulls/$PR/reviews?per_page=100" |
+            jq -se --arg head "$HEAD_SHA" '
+              [ .[][] | select(.user.login == "alexhawat" and .state != "COMMENTED") ]
+              | last | .state == "APPROVED" and .commit_id == $head' ||
+            { echo "::error::Obtain maintainer approval of this commit and rerun the job."; exit 1; }
+
+  # One stable required check. A failed, cancelled or skipped selected job blocks it.
+  mergecraft:
+    name: mergecraft review
+    needs: [dependabot, review]
+    if: always() && (github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Confirm the selected review succeeded on the current head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.base_ref }}
+          RESULT: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && needs.dependabot.result || needs.review.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$RESULT" != "success" ]]; then
+            echo "::error::Required review result was $RESULT."
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            gh api "/repos/$GITHUB_REPOSITORY/pulls/$PR" |
+              jq -e --arg head "$EXPECTED_HEAD" --arg base "$EXPECTED_BASE" '
+                .state == "open" and .draft == false and .head.sha == $head and .base.ref == $base'
+          fi

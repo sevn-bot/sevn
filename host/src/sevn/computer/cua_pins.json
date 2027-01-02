@@ -1,0 +1,23 @@
+{
+  "version": "0.73.7",
+  "tag": "cua-driver-rs-v0.73.7",
+  "base_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7",
+  "assets": {
+    "darwin-arm64": {
+      "name": "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+      "sha256": "fddbfc2f633e6d9309bc75ef7fd4211368f4ca732cf0dcaccd5c4d5e49b0551c"
+    },
+    "darwin-x64": {
+      "name": "cua-driver-rs-0.73.7-darwin-universal.tar.gz",
+      "sha256": "fddbfc2f633e6d9309bc75ef7fd4211368f4ca732cf0dcaccd5c4d5e49b0551c"
+    },
+    "linux-x64": {
+      "name": "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+      "sha256": "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e"
+    },
+    "linux-arm64": {
+      "name": "cua-driver-rs-0.73.7-linux-arm64-binary.tar.gz",
+      "sha256": "78fb9aa5808d9957a5d2fa1f6d65bd490ca1a724806760a71d38c51afd26d680"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{"method":"thread/start","params":{"thread":{"id":"fixture-2"}}}
+{"method":"thread/started","params":{"thread":{"id":"fixture-2"}}}
+{"method":"mcpServer/startupStatus/updated","params":{"status":"ready"}}
+{"method":"thread/status/changed","params":{"threadId":"fixture-2"}}
+{"method":"turn/started","params":{}}
+{"method":"item/started","params":{"item":{"type":"mcpToolCall","tool":"echo","arguments":{"text":"ping"}}}}
+{"method":"mcpServer/elicitation/request","params":{"id":"r2","tool":"echo"}}
+{"method":"serverRequest/resolved","params":{"id":"r2"}}
+{"method":"item/completed","params":{"item":{"type":"mcpToolCall","tool":"echo","status":"completed"}}}
+{"method":"item/started","params":{"item":{"type":"agentMessage"}}}
+{"method":"item/agentMessage/delta","params":{"delta":"pong"}}
+{"method":"item/completed","params":{"item":{"type":"agentMessage"}}}
+{"method":"thread/tokenUsage/updated","params":{}}
+{"method":"turn/completed","params":{"turn":{"status":"completed"}}}

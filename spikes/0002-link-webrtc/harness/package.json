@@ -1,0 +1,12 @@
+{
+  "name": "spike-0002-link-webrtc-harness",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/chrome.spec.ts tests/webkit.spec.ts tests/video.spec.ts tests/measure.spec.ts"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

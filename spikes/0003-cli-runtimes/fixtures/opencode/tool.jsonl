@@ -1,0 +1,9 @@
+{"type":"session","session_id":"fixture-3"}
+{"type":"session_update","update":{"sessionUpdate":"agent_thought_chunk","text":"<placeholder>"}}
+{"type":"session_update","update":{"sessionUpdate":"tool_call","tool":"echo","args":{"text":"ping"}}}
+{"type":"permission_request","tool":"echo","args":{"text":"ping"},"request_id":"r5"}
+{"type":"session_update","update":{"sessionUpdate":"tool_call_update","tool":"echo","status":"in_progress"}}
+{"type":"session_update","update":{"sessionUpdate":"tool_call_update","tool":"echo","status":"completed"}}
+{"type":"session_update","update":{"sessionUpdate":"agent_message_chunk","text":"pong"}}
+{"type":"session_update","update":{"sessionUpdate":"usage_update"}}
+{"type":"prompt_response","stopReason":"end_turn","usage":{}}

@@ -1,0 +1,59 @@
+[package]
+name = "sevn-app"
+version = "0.0.0"
+description = "sevn desktop app for Linux (Tauri shell around the shared web UI)"
+license-file = "../../../LICENSE"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[lib]
+name = "sevn_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "sevn-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "open_uri", "global_shortcuts", "screenshot", "screencast", "file_chooser", "camera", "location"] }
+base64 = "=0.23.1"
+ed25519-dalek = "=3.0.0"
+futures-util = "=0.3.34"
+getrandom = "=0.4.4"
+secret-service = { version = "=6.0.0", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+tauri = { version = "=2.13.1", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "=2.4.1"
+tauri-plugin-single-instance = "=2.5.5"
+tauri-plugin-window-state = "=2.5.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = ["sync", "time"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["json"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio"] }
+zeroize = "=1.9.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = { version = "=4.19.0", default-features = false, features = ["z-with-tokio"] }
+# Lists the camera node behind the Camera portal's PipeWire remote (links libpipewire-0.3).
+pipewire = "=0.10.1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+
+# Test-only (plan 0072 W1, owned by test-creator). The extra zbus features let the tests serve
+# fake D-Bus services (portal, StatusNotifierWatcher) on the dbus-run-session bus.
+[dev-dependencies]
+base64 = "=0.23.1"
+futures-util = "=0.3.34"
+hex = "=0.4.3"
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio", "service"] }

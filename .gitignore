@@ -7,6 +7,15 @@
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.mobileprovision
 
 # Python
 __pycache__/
@@ -24,6 +33,17 @@ htmlcov/
 
 # Node
 node_modules/
+web/dist/
+
+# SPA packaged into the host by `make build-web`
+host/src/sevn/_web/
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
 
 # Local-only notes and plans
 .ignorelocal/
@@ -34,3 +54,13 @@ AGENTS.md
 
 # Claude Code local state
 .claude/worktrees/
+.mergecraft/audit.jsonl
+.mergecraft/reviews/
+.mergecraft/analyzer-cache/
+.mergecraft/analyzers.lock
+
+# Rust build output
+link/target/
+
+# Built Apple bindings (make build-xcframework)
+apps/apple/Packages/SevnLink/SevnLinkFFI.xcframework/

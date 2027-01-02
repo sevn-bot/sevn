@@ -1,0 +1,32 @@
+models:
+- opencode-go/deepseek-v4.1-flash
+push: disabled
+shell: disabled
+prApproveEnabled: false
+trust:
+  agentSandbox: dispatch
+  selfReview: "off"
+providers:
+- label: opencode-go
+  harness: opencode
+  envIndex: 9
+  authKind: api_key
+  models:
+  - id: deepseek-v4.1-flash
+    modelIndex: 1
+providersSeeded: true
+agents:
+  reviewer:
+    modelChain:
+    - opencode-go/deepseek-v4.1-flash
+review:
+  coverage:
+    # Stopgap: mergeCraft records no native read from OpenCode, so a review that
+    # read the diff can still score 0 hunks and end inconclusive. Drop this once
+    # the upstream fix is pinned.
+    onIncomplete: warn
+runBounds:
+  # Reviews of most large PRs here use 3-13.5M tokens, mostly cached, at about $0.15, but
+  # the largest ran out at 20M three times without a verdict. The 2M default ends the job
+  # even after an approving verdict.
+  tokenBudget: 35000000

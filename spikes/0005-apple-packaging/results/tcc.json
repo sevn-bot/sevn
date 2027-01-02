@@ -1,0 +1,35 @@
+{
+  "operator_confirm": "SevnSpike",
+  "preflight": {
+    "screen_capture": false,
+    "accessibility": false
+  },
+  "paths": {
+    "app_child": {
+      "pass": true,
+      "prompt_name": "SevnSpike",
+      "both_prompts": false,
+      "bundle_id": "bot.sevn.spike",
+      "log_excerpt": "2026-12-22 15:06:49.890 I  tccd[467:12c51fb] [com.apple.TCC:access] Handling access request to kTCCServiceScreenCapture, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=bot.sevn.spike, pid=93575, auid=501, euid=501, responsible_path=SevnSpike, binary_path=SevnSpike}, ReqResult(Auth Right: Unknown (None), promptType: 1,DB Action:None, UpdateVerifierData)\n2026-12-22 15:06:49.921 I  tccd[467:12c4f45] [com.apple.TCC:access] Handling access request to kTCCServiceAccessibility, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=bot.sevn.spike, pid=93575, auid=501, euid=501, responsible_path=SevnSpike, binary_path=SevnSpike}, ReqResult(Auth Right: Unknown (None), promptType: 1,DB Action:None, UpdateVerifierData)\n2026-12-22 15:06:49.936 I  tccd[467:12c4f45] [com.apple.TCC:access] Handling access request to kTCCServiceAccessibility, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=bot.sevn.spike, pid=93575, auid=501, euid=501, responsible_path=SevnSpike, binary_path=SevnSpike}, ReqResult(Auth Right: Unknown (None), promptType: 1,DB Action:None, UpdateVerifierData)\n2026-12-22 15:06:54.385 I  tccd[467:12c53db] [com.apple.TCC:access] Handling access request to kTCCServiceScreenCapture, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=bot.sevn.spike, pid=93575, auid=501, euid=501, binary_path=SevnSpike}, ReqResult(Auth Right: Denied (System Set), promptType: 1,DB Action:None)",
+      "services_requested_as_app": [
+        "Accessibility",
+        "ScreenCapture"
+      ],
+      "responsible": "bot.sevn.spike (the app process)",
+      "note": "operator saw one of the two prompts; TCC logged both requests under bot.sevn.spike"
+    },
+    "launch_agent": {
+      "pass": true,
+      "prompt_name": "SevnSpike",
+      "both_prompts": true,
+      "bundle_id": "bot.sevn.spike",
+      "log_excerpt": "2026-12-22 15:07:16.669 I  tccd[467:12c53db] [com.apple.TCC:access] Handling access request to kTCCServiceScreenCapture, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=sevn-helper, pid=94309, auid=501, euid=501, binary_path=sevn-helper}, ReqResult(Auth Right: Unknown (None), promptType: 1,DB Action:None, UpdateVerifierData)\n2026-12-22 15:07:16.703 I  tccd[467:12c53db] [com.apple.TCC:access] Handling access request to kTCCServiceAccessibility, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=sevn-helper, pid=94309, auid=501, euid=501, binary_path=sevn-helper}, ReqResult(Auth Right: Unknown (None), promptType: 1,DB Action:None, UpdateVerifierData)\n2026-12-22 15:07:16.713 I  tccd[467:12c4f45] [com.apple.TCC:access] Handling access request to kTCCServiceAccessibility, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=sevn-helper, pid=94309, auid=501, euid=501, binary_path=sevn-helper}, ReqResult(Auth Right: Unknown (None), promptType: 1,DB Action:None, UpdateVerifierData)\n2026-12-22 15:07:19.916 I  tccd[467:12c53db] [com.apple.TCC:access] Handling access request to kTCCServiceScreenCapture, from Sub:{bot.sevn.spike}Resp:{TCCDProcess: identifier=bot.sevn.spike, pid=94308, auid=501, euid=501, binary_path=SevnSpike}, ReqResult(Auth Right: Denied (System Set), promptType: 1,DB Action:None)",
+      "services_requested_as_app": [
+        "Accessibility",
+        "ScreenCapture"
+      ],
+      "responsible": "sevn-helper (signing identifier of the helper); subject bot.sevn.spike"
+    }
+  },
+  "date": "2026-12-22"
+}

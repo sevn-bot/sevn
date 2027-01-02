@@ -1,0 +1,21 @@
+excluded:
+  - apps/apple/Packages/SevnContracts/Sources
+  - apps/apple/Tests
+  - apps/apple/Sevn.xcodeproj
+  - apps/apple/build
+  - apps/apple/.build
+disabled_rules:
+  - line_length
+  - file_length
+  - type_body_length
+  - function_body_length
+  - cyclomatic_complexity
+  - function_parameter_count
+  - nesting
+  - todo
+  - trailing_comma
+  - large_tuple
+  - opening_brace
+  - multiple_closures_with_trailing_closure
+  - optional_data_string_conversion
+  - identifier_name

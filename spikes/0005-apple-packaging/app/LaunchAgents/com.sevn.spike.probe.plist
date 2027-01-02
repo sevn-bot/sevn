@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.sevn.spike.probe</string>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/sevn-helper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>sevn-helper</string>
+		<string>--request-tcc</string>
+		<string>--hold</string>
+		<string>45</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>bot.sevn.spike</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/tmp/bot.sevn.spike.probe.log</string>
+</dict>
+</plist>

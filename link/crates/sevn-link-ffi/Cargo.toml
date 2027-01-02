@@ -1,0 +1,22 @@
+[package]
+name = "sevn-link-ffi"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "sevn_link_ffi"
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[[test]]
+name = "ffi"
+path = "../../tests/ffi.rs"
+
+[dependencies]
+sevn-link = { path = "../sevn-link" }
+thiserror = "2"
+uniffi = { version = "=0.33.0", features = ["cli"] }
