@@ -7,8 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Chat: also keep ordinary words such as "risk-management-strategy" in replies from Codex, OpenCode and Cursor, in messages between bots, and in the conversation a new runtime gets.
+- Chat: also keep ordinary words such as "risk-management-strategy" in replies from Codex, OpenCode and Cursor, in messages between bots, and in the conversation and work steps a new runtime gets.
 - Secrets: a prompt to replace a bot's or agent's secret ends when the bot is deleted or the agent is done. Answering it later used to save a secret nobody could use.
+- Docker images: fix the known vulnerabilities that have an update. The Ubuntu image installs Ubuntu's pending security updates and drops an unused copy of pip, and the Debian image ships pip 26.3.1.
 - Chat: keep ordinary words such as "risk-management-strategy" or "Bearer authentication" in messages and answers. They used to be replaced with `«redacted»`. Saved secrets and real key shapes are still removed.
 - Routines: accept `@daily`, `@weekly` and the other short schedule forms, and count the upcoming runs of interval and one-time routines on the Upcoming panel.
 - Deleting a bot also deletes the secrets saved for it and its agents. If the secret store refuses, the bot stays.
