@@ -138,6 +138,43 @@ async def test_scheduler_wakes_on_change(routines_session: tuple) -> None:
             await runner
 
 
+async def test_routine_written_without_a_wake_still_runs(
+    routines_session: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``sevn routine create`` runs in its own process, so it cannot wake this scheduler."""
+    from sevn.domain.routines import RoutineService
+
+    module = import_module("sevn.routines.scheduler")
+    monkeypatch.setattr(module, "POLL_S", 0.05, raising=False)
+    host, _, bot_id = routines_session
+    sleeping = asyncio.Event()
+
+    class Clock(module.SystemClock):
+        async def wait_until(self, deadline: datetime | None, changed: asyncio.Event) -> None:
+            sleeping.set()
+            await super().wait_until(deadline, changed)
+
+    runner = asyncio.create_task(module.Scheduler(host.hub, clock=Clock()).run())
+    try:
+        async with asyncio.timeout(15):
+            await sleeping.wait()
+            record = await RoutineService().create(
+                bot_id,
+                name="From the CLI",
+                text="Check.",
+                schedule="",
+                timezone="UTC",
+                trigger_kind="once",
+                once_at=datetime.now(UTC) + timedelta(seconds=1),
+            )
+            while not history(tmp_path, record.id):  # noqa: ASYNC110 — the run is only in the database
+                await asyncio.sleep(0.02)
+    finally:
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
+
+
 @pytest.mark.parametrize(("policy", "expected_jobs"), [("run_once", 1), ("skip", 0)])
 async def test_missed_interval_advances(
     routines_session: tuple,

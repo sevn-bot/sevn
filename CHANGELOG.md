@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Routines: one made with `sevn routine create`, or along with a new bot, starts within 30 seconds of its time while the host runs. The scheduler used to sleep until another routine changed or the next known run came up.
+- Devices: "Always allow for this bot" stores the permission together with the answer, so a Deny that gets in first leaves no permission behind. When two answers to one request arrive at once, only the first counts.
 - Docker images: fix the known vulnerabilities that have an update. The Ubuntu image installs Ubuntu's pending security updates and drops an unused copy of pip, and the Debian image ships pip 26.3.1.
 - Self-hosted edge: refuse a device that connects with an empty device id, as the hosted edge does. It used to pass the connection on to the host to refuse.
 - Chat: keep ordinary words such as "risk-management-strategy" or "Bearer authentication" in messages and answers. They used to be replaced with `«redacted»`. Saved secrets and real key shapes are still removed.
@@ -14,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting a bot also deletes the secrets saved for it and its agents. If the secret store refuses, the bot stays.
 - Host control: the audit log records the old and new value of each changed setting, not only its name.
 - MCP Apps: a tool call that worked stays successful when its app cannot be loaded or saved. The error used to make the model run the tool again.
-- CI: the review of a pull request into `main` is told to read the whole diff. Left to choose, the reviewer read about a sixth of the first promotion, and the coverage gate then counted its approval as incomplete.
+- CI: mergeCraft reviews pull requests into `test` only, and the review is no longer required on `main`. A promotion is the sum of pull requests already reviewed on their way into `test`; the reviewer is shown at most 50,000 lines of it, so its review could never pass. This replaces the earlier instruction to read the whole diff on promotions.
 - CI: an edge pairing test waits for the second cancel message instead of pausing a fixed 50 ms, which was too short on a slow runner.
 - CI: mergeCraft reviews run v0.1.0a10. It refuses web search up front, so a review no longer breaks off when the model asks for one. With `review.coverage.onIncomplete: warn`, a change that was not read in full is no longer approved.
 - Web: finish an MCP server sign-in only on the host that started it, refuse a used or expired sign-in link, and clear its code from the address bar right away.
