@@ -87,12 +87,14 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 # archive keyring at low apt priority so only Chromium and its missing dependencies
 # come from bookworm, while everything else stays on noble. The upgrade applies Ubuntu's
 # security updates that the base image does not have yet; it runs before the Debian
-# archive is added, so it only takes noble packages.
+# archive is added, so it only takes noble packages. Chromium's fixes arrive in
+# bookworm-security first, so that archive is needed too.
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates curl git \
        debian-archive-keyring xvfb x11vnc xauth fonts-liberation \
     && echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm main" > /etc/apt/sources.list.d/debian.list \
+    && echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian-security bookworm-security main" >> /etc/apt/sources.list.d/debian.list \
     && printf 'Package: *\nPin: release o=Debian\nPin-Priority: 100\n' > /etc/apt/preferences.d/debian \
     && apt-get update \
     && apt-get install -y --no-install-recommends chromium \
