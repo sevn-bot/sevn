@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
+from sqlalchemy import text as sql
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.contracts.devices import DeviceGrantCard
 from sevn.domain.errors import DomainError
@@ -13,6 +16,9 @@ from sevn.domain.session import open_session
 from sevn.store.db import utcnow
 from sevn.store.models import PendingRequest
 from sevn.store.models import Turn as TurnRow
+
+# Runs in the transaction that stores an answer: both are committed, or neither is.
+type WithAnswer = Callable[[AsyncSession], Awaitable[None]]
 
 
 def blocks_turn(kind: str, payload: dict[str, object]) -> bool:
@@ -52,13 +58,20 @@ class PendingService:
             )
             return [_record(row) for row in rows]
 
-    async def resolve(self, pending_id: str, decision: str) -> PendingRecord:
+    async def resolve(
+        self, pending_id: str, decision: str, *, also: WithAnswer | None = None
+    ) -> PendingRecord:
+        """Store the one answer of a waiting request, with what ``also`` writes."""
         async with open_session() as session:
+            # Take the write lock before the check, so only one of two answers finds it waiting.
+            await session.execute(sql("BEGIN IMMEDIATE"))
             row = await session.get(PendingRequest, pending_id)
             if row is None:
                 raise DomainError("not_found", "pending request not found")
             if row.status != "waiting":
                 raise DomainError("pending_resolved", "pending request is resolved")
+            if also is not None:
+                await also(session)
             row.status = "resolved"
             row.answer = {"decision": decision}
             row.resolved_at = utcnow()
