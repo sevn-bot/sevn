@@ -73,12 +73,23 @@ impl TurnEndpoint {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TurnCredentials {
     pub urls: Vec<String>,
     pub username: String,
     pub credential: String,
     pub ttl: u64,
+}
+
+impl std::fmt::Debug for TurnCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnCredentials")
+            .field("urls", &self.urls)
+            .field("username", &"<redacted>")
+            .field("credential", &"<redacted>")
+            .field("ttl", &self.ttl)
+            .finish()
+    }
 }
 
 impl TurnCredentials {

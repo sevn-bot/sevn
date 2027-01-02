@@ -3,6 +3,8 @@
 //! The first tests drive the real `sevn-link` host-mode binary over its
 //! Unix socket; the video test drives an in-process str0m answerer.
 
+mod support;
+
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -13,11 +15,16 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use serde_json::{Value, json};
 use sevn_link::client::{
-    Channel, HandshakeSigner, LinkClient, LinkConfig, LinkListener, LinkState, Signaling,
-    StreamHandle, VideoListener,
+    Channel, HandshakeSigner, LinkClient, LinkConfig, LinkListener, LinkState, RelayConfig,
+    Signaling, StreamHandle, VideoListener,
 };
+use sevn_link::handshake::{b64u_encode, sign_challenge, verify_device_auth};
+use sevn_link::peer::{PeerCommand, PeerEvent};
+use sevn_link::screen::CaptureSource;
+use sevn_link::turn::TurnCredentials;
 use sevn_link_proto::{Frame, HELLO_VERSION, decode_frame, encode_frame, validate_hello};
 use str0m::Candidate;
 use str0m::change::SdpOffer;
@@ -26,6 +33,7 @@ use str0m::format::Codec;
 use str0m::media::{MediaKind, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Event, Input, Output, Rtc};
+use support::turn::TestTurnServer;
 
 const RPC: u16 = 0;
 const EVENTS: u16 = 1;
@@ -333,6 +341,7 @@ impl ClientSession {
         let signer_calls = Arc::new(AtomicUsize::new(0));
         let client = Arc::new(LinkClient::new(LinkConfig {
             client_name: "client-tests".to_owned(),
+            relay: None,
         }));
         client.set_listener(Arc::new(listener.clone()));
         let reader = spawn_reader(
@@ -794,6 +803,7 @@ fn client_receives_h264_nal_units_with_timestamps() {
     let video = VideoRecorder::default();
     let client = Arc::new(LinkClient::new(LinkConfig {
         client_name: "video-test".to_owned(),
+        relay: None,
     }));
     client.set_listener(Arc::new(listener.clone()));
     client.start_video(Arc::new(video.clone()));
@@ -1044,4 +1054,477 @@ fn messages_are_sent_without_waiting_for_the_idle_timer() {
         to_host[10],
         to_client[10]
     );
+}
+
+struct RelayTestSigner {
+    host_pubkey: VerifyingKey,
+    device_key: SigningKey,
+}
+
+impl HandshakeSigner for RelayTestSigner {
+    fn sign(&self, payload: Vec<u8>) -> Vec<u8> {
+        self.device_key.sign(&payload).to_bytes().to_vec()
+    }
+
+    fn verify_host(&self, payload: Vec<u8>, sig: Vec<u8>) -> bool {
+        let Ok(signature) = ed25519_dalek::Signature::from_slice(&sig) else {
+            return false;
+        };
+        self.host_pubkey.verify(&payload, &signature).is_ok()
+    }
+}
+
+struct RelaySignal {
+    offer_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    candidate_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    offers: Arc<Mutex<Vec<String>>>,
+    candidates: Arc<Mutex<Vec<String>>>,
+}
+
+impl Signaling for RelaySignal {
+    fn send_offer(&self, sdp: String) {
+        self.offers.lock().expect("offers").push(sdp.clone());
+        let _ = self.offer_tx.send(sdp);
+    }
+
+    fn send_candidate(&self, candidate: String) {
+        self.candidates
+            .lock()
+            .expect("candidates")
+            .push(candidate.clone());
+        let _ = self.candidate_tx.send(candidate);
+    }
+}
+
+struct RelayOutcome {
+    events: Vec<Recorded>,
+    offer_sdp: String,
+    client_candidates: Vec<String>,
+    host_candidates: Vec<String>,
+    host_verified_auth: bool,
+    host_saw_client_text: bool,
+    host_saw_client_binary: bool,
+    host_saw_hello: bool,
+}
+
+const RELAY_HOST_ID: &str = "host_relay";
+const RELAY_DEVICE_ID: &str = "dev_relay";
+
+async fn run_relay_session(
+    turn: &TestTurnServer,
+    wrong_host_key: bool,
+    exchange: bool,
+) -> RelayOutcome {
+    let host_seed = [31_u8; 32];
+    let wrong_seed = [99_u8; 32];
+    let device_seed = [47_u8; 32];
+    let host_key = SigningKey::from_bytes(&host_seed);
+    let host_pubkey = VerifyingKey::from(&host_key);
+    let device_key = SigningKey::from_bytes(&device_seed);
+    let device_pubkey = VerifyingKey::from(&device_key).to_bytes();
+
+    let client_credentials = turn.credentials("client-user", "client-pass");
+    let host_credentials = turn.credentials("host-user", "host-pass");
+    let listener = Recorder::new();
+    let client = Arc::new(LinkClient::new(LinkConfig {
+        client_name: "relay-test".to_owned(),
+        relay: Some(RelayConfig {
+            host_id: RELAY_HOST_ID.to_owned(),
+            device_id: RELAY_DEVICE_ID.to_owned(),
+            credentials: client_credentials,
+        }),
+    }));
+    client.set_listener(Arc::new(listener.clone()));
+    let (offer_tx, mut offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (candidate_tx, mut candidate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let candidates = Arc::new(Mutex::new(Vec::new()));
+    let signaling = Arc::new(RelaySignal {
+        offer_tx,
+        candidate_tx,
+        offers: Arc::clone(&offers),
+        candidates: Arc::clone(&candidates),
+    });
+    let signer = Arc::new(RelayTestSigner {
+        host_pubkey,
+        device_key,
+    });
+    client
+        .connect(signaling, signer)
+        .expect("client connect starts");
+
+    let offer_sdp = tokio::time::timeout(Duration::from_secs(5), offer_rx.recv())
+        .await
+        .expect("offer timeout")
+        .expect("offer");
+
+    let (host_cmd_tx, host_cmd_rx) = tokio::sync::mpsc::channel(64);
+    let (host_event_tx, mut host_event_rx) = tokio::sync::mpsc::channel(256);
+    let host_task = sevn_link::peer::spawn(
+        "relay-peer".to_owned(),
+        json!({"kind": "offer", "sdp": offer_sdp}),
+        host_cmd_rx,
+        host_event_tx,
+        Some(CaptureSource::Disabled),
+        Some(host_credentials),
+    );
+
+    let host_text = "host-rpc-text";
+    let host_binary = vec![9_u8, 8, 7, 6, 5];
+    let client_text = "client-rpc-text";
+    let client_binary = vec![1_u8, 2, 3, 4, 250];
+    let mut host_fps: Option<(String, String)> = None;
+    let challenge_nonce = [7_u8; 32];
+    let mut challenge_sent = false;
+    let mut host_verified_auth = false;
+    let mut host_saw_client_text = false;
+    let mut host_saw_client_binary = false;
+    let mut host_saw_hello = false;
+    let mut sent_host_messages = false;
+    let mut host_candidates = Vec::new();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        let events = listener.events();
+        let closed_unauthorized = events
+            .iter()
+            .any(|event| matches!(event, Recorded::Close(4001, _)))
+            || (events.contains(&Recorded::State(LinkState::Closed))
+                && !events.contains(&Recorded::State(LinkState::Connected)));
+        if wrong_host_key && closed_unauthorized {
+            break;
+        }
+        if exchange
+            && events.contains(&Recorded::State(LinkState::Connected))
+            && host_verified_auth
+            && host_saw_client_text
+            && host_saw_client_binary
+            && events.iter().any(|event| matches!(event, Recorded::Text(Channel::Rpc, text) if text == host_text))
+            && events.iter().any(|event| matches!(event, Recorded::Binary(Channel::Files, bytes) if bytes == &host_binary))
+            && sent_host_messages
+        {
+            break;
+        }
+        tokio::select! {
+            Some(candidate) = candidate_rx.recv() => {
+                let _ = host_cmd_tx
+                    .send(PeerCommand::Signal(json!({
+                        "kind": "candidate",
+                        "candidate": candidate,
+                        "sdp_mid": "0",
+                        "sdp_mline_index": 0,
+                    })))
+                    .await;
+            }
+            Some(envelope) = host_event_rx.recv() => {
+                match envelope.event {
+                    PeerEvent::Signal(value) if value["kind"] == "answer" => {
+                        let sdp = value["sdp"].as_str().expect("answer sdp").to_owned();
+                        let candidates = value["candidates"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        let lines: Vec<String> = candidates
+                            .into_iter()
+                            .filter_map(|item| item.as_str().map(str::to_owned))
+                            .collect();
+                        host_candidates.extend(lines.iter().cloned());
+                        client.on_answer(sdp, lines);
+                    }
+                    PeerEvent::Signal(value) if value["kind"] == "candidate" => {
+                        if let Some(line) = value["candidate"].as_str() {
+                            host_candidates.push(line.to_owned());
+                            client.on_candidate(line.to_owned());
+                        }
+                    }
+                    PeerEvent::Open { client_fp, host_fp } => {
+                        if let (Some(client_fp), Some(host_fp)) = (client_fp, host_fp) {
+                            host_fps = Some((client_fp, host_fp));
+                        }
+                    }
+                    PeerEvent::Text { text } => {
+                        if text == client_text {
+                            host_saw_client_text = true;
+                            continue;
+                        }
+                        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        match frame.get("t").and_then(Value::as_str) {
+                            Some("hello") => {
+                                host_saw_hello = frame.get("device").and_then(Value::as_str)
+                                    == Some(RELAY_DEVICE_ID);
+                                let (client_fp, host_fp) = host_fps
+                                    .clone()
+                                    .expect("DTLS fingerprints before challenge");
+                                let sign_seed = if wrong_host_key { &wrong_seed } else { &host_seed };
+                                let signature = sign_challenge(
+                                    sign_seed,
+                                    &challenge_nonce,
+                                    &client_fp,
+                                    &host_fp,
+                                )
+                                .expect("sign challenge");
+                                let challenge = json!({
+                                    "t": "challenge",
+                                    "nonce": b64u_encode(&challenge_nonce),
+                                    "host": RELAY_HOST_ID,
+                                    "host_sig": signature,
+                                });
+                                let _ = host_cmd_tx
+                                    .send(PeerCommand::Text { text: challenge.to_string() })
+                                    .await;
+                                challenge_sent = true;
+                            }
+                            Some("auth") => {
+                                assert!(challenge_sent);
+                                let (client_fp, host_fp) = host_fps
+                                    .clone()
+                                    .expect("DTLS fingerprints for auth");
+                                let signature = frame
+                                    .get("device_sig")
+                                    .and_then(Value::as_str)
+                                    .expect("device_sig");
+                                verify_device_auth(
+                                    &device_pubkey,
+                                    &challenge_nonce,
+                                    &host_fp,
+                                    &client_fp,
+                                    signature,
+                                )
+                                .expect("client auth verifies");
+                                host_verified_auth = true;
+                                let welcome = json!({
+                                    "t": "welcome",
+                                    "proto": 1,
+                                    "host_seq": 0,
+                                    "caps": [],
+                                });
+                                let _ = host_cmd_tx
+                                    .send(PeerCommand::Text { text: welcome.to_string() })
+                                    .await;
+                            }
+                            _ => {}
+                        }
+                    }
+                    PeerEvent::Binary { channel: None, bytes } if bytes == client_binary => {
+                        host_saw_client_binary = true;
+                    }
+                    _ => {}
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+        }
+        if exchange
+            && !sent_host_messages
+            && listener
+                .events()
+                .contains(&Recorded::State(LinkState::Connected))
+        {
+            sent_host_messages = true;
+            let _ = host_cmd_tx
+                .send(PeerCommand::Text {
+                    text: host_text.to_owned(),
+                })
+                .await;
+            let _ = host_cmd_tx
+                .send(PeerCommand::Binary {
+                    channel: "files".to_owned(),
+                    bytes: host_binary.clone(),
+                })
+                .await;
+            client.send_text(Channel::Rpc, client_text.to_owned());
+            client.send_binary(Channel::Files, client_binary.clone());
+        }
+    }
+
+    let events = listener.events();
+    let offer_sdp = offers
+        .lock()
+        .expect("offers")
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let client_candidates = candidates.lock().expect("candidates").clone();
+    client.close();
+    host_task.abort();
+    let _ = host_task.await;
+    RelayOutcome {
+        events,
+        offer_sdp,
+        client_candidates,
+        host_candidates,
+        host_verified_auth,
+        host_saw_client_text,
+        host_saw_client_binary,
+        host_saw_hello,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_client_and_host_exchange_over_turn() {
+    let turn = TestTurnServer::start().await;
+    let outcome = run_relay_session(&turn, false, true).await;
+    assert!(
+        outcome.host_saw_hello,
+        "host did not receive protocol hello"
+    );
+    assert!(outcome.host_verified_auth, "DTLS-bound auth did not verify");
+    assert!(
+        outcome.host_saw_client_text,
+        "host did not receive rpc text"
+    );
+    assert!(
+        outcome.host_saw_client_binary,
+        "host did not receive binary files message"
+    );
+    assert!(
+        outcome.events.iter().any(
+            |event| matches!(event, Recorded::Text(Channel::Rpc, text) if text == "host-rpc-text")
+        ),
+        "client did not receive rpc text: {:?}",
+        outcome.events
+    );
+    assert!(
+        outcome.events.iter().any(|event| matches!(event, Recorded::Binary(Channel::Files, bytes) if bytes == &vec![9_u8, 8, 7, 6, 5])),
+        "client did not receive binary files message"
+    );
+    assert!(
+        outcome
+            .events
+            .contains(&Recorded::State(LinkState::Connected)),
+        "client never reported connected"
+    );
+    assert!(!outcome.client_candidates.is_empty());
+    for candidate in &outcome.client_candidates {
+        assert!(
+            candidate.contains(" typ relay"),
+            "client offered a non-relay candidate: {candidate}"
+        );
+        assert!(
+            !candidate.contains(" typ host"),
+            "client offered a host candidate: {candidate}"
+        );
+    }
+    assert!(
+        !outcome.offer_sdp.contains(" typ host"),
+        "relay offer leaked a host candidate: {}",
+        outcome.offer_sdp
+    );
+    assert!(
+        !outcome.host_candidates.is_empty()
+            && outcome
+                .host_candidates
+                .iter()
+                .all(|candidate| candidate.contains(" typ relay")),
+        "host candidates: {:?}",
+        outcome.host_candidates
+    );
+    assert!(
+        turn.allocations.load(Ordering::SeqCst) >= 2,
+        "both peers must allocate a relay"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_rejects_wrong_host_key() {
+    let turn = TestTurnServer::start().await;
+    let outcome = run_relay_session(&turn, true, false).await;
+    assert!(!outcome.host_verified_auth);
+    assert!(
+        !outcome
+            .events
+            .contains(&Recorded::State(LinkState::Connected)),
+        "wrong host key must never count as connected: {:?}",
+        outcome.events
+    );
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, Recorded::Close(4001, _))),
+        "wrong host key must close with 4001: {:?}",
+        outcome.events
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relay_allocation_failure_is_a_clean_connect_error() {
+    let listener = Recorder::new();
+    let client = Arc::new(LinkClient::new(LinkConfig {
+        client_name: "relay-fail".to_owned(),
+        relay: Some(RelayConfig {
+            host_id: RELAY_HOST_ID.to_owned(),
+            device_id: RELAY_DEVICE_ID.to_owned(),
+            credentials: TurnCredentials {
+                urls: vec!["https://not-a-turn.example".to_owned()],
+                username: "secret-user".to_owned(),
+                credential: "secret-pass".to_owned(),
+                ttl: 3600,
+            },
+        }),
+    }));
+    client.set_listener(Arc::new(listener.clone()));
+    let (offer_tx, mut offer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (candidate_tx, mut candidate_rx) = tokio::sync::mpsc::unbounded_channel();
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let candidates = Arc::new(Mutex::new(Vec::new()));
+    let signaling = Arc::new(RelaySignal {
+        offer_tx,
+        candidate_tx,
+        offers,
+        candidates,
+    });
+    let signer = Arc::new(RelayTestSigner {
+        host_pubkey: VerifyingKey::from(&SigningKey::from_bytes(&[31_u8; 32])),
+        device_key: SigningKey::from_bytes(&[47_u8; 32]),
+    });
+    let error = client
+        .connect(signaling, signer)
+        .expect_err("allocation must fail cleanly");
+    let message = error.to_string();
+    assert!(
+        matches!(error, sevn_link::client::LinkError::ConnectFailed(_)),
+        "unexpected error: {error:?}"
+    );
+    assert!(!message.contains("secret-user"), "{message}");
+    assert!(!message.contains("secret-pass"), "{message}");
+    assert!(
+        offer_rx.try_recv().is_err(),
+        "no offer on allocation failure"
+    );
+    assert!(
+        candidate_rx.try_recv().is_err(),
+        "no candidates on allocation failure"
+    );
+    assert!(
+        !listener
+            .events()
+            .contains(&Recorded::State(LinkState::Connected))
+    );
+    client.close();
+}
+
+#[test]
+fn turn_credentials_debug_redacts_secrets() {
+    let credentials = TurnCredentials {
+        urls: vec!["turn:relay.example:3478?transport=udp".to_owned()],
+        username: "hidden-username".to_owned(),
+        credential: "hidden-credential".to_owned(),
+        ttl: 3600,
+    };
+    let debug = format!("{credentials:?}");
+    assert!(!debug.contains("hidden-username"), "{debug}");
+    assert!(!debug.contains("hidden-credential"), "{debug}");
+    let config = LinkConfig {
+        client_name: "debug-test".to_owned(),
+        relay: Some(RelayConfig {
+            host_id: RELAY_HOST_ID.to_owned(),
+            device_id: RELAY_DEVICE_ID.to_owned(),
+            credentials,
+        }),
+    };
+    let debug = format!("{config:?}");
+    assert!(!debug.contains("hidden-username"), "{debug}");
+    assert!(!debug.contains("hidden-credential"), "{debug}");
 }

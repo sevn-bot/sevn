@@ -571,7 +571,7 @@ final class RemoteTests: XCTestCase {
         let manager = RemoteLifecycleManager(
             profilesProvider: { [profile] },
             controllerFactory: { _ in controller },
-            backgroundDelay: .milliseconds(120),
+            backgroundDelay: .seconds(2),
             backgroundExecution: background
         )
         await manager.enterBackground()
@@ -580,7 +580,7 @@ final class RemoteTests: XCTestCase {
         await manager.enterForeground()
         let ended = await background.ended
         XCTAssertFalse(ended.isEmpty, "foreground must end the background task")
-        try? await Task.sleep(for: .milliseconds(180))
+        try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(controller.recordedEvents.contains("suspend"), false)
         await manager.enterBackground()
         await manager.waitForBackgroundDisconnect()
@@ -626,7 +626,7 @@ final class RemoteTests: XCTestCase {
         import asyncio, json, sys, websockets
         port = int(sys.argv[1])
         async def handler(ws):
-            await asyncio.sleep(0.28)
+            await asyncio.sleep(1.2)
             await ws.send("late-message")
         async def main():
             async with websockets.serve(handler, "127.0.0.1", port):
@@ -641,11 +641,11 @@ final class RemoteTests: XCTestCase {
         XCTAssertTrue(opened)
         let clock = ContinuousClock()
         let start = clock.now
-        let timedOut = await socket.receive(timeout: .milliseconds(90))
+        let timedOut = await socket.receive(timeout: .milliseconds(200))
         let elapsed = clock.now - start
         XCTAssertNil(timedOut)
-        XCTAssertLessThan(elapsed, .milliseconds(800), "timeout must return on time")
-        let next = await socket.receive(timeout: .seconds(2))
+        XCTAssertLessThan(elapsed, .seconds(1), "timeout must return on time")
+        let next = await socket.receive(timeout: .seconds(3))
         XCTAssertEqual(next, "late-message", "a message after the timeout must not be lost")
         #else
         throw XCTSkip("needs a local Python websocket server process")
@@ -894,16 +894,25 @@ final class RemoteTests: XCTestCase {
             directURL: "wss://a.example/ws"
         )
         let controller = LoggingController(hostID: "host_a")
+        let started = AsyncGate()
+        let joined = AsyncGate()
+        let release = AsyncGate()
         let manager = RemoteLifecycleManager(
             profilesProvider: {
-                try? await Task.sleep(for: .milliseconds(80))
+                await started.signal()
+                await release.wait()
                 return [profile]
             },
-            controllerFactory: { _ in controller }
+            controllerFactory: { _ in controller },
+            onForegroundJoin: {
+                Task { await joined.signal() }
+            }
         )
         let first = Task { await manager.enterForeground() }
-        try? await Task.sleep(for: .milliseconds(10))
+        await started.wait()
         let second = Task { await manager.enterForeground() }
+        await joined.wait()
+        await release.signal()
         await first.value
         await second.value
         XCTAssertEqual(controller.recordedEvents, ["resume"])
@@ -984,9 +993,10 @@ final class RemoteTests: XCTestCase {
             await ws.send(json.dumps({"t": "hello.ok"}))
             await ws.send(json.dumps({"t": "peer.accepted"}))
             await ws.recv()
+            open(f"/tmp/sevn-edge-first-{port}", "w").write("1")
             await ws.recv()
             await ws.send(json.dumps({"type": "answer", "sdp": "second-answer"}))
-            await asyncio.sleep(0.5)
+            await asyncio.Future()
         async def main():
             async with websockets.serve(handler, "127.0.0.1", port):
                 print("READY", flush=True)
@@ -1011,6 +1021,9 @@ final class RemoteTests: XCTestCase {
         )
         defer { Task { await connection.close() } }
         try await connection.connect()
+        let marker = URL(fileURLWithPath: "/tmp/sevn-edge-first-\(server.port)")
+        try? FileManager.default.removeItem(at: marker)
+        defer { try? FileManager.default.removeItem(at: marker) }
         let first = Task {
             try await connection.request(
                 method: "link.offer",
@@ -1018,7 +1031,11 @@ final class RemoteTests: XCTestCase {
                 opId: nil
             )
         }
-        try? await Task.sleep(for: .milliseconds(300))
+        let seenDeadline = Date().addingTimeInterval(5)
+        while Date() < seenDeadline, !FileManager.default.fileExists(atPath: marker.path) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
         let second = try await connection.request(
             method: "link.offer",
             params: ["sdp": .string("second-offer")],
@@ -1085,7 +1102,7 @@ final class RemoteTests: XCTestCase {
                 controllerBox.set(profile.hostID, controller)
                 return controller
             },
-            backgroundDelay: .milliseconds(40)
+            backgroundDelay: .milliseconds(1_200)
         )
         await manager.enterForeground()
         let created = controllerBox.all()
@@ -1123,7 +1140,7 @@ final class RemoteTests: XCTestCase {
         let syncManager = RemoteLifecycleManager(
             profilesProvider: { [fixed[0]] },
             controllerFactory: { _ in syncController },
-            backgroundDelay: .milliseconds(30)
+            backgroundDelay: .milliseconds(1_200)
         )
         await syncManager.enterForeground()
         XCTAssertEqual(syncController.lastSyncedSeq, 5)
@@ -1365,8 +1382,7 @@ final class RemoteTests: XCTestCase {
         let connection = EdgePeerSignallingConnection(
             profile: profile,
             signingKey: DeviceSigningKey(),
-            hostPublicKey: hostKey.rawPublicKey,
-            onHelloSent: { try? await Task.sleep(for: .milliseconds(150)) }
+            hostPublicKey: hostKey.rawPublicKey
         )
         defer { Task { await connection.close() } }
         let clock = ContinuousClock()
@@ -1412,8 +1428,7 @@ final class RemoteTests: XCTestCase {
         let connection = EdgePeerSignallingConnection(
             profile: profile,
             signingKey: DeviceSigningKey(),
-            hostPublicKey: hostKey.rawPublicKey,
-            onHelloSent: { try? await Task.sleep(for: .milliseconds(150)) }
+            hostPublicKey: hostKey.rawPublicKey
         )
         defer { Task { await connection.close() } }
         let clock = ContinuousClock()
@@ -1432,6 +1447,337 @@ final class RemoteTests: XCTestCase {
         #else
         throw XCTSkip("needs a local Python websocket server process")
         #endif
+    }
+    func testEdgePeerFetchesTurnAfterPeerAcceptedAndOnReconnect() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, os, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            open(f"/tmp/sevn-turn-hello-{port}", "w").write("1")
+            while not os.path.exists(f"/tmp/sevn-turn-release-{port}"):
+                await asyncio.sleep(0.01)
+            await ws.send(json.dumps({"t": "peer.accepted"}))
+            try:
+                while True:
+                    await ws.recv()
+            except Exception:
+                pass
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let helloMarker = URL(fileURLWithPath: "/tmp/sevn-turn-hello-\(server.port)")
+        let releaseMarker = URL(fileURLWithPath: "/tmp/sevn-turn-release-\(server.port)")
+        try? FileManager.default.removeItem(at: helloMarker)
+        try? FileManager.default.removeItem(at: releaseMarker)
+        defer {
+            try? FileManager.default.removeItem(at: helloMarker)
+            try? FileManager.default.removeItem(at: releaseMarker)
+        }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge_turn",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge_turn",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let recorder = RelayFetchRecorder(
+            responses: [
+                RelayTurnResponse(
+                    statusCode: 200,
+                    data: try relayCredentialJSON(
+                        username: "hidden-username",
+                        credential: "hidden-credential"
+                    )
+                )
+            ]
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey,
+            relayFetcher: { request in try await recorder.fetch(request) },
+            relayFetchTimeout: .seconds(2)
+        )
+        defer { Task { await connection.close() } }
+
+        let connecting = Task { try await connection.connect() }
+        let helloDeadline = Date().addingTimeInterval(5)
+        while Date() < helloDeadline, !FileManager.default.fileExists(atPath: helloMarker.path) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: helloMarker.path))
+        let beforeAccept = await recorder.requestCount
+        XCTAssertEqual(beforeAccept, 0, "TURN must not be fetched before peer.accepted")
+        do {
+            _ = try await connection.relayCredentials()
+            XCTFail("relay credentials must require an accepted peer")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .notConnected)
+        }
+        let stillBeforeAccept = await recorder.requestCount
+        XCTAssertEqual(stillBeforeAccept, 0)
+
+        FileManager.default.createFile(atPath: releaseMarker.path, contents: Data())
+        try await connecting.value
+        let credentials = try await connection.relayCredentials()
+        XCTAssertEqual(credentials.hostID, "host_edge_turn")
+        XCTAssertEqual(credentials.deviceID, "dev_edge_turn")
+        XCTAssertEqual(credentials.username, "hidden-username")
+        XCTAssertEqual(credentials.credential, "hidden-credential")
+        XCTAssertEqual(credentials.ttl, 3600)
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(
+            request.url?.absoluteString,
+            "http://127.0.0.1:\(server.port)/v1/turn"
+        )
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        let body = try XCTUnwrap(request.httpBody)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+        XCTAssertEqual(sent["host_id"], "host_edge_turn")
+        XCTAssertEqual(sent["device_id"], "dev_edge_turn")
+        XCTAssertFalse(String(describing: credentials).contains("hidden-username"))
+        XCTAssertFalse(String(describing: credentials).contains("hidden-credential"))
+        XCTAssertFalse(String(reflecting: credentials).contains("hidden-username"))
+        XCTAssertFalse(String(reflecting: credentials).contains("hidden-credential"))
+
+        await connection.close()
+        try await connection.connect()
+        _ = try await connection.relayCredentials()
+        let afterReconnect = await recorder.requestCount
+        XCTAssertEqual(afterReconnect, 2, "every new attempt fetches fresh TURN credentials")
+        await connection.close()
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgeTurnResponseErrorsLimitsTimeoutAndRequestPolicy() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await ws.send(json.dumps({"t": "peer.accepted"}))
+            try:
+                while True:
+                    await ws.recv()
+            except Exception:
+                pass
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge_errors",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge_errors",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let valid = try relayCredentialJSON(username: "u", credential: "p")
+        let oversized = Data(repeating: 0x20, count: EdgePeerSignallingConnection.maxTurnResponseBytes + 1)
+        let recorder = RelayFetchRecorder(responses: [
+            RelayTurnResponse(statusCode: 403, data: Data("{\"error\":\"unknown_peer\"}".utf8)),
+            RelayTurnResponse(statusCode: 302, data: Data()),
+            RelayTurnResponse(statusCode: 200, data: Data("not json".utf8)),
+            RelayTurnResponse(statusCode: 200, data: Data("{\"urls\":[],\"username\":\"u\",\"credential\":\"p\"}".utf8)),
+            RelayTurnResponse(statusCode: 200, data: oversized),
+            RelayTurnResponse(statusCode: 200, data: valid),
+        ])
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey,
+            relayFetcher: { request in try await recorder.fetch(request) }
+        )
+        defer { Task { await connection.close() } }
+        try await connection.connect()
+        do {
+            _ = try await connection.relayCredentials()
+            XCTFail("403 must fail the attempt")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .transport("peer_retry"))
+        }
+        for _ in 0..<4 {
+            do {
+                _ = try await connection.relayCredentials()
+                XCTFail("bad TURN response must fail the attempt")
+            } catch let error as ConnectionError {
+                XCTAssertEqual(error, .transport("turn_failed"))
+            }
+        }
+        let accepted = try await connection.relayCredentials()
+        XCTAssertEqual(accepted.ttl, 3600)
+        await connection.close()
+
+        let slow = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey,
+            relayFetcher: { _ in
+                try await Task.sleep(for: .seconds(3))
+                return RelayTurnResponse(statusCode: 200, data: valid)
+            },
+            relayFetchTimeout: .seconds(1)
+        )
+        defer { Task { await slow.close() } }
+        try await slow.connect()
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            _ = try await slow.relayCredentials()
+            XCTFail("a stalled TURN fetch must time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .transport("turn_failed"))
+        }
+        XCTAssertLessThan(clock.now - start, .seconds(2))
+        await slow.close()
+
+        XCTAssertNoThrow(
+            try EdgePeerSignallingConnection.relayRequest(
+                edgeURL: URL(string: "https://edge.example")!,
+                hostID: "h",
+                deviceID: "d"
+            )
+        )
+        XCTAssertNoThrow(
+            try EdgePeerSignallingConnection.relayRequest(
+                edgeURL: URL(string: "http://127.0.0.1:8787")!,
+                hostID: "h",
+                deviceID: "d"
+            )
+        )
+        XCTAssertThrowsError(
+            try EdgePeerSignallingConnection.relayRequest(
+                edgeURL: URL(string: "http://edge.example")!,
+                hostID: "h",
+                deviceID: "d"
+            )
+        )
+        XCTAssertThrowsError(
+            try EdgePeerSignallingConnection.relayRequest(
+                edgeURL: URL(string: "ftp://edge.example")!,
+                hostID: "h",
+                deviceID: "d"
+            )
+        )
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testLinkConnectionFetchesRelayBeforeCreatingClientAndRetries() async throws {
+        let credentials = EdgeRelayCredentials(
+            hostID: "host_order",
+            deviceID: "dev_order",
+            urls: ["turn:relay.example:3478?transport=udp"],
+            username: "hidden-user",
+            credential: "hidden-pass",
+            ttl: 3600
+        )
+        let direct = WebSocketConnection(
+            url: URL(string: "wss://host.example/ws")!,
+            token: "t"
+        )
+        let directCredentials = try await LinkConnection.relayCredentials(from: direct)
+        XCTAssertNil(directCredentials, "direct signalling must never ask for TURN")
+
+        let conforming = RecordingRelaySignalingConnection(
+            results: [.success(credentials)]
+        )
+        let fetched = try await LinkConnection.relayCredentials(from: conforming)
+        XCTAssertEqual(fetched, credentials)
+        let fetchCalls = await conforming.relayCallCount
+        XCTAssertEqual(fetchCalls, 1)
+
+        let retrying = RecordingRelaySignalingConnection(
+            results: [.failure(.transport("peer_retry"))]
+        )
+        let link = LinkConnection(
+            signaling: retrying,
+            handshakeTimeout: .seconds(2),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10
+        )
+        defer { Task { await link.close() } }
+        let connecting = Task { try await link.connect() }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline, await retrying.relayCallCount < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let retryCount = await retrying.relayCallCount
+        XCTAssertGreaterThanOrEqual(retryCount, 2, "a retryable TURN failure must retry")
+        let status = await link.status()
+        XCTAssertNotEqual(status, ConnectionStatus.unauthorized)
+        let requests = retrying.requests
+        XCTAssertFalse(requests.contains { $0.method == "link.offer" })
+        await link.close()
+        _ = await connecting.result
+
+        let failing = RecordingRelaySignalingConnection(
+            results: [.failure(.transport("turn_failed"))]
+        )
+        let failingLink = LinkConnection(
+            signaling: failing,
+            handshakeTimeout: .seconds(2),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10
+        )
+        defer { Task { await failingLink.close() } }
+        let bad = Task { try await failingLink.connect() }
+        let badDeadline = Date().addingTimeInterval(3)
+        while Date() < badDeadline, await failing.relayCallCount < 1 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let badCalls = await failing.relayCallCount
+        XCTAssertGreaterThanOrEqual(badCalls, 1)
+        let badRequests = failing.requests
+        XCTAssertFalse(badRequests.contains { $0.method == "link.offer" })
+        await failingLink.close()
+        _ = await bad.result
+    }
+}
+
+private actor AsyncGate {
+    private var signaled = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        signaled = true
+        waiter?.resume()
+        waiter = nil
+    }
+
+    func wait() async {
+        if signaled { return }
+        await withCheckedContinuation { continuation in
+            if signaled {
+                continuation.resume()
+            } else {
+                waiter = continuation
+            }
+        }
     }
 }
 
@@ -1575,5 +1921,58 @@ private final class RecordingLinkSignalingClient: LinkSignalingClient, @unchecke
 
     func onCandidate(candidate: String) {
         lock.withLock { events.append("candidate:\(candidate)") }
+    }
+}
+
+
+private func relayCredentialJSON(username: String, credential: String) throws -> Data {
+    try JSONSerialization.data(withJSONObject: [
+        "urls": ["turn:relay.example:3478?transport=udp"],
+        "username": username,
+        "credential": credential,
+        "ttl": 3600,
+    ])
+}
+
+private final class RelayFetchRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let responses: [RelayTurnResponse]
+    private var stored: [URLRequest] = []
+
+    init(responses: [RelayTurnResponse]) {
+        self.responses = responses
+    }
+
+    var requestCount: Int { lock.withLock { stored.count } }
+    var requests: [URLRequest] { lock.withLock { stored } }
+
+    func fetch(_ request: URLRequest) async throws -> RelayTurnResponse {
+        let response: RelayTurnResponse = lock.withLock {
+            stored.append(request)
+            return responses[min(stored.count - 1, responses.count - 1)]
+        }
+        return response
+    }
+}
+
+private final class RecordingRelaySignalingConnection: RecordingSignalingConnection, RelayCredentialsDelivering, @unchecked Sendable {
+    private let relayLock = NSLock()
+    private let results: [Result<EdgeRelayCredentials, ConnectionError>]
+    private var calls = 0
+
+    init(results: [Result<EdgeRelayCredentials, ConnectionError>]) {
+        self.results = results
+        super.init()
+    }
+
+    var relayCallCount: Int { relayLock.withLock { calls } }
+
+    func relayCredentials() async throws -> EdgeRelayCredentials {
+        let result = relayLock.withLock {
+            let current = results[min(calls, results.count - 1)]
+            calls += 1
+            return current
+        }
+        return try result.get()
     }
 }

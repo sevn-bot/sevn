@@ -10,10 +10,58 @@ public protocol HostCandidateDelivering: AnyObject, Sendable {
     func removeHostCandidateObserver(_ id: UUID) async
 }
 
-public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
+/// A relay credential set fetched from the edge for one connection attempt.
+public struct EdgeRelayCredentials: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    public let hostID: String
+    public let deviceID: String
+    public let urls: [String]
+    public let username: String
+    public let credential: String
+    public let ttl: UInt64
+
+    public init(
+        hostID: String,
+        deviceID: String,
+        urls: [String],
+        username: String,
+        credential: String,
+        ttl: UInt64
+    ) {
+        self.hostID = hostID
+        self.deviceID = deviceID
+        self.urls = urls
+        self.username = username
+        self.credential = credential
+        self.ttl = ttl
+    }
+
+    public var description: String {
+        "EdgeRelayCredentials(hostID: \(hostID), deviceID: \(deviceID), urls: \(urls), ttl: \(ttl), username: <redacted>, credential: <redacted>)"
+    }
+
+    public var debugDescription: String { description }
+}
+
+struct RelayTurnResponse: Sendable {
+    let statusCode: Int
+    let data: Data
+}
+
+typealias RelayTurnFetcher = @Sendable (URLRequest) async throws -> RelayTurnResponse
+
+/// Signalling that can issue fresh TURN credentials for each relay attempt.
+public protocol RelayCredentialsDelivering: AnyObject, Sendable {
+    func relayCredentials() async throws -> EdgeRelayCredentials
+}
+
+public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, RelayCredentialsDelivering {
+    static let maxTurnResponseBytes = 16 * 1024
+
     private let profile: RemoteHostProfile
     private let signingKey: DeviceSigningKey
     private let hostPublicKey: Data
+    private let relayFetcher: RelayTurnFetcher?
+    private let relayFetchTimeout: Duration
     private var socket: PairingSocket?
     private var receiveTask: Task<Void, Never>?
     private var currentStatus: ConnectionStatus = .idle
@@ -39,18 +87,24 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
         self.signingKey = signingKey
         self.hostPublicKey = hostPublicKey
         self.onHelloSent = nil
+        self.relayFetcher = nil
+        self.relayFetchTimeout = .seconds(8)
     }
 
     init(
         profile: RemoteHostProfile,
         signingKey: DeviceSigningKey,
         hostPublicKey: Data,
-        onHelloSent: @escaping @Sendable () async -> Void
+        onHelloSent: (@Sendable () async -> Void)? = nil,
+        relayFetcher: RelayTurnFetcher? = nil,
+        relayFetchTimeout: Duration = .seconds(8)
     ) {
         self.profile = profile
         self.signingKey = signingKey
         self.hostPublicKey = hostPublicKey
         self.onHelloSent = onHelloSent
+        self.relayFetcher = relayFetcher
+        self.relayFetchTimeout = relayFetchTimeout
     }
 
     public func status() async -> ConnectionStatus {
@@ -121,6 +175,217 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
 
     public func liveVideoUnavailableReason() async -> String? {
         nil
+    }
+
+    public func relayCredentials() async throws -> EdgeRelayCredentials {
+        guard currentStatus == .connected else {
+            throw ConnectionError.notConnected
+        }
+        guard let edgeURL = profile.resolvedEdgeURL else {
+            throw ConnectionError.configuration("edge profile has no edge URL")
+        }
+        let request = try Self.relayRequest(
+            edgeURL: edgeURL,
+            hostID: profile.hostID,
+            deviceID: profile.deviceID
+        )
+        let fetch = relayFetcher ?? Self.defaultRelayFetch
+        let response: RelayTurnResponse
+        do {
+            response = try await Self.fetchRelayResponse(
+                request: request,
+                timeout: relayFetchTimeout,
+                fetch: fetch
+            )
+        } catch let error as ConnectionError {
+            throw error
+        } catch is CancellationError {
+            throw ConnectionError.closed
+        } catch {
+            throw ConnectionError.transport("turn_failed")
+        }
+        guard currentStatus == .connected else {
+            throw ConnectionError.notConnected
+        }
+        return try Self.parseRelayResponse(
+            response,
+            hostID: profile.hostID,
+            deviceID: profile.deviceID
+        )
+    }
+
+    static func relayRequest(
+        edgeURL: URL,
+        hostID: String,
+        deviceID: String
+    ) throws -> URLRequest {
+        guard let components = URLComponents(url: edgeURL, resolvingAgainstBaseURL: false),
+              let host = components.host,
+              !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.fragment == nil,
+              let scheme = components.scheme?.lowercased() else {
+            throw ConnectionError.transport("turn_failed")
+        }
+        let httpScheme: String
+        switch scheme {
+        case "https", "wss":
+            httpScheme = "https"
+        case "http", "ws":
+            guard Self.isLoopbackHost(host) else {
+                throw ConnectionError.transport("turn_failed")
+            }
+            httpScheme = "http"
+        default:
+            throw ConnectionError.transport("turn_failed")
+        }
+        var path = components.path
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        var target = URLComponents()
+        target.scheme = httpScheme
+        target.host = host
+        target.port = components.port
+        target.path = path + "/v1/turn"
+        guard let url = target.url else {
+            throw ConnectionError.transport("turn_failed")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(
+            withJSONObject: ["host_id": hostID, "device_id": deviceID],
+            options: [.sortedKeys]
+        )
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
+    }
+
+    static func parseRelayResponse(
+        _ response: RelayTurnResponse,
+        hostID: String,
+        deviceID: String
+    ) throws -> EdgeRelayCredentials {
+        if response.statusCode == 403 {
+            throw ConnectionError.transport("peer_retry")
+        }
+        guard response.statusCode == 200,
+              response.data.count <= maxTurnResponseBytes else {
+            throw ConnectionError.transport("turn_failed")
+        }
+        struct Payload: Decodable {
+            let urls: [String]?
+            let username: String?
+            let credential: String?
+            let ttl: Int?
+        }
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: response.data),
+              let urls = payload.urls,
+              !urls.isEmpty,
+              urls.allSatisfy({ url in
+                  let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                  guard !trimmed.isEmpty else { return false }
+                  let lowered = trimmed.lowercased()
+                  return lowered.hasPrefix("turn:") || lowered.hasPrefix("turns:")
+              }),
+              let username = payload.username,
+              !username.isEmpty,
+              let credential = payload.credential,
+              !credential.isEmpty else {
+            throw ConnectionError.transport("turn_failed")
+        }
+        let ttl = payload.ttl ?? 3600
+        guard ttl > 0, ttl <= 3600 else {
+            throw ConnectionError.transport("turn_failed")
+        }
+        return EdgeRelayCredentials(
+            hostID: hostID,
+            deviceID: deviceID,
+            urls: urls,
+            username: username,
+            credential: credential,
+            ttl: UInt64(ttl)
+        )
+    }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        let normalized = host.lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if normalized == "localhost" || normalized == "::1" {
+            return true
+        }
+        let parts = normalized.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, Int(parts[0]) == 127 else { return false }
+        return parts.allSatisfy { part in
+            guard let value = Int(part) else { return false }
+            return (0...255).contains(value)
+        }
+    }
+
+    private static func fetchRelayResponse(
+        request: URLRequest,
+        timeout: Duration,
+        fetch: @escaping RelayTurnFetcher
+    ) async throws -> RelayTurnResponse {
+        let race = RelayFetchRace()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RelayTurnResponse, Error>) in
+                race.install(continuation)
+                let fetchTask = Task {
+                    do {
+                        let response = try await fetch(request)
+                        race.finish(.success(response))
+                    } catch {
+                        race.finish(.failure(ConnectionError.transport("turn_failed")))
+                    }
+                }
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                    } catch {
+                        return
+                    }
+                    race.finish(.failure(ConnectionError.transport("turn_failed")))
+                }
+                race.setTasks([fetchTask, timeoutTask])
+            }
+        } onCancel: {
+            race.finish(.failure(CancellationError()))
+        }
+    }
+
+    private static func defaultRelayFetch(_ request: URLRequest) async throws -> RelayTurnResponse {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 12
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        let delegate = RelayRedirectBlocker()
+        let session = URLSession(
+            configuration: configuration,
+            delegate: delegate,
+            delegateQueue: nil
+        )
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
+        guard let http = response as? HTTPURLResponse else {
+            throw ConnectionError.transport("turn_failed")
+        }
+        if http.statusCode != 200 {
+            return RelayTurnResponse(statusCode: http.statusCode, data: Data())
+        }
+        var data = Data()
+        data.reserveCapacity(2048)
+        for try await byte in bytes {
+            guard data.count < Self.maxTurnResponseBytes else {
+                throw ConnectionError.transport("turn_failed")
+            }
+            data.append(byte)
+        }
+        return RelayTurnResponse(statusCode: http.statusCode, data: data)
     }
 
     public func connect() async throws {
@@ -235,8 +500,8 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
             ) else { continue }
             handle(frame)
         }
-        failPending(ConnectionError.transport("signalling_closed"))
         guard self.socket === socket else { return }
+        failPending(ConnectionError.transport("signalling_closed"))
         self.socket = nil
         socket.close()
         setStatus(.closed)
@@ -424,6 +689,63 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering {
     }
 }
 
+private final class RelayRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+private final class RelayFetchRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<RelayTurnResponse, Error>?
+    private var result: Result<RelayTurnResponse, Error>?
+    private var tasks: [Task<Void, Never>] = []
+
+    func install(_ continuation: CheckedContinuation<RelayTurnResponse, Error>) {
+        lock.lock()
+        if let result {
+            lock.unlock()
+            continuation.resume(with: result)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func setTasks(_ tasks: [Task<Void, Never>]) {
+        lock.lock()
+        if result != nil {
+            lock.unlock()
+            for task in tasks { task.cancel() }
+            return
+        }
+        self.tasks = tasks
+        lock.unlock()
+    }
+
+    func finish(_ result: Result<RelayTurnResponse, Error>) {
+        lock.lock()
+        if self.result != nil {
+            lock.unlock()
+            return
+        }
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        let tasks = self.tasks
+        self.tasks = []
+        lock.unlock()
+        for task in tasks { task.cancel() }
+        continuation?.resume(with: result)
+    }
+}
+
 public enum RemoteConnectionFactoryError: Error, Equatable, Sendable {
     case noAddress
     case missingKey
@@ -534,6 +856,7 @@ public actor RemoteLifecycleManager {
     private let controllerFactory: @Sendable (RemoteHostProfile) -> any RemoteSessionController
     private let backgroundDelay: Duration
     private let backgroundExecution: any BackgroundExecutionProviding
+    private let onForegroundJoin: (@Sendable () -> Void)?
     private var controllers: [String: any RemoteSessionController] = [:]
     private var backgroundTask: Task<Void, Never>?
     private var backgroundTaskID: Int?
@@ -545,12 +868,14 @@ public actor RemoteLifecycleManager {
         profilesProvider: @escaping @Sendable () async -> [RemoteHostProfile],
         controllerFactory: @escaping @Sendable (RemoteHostProfile) -> any RemoteSessionController,
         backgroundDelay: Duration = .seconds(30),
-        backgroundExecution: any BackgroundExecutionProviding = NoBackgroundExecution()
+        backgroundExecution: any BackgroundExecutionProviding = NoBackgroundExecution(),
+        onForegroundJoin: (@Sendable () -> Void)? = nil
     ) {
         self.profilesProvider = profilesProvider
         self.controllerFactory = controllerFactory
         self.backgroundDelay = backgroundDelay
         self.backgroundExecution = backgroundExecution
+        self.onForegroundJoin = onForegroundJoin
     }
 
     /// Foreground: connect to every profile concurrently (render from GRDB, then `sync.since`).
@@ -560,6 +885,7 @@ public actor RemoteLifecycleManager {
         if let existing = foregroundTask {
             // Coalesce with the in-flight run; bumping generation here would make its
             // child resume tasks skip resuming the hosts.
+            onForegroundJoin?()
             await existing.value
             return
         }

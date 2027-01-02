@@ -14,6 +14,7 @@ pub mod handshake;
 pub mod input;
 pub mod metrics;
 pub mod peer;
+mod peer_net;
 pub mod screen;
 pub mod selftest;
 pub mod signal;

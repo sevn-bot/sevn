@@ -15,14 +15,23 @@ pub mod peer;
 pub mod video_rx;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayConfig {
+    pub host_id: String,
+    pub device_id: String,
+    pub credentials: crate::turn::TurnCredentials,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkConfig {
     pub client_name: String,
+    pub relay: Option<RelayConfig>,
 }
 
 impl Default for LinkConfig {
     fn default() -> Self {
         Self {
             client_name: "sevn".to_owned(),
+            relay: None,
         }
     }
 }

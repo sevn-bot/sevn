@@ -503,10 +503,39 @@ public actor LinkConnection: Connection {
         }
     }
 
+    static func relayCredentials(
+        from signaling: any Connection
+    ) async throws -> EdgeRelayCredentials? {
+        guard let source = signaling as? any RelayCredentialsDelivering else {
+            return nil
+        }
+        return try await source.relayCredentials()
+    }
+
     private func runAttempt(timeout attemptTimeout: Duration) async -> ConnectionError {
         welcomed = false
         probeInFlight = false
-        let client = LinkClient(config: LinkConfig(clientName: clientName))
+        let relayCredentials: EdgeRelayCredentials?
+        do {
+            relayCredentials = try await Self.relayCredentials(from: signaling)
+        } catch let error as ConnectionError {
+            return error
+        } catch {
+            return ConnectionError.mapped(from: error)
+        }
+        let relay = relayCredentials.map { credentials in
+            LinkRelayCredentials(
+                hostId: credentials.hostID,
+                deviceId: credentials.deviceID,
+                urls: credentials.urls,
+                username: credentials.username,
+                credential: credentials.credential,
+                ttl: credentials.ttl
+            )
+        }
+        let client = LinkClient(
+            config: LinkConfig(clientName: clientName, relay: relay)
+        )
         let (stream, continuation) = AsyncStream.makeStream(of: LinkEvent.self)
         let listenerBridge = LinkListenerBridge(continuation)
         client.setListener(listener: listenerBridge)
