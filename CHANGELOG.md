@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - iOS app: remote client with sealed push, live activities, share extension, touch control.
+- CI: the review of a pull request into `main` is told to read the whole diff. Left to choose, the reviewer read about a sixth of the first promotion, and the coverage gate then counted its approval as incomplete.
+- CI: an edge pairing test waits for the second cancel message instead of pausing a fixed 50 ms, which was too short on a slow runner.
+- CI: mergeCraft reviews run v0.1.0a10. It refuses web search up front, so a review no longer breaks off when the model asks for one. With `review.coverage.onIncomplete: warn`, a change that was not read in full is no longer approved.
 - Web: finish an MCP server sign-in only on the host that started it, refuse a used or expired sign-in link, and clear its code from the address bar right away.
 - Runtime handoff: leave messages hidden from the conversation out of the packet a new runtime gets.
 - CI: a macOS connection test no longer fails when the runner stalls: only the request under test uses the short timeout, and the successful requests get a normal timeout.
