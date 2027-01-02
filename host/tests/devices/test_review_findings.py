@@ -459,6 +459,78 @@ async def test_always_allow_audits_the_grant(
         assert row["detail"] == {"device_id": world.phone.id, "cap": "device.camera"}
 
 
+async def test_always_allow_that_loses_to_a_deny_grants_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deny stored after the card was read, but before the answer, wins over ``always``."""
+    from sevn.domain.pending import PendingService
+
+    resolve = PendingService.resolve
+
+    async def deny_first(self: Any, pending_id: str, decision: str, **options: Any) -> Any:
+        await resolve(self, pending_id, "deny")
+        return await resolve(self, pending_id, decision, **options)
+
+    async with device_world(tmp_path, monkeypatch) as world:
+        fake = FakeDevice(await online(world, ["device.camera"])).start()
+        try:
+            await start_turn(world, "device.camera.photo", {"device": world.phone.id})
+            pending = await waiting_pending(world)
+            monkeypatch.setattr(PendingService, "resolve", deny_first)
+            res = await call(
+                world.owner,
+                "pending.answer",
+                {"pending_id": pending["id"], "option_id": "always", "op_id": op_id()},
+            )
+        finally:
+            await fake.stop()
+        assert res["e"]["code"] == "pending_resolved", res
+        listed = await call(world.owner, "device_grants.list", {"bot_id": world.bot_id})
+        assert listed["r"]["grants"] == []
+        assert audit_rows(world.home, "device_grants.grant") == []
+
+
+async def test_always_allow_for_a_revoked_device_leaves_the_card_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with device_world(tmp_path, monkeypatch) as world:
+        fake = FakeDevice(await online(world, ["device.camera"])).start()
+        try:
+            await start_turn(world, "device.camera.photo", {"device": world.phone.id})
+            pending = await waiting_pending(world)
+            await ok_call(world.owner, "devices.revoke", id=world.phone.id)
+            res = await call(
+                world.owner,
+                "pending.answer",
+                {"pending_id": pending["id"], "option_id": "always", "op_id": op_id()},
+            )
+            assert res["e"]["code"] == "not_found", res
+            assert (await waiting_pending(world))["id"] == pending["id"]
+        finally:
+            await fake.stop()
+
+
+async def test_two_answers_at_once_store_only_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sevn.domain.errors import DomainError
+    from sevn.domain.pending import PendingService
+
+    async with device_world(tmp_path, monkeypatch) as world:
+        fake = FakeDevice(await online(world, ["device.camera"])).start()
+        try:
+            await start_turn(world, "device.camera.photo", {"device": world.phone.id})
+            pending = await waiting_pending(world)
+            answers = await asyncio.gather(
+                *(PendingService().resolve(pending["id"], "approve") for _ in range(8)),
+                return_exceptions=True,
+            )
+        finally:
+            await fake.stop()
+        refused = [item for item in answers if isinstance(item, DomainError)]
+        assert [item.code for item in refused] == ["pending_resolved"] * 7, answers
+
+
 # --- F11: upload path and name --------------------------------------------------------------
 
 

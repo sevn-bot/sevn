@@ -17,6 +17,10 @@ from sevn.routines.schedule import utc
 from sevn.store.db import utcnow
 from sevn.store.models import Agent, Event, Job, Routine, RoutineRun, Turn
 
+# ``sevn routine create`` writes from its own process and a new bot's first routines are stored
+# without ``wake``, so the scheduler also looks at the database this often.
+POLL_S = 30.0
+
 _SCHEDULERS: WeakValueDictionary[Hub, Scheduler] = WeakValueDictionary()
 
 
@@ -31,7 +35,9 @@ class SystemClock:
         return utcnow()
 
     async def wait_until(self, deadline: datetime | None, changed: asyncio.Event) -> None:
-        delay = None if deadline is None else max(0, (utc(deadline) - utcnow()).total_seconds())
+        delay = POLL_S
+        if deadline is not None:
+            delay = min(delay, max(0, (utc(deadline) - utcnow()).total_seconds()))
         try:
             async with asyncio.timeout(delay):
                 await changed.wait()
@@ -40,7 +46,7 @@ class SystemClock:
 
 
 class Scheduler:
-    """Advance the database cursor before sleeping, with mutation wakeups."""
+    """Advance the database cursor before sleeping, with mutation wakeups and a slow poll."""
 
     def __init__(self, hub: Hub, *, clock: Clock | None = None) -> None:
         self.hub = hub

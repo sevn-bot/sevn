@@ -54,32 +54,45 @@ async def grant(
     Granting again while a grant is live keeps that one grant and stores the new options.
     ``by_device_id`` is the owner's own device for the audit row (``None`` on loopback).
     """
+    async with open_session() as session:
+        row = await stage_grant(session, device_id, bot_id, cap, options, by_device_id=by_device_id)
+        await session.commit()
+        return record(row)
+
+
+async def stage_grant(
+    session: AsyncSession,
+    device_id: str,
+    bot_id: str,
+    cap: str,
+    options: JsonObject | None = None,
+    *,
+    by_device_id: str | None,
+) -> DeviceGrant:
+    """``grant`` in the caller's session, for the caller to commit."""
     if cap not in DEVICE_CAPS:
         raise DomainError("invalid_params", f"unknown device capability: {cap}")
     values: dict[str, Any] = {"options": dict(options or {}), "granted_at": utcnow()}
-    async with open_session() as session:
-        device = await session.get(Device, device_id)
-        if device is None or device.revoked_at is not None:
-            raise DomainError("not_found", f"device not found: {device_id}")
-        if await session.get(Bot, bot_id) is None:
-            raise DomainError("not_found", f"bot not found: {bot_id}")
-        await session.execute(
-            insert(DeviceGrant)
-            .values(id=new_id(_ID_PREFIX), device_id=device_id, bot_id=bot_id, cap=cap, **values)
-            .on_conflict_do_update(
-                index_elements=["device_id", "bot_id", "cap"],
-                index_where=DeviceGrant.revoked_at.is_(None),
-                set_=values,
-            )
+    device = await session.get(Device, device_id)
+    if device is None or device.revoked_at is not None:
+        raise DomainError("not_found", f"device not found: {device_id}")
+    if await session.get(Bot, bot_id) is None:
+        raise DomainError("not_found", f"bot not found: {bot_id}")
+    await session.execute(
+        insert(DeviceGrant)
+        .values(id=new_id(_ID_PREFIX), device_id=device_id, bot_id=bot_id, cap=cap, **values)
+        .on_conflict_do_update(
+            index_elements=["device_id", "bot_id", "cap"],
+            index_where=DeviceGrant.revoked_at.is_(None),
+            set_=values,
         )
-        row = await session.scalar(_live(device_id, bot_id, cap))
-        if row is not None:
-            _audit(session, "device_grants.grant", row, by_device_id)
-        await session.commit()
-        if row is None:
-            # The upsert holds the write lock, so only a vanished device row gets here.
-            raise DomainError("not_found", f"device not found: {device_id}")
-        return record(row)
+    )
+    row = await session.scalar(_live(device_id, bot_id, cap))
+    if row is None:
+        # The upsert holds the write lock, so only a vanished device row gets here.
+        raise DomainError("not_found", f"device not found: {device_id}")
+    _audit(session, "device_grants.grant", row, by_device_id)
+    return row
 
 
 async def revoke(grant_id: str, *, by_device_id: str | None) -> DeviceGrantRecord:

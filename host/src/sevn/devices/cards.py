@@ -1,7 +1,7 @@
 """The owner card a bot's first device call raises, and its answer (plan 0085 D3).
 
 A call without a live grant asks "Let <bot> use <device>'s <cap>?" with three
-options. ``always`` stores the grant before the turn resumes; ``allow_once``
+options. ``always`` stores the grant together with the answer; ``allow_once``
 runs this one call; ``deny`` runs nothing. The card lives on the pending row's
 payload (``options``, ``device_id``, ``cap``) next to the tool ``name`` and ``args``.
 """
@@ -10,9 +10,12 @@ from __future__ import annotations
 
 from typing import Literal
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from sevn.contracts.errors import JsonObject, JsonValue
 from sevn.devices import grants
 from sevn.domain.errors import DomainError
+from sevn.domain.pending import WithAnswer
 from sevn.domain.session import open_session
 from sevn.store.models import Agent, PendingRequest
 
@@ -45,10 +48,11 @@ def is_card(payload: dict[str, object]) -> bool:
 
 async def answer(
     pending_id: str, option_id: str, *, by_device_id: str | None
-) -> Literal["approve", "deny"]:
-    """Map a card option to the approval decision; ``always`` grants first.
+) -> tuple[Literal["approve", "deny"], WithAnswer | None]:
+    """Map a card option to the approval decision and what to store along with it.
 
-    The grant goes to the bot that owns the waiting turn, for the device and
+    For ``always`` that is the grant: another answer that comes first then leaves no grant
+    behind. It goes to the bot that owns the waiting turn, for the device and
     capability the card names. A plain approval (no card) takes no ``option_id``.
     """
     if option_id not in {option for option, _label in OPTIONS}:
@@ -67,11 +71,15 @@ async def answer(
             raise DomainError("not_found", "pending request not found")
         bot_id = agent.bot_id
     if option_id == "deny":
-        return "deny"
+        return "deny", None
     if option_id == "always":
         device_id = payload.get("device_id")
         cap = payload.get("cap")
         if not isinstance(device_id, str) or not isinstance(cap, str):
             raise DomainError("invalid_params", "the card names no device capability")
-        await grants.grant(device_id, bot_id, cap, by_device_id=by_device_id)
-    return "approve"
+
+        async def grant(session: AsyncSession) -> None:
+            await grants.stage_grant(session, device_id, bot_id, cap, by_device_id=by_device_id)
+
+        return "approve", grant
+    return "approve", None

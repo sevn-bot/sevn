@@ -44,13 +44,13 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
     if params.text is not None or (params.answer is None) == (params.option_id is None):
         raise_protocol(DomainError("invalid_params", "an approval takes approve or deny"))
     try:
-        # Plan 0085 D3: a device-grant card answers with an option; ``always`` grants first.
-        decision = (
+        # Plan 0085 D3: a device-grant card answers with an option; ``always`` also grants.
+        decision, also = (
             await device_cards.answer(
                 params.pending_id, params.option_id, by_device_id=ctx.device_id
             )
             if params.option_id is not None
-            else params.answer
+            else (params.answer, None)
         )
         if decision is None:
             raise DomainError("invalid_params", "an approval takes approve or deny")
@@ -62,7 +62,7 @@ async def pending_answer(ctx: Ctx, params: PendingAnswerParams) -> PendingAnswer
             is not None
         ):
             return result
-        record = await answer_approval(ctx.hub, params.pending_id, decision)
+        record = await answer_approval(ctx.hub, params.pending_id, decision, also=also)
     except SurfaceError as exc:
         raise ProtocolError(exc.code, exc.message) from None
     except DomainError as exc:
