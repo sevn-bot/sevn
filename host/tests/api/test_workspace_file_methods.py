@@ -234,6 +234,40 @@ async def test_files_concurrent_upload_begin_reserves_device_slot(
         files_api._discard(ok(successes[0])["upload_id"])
 
 
+async def test_files_upload_begin_cancellation_releases_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from sevn.api import files as files_api
+    from sevn.contracts.methods import FilesUploadBeginParams
+    from sevn.domain.bots import BotService
+
+    load_modules("sevn.http")
+    files_api._PENDING.clear()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked_get(_self: object, _bot_id: str) -> object:
+        started.set()
+        await release.wait()
+        return SimpleNamespace(workspace_path=str(tmp_path))
+
+    monkeypatch.setattr(BotService, "get", blocked_get)
+    ctx = SimpleNamespace(loopback=True, device_id=None)
+    params = FilesUploadBeginParams(
+        bot_id="bot_cancel", name="cancel.bin", mime="application/octet-stream"
+    )
+    task = asyncio.create_task(files_api.upload_begin(ctx, params))
+    await started.wait()
+    assert len(files_api._PENDING) == 1, "upload_begin must reserve before the bot lookup"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert files_api._PENDING == {}, "cancelled upload_begin must release its reservation"
+    release.set()
+
+
 async def test_files_chunked_upload_begin_append_finish(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

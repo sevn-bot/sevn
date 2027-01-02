@@ -272,7 +272,7 @@ async def upload_begin(ctx: Ctx, params: FilesUploadBeginParams) -> FilesUploadB
     except DomainError as exc:
         _discard(upload_id)
         raise_protocol(exc)
-    except Exception:
+    except BaseException:
         _discard(upload_id)
         raise
     return FilesUploadBeginResult(

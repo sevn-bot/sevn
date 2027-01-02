@@ -1059,6 +1059,37 @@ async def test_live_activity_updates_are_rate_limited_and_410_clears_token(
             )
             assert row is not None and row.activity_token == activity_token
 
+        # Non-410 APNs-style failures must keep the token: only 410 retires it.
+        for code in (400, 404):
+            rejected_keep: list[httpx.Request] = []
+
+            def reject_keep(
+                request: httpx.Request,
+                status: int = code,
+                seen: list[httpx.Request] = rejected_keep,
+            ) -> httpx.Response:
+                seen.append(request)
+                return httpx.Response(status, json={"reason": "DeviceTokenNotForTopic"})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reject_keep)) as client:
+                assert (
+                    await push_api.dispatch_live_activity(
+                        host.hub,
+                        device_id=paired.device_id,
+                        event="end",
+                        state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                        client=client,
+                        now=now + 4.5,
+                    )
+                    == 0
+                )
+            assert len(rejected_keep) == 1
+            async with open_session() as db:
+                row = await db.scalar(
+                    select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+                )
+                assert row is not None and row.activity_token == activity_token, code
+
         # A delivered end retires the token.
         delivered_end: list[httpx.Request] = []
 
@@ -1111,6 +1142,145 @@ async def test_live_activity_updates_are_rate_limited_and_410_clears_token(
                 select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
             )
             assert row is not None and row.activity_token is None
+
+
+async def test_live_activity_dispatch_isolates_device_and_key_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from sevn.api import push as push_api
+    from sevn.secrets.errors import SecretsBackendError
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+
+        async def pair_device() -> tuple[str, bytes]:
+            started = await start_pairing(owner, scope="member")
+            device = new_device()
+            _sk, pk = _x25519_keypair()
+            frame = complete_frame(started["ticket"], device)
+            frame["device_pubkey_x25519"] = push_keys_b64(pk)
+            paired = await complete(host, frame)
+            return paired.device_id, pk
+
+        device_a, _ = await pair_device()
+        device_b, _ = await pair_device()
+        await push_api.register_activity(device_a, secrets.token_urlsafe(16))
+        await push_api.register_activity(device_b, secrets.token_urlsafe(16))
+        state = {"running_count": 1, "bot_name": "Builder", "status": "running"}
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content)
+            device_id = str(payload["device_id"])
+            seen.append(device_id)
+            if device_id == device_a:
+                raise OSError("edge connection failed for first device")
+            return httpx.Response(202, json={"queued": True})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            delivered = await push_api.dispatch_live_activity_all(
+                host.hub,
+                event="update",
+                state=state,
+                client=client,
+                now=1_000.0,
+            )
+        assert delivered == 1, "one device's failure must not stop the remaining devices"
+        assert set(seen) == {device_a, device_b}
+
+        for error in (OSError("disk key unavailable"), SecretsBackendError("locked")):
+            key_calls = 0
+
+            def fail_key(current: BaseException = error) -> object:
+                nonlocal key_calls
+                key_calls += 1
+                raise current
+
+            monkeypatch.setattr(push_api, "push_key_from_settings", fail_key)
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda _request: httpx.Response(202, json={"queued": True})
+                )
+            ) as client:
+                delivered = await push_api.dispatch_live_activity_all(
+                    host.hub,
+                    event="end",
+                    state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                    client=client,
+                    now=2_000.0,
+                )
+            assert delivered == 0
+            assert key_calls == 2, "key failure for one device must not stop later devices"
+
+
+async def test_notification_dispatch_does_not_clear_token_on_400_or_404(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from sevn.api import push as push_api
+    from sevn.domain.session import open_session
+    from sevn.identity import push_keys
+    from sevn.store.models import PushRegistration
+    from sqlalchemy import select
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+        started = await start_pairing(owner, scope="member")
+        device = new_device()
+        _sk, pk = _x25519_keypair()
+        frame = complete_frame(started["ticket"], device)
+        frame["device_pubkey_x25519"] = push_keys.b64u(pk)
+        paired = await complete(host, frame)
+        token = secrets.token_urlsafe(16)
+        await push_api.register(paired.device_id, token=token, platform="ios")
+        for status in (400, 404):
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda _request, code=status: httpx.Response(
+                        code, json={"reason": "DeviceTokenNotForTopic"}
+                    )
+                )
+            ) as client:
+                delivered = await push_api.dispatch_notifications(
+                    host.hub,
+                    bot_id="bot_1",
+                    agent_id="agent_1",
+                    title="Builder",
+                    body="The build finished.",
+                    seq=1,
+                    client=client,
+                )
+            assert delivered == 0
+            async with open_session() as db:
+                row = await db.scalar(
+                    select(PushRegistration).where(PushRegistration.device_id == paired.device_id)
+                )
+                assert row is not None and row.token == token, status
 
 
 def push_keys_b64(data: bytes) -> str:

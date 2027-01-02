@@ -590,14 +590,17 @@ async def dispatch_live_activity_all(
     delivered = 0
     try:
         for device_id in device_ids:
-            delivered += await dispatch_live_activity(
-                hub,
-                device_id=device_id,
-                event=event,
-                state=cleaned,
-                client=caller,
-                now=now,
-            )
+            try:
+                delivered += await dispatch_live_activity(
+                    hub,
+                    device_id=device_id,
+                    event=event,
+                    state=cleaned,
+                    client=caller,
+                    now=now,
+                )
+            except Exception as exc:  # noqa: BLE001 - one device must not block the rest
+                logger.warning("live activity delivery failed: {error}", error=type(exc).__name__)
     finally:
         if own_client:
             await caller.aclose()
@@ -709,7 +712,7 @@ async def dispatch_live_activity(
             state=state,
             priority=priority,
         )
-    except (PushError, ValueError, CryptoError):
+    except (OSError, SecretsBackendError, PushError, ValueError, CryptoError):
         return 0
     own_client = client is None
     caller = client if client is not None else httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S)
@@ -721,9 +724,9 @@ async def dispatch_live_activity(
     finally:
         if own_client:
             await caller.aclose()
-    # Only a delivered end or a definitive token rejection retires the token; a transient
-    # 5xx end must keep it so the still-visible activity can be retried/ended later.
-    invalid_token = status in {400, 404, 410}
+    # Only a delivered end or a definitive APNs 410 retires the token; 400/404 can be a
+    # configuration/payload error, and a transient 5xx end must keep it for retry.
+    invalid_token = status == 410
     delivered_end = event == "end" and 200 <= status < 300
     if invalid_token or delivered_end:
         await _clear_activity_tokens([device_id], expected_token=activity_token)
