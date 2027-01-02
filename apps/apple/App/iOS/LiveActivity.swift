@@ -21,12 +21,20 @@ public extension IOSLiveActivityControlling {
     func adoptActiveActivities() async {}
 }
 
+/// The lifecycle state of one ActivityKit activity as reported by `Activity.activities`.
+public enum LiveActivityHandleState: Equatable, Sendable {
+    case active
+    case stale
+    case ended
+}
+
 /// A single Live Activity on screen. ActivityKit's `Activity` is wrapped so tests can
 /// exercise adoption, duplicate cleanup, token observation and retry logic.
 @MainActor
 public protocol LiveActivityHandle: AnyObject {
     var hostID: String { get }
     var deviceID: String { get }
+    var activityState: LiveActivityHandleState { get }
     var currentState: LiveActivityState { get }
     func pushTokenUpdates() -> AsyncStream<String>
     func update(state: LiveActivityState, staleDate: Date) async
@@ -86,6 +94,14 @@ final class ActivityKitLiveActivityHandle: LiveActivityHandle {
 
     var hostID: String { activity.attributes.hostID }
     var deviceID: String { activity.attributes.deviceID }
+    var activityState: LiveActivityHandleState {
+        switch activity.activityState {
+        case .active: return .active
+        case .stale: return .stale
+        case .ended, .dismissed: return .ended
+        @unknown default: return .ended
+        }
+    }
     var currentState: LiveActivityState { activity.content.state }
 
     func pushTokenUpdates() -> AsyncStream<String> {
@@ -146,8 +162,13 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
     }
 
     public func adoptActiveActivities() async {
+        // Activity.activities also includes ended activities still visible on the lock
+        // screen (up to 5 minutes); only live ones can still receive updates.
+        let adoptable = provider.activeActivities().filter {
+            $0.activityState == .active || $0.activityState == .stale
+        }
         let grouped = Dictionary(
-            grouping: provider.activeActivities(),
+            grouping: adoptable,
             by: { $0.hostID }
         )
         for (hostID, handles) in grouped {
@@ -157,7 +178,8 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
                let same = handles.first(where: { ($0 as AnyObject) === (existing as AnyObject) }) {
                 kept = same
             } else {
-                kept = handles[0]
+                // Prefer an active activity over a stale one when a host has both.
+                kept = handles.first(where: { $0.activityState == .active }) ?? handles[0]
             }
             for handle in handles where (handle as AnyObject) !== (kept as AnyObject) {
                 await handle.end(

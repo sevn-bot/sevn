@@ -126,10 +126,31 @@ public struct MessageBubbleView: View {
     }
 }
 
+/// Scroll-follow state for the chat: follow new/streaming content only while the user
+/// is already at the bottom; scrolling up leaves their viewport alone.
+public struct ChatScrollFollowState: Equatable, Sendable {
+    public private(set) var isAtBottom: Bool
+
+    public init(isAtBottom: Bool = true) {
+        self.isAtBottom = isAtBottom
+    }
+
+    public mutating func scrolled(isAtBottom: Bool) {
+        self.isAtBottom = isAtBottom
+    }
+
+    public func shouldFollowNewContent() -> Bool {
+        isAtBottom
+    }
+}
+
 public struct ChatThreadView: View {
+    private static let bottomAnchorID = "chat-bottom-anchor"
+
     @ObservedObject public var session: Session
     @ObservedObject public var model: ChatModel
     @FocusState private var composerFocused: Bool
+    @State private var scrollFollow = ChatScrollFollowState()
 
     public init(session: Session, model: ChatModel) {
         self.session = session
@@ -157,80 +178,7 @@ public struct ChatThreadView: View {
                     selectedAgentID: model.selectedAgentID,
                     onSelect: { model.selectedAgentID = $0 }
                 )
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
-                        ForEach(model.messages, id: \.id) { message in
-                            MessageBubbleView(message: message)
-                            ForEach(surfaceIDs(in: message), id: \.self) { surfaceID in
-                                SurfaceMessageView(surfaceID: surfaceID, session: session)
-                            }
-                            if message.role == "user" {
-                                RoutingChipView(
-                                    messageID: message.id,
-                                    lanes: model.lanes.filter { $0.id != message.agent_id },
-                                    onReroute: { agentID, new in
-                                        Task { await model.reroute(messageID: message.id, agentID: agentID, new: new) }
-                                    }
-                                )
-                            }
-                        }
-                        if !model.streamingText.isEmpty {
-                            MessageBubbleView(
-                                text: model.streamingText,
-                                role: "assistant",
-                                isStreaming: true
-                            )
-                        }
-                        ForEach(model.pendingCards, id: \.id) { item in
-                            if item.kind == "question" {
-                                QuestionCardView(
-                                    pending: item,
-                                    options: model.questionOptions(for: item),
-                                    onAnswer: { optionID, text in
-                                        Task {
-                                            await model.answerQuestion(
-                                                pendingID: item.id,
-                                                optionID: optionID,
-                                                text: text
-                                            )
-                                        }
-                                    }
-                                )
-                            } else {
-                                ApprovalCardView(
-                                    pending: item,
-                                    onApprove: { Task { await model.approve(pendingID: item.id) } },
-                                    onDeny: { Task { await model.deny(pendingID: item.id) } },
-                                    onOption: { optionID in
-                                        Task {
-                                            await model.answerOption(
-                                                pendingID: item.id,
-                                                optionID: optionID
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        ForEach(model.questionCards, id: \.id) { item in
-                            QuestionCardView(
-                                questionID: item.id,
-                                text: item.text,
-                                options: item.options.map { ($0.id, $0.label) },
-                                onAnswer: { optionID, text in
-                                    Task {
-                                        await model.answerQuestion(
-                                            pendingID: item.id,
-                                            optionID: optionID,
-                                            text: text
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    }
-                    .padding(.vertical, SevnBrand.Spacing.sm)
-                }
+                messageScrollView
                 HStack(spacing: SevnBrand.Spacing.sm) {
                     TextField("Message \(bot.name)", text: $model.draft)
                         .textFieldStyle(.roundedBorder)
@@ -274,6 +222,137 @@ public struct ChatThreadView: View {
             }
             #endif
         }
+    }
+
+    private var scrollKey: String {
+        let lastID = model.messages.last?.id ?? ""
+        return "\(model.selectedBotID ?? ""):\(model.messages.count):\(lastID):\(model.streamingText)"
+    }
+
+    @ViewBuilder
+    private var messageScrollView: some View {
+        #if os(iOS)
+        ScrollViewReader { proxy in
+            ScrollView {
+                messagesStack
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .onScrollPhaseChange { _, newPhase, context in
+                // Evaluate the user's final scroll position only when their gesture
+                // settles; doing this on every content size change fights the
+                // programmatic scroll-to-bottom and can loop SwiftUI's layout.
+                guard newPhase == .idle || newPhase == .decelerating else { return }
+                let geometry = context.geometry
+                let distance = geometry.contentSize.height
+                    - (geometry.contentOffset.y + geometry.containerSize.height)
+                let atBottom = distance <= 64
+                if scrollFollow.isAtBottom != atBottom {
+                    scrollFollow = ChatScrollFollowState(isAtBottom: atBottom)
+                }
+            }
+            .onAppear {
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
+            }
+            .onChange(of: model.selectedBotID) { _, _ in
+                scrollFollow = ChatScrollFollowState()
+                Task { @MainActor in
+                    await Task.yield()
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
+            }
+            .onChange(of: scrollKey) { _, _ in
+                guard scrollFollow.shouldFollowNewContent() else { return }
+                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
+        }
+        #else
+        ScrollView {
+            messagesStack
+        }
+        #endif
+    }
+
+    private var messagesStack: some View {
+        LazyVStack(alignment: .leading, spacing: SevnBrand.Spacing.sm) {
+            ForEach(model.messages, id: \.id) { message in
+                MessageBubbleView(message: message)
+                ForEach(surfaceIDs(in: message), id: \.self) { surfaceID in
+                    SurfaceMessageView(surfaceID: surfaceID, session: session)
+                }
+                if message.role == "user" {
+                    RoutingChipView(
+                        messageID: message.id,
+                        lanes: model.lanes.filter { $0.id != message.agent_id },
+                        onReroute: { agentID, new in
+                            Task { await model.reroute(messageID: message.id, agentID: agentID, new: new) }
+                        }
+                    )
+                }
+            }
+            if !model.streamingText.isEmpty {
+                MessageBubbleView(
+                    text: model.streamingText,
+                    role: "assistant",
+                    isStreaming: true
+                )
+            }
+            ForEach(model.pendingCards, id: \.id) { item in
+                if item.kind == "question" {
+                    QuestionCardView(
+                        pending: item,
+                        options: model.questionOptions(for: item),
+                        onAnswer: { optionID, text in
+                            Task {
+                                await model.answerQuestion(
+                                    pendingID: item.id,
+                                    optionID: optionID,
+                                    text: text
+                                )
+                            }
+                        }
+                    )
+                } else {
+                    ApprovalCardView(
+                        pending: item,
+                        onApprove: { Task { await model.approve(pendingID: item.id) } },
+                        onDeny: { Task { await model.deny(pendingID: item.id) } },
+                        onOption: { optionID in
+                            Task {
+                                await model.answerOption(
+                                    pendingID: item.id,
+                                    optionID: optionID
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+            ForEach(model.questionCards, id: \.id) { item in
+                QuestionCardView(
+                    questionID: item.id,
+                    text: item.text,
+                    options: item.options.map { ($0.id, $0.label) },
+                    onAnswer: { optionID, text in
+                        Task {
+                            await model.answerQuestion(
+                                pendingID: item.id,
+                                optionID: optionID,
+                                text: text
+                            )
+                        }
+                    }
+                )
+            }
+            #if os(iOS)
+            Color.clear
+                .frame(height: 1)
+                .id(Self.bottomAnchorID)
+            #endif
+        }
+        .padding(.vertical, SevnBrand.Spacing.sm)
     }
 }
 

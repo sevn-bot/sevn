@@ -63,8 +63,19 @@ struct IOSRootView: View {
                     )
                     .id(session.instanceID)
                 } else if let profile = app.profiles.first(where: { $0.hostID == hostID }) {
-                    ProgressView("Opening host…")
-                        .task { await app.openProfile(profile) }
+                    if app.activeProfile?.hostID == hostID,
+                       case .offline(let message) = app.connectionPhase {
+                        IOSHostOfflineView(message: message) {
+                            Task { await app.openProfile(profile) }
+                        }
+                    } else {
+                        ProgressView("Opening host…")
+                            .task {
+                                if app.activeProfile?.hostID != hostID || app.session == nil {
+                                    await app.openProfile(profile)
+                                }
+                            }
+                    }
                 } else {
                     Text("This host is no longer paired.")
                         .foregroundStyle(SevnBrand.mutedText)
@@ -106,6 +117,32 @@ struct IOSRootView: View {
                 }
             }
         }
+    }
+}
+
+struct IOSHostOfflineView: View {
+    let message: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(spacing: SevnBrand.Spacing.md) {
+            Text("Host offline")
+                .font(.headline)
+                .foregroundStyle(SevnBrand.bodyText)
+                .accessibilityIdentifier("host-offline-title")
+            if !message.isEmpty {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(SevnBrand.mutedText)
+                    .multilineTextAlignment(.center)
+            }
+            Button("Retry", action: onRetry)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("host-offline-retry")
+        }
+        .padding(SevnBrand.Spacing.lg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SevnBrand.page)
     }
 }
 

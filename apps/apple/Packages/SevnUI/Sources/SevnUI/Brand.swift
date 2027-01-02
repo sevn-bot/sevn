@@ -16,7 +16,14 @@ public enum SevnBrand {
     // forms and navigation bars in both light and dark mode. The Mac keeps its fixed
     // dark brand palette below.
     public static let surface = Color(uiColor: UIColor.secondarySystemGroupedBackground)
-    public static let surfaceRaised = Color(uiColor: UIColor.tertiarySystemGroupedBackground)
+    // tertiarySystemGroupedBackground equals systemGroupedBackground in light mode,
+    // which made assistant bubbles and lane cards invisible against the page.
+    public static let surfaceRaised = Color(uiColor: UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return .tertiarySystemGroupedBackground
+        }
+        return .secondarySystemGroupedBackground
+    })
     public static let page = Color(uiColor: UIColor.systemGroupedBackground)
     public static let bodyText = Color(uiColor: UIColor.label)
     public static let mutedText = Color(uiColor: UIColor.secondaryLabel)

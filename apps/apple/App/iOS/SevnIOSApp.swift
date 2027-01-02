@@ -251,13 +251,10 @@ public final class IOSAppModel: ObservableObject {
 
     public func openProfile(_ profile: RemoteHostProfile) async {
         activeProfile = profile
-        if let existing = sessions[profile.hostID] {
-            session = existing
-        }
+        // Never leave the previous host's chat on screen while the new host has no session.
+        session = sessions[profile.hostID]
         await lifecycle.resume(profile)
-        if session == nil {
-            session = sessions[profile.hostID]
-        }
+        session = sessions[profile.hostID]
         await flushPendingActivityTokens()
     }
 
@@ -395,8 +392,8 @@ public final class IOSAppModel: ObservableObject {
             activeProfile = profiles.first
         }
         await lifecycle.enterForeground()
-        if let activeProfile, let existing = sessions[activeProfile.hostID] {
-            session = existing
+        if let activeProfile {
+            session = sessions[activeProfile.hostID]
         }
     }
 

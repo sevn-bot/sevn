@@ -768,6 +768,134 @@ final class IOSAppTests: XCTestCase {
         XCTAssertNil(again)
     }
 
+    func testOpeningHostWithMissingKeyClearsOldSessionAndShowsOffline() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let hostA = try fixture.profile(hostID: "host_a")
+        let hostB = try fixture.profile(hostID: "host_b")
+        let connectionA = FakeConnection(handler: snapshotHandler(
+            bots: [sampleBot(id: "bot_a", name: "Alpha")]
+        ))
+        let app = IOSAppModel(
+            profileStore: fixture.store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { profile, _ in
+                if profile.hostID == "host_b" {
+                    throw DeviceIdentityError.missingKey
+                }
+                return connectionA
+            },
+            backgroundExecution: RecordingBackgroundExecution(),
+            liveActivityController: RecordingLiveActivity()
+        )
+        app.profiles = [hostA, hostB]
+        app.activeProfile = hostA
+        await app.openProfile(hostA)
+        let sessionA = try XCTUnwrap(app.session)
+        XCTAssertEqual(app.connectionPhase, .online)
+
+        await app.openProfile(hostB)
+        XCTAssertEqual(app.activeProfile?.hostID, "host_b")
+        XCTAssertNil(app.session, "host B must not show host A's session")
+        XCTAssertNotEqual(app.session?.instanceID, sessionA.instanceID)
+        if case .offline(let message) = app.connectionPhase {
+            XCTAssertFalse(message.isEmpty)
+        } else {
+            XCTFail("opening a host without a key must be offline, got \(app.connectionPhase)")
+        }
+        let offline = IOSHostOfflineView(message: "missing key") {}
+        XCTAssertNoThrow(try offline.inspect().find(text: "Host offline"))
+        XCTAssertNoThrow(try offline.inspect().find(button: "Retry"))
+        XCTAssertNoThrow(try offline.inspect().find(text: "missing key"))
+    }
+
+    func testLiveActivityAdoptionIgnoresEndedAndPrefersActive() async throws {
+        let state = LiveActivityState(runningCount: 1, botName: "Builder", status: "running")
+        let active = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            state: state,
+            tokens: [],
+            activityState: .active
+        )
+        let stale = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            state: state,
+            tokens: [],
+            activityState: .stale
+        )
+        let ended = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            state: state,
+            tokens: [],
+            activityState: .ended
+        )
+        let provider = FakeLiveActivityProvider(active: [ended, stale, active])
+        let controller = IOSLiveActivityController(provider: provider) { _, _ in }
+        await controller.adoptActiveActivities()
+        XCTAssertFalse(active.ended)
+        XCTAssertTrue(stale.ended, "the non-preferred live duplicate is ended")
+        XCTAssertEqual(ended.endCalls, 0, "an already-ended activity is ignored")
+        let transition = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: 2,
+            botName: "Builder",
+            status: "running"
+        )
+        XCTAssertEqual(transition?.event, .update)
+        XCTAssertEqual(active.updates.count, 1, "updates go to the active activity")
+        XCTAssertEqual(ended.updates.count, 0, "ended activities are never adopted")
+        XCTAssertEqual(provider.requested.count, 0)
+
+        let endedOnly = FakeLiveActivityHandle(
+            hostID: "host_2",
+            deviceID: "dev_2",
+            state: state,
+            tokens: [],
+            activityState: .ended
+        )
+        let provider2 = FakeLiveActivityProvider(active: [endedOnly])
+        let controller2 = IOSLiveActivityController(provider: provider2) { _, _ in }
+        await controller2.adoptActiveActivities()
+        XCTAssertEqual(endedOnly.endCalls, 0)
+        let started = try await controller2.update(
+            hostID: "host_2",
+            deviceID: "dev_2",
+            runningCount: 1,
+            botName: "Builder",
+            status: "running"
+        )
+        XCTAssertEqual(started?.event, .start, "an ended activity must not be reused")
+        XCTAssertEqual(provider2.requested.count, 1)
+    }
+
+    func testScrollFollowPolicyAndSurfaceContrast() {
+        var follow = ChatScrollFollowState()
+        XCTAssertTrue(follow.shouldFollowNewContent())
+        follow.scrolled(isAtBottom: false)
+        XCTAssertFalse(follow.shouldFollowNewContent())
+        follow.scrolled(isAtBottom: true)
+        XCTAssertTrue(follow.shouldFollowNewContent())
+
+        func resolved(_ color: SwiftUI.Color, style: UIUserInterfaceStyle) -> UIColor {
+            UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let page = resolved(SevnBrand.page, style: style)
+            let raised = resolved(SevnBrand.surfaceRaised, style: style)
+            XCTAssertNotEqual(page, raised, "bubble/lane surface must differ from the page")
+            var pr: CGFloat = 0, pg: CGFloat = 0, pb: CGFloat = 0, pa: CGFloat = 0
+            var rr: CGFloat = 0, rg: CGFloat = 0, rb: CGFloat = 0, ra: CGFloat = 0
+            page.getRed(&pr, green: &pg, blue: &pb, alpha: &pa)
+            raised.getRed(&rr, green: &rg, blue: &rb, alpha: &ra)
+            let difference = abs(pr - rr) + abs(pg - rg) + abs(pb - rb)
+            XCTAssertGreaterThan(difference, 0.02, "surfaces are too close in \(style.rawValue)")
+        }
+    }
+
     func testIOSChatUsesBotPickerInsteadOfCutOffList() async throws {
         let (log, directory) = try temporaryEventLog()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -822,18 +950,27 @@ final class IOSAppTests: XCTestCase {
 private final class FakeLiveActivityHandle: LiveActivityHandle {
     let hostID: String
     let deviceID: String
+    let activityState: LiveActivityHandleState
     var currentState: LiveActivityState
     private let tokens: [String]
     private(set) var observedTokens = 0
     private(set) var updates: [(LiveActivityState, Date)] = []
     private(set) var ended = false
     private(set) var endedImmediately = false
+    private(set) var endCalls = 0
 
-    init(hostID: String, deviceID: String, state: LiveActivityState, tokens: [String]) {
+    init(
+        hostID: String,
+        deviceID: String,
+        state: LiveActivityState,
+        tokens: [String],
+        activityState: LiveActivityHandleState = .active
+    ) {
         self.hostID = hostID
         self.deviceID = deviceID
         self.currentState = state
         self.tokens = tokens
+        self.activityState = activityState
     }
 
     func pushTokenUpdates() -> AsyncStream<String> {
@@ -854,6 +991,7 @@ private final class FakeLiveActivityHandle: LiveActivityHandle {
         currentState = state
         ended = true
         endedImmediately = dismissalDate == nil
+        endCalls += 1
     }
 }
 
