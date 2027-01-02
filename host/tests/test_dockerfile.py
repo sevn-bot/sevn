@@ -196,6 +196,20 @@ def test_ubuntu_image_is_ubuntu_24_04_with_uv_python() -> None:
     assert re.search(r"uv\s+python\s+install\s+[^\n]*3\.13", "\n".join(final))
 
 
+def test_ubuntu_image_applies_security_updates_before_adding_debian() -> None:
+    _from, final = _final(_dockerfile("Dockerfile.ubuntu"))
+    body = "\n".join(final)
+    assert "apt-get upgrade -y" in body
+    assert body.index("apt-get upgrade -y") < body.index("deb.debian.org")
+
+
+def test_images_do_not_ship_the_base_pythons_outdated_pip() -> None:
+    _from, debian = _final(_dockerfile("Dockerfile"))
+    assert any(re.search(r"uv pip install --system .*\bpip==\d", line) for line in debian), debian
+    _from, ubuntu = _final(_dockerfile("Dockerfile.ubuntu"))
+    assert any(re.search(r"uv pip uninstall --system .*\bpip\b", line) for line in ubuntu), ubuntu
+
+
 @pytest.mark.parametrize(
     ("target", "dockerfile", "tag"),
     [("image", "deploy/Dockerfile", None), ("image-ubuntu", "deploy/Dockerfile.ubuntu", "-ubuntu")],

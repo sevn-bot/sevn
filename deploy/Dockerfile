@@ -108,6 +108,10 @@ RUN apt-get update \
     && mkdir -p /data \
     && chown sevn:sevn /data
 
+# pip stays because the system.install tool runs it. The base image's copy lags behind
+# and bundles libraries with known vulnerabilities (msgpack, urllib3), so replace it.
+RUN uv pip install --system --no-cache pip==26.3.1
+
 COPY --from=runtimes /opt/sevn/runtimes /opt/sevn/runtimes
 COPY --from=link /src/link/target/release/sevn-link /opt/sevn/runtimes/sevn-link/sevn-link
 ENV SEVN_RUNTIMES_DIR=/opt/sevn/runtimes
