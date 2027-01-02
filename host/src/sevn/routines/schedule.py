@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter  # pyright: ignore[reportMissingTypeStubs]
 
-from sevn.domain.cron import parse
+from sevn.domain.cron import expand, parse
 
 _MINUTE = timedelta(minutes=1)
 _DAYS = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
@@ -56,7 +56,9 @@ def timezone(name: str) -> ZoneInfo:
 
 
 def validate_cron(expression: str) -> str:
-    cron = compile_preset(expression) if "@" in expression else expression.strip()
+    cron = expand(expression)
+    if "@" in cron:
+        cron = compile_preset(cron)
     if not croniter.is_valid(cron):
         raise ValueError("invalid cron")
     try:

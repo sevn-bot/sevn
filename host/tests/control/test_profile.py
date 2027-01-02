@@ -224,6 +224,36 @@ async def test_control_override_preserves_config_fields_and_audit(tmp_path, monk
         assert "sandbox.mode" in actions
 
 
+async def test_control_audit_records_old_and_new_values(tmp_path, monkeypatch):
+    home, root = tmp_path / "host", tmp_path / "shared"
+    home.mkdir()
+    root.mkdir()
+    async with memory_host(
+        home, monkeypatch, config_extra='\n[host.control]\nlevel="standard"\n'
+    ) as host:
+        client = await owner_client(host)
+        for patch in (
+            {"docker_socket": True, "fs_extra_roots": [str(root)]},
+            {"level": "restricted"},
+            {"level": None},
+        ):
+            reply = await call(client, "control.set", {"patch": patch, "op_id": op_id()})
+            assert "e" not in reply
+        rows = (await call(client, "audit.list", {"limit": 10}))["r"]["rows"]
+    first, second, third = (row["detail"] for row in rows if row["action"] == "control.set")
+    assert first == {
+        "fields": "docker_socket,fs_extra_roots",
+        "level": "standard",
+        "docker_socket.before": "false",
+        "docker_socket.after": "true",
+        "fs_extra_roots.before": "[]",
+        "fs_extra_roots.after": f'["{root.resolve()}"]',
+    }
+    assert (second["level.before"], second["level.after"]) == ("standard", "restricted")
+    # Cleared, so the level comes from config.toml again.
+    assert (third["level.before"], third["level.after"]) == ("restricted", "standard")
+
+
 @pytest.mark.parametrize("bad", ["root", "relative", "home", "host", "parent", "missing"])
 async def test_disallowed_extra_roots(tmp_path, monkeypatch, bad):
     async with memory_host(tmp_path, monkeypatch) as host:

@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sevn.config import Settings
@@ -17,7 +17,7 @@ from sevn.domain.session import open_session
 from sevn.paths import Paths
 from sevn.secrets.backends import SecretBackend, open_backend
 from sevn.secrets.errors import SecretBackendReadOnly, SecretNotFound, SecretsUnavailable
-from sevn.store.models import SecretRef
+from sevn.store.models import Agent, SecretRef, SecretRequest
 
 SecretScope = Literal["host", "bot", "agent"]
 SecretKind = Literal["api_key", "token", "password", "otp", "oauth"]
@@ -95,11 +95,28 @@ def delete_backend(store: SecretBackend, key: str) -> None:
 
 
 async def remove_agent_refs(session: AsyncSession, agent_id: str) -> None:
-    rows = list(
-        await session.scalars(
-            select(SecretRef).where(SecretRef.scope == "agent", SecretRef.owner_id == agent_id)
-        )
+    await _remove_refs(session, SecretRef.scope == "agent", SecretRef.owner_id == agent_id)
+
+
+async def remove_bot_refs(session: AsyncSession, bot_id: str) -> None:
+    """Delete the secrets of a bot and of its agents. Call it before the rows are deleted."""
+    agents = select(Agent.id).where(Agent.bot_id == bot_id)
+    await _remove_refs(
+        session,
+        or_(
+            and_(SecretRef.scope == "bot", SecretRef.owner_id == bot_id),
+            and_(SecretRef.scope == "agent", SecretRef.owner_id.in_(agents)),
+        ),
     )
+    # A rotation prompt has no agent, so nothing cascades to it. Saving into it
+    # later would store a secret for a bot that is gone.
+    await session.execute(
+        delete(SecretRequest).where(SecretRequest.scope == "bot", SecretRequest.owner_id == bot_id)
+    )
+
+
+async def _remove_refs(session: AsyncSession, *where: ColumnElement[bool]) -> None:
+    rows = list(await session.scalars(select(SecretRef).where(*where)))
     if not rows:
         return
     store = await asyncio.to_thread(backend)

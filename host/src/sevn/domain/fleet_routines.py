@@ -189,8 +189,17 @@ def _outcome(job: JobRow) -> Outcome:
 
 
 def _runs_ahead(row: Routine, now: datetime) -> int:
+    """Runs due in the projection window. A webhook's calls cannot be foreseen."""
     if row.status != "active":
         return 0
+    if row.trigger_kind != "cron":
+        end = now + PROJECTION
+        if row.next_run is None or _utc(row.next_run) > end:
+            return 0
+        if row.trigger_kind != "interval" or not row.interval_s:
+            return 1
+        # An overdue slot and the ones missed after it make one run, now.
+        return (end - max(_utc(row.next_run), now)) // timedelta(seconds=row.interval_s) + 1
     try:
         spec = parse(row.schedule)
         zone = ZoneInfo(row.timezone)
