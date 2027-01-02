@@ -26,6 +26,46 @@ def test_checks_have_matching_workflow_jobs():
             assert check["integration_id"] == 15368
 
 
+def _checks(ruleset):
+    return {c["context"] for c in ruleset["rules"][-1]["parameters"]["required_status_checks"]}
+
+
+def test_only_test_requires_the_review():
+    test, main = policy.rulesets(True)[:2]
+    assert policy.REVIEW_CHECK in _checks(test)
+    assert policy.REVIEW_CHECK not in _checks(main)
+    assert {"CI gate", "Secret scan", "Dependency review", "Promotion source"} <= _checks(main)
+
+
+def test_a_main_ruleset_that_required_the_review_is_migrated(monkeypatch):
+    live = dict(policy.with_review(policy.rulesets(False)[1]), id=2)
+    state = {"/rulesets/2": live}
+    writes = []
+
+    def api(path, method="GET", data=None):
+        if path.startswith("/git/trees/"):
+            return {"tree": []}
+        if path.startswith("/rulesets?"):
+            return [*state.values(), *others]
+        if method == "PUT":
+            writes.append(path)
+            state[path] = dict(data, id=2)
+        return state.get(path) or next(o for o in others if f"/rulesets/{o['id']}" == path)
+
+    others = [
+        dict(p, id=n)
+        for n, p in enumerate(policy.rulesets(False), start=10)
+        if p["name"] != "protect-main"
+    ]
+    monkeypatch.setattr(policy, "api", api)
+    assert not policy.check_rules(False)
+    assert not writes
+    assert policy.check_rules(True)
+    assert writes == ["/rulesets/2"]
+    assert policy.REVIEW_CHECK not in _checks(state["/rulesets/2"])
+    assert policy.check_rules(False)
+
+
 def test_policy_is_idempotent_and_preserves_custom_rules(monkeypatch):
     state = {}
     files = []

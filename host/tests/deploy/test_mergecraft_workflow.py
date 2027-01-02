@@ -74,17 +74,13 @@ def test_both_subscriptions_run_the_same_review() -> None:
     assert {**first["env"], key: ""} == {**second["env"], key: ""}
 
 
-def test_a_promotion_review_is_told_to_read_the_whole_diff() -> None:
-    prompt = _JOB["env"]["REVIEW_PROMPT"]
+def test_only_pull_requests_into_test_are_reviewed() -> None:
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    # PyYAML reads the bare key `on` as True.
+    assert workflow[True]["pull_request"]["branches"] == ["test"]
     for step in ("review_opencode_go", "review_opencode_go_backup"):
         assert _STEPS[step]["with"]["prompt"] == "${{ env.REVIEW_PROMPT }}"
-    # Only a pull request into main gets the instruction; a manual run keeps its own prompt.
-    ordinary, rest = prompt.split("github.base_ref == 'main'")
-    assert "finish the review with a verdict.{0}'" in ordinary
-    assert "WHOLE pull request" not in ordinary
-    assert "This run must cover the WHOLE pull request" in rest
-    assert "do not approve" in rest
-    assert rest.rstrip().endswith("|| github.event.inputs.prompt }}")
+    assert "base_ref" not in _JOB["env"]["REVIEW_PROMPT"]
 
 
 def test_the_job_outlasts_every_reviewer() -> None:
