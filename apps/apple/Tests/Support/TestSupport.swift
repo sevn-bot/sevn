@@ -30,6 +30,10 @@ actor FakeConnection: Connection {
     private var updatesWaiting = false
     private var connectBlocked = false
     private var connectWaiters: [CheckedContinuation<Void, Never>] = []
+    private var deferNextConnectStatus = false
+    private var heldConnectStatus = false
+    private var deferredWelcome: Welcome?
+    private var connectCompletedCount = 0
     private var closeBlocked = false
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
     private var closeWaitingFlag = false
@@ -57,7 +61,24 @@ actor FakeConnection: Connection {
     var requests: [RecordedRequest] { recorded }
     var lastSeqValue: Int { seq }
     var connectCount: Int { connects }
+    var connectCompleted: Int { connectCompletedCount }
     var operations: [String] { operationLog }
+
+    /// Make the next successful `connect()` return before emitting `.connected`/welcome.
+    func delayNextConnectStatus() {
+        deferNextConnectStatus = true
+    }
+
+    /// Emit the status/welcome updates held by `delayNextConnectStatus()`.
+    func releaseConnectStatus() {
+        guard heldConnectStatus else { return }
+        heldConnectStatus = false
+        emit(.status(.connected))
+        if let welcome = deferredWelcome {
+            deferredWelcome = nil
+            emit(.frame(.welcome(welcome)))
+        }
+    }
 
     func failNextConnect(_ error: Error) {
         connectErrors.append(error)
@@ -81,14 +102,25 @@ actor FakeConnection: Connection {
             throw connectErrors.removeFirst()
         }
         currentStatus = .connected
-        emit(.status(.connected))
-        if welcomeOnConnect {
-            let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
-            emit(.frame(.welcome(welcome)))
+        if deferNextConnectStatus {
+            deferNextConnectStatus = false
+            heldConnectStatus = true
+            if welcomeOnConnect {
+                deferredWelcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
+            }
+        } else {
+            emit(.status(.connected))
+            if welcomeOnConnect {
+                let welcome = Welcome(caps: [], host_seq: welcomeHostSeq, proto: 1)
+                emit(.frame(.welcome(welcome)))
+            }
         }
+        connectCompletedCount += 1
     }
 
     func close() async {
+        heldConnectStatus = false
+        deferredWelcome = nil
         if closeBlocked {
             closeWaitingFlag = true
             await withCheckedContinuation { closeWaiters.append($0) }

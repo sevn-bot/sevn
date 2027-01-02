@@ -104,6 +104,18 @@ final class LinkConnectionTests: XCTestCase {
         return try JSONDecoder().decode(VideoFixture.self, from: Data(contentsOf: fixtureURL))
     }
 
+    private func waitForCondition(
+        timeout: Duration = .seconds(2),
+        _ condition: @escaping @Sendable () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return await condition()
+    }
+
     private func openLink(
         _ host: LinkTestHost,
         video: LinkVideo? = nil,
@@ -768,5 +780,158 @@ final class LinkConnectionTests: XCTestCase {
         await link.close()
         XCTAssertLessThan(Date().timeIntervalSince(closeStarted), 2)
         await signaling.close()
+    }
+
+    func testFallbackConnectWaitsForDelayedPrimaryConnectedStatus() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await primary.delayNextConnectStatus()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        defer { Task { await connection.close() } }
+        let recorder = TestBox<[String]>([])
+        let updates = await connection.updates()
+        let pump = Task {
+            for await update in updates {
+                recorder.withLock { seen in
+                    switch update {
+                    case .status(let status):
+                        seen.append("status:\(status.rawValue)")
+                    case .frame(.welcome):
+                        seen.append("welcome")
+                    case .frame(.evt(let event)):
+                        seen.append("evt:\(event.s)")
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+        defer { pump.cancel() }
+        let returned = TestBox(false)
+        let connecting = Task {
+            try await connection.connect()
+            returned.withLock { $0 = true }
+        }
+        let primaryConnected = await waitForCondition { await primary.connectCompleted == 1 }
+        XCTAssertTrue(primaryConnected, "primary.connect must have returned")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(
+            returned.withLock { $0 },
+            "connect() must not return before the fallback connection is connected"
+        )
+        let earlyStatus = await connection.status()
+        XCTAssertNotEqual(earlyStatus, .connected)
+        await primary.releaseConnectStatus()
+        try await connecting.value
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        XCTAssertTrue(returned.withLock { $0 })
+        await primary.emitEvent(
+            seq: 1,
+            kind: "bot.updated",
+            data: ["bot_id": .string("bot_1")]
+        )
+        let delivered = await waitForCondition {
+            recorder.withLock { $0.contains("evt:1") }
+        }
+        XCTAssertTrue(delivered, "events after connect must still arrive")
+        let seen = recorder.withLock { $0 }
+        XCTAssertEqual(seen.filter { $0 == "welcome" }.count, 1, "welcome must not repeat: \(seen)")
+        XCTAssertLessThan(
+            try XCTUnwrap(seen.firstIndex(of: "welcome")),
+            try XCTUnwrap(seen.firstIndex(of: "evt:1")),
+            "welcome must come before later events: \(seen)"
+        )
+        let connectedStatuses = seen.filter { $0 == "status:connected" }.count
+        XCTAssertEqual(connectedStatuses, 1, "connected must be reported once: \(seen)")
+    }
+
+    func testFallbackConnectWaitsForDelayedFallbackConnectedStatus() async throws {
+        let primary = FakeConnection()
+        await primary.failNextConnect(ConnectionError.transport("primary down"))
+        let fallback = FakeConnection()
+        await fallback.delayNextConnectStatus()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        defer { Task { await connection.close() } }
+        let returned = TestBox(false)
+        let connecting = Task {
+            try await connection.connect()
+            returned.withLock { $0 = true }
+        }
+        let fallbackConnected = await waitForCondition { await fallback.connectCompleted == 1 }
+        XCTAssertTrue(fallbackConnected, "fallback.connect must have returned")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(
+            returned.withLock { $0 },
+            "connect() must not return before the fallback status update is handled"
+        )
+        let earlyStatus = await connection.status()
+        XCTAssertNotEqual(earlyStatus, .connected)
+        await fallback.releaseConnectStatus()
+        try await connecting.value
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        let reason = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(reason)
+    }
+
+    func testFallbackConnectFallsBackWhenPrimaryDropsBeforeDelayedStatus() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await primary.delayNextConnectStatus()
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        defer { Task { await connection.close() } }
+        let returned = TestBox(false)
+        let connecting = Task {
+            try await connection.connect()
+            returned.withLock { $0 = true }
+        }
+        let primaryConnected = await waitForCondition { await primary.connectCompleted == 1 }
+        XCTAssertTrue(primaryConnected)
+        await primary.emitStatus(.reconnecting)
+        try await connecting.value
+        let status = await connection.status()
+        XCTAssertEqual(status, .connected)
+        XCTAssertTrue(returned.withLock { $0 })
+        let reason = await connection.liveVideoUnavailableReason()
+        XCTAssertNotNil(reason)
+    }
+
+    func testFallbackConnectClosedWhileWaitingForDelayedStatusThrowsClosed() async throws {
+        let primary = FakeConnection()
+        let fallback = FakeConnection()
+        await primary.delayNextConnectStatus()
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        let connecting = Task { try await connection.connect() }
+        let primaryConnected = await waitForCondition { await primary.connectCompleted == 1 }
+        XCTAssertTrue(primaryConnected)
+        let clock = ContinuousClock()
+        let started = clock.now
+        await connection.close()
+        XCTAssertLessThan(clock.now - started, .seconds(1), "close must not wait for a delayed status")
+        await primary.releaseConnectStatus()
+        do {
+            try await connecting.value
+            XCTFail("connect must fail when closed while waiting for status")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .closed)
+        }
+        let status = await connection.status()
+        XCTAssertEqual(status, .closed)
     }
 }

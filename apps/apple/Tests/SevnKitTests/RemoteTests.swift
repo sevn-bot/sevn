@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import SevnContracts
 @testable import SevnKit
+import SevnLink
 import XCTest
 
 private let handshakeVectorPath = "contracts/vectors/handshake_ws.json"
@@ -1757,6 +1758,364 @@ final class RemoteTests: XCTestCase {
         await failingLink.close()
         _ = await bad.result
     }
+
+    func testLinkConnectionGatesWireFramesUntilLinkConnectedAndDropsWireWelcome() async throws {
+        let signaling = RecordingSignalingConnection()
+        let fake = FakeLinkClient()
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(2),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { _ in fake }
+        )
+        let recorder = LinkUpdateRecorder()
+        let updates = await link.updates()
+        let pump = Task {
+            for await update in updates {
+                recorder.append(update)
+            }
+        }
+        defer { pump.cancel() }
+        let connecting = Task { try await link.connect() }
+        let attemptReady = await waitUntilAsync(timeout: 2) {
+            await link.hasCurrentAttempt && fake.connectCount == 1
+        }
+        XCTAssertTrue(attemptReady, "the attempt must start before connect returns")
+
+        let fakeEvt = """
+        {"t":"evt","s":99,"k":"turn.delta","d":{"agent_id":"agent_evil","text":"injected"}}
+        """
+        let fakeWelcome = """
+        {"t":"welcome","caps":[],"host_seq":999,"proto":1}
+        """
+        fake.emitText(channel: .events, text: fakeEvt)
+        fake.emitText(channel: .events, text: fakeWelcome)
+        fake.emitText(channel: .rpc, text: fakeWelcome)
+        fake.emitText(channel: .files, text: fakeEvt)
+        fake.emitBinary(channel: .files, bytes: Data([0xde, 0xad, 0xbe, 0xef]))
+        fake.emitState(.connected)
+        try await connecting.value
+
+        let connected = await link.status()
+        XCTAssertEqual(connected, .connected)
+        let delivered = await waitUntilAsync(timeout: 2) {
+            recorder.welcomeSeqs.contains(42)
+        }
+        XCTAssertTrue(delivered, "the link's own welcome must be emitted")
+
+        fake.emitText(channel: .rpc, text: fakeWelcome)
+        fake.emitText(
+            channel: .events,
+            text: "{\"t\":\"evt\",\"s\":5,\"k\":\"turn.delta\",\"d\":{\"agent_id\":\"agent_1\",\"text\":\"live\"}}"
+        )
+        let sawLive = await waitUntilAsync(timeout: 2) {
+            recorder.evtSeqs.contains(5)
+        }
+        XCTAssertTrue(sawLive, "events after the link is connected must still arrive")
+        let welcomeSeqs = recorder.welcomeSeqs
+        XCTAssertEqual(welcomeSeqs, [42], "wire welcome frames must never be forwarded: \(welcomeSeqs)")
+        XCTAssertFalse(
+            recorder.evtSeqs.contains(99),
+            "pre-connect evt frames must never be emitted: \(recorder.evtSeqs)"
+        )
+        await link.close()
+    }
+
+    func testLinkConnectionTimesOutTurnFetchWithinAttemptBudget() async throws {
+        let credentials = EdgeRelayCredentials(
+            hostID: "host_slow_turn",
+            deviceID: "dev_slow_turn",
+            urls: ["turn:relay.example:3478?transport=udp"],
+            username: "slow-user",
+            credential: "slow-pass",
+            ttl: 3600
+        )
+        let signaling = SlowRelaySignalingConnection(
+            credentials: credentials,
+            delay: .seconds(2)
+        )
+        let fake = FakeLinkClient()
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .milliseconds(160),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { _ in fake }
+        )
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            try await link.connect()
+            XCTFail("a TURN fetch past the overall deadline must time out")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(clock.now - started, .seconds(1))
+        let status = await link.status()
+        XCTAssertEqual(status, .closed)
+        let fakeConnects = fake.connectCount
+        XCTAssertEqual(fakeConnects, 0, "TURN fetch must finish before creating the client")
+        let requests = signaling.requests
+        XCTAssertFalse(requests.contains { $0.method == "link.offer" })
+        await link.close()
+    }
+
+    func testLinkConnectionPassesRemainingBudgetToClientAllocation() async throws {
+        let credentials = EdgeRelayCredentials(
+            hostID: "host_budget",
+            deviceID: "dev_budget",
+            urls: ["turn:relay.example:3478?transport=udp"],
+            username: "budget-user",
+            credential: "budget-pass",
+            ttl: 3600
+        )
+        let signaling = RecordingRelaySignalingConnection(results: [.success(credentials)])
+        let fake = FakeLinkClient()
+        let captured = SyncRecorderBox<LinkConfig>()
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(2),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { config in
+                captured.set("config", config)
+                return fake
+            }
+        )
+        let connecting = Task { try await link.connect() }
+        let attemptReady = await waitUntilAsync(timeout: 2) {
+            await link.hasCurrentAttempt && fake.connectCount == 1
+        }
+        XCTAssertTrue(attemptReady)
+        fake.emitState(.connected)
+        try await connecting.value
+        let config = try XCTUnwrap(captured.all()["config"])
+        let timeout = try XCTUnwrap(config.connectTimeoutMs)
+        XCTAssertGreaterThan(timeout, 1_000, "remaining time must be passed to allocation")
+        XCTAssertLessThanOrEqual(timeout, 2_000, "allocation must stay inside the attempt deadline")
+        await link.close()
+    }
+
+    func testRemoteConnectionFactoryBudgetsCoverEdgeSequenceAndKeepDirectAtTenSeconds() async throws {
+        let keyStore = makeKeyStore()
+        defer { keyStore.deleteAllKeys() }
+        let hostKey = DeviceSigningKey()
+        let hostID = "host_budget_factory"
+        _ = try keyStore.signingKey(for: hostID)
+        let fingerprint = HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey)
+        func profile(direct: Bool, edge: Bool) -> RemoteHostProfile {
+            RemoteHostProfile(
+                hostID: hostID,
+                name: "Budget Host",
+                hostPubkey: hostKey.publicKeyBase64URL,
+                hostPubkeyFp: fingerprint,
+                deviceID: "dev_budget_factory",
+                scope: .member,
+                directURL: direct ? "wss://127.0.0.1:9/ws" : nil,
+                edgeURL: edge ? "https://edge.example" : nil
+            )
+        }
+        let direct = try XCTUnwrap(
+            RemoteConnectionFactory.makeConnection(
+                profile: profile(direct: true, edge: false),
+                keyStore: keyStore
+            ) as? LinkConnection
+        )
+        let directTimeout = await direct.configuredHandshakeTimeout
+        XCTAssertEqual(directTimeout, .seconds(10), "direct connections keep the 10 s deadline")
+        await direct.close()
+
+        let edge = try XCTUnwrap(
+            RemoteConnectionFactory.makeConnection(
+                profile: profile(direct: false, edge: true),
+                keyStore: keyStore
+            ) as? LinkConnection
+        )
+        let edgeTimeout = await edge.configuredHandshakeTimeout
+        let edgeSeconds = Double(edgeTimeout.components.seconds)
+            + Double(edgeTimeout.components.attoseconds) / 1e18
+        let requiredSeconds = 8.0 + 15.0 + 8.0 + 8.0
+        XCTAssertGreaterThanOrEqual(
+            edgeSeconds,
+            requiredSeconds,
+            "edge deadline must cover socket open, acceptance, TURN fetch and allocation"
+        )
+        await edge.close()
+    }
+
+    #if os(macOS)
+    func testLinkConnectionCloseCancelsHangingTurnAllocationPromptly() async throws {
+        let silent = try SilentUDPServer()
+        let credentials = EdgeRelayCredentials(
+            hostID: "host_hang",
+            deviceID: "dev_hang",
+            urls: ["turn:127.0.0.1:\(silent.port)?transport=udp"],
+            username: "hang-user",
+            credential: "hang-pass",
+            ttl: 3600
+        )
+        let signaling = RecordingRelaySignalingConnection(results: [.success(credentials)])
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(30),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10
+        )
+        let connecting = Task { try await link.connect() }
+        let attemptReady = await waitUntilAsync(timeout: 3) {
+            await link.hasCurrentAttempt
+        }
+        XCTAssertTrue(attemptReady)
+        XCTAssertTrue(silent.waitForPacket(timeout: 2), "TURN allocation must have started")
+        let clock = ContinuousClock()
+        let started = clock.now
+        await link.close()
+        let elapsed = clock.now - started
+        XCTAssertLessThan(elapsed, .seconds(1), "close must not wait for TURN allocation")
+        let status = await link.status()
+        XCTAssertEqual(status, .closed)
+        _ = await connecting.result
+        try await Task.sleep(for: .milliseconds(300))
+        let requests = signaling.requests
+        XCTAssertFalse(requests.contains { $0.method == "link.offer" }, "cancelled allocation must not connect")
+        let settled = await link.status()
+        XCTAssertEqual(settled, .closed)
+    }
+    #endif
+
+    func testEdgeConnectOverallTimeoutClosesSocketAndLateAcceptedCannotConnect() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await asyncio.sleep(0.6)
+            try:
+                await ws.send(json.dumps({"t": "peer.accepted"}))
+                await asyncio.sleep(0.5)
+            except Exception:
+                pass
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge_timeout",
+            name: "Edge Timeout",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge_timeout",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey
+        )
+        defer { Task { await connection.close() } }
+        let clock = ContinuousClock()
+        let started = clock.now
+        do {
+            try await connection.connect(within: .milliseconds(200))
+            XCTFail("expected the overall connect deadline to expire")
+        } catch let error as ConnectionError {
+            XCTAssertEqual(error, .timeout)
+        }
+        XCTAssertLessThan(clock.now - started, .seconds(1))
+        let timedOutStatus = await connection.status()
+        XCTAssertEqual(timedOutStatus, .closed)
+        try await Task.sleep(for: .milliseconds(700))
+        let lateStatus = await connection.status()
+        XCTAssertNotEqual(lateStatus, .connected, "a late peer.accepted must not revive a timed-out socket")
+        XCTAssertEqual(lateStatus, .closed)
+        await connection.close()
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testEdgeConnectCancellationClosesSocketAndLateAcceptedCannotConnect() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, os, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            open(f"/tmp/sevn-edge-cancel-hello-{port}", "w").write("1")
+            while not os.path.exists(f"/tmp/sevn-edge-cancel-release-{port}"):
+                await asyncio.sleep(0.01)
+            try:
+                await ws.send(json.dumps({"t": "peer.accepted"}))
+                await asyncio.sleep(0.4)
+            except Exception:
+                pass
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let helloMarker = URL(fileURLWithPath: "/tmp/sevn-edge-cancel-hello-\(server.port)")
+        let releaseMarker = URL(fileURLWithPath: "/tmp/sevn-edge-cancel-release-\(server.port)")
+        try? FileManager.default.removeItem(at: helloMarker)
+        try? FileManager.default.removeItem(at: releaseMarker)
+        defer {
+            try? FileManager.default.removeItem(at: helloMarker)
+            try? FileManager.default.removeItem(at: releaseMarker)
+        }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge_cancel",
+            name: "Edge Cancel",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge_cancel",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey
+        )
+        defer { Task { await connection.close() } }
+        let task = Task { try await connection.connect(within: .seconds(3)) }
+        let deadline = Date().addingTimeInterval(4)
+        while Date() < deadline, !FileManager.default.fileExists(atPath: helloMarker.path) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: helloMarker.path))
+        let clock = ContinuousClock()
+        let started = clock.now
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("cancelled connect must throw")
+        } catch {
+        }
+        XCTAssertLessThan(clock.now - started, .seconds(1), "cancellation must close promptly")
+        let cancelledStatus = await connection.status()
+        XCTAssertEqual(cancelledStatus, .closed)
+        FileManager.default.createFile(atPath: releaseMarker.path, contents: Data())
+        try await Task.sleep(for: .milliseconds(700))
+        let lateStatus = await connection.status()
+        XCTAssertNotEqual(lateStatus, .connected, "a late peer.accepted must not revive a cancelled socket")
+        XCTAssertEqual(lateStatus, .closed)
+        await connection.close()
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
 }
 
 private actor AsyncGate {
@@ -1976,3 +2335,200 @@ private final class RecordingRelaySignalingConnection: RecordingSignalingConnect
         return try result.get()
     }
 }
+
+private final class SlowRelaySignalingConnection: RecordingSignalingConnection, RelayCredentialsDelivering, @unchecked Sendable {
+    private let credentials: EdgeRelayCredentials
+    private let delay: Duration
+    private let relayLock = NSLock()
+    private var calls = 0
+
+    init(credentials: EdgeRelayCredentials, delay: Duration) {
+        self.credentials = credentials
+        self.delay = delay
+        super.init()
+    }
+
+    var relayCallCount: Int { relayLock.withLock { calls } }
+
+    func relayCredentials() async throws -> EdgeRelayCredentials {
+        relayLock.withLock { calls += 1 }
+        try await Task.sleep(for: delay)
+        return credentials
+    }
+}
+
+private func waitUntilAsync(
+    timeout: TimeInterval = 2,
+    _ condition: @escaping @Sendable () async -> Bool
+) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
+}
+
+private final class LinkUpdateRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var updates: [ConnectionUpdate] = []
+
+    func append(_ update: ConnectionUpdate) {
+        lock.withLock { updates.append(update) }
+    }
+
+    var welcomeSeqs: [Int] {
+        lock.withLock {
+            updates.compactMap { update in
+                if case .frame(.welcome(let welcome)) = update { return welcome.host_seq }
+                return nil
+            }
+        }
+    }
+
+    var evtSeqs: [Int] {
+        lock.withLock {
+            updates.compactMap { update in
+                if case .frame(.evt(let event)) = update { return event.s }
+                return nil
+            }
+        }
+    }
+}
+
+private final class FakeLinkClient: LinkClientProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var listener: LinkListener?
+    private var signaling: Signaling?
+    private var signer: HandshakeSigner?
+    private var texts: [(Channel, String)] = []
+    private var binaries = 0
+    private var connectCalls = 0
+    private var closeCalls = 0
+
+    var connectCount: Int { lock.withLock { connectCalls } }
+    var closeCount: Int { lock.withLock { closeCalls } }
+    var sentTexts: [(Channel, String)] { lock.withLock { texts } }
+
+    private func currentListener() -> LinkListener? {
+        lock.withLock { listener }
+    }
+
+    func connect(signaling: Signaling, signer: HandshakeSigner) throws {
+        lock.withLock {
+            self.signaling = signaling
+            self.signer = signer
+            connectCalls += 1
+        }
+    }
+
+    func close() {
+        lock.withLock { closeCalls += 1 }
+    }
+
+    func onAnswer(sdp: String, candidates: [String]) {}
+
+    func onCandidate(candidate: String) {}
+
+    func openStream(id: String) -> StreamHandle {
+        StreamHandle(id: id)
+    }
+
+    func sendBinary(channel: Channel, bytes: Data) {
+        lock.withLock { binaries += 1 }
+    }
+
+    func sendText(channel: Channel, text: String) {
+        lock.withLock { texts.append((channel, text)) }
+        guard
+            let data = text.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            object["t"] as? String == "req",
+            object["m"] as? String == "sync.since",
+            let id = object["id"] as? String,
+            let response = try? JSONSerialization.data(
+                withJSONObject: [
+                    "t": "res",
+                    "id": id,
+                    "r": ["host_seq": 42, "more": false, "next_seq": 42],
+                ]
+            ),
+            let encoded = String(data: response, encoding: .utf8)
+        else {
+            return
+        }
+        currentListener()?.onText(channel: .rpc, text: encoded)
+    }
+
+    func setListener(listener: LinkListener) {
+        lock.withLock { self.listener = listener }
+    }
+
+    func startVideo(listener: VideoListener) {}
+
+    func emitText(channel: Channel, text: String) {
+        currentListener()?.onText(channel: channel, text: text)
+    }
+
+    func emitBinary(channel: Channel, bytes: Data) {
+        currentListener()?.onBinary(channel: channel, bytes: bytes)
+    }
+
+    func emitState(_ state: LinkState) {
+        currentListener()?.onState(state: state)
+    }
+}
+
+#if os(macOS)
+private final class SilentUDPServer: @unchecked Sendable {
+    let port: UInt16
+    private let fd: Int32
+
+    init() throws {
+        let descriptor = socket(AF_INET, SOCK_DGRAM, 0)
+        guard descriptor >= 0 else {
+            throw NSError(domain: "SilentUDPServer", code: 1)
+        }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else {
+            close(descriptor)
+            throw NSError(domain: "SilentUDPServer", code: 2)
+        }
+        var local = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &local) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(descriptor, $0, &length)
+            }
+        }
+        guard named == 0 else {
+            close(descriptor)
+            throw NSError(domain: "SilentUDPServer", code: 3)
+        }
+        self.fd = descriptor
+        self.port = UInt16(bigEndian: local.sin_port)
+    }
+
+    func waitForPacket(timeout: TimeInterval) -> Bool {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let ready = poll(&descriptor, 1, Int32(timeout * 1000))
+        guard ready > 0 else { return false }
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        _ = recv(fd, &buffer, buffer.count, 0)
+        return true
+    }
+
+    deinit {
+        close(fd)
+    }
+}
+#endif

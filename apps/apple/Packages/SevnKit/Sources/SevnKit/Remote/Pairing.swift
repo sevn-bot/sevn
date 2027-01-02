@@ -379,21 +379,27 @@ private final class OpenState: NSObject, URLSessionWebSocketDelegate, @unchecked
     }
 
     func wait(timeout: Duration) async -> Bool {
+        if Task.isCancelled { return false }
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: timeout)
             self?.timeoutExpired()
         }
         defer { timeoutTask.cancel() }
-        return await withCheckedContinuation { continuation in
-            let immediate: Bool? = lock.withLock {
-                if opened { return true }
-                if failed { return false }
-                waiter = continuation
-                return nil
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediate: Bool? = lock.withLock {
+                    if opened { return true }
+                    if failed { return false }
+                    if Task.isCancelled { return false }
+                    waiter = continuation
+                    return nil
+                }
+                if let immediate {
+                    continuation.resume(returning: immediate)
+                }
             }
-            if let immediate {
-                continuation.resume(returning: immediate)
-            }
+        } onCancel: {
+            self.timeoutExpired()
         }
     }
 

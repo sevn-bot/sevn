@@ -31,6 +31,7 @@ public actor FallbackConnection: Connection {
 
     private var mode: Mode = .primary
     private var currentStatus: ConnectionStatus = .idle
+    private var statusWaiters: [UUID: CheckedContinuation<ConnectionStatus, Never>] = [:]
     private var terminalError: ConnectionError?
     private var observers: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
     private var primaryPumpGeneration = 0
@@ -206,6 +207,10 @@ public actor FallbackConnection: Connection {
         if closing {
             throw ConnectionError.closed
         }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        setStatus(.connecting)
         if mode == .primary {
             await startPump(for: .primary)
             if closing {
@@ -236,7 +241,18 @@ public actor FallbackConnection: Connection {
                 throw CancellationError()
             }
             if mode == .primary {
-                return
+                while mode == .primary {
+                    try await waitForPrimaryConnectToSettle()
+                    if closing {
+                        throw ConnectionError.closed
+                    }
+                    if Task.isCancelled {
+                        throw CancellationError()
+                    }
+                    if mode == .primary, currentStatus == .connected {
+                        return
+                    }
+                }
             }
         }
         if closing {
@@ -246,6 +262,81 @@ public actor FallbackConnection: Connection {
             throw CancellationError()
         }
         try await connectFallback()
+        if closing {
+            await fallback.close()
+            throw ConnectionError.closed
+        }
+        if Task.isCancelled {
+            await fallback.close()
+            throw CancellationError()
+        }
+        try await waitForConnectedStatus()
+    }
+
+    private func waitForNextStatus() async -> ConnectionStatus {
+        await withCheckedContinuation { continuation in
+            statusWaiters[UUID()] = continuation
+        }
+    }
+
+    private func notifyStatusWaiters(_ status: ConnectionStatus) {
+        let waiters = statusWaiters
+        statusWaiters = [:]
+        for waiter in waiters.values {
+            waiter.resume(returning: status)
+        }
+    }
+
+    private func errorForConnectStatus() -> ConnectionError {
+        if let terminalError { return terminalError }
+        switch currentStatus {
+        case .unauthorized: return .unauthorized
+        case .incompatible: return .incompatible
+        case .configuration: return .configuration("host configuration error")
+        case .closed: return .closed
+        default: return .closed
+        }
+    }
+
+    private func waitForPrimaryConnectToSettle() async throws {
+        while true {
+            if closing {
+                throw ConnectionError.closed
+            }
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            if mode != .primary {
+                return
+            }
+            switch currentStatus {
+            case .connected:
+                return
+            case .closed, .unauthorized, .incompatible, .configuration:
+                throw errorForConnectStatus()
+            case .idle, .connecting, .reconnecting:
+                _ = await waitForNextStatus()
+            }
+        }
+    }
+
+    private func waitForConnectedStatus() async throws {
+        while true {
+            if closing {
+                throw ConnectionError.closed
+            }
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            switch currentStatus {
+            case .connected:
+                return
+            case .closed, .unauthorized, .incompatible, .configuration:
+                throw errorForConnectStatus()
+            case .idle, .connecting, .reconnecting:
+                _ = await waitForNextStatus()
+            }
+        }
     }
 
     private func switchToFallback() async {
@@ -696,6 +787,7 @@ public actor FallbackConnection: Connection {
 
     public func close() async {
         closing = true
+        notifyStatusWaiters(.closed)
         retryGeneration += 1
         retryTask?.cancel()
         retryTask = nil
@@ -782,9 +874,11 @@ public actor FallbackConnection: Connection {
     }
 
     private func setStatus(_ next: ConnectionStatus) {
-        if currentStatus == next { return }
-        currentStatus = next
-        emit(.status(next))
+        if currentStatus != next {
+            currentStatus = next
+            emit(.status(next))
+        }
+        notifyStatusWaiters(next)
     }
 
     private static func status(for error: ConnectionError) -> ConnectionStatus {

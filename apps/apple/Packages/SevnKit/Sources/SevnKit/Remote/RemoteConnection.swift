@@ -54,8 +54,19 @@ public protocol RelayCredentialsDelivering: AnyObject, Sendable {
     func relayCredentials() async throws -> EdgeRelayCredentials
 }
 
-public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, RelayCredentialsDelivering {
+protocol TimeoutAwareConnecting: Connection {
+    func connect(within timeout: Duration) async throws
+}
+
+protocol TimeoutAwareRelayCredentialsDelivering: RelayCredentialsDelivering {
+    func relayCredentials(within timeout: Duration) async throws -> EdgeRelayCredentials
+}
+
+public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, RelayCredentialsDelivering, TimeoutAwareConnecting, TimeoutAwareRelayCredentialsDelivering {
     static let maxTurnResponseBytes = 16 * 1024
+    static let socketOpenBudget: Duration = .seconds(8)
+    static let acceptedBudget: Duration = .seconds(15)
+    static let defaultConnectBudget: Duration = .seconds(23)
 
     private let profile: RemoteHostProfile
     private let signingKey: DeviceSigningKey
@@ -178,8 +189,15 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
     }
 
     public func relayCredentials() async throws -> EdgeRelayCredentials {
+        try await relayCredentials(within: relayFetchTimeout)
+    }
+
+    func relayCredentials(within timeout: Duration) async throws -> EdgeRelayCredentials {
         guard currentStatus == .connected else {
             throw ConnectionError.notConnected
+        }
+        guard timeout > .zero else {
+            throw ConnectionError.timeout
         }
         guard let edgeURL = profile.resolvedEdgeURL else {
             throw ConnectionError.configuration("edge profile has no edge URL")
@@ -190,11 +208,12 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
             deviceID: profile.deviceID
         )
         let fetch = relayFetcher ?? Self.defaultRelayFetch
+        let fetchTimeout = timeout < relayFetchTimeout ? timeout : relayFetchTimeout
         let response: RelayTurnResponse
         do {
             response = try await Self.fetchRelayResponse(
                 request: request,
-                timeout: relayFetchTimeout,
+                timeout: fetchTimeout,
                 fetch: fetch
             )
         } catch let error as ConnectionError {
@@ -389,21 +408,57 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
     }
 
     public func connect() async throws {
+        try await connect(within: Self.defaultConnectBudget)
+    }
+
+    func connect(within timeout: Duration) async throws {
         guard currentStatus != .connected else { return }
+        guard timeout > .zero else {
+            throw ConnectionError.timeout
+        }
+        guard !Task.isCancelled else {
+            throw CancellationError()
+        }
         guard let edgeURL = profile.resolvedEdgeURL else {
             throw ConnectionError.configuration("edge profile has no edge URL")
         }
+        if let previous = self.socket {
+            invalidateSocket(previous)
+        }
         connectFailure = nil
         setStatus(.connecting)
+        let deadline = Date().addingTimeInterval(Self.seconds(timeout))
         let url = try EdgeWebSocketPairingClient.peerURL(edgeURL: edgeURL, hostID: profile.hostID)
         let socket = PairingSocket(url: url)
         self.socket = socket
         receiveTask = Task { [weak self, socket] in
             await self?.receiveLoop(socket)
         }
-        guard await socket.waitOpen(timeout: .seconds(8)) else {
-            await close()
-            throw ConnectionError.transport("edge_unreachable")
+        let openRemaining = Self.remaining(until: deadline) ?? .zero
+        if openRemaining <= .zero {
+            invalidateSocket(socket)
+            setStatus(.closed)
+            throw ConnectionError.timeout
+        }
+        let openBudget = openRemaining < Self.socketOpenBudget ? openRemaining : Self.socketOpenBudget
+        let opened = await socket.waitOpen(timeout: openBudget)
+        guard opened else {
+            let timedOut = Task.isCancelled || Self.remaining(until: deadline) == nil
+            invalidateSocket(socket)
+            setStatus(.closed)
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw timedOut ? ConnectionError.timeout : ConnectionError.transport("edge_unreachable")
+        }
+        if Task.isCancelled {
+            invalidateSocket(socket)
+            setStatus(.closed)
+            throw CancellationError()
+        }
+        guard self.socket === socket else {
+            socket.close()
+            throw ConnectionError.closed
         }
         let ts = Int(Date().timeIntervalSince1970)
         var nonceBytes = [UInt8](repeating: 0, count: 16)
@@ -422,7 +477,9 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
         do {
             signature = try signingKey.sign(message)
         } catch {
-            await close()
+            invalidateSocket(socket)
+            failPending(ConnectionError.unauthorized)
+            setStatus(.closed)
             throw ConnectionError.unauthorized
         }
         let hello: JSONObject = [
@@ -435,19 +492,57 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
         do {
             try await socket.send(try DirectWebSocketPairingClient.encode(hello))
         } catch {
-            await close()
+            invalidateSocket(socket)
+            failPending(ConnectionError.transport("signalling_failed"))
+            setStatus(.closed)
             throw ConnectionError.transport("signalling_failed")
         }
         if let onHelloSent {
             await onHelloSent()
         }
+        if Task.isCancelled {
+            invalidateSocket(socket)
+            setStatus(.closed)
+            throw CancellationError()
+        }
+        guard self.socket === socket else {
+            socket.close()
+            throw ConnectionError.closed
+        }
+        let acceptedRemaining = Self.remaining(until: deadline) ?? .zero
+        if acceptedRemaining <= .zero {
+            invalidateSocket(socket)
+            setStatus(.closed)
+            throw ConnectionError.timeout
+        }
+        let acceptedBudget = acceptedRemaining < Self.acceptedBudget
+            ? acceptedRemaining
+            : Self.acceptedBudget
         do {
-            try await waitForAccepted(timeout: .seconds(15))
+            try await waitForAccepted(timeout: acceptedBudget)
+            guard self.socket === socket else { throw ConnectionError.closed }
             setStatus(.connected)
         } catch {
-            await close()
+            let mapped = error as? ConnectionError
+                ?? (error is CancellationError ? ConnectionError.closed : ConnectionError.mapped(from: error))
+            if self.socket === socket {
+                invalidateSocket(socket)
+                failPending(mapped)
+                setStatus(.closed)
+            }
+            if error is CancellationError {
+                throw CancellationError()
+            }
             throw error
         }
+    }
+
+    private func invalidateSocket(_ socket: PairingSocket) {
+        guard self.socket === socket else { return }
+        self.socket = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        socket.close()
     }
 
     private func waitForAccepted(timeout: Duration) async throws {
@@ -456,24 +551,42 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
             connectFailure = nil
             throw failure
         }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
         let id = UUID()
         let timer = Task { [weak self] in
             try? await Task.sleep(for: timeout)
             await self?.timeoutConnect(id)
         }
         defer { timer.cancel() }
-        try await withCheckedThrowingContinuation { continuation in
-            if currentStatus == .connected {
-                continuation.resume()
-                return
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    if currentStatus == .connected {
+                        continuation.resume()
+                        return
+                    }
+                    // A rejection, retry or socket close can arrive before this waiter is installed.
+                    if let failure = connectFailure {
+                        connectFailure = nil
+                        continuation.resume(throwing: failure)
+                        return
+                    }
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    connectWaiter = (id, continuation)
+                }
+            } onCancel: {
+                Task { await self.cancelConnect(id) }
             }
-            // A rejection, retry or socket close can arrive before this waiter is installed.
-            if let failure = connectFailure {
-                connectFailure = nil
-                continuation.resume(throwing: failure)
-                return
+        } catch {
+            if let waiter = connectWaiter, waiter.id == id {
+                connectWaiter = nil
             }
-            connectWaiter = (id, continuation)
+            throw error
         }
     }
 
@@ -489,11 +602,26 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
     private func timeoutConnect(_ id: UUID) {
         guard let waiter = connectWaiter, waiter.id == id else { return }
         connectWaiter = nil
+        if let socket = self.socket {
+            invalidateSocket(socket)
+        }
+        setStatus(.closed)
         waiter.continuation.resume(throwing: ConnectionError.timeout)
+    }
+
+    private func cancelConnect(_ id: UUID) {
+        guard let waiter = connectWaiter, waiter.id == id else { return }
+        connectWaiter = nil
+        if let socket = self.socket {
+            invalidateSocket(socket)
+        }
+        setStatus(.closed)
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     private func receiveLoop(_ socket: PairingSocket) async {
         while let text = await socket.receive() {
+            guard self.socket === socket else { break }
             guard let frame = try? JSONDecoder().decode(
                 JSONObject.self,
                 from: Data(text.utf8)
@@ -527,6 +655,7 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
             case "hello.ok":
                 return
             case "peer.accepted":
+                guard self.socket != nil else { return }
                 connectFailure = nil
                 setStatus(.connected)
                 let waiter = connectWaiter
@@ -575,12 +704,25 @@ public actor EdgePeerSignallingConnection: Connection, HostCandidateDelivering, 
     }
 
     public func close() async {
-        receiveTask?.cancel()
-        receiveTask = nil
-        socket?.close()
-        socket = nil
+        if let socket {
+            invalidateSocket(socket)
+        } else {
+            receiveTask?.cancel()
+            receiveTask = nil
+        }
         failPending(ConnectionError.closed)
         setStatus(.closed)
+    }
+
+    private static func remaining(until deadline: Date) -> Duration? {
+        let interval = deadline.timeIntervalSinceNow
+        guard interval > 0 else { return nil }
+        return .milliseconds(max(1, Int(interval * 1000)))
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 
     public func send(_ frame: ProtocolFrame) async throws {
@@ -752,6 +894,11 @@ public enum RemoteConnectionFactoryError: Error, Equatable, Sendable {
 }
 
 public enum RemoteConnectionFactory {
+    static let directHandshakeTimeout: Duration = .seconds(10)
+    /// Covers socket open (8 s) + peer.accepted (15 s) + TURN fetch (8 s) + allocation (8 s)
+    /// plus the WebRTC offer/answer and handshake within one overall attempt deadline.
+    static let edgeHandshakeTimeout: Duration = .seconds(60)
+
     /// Build the production connection for a paired remote profile: direct first, edge when
     /// the direct socket never opened, with the Keychain device key and the pinned host key.
     public static func makeConnection(
@@ -795,7 +942,8 @@ public enum RemoteConnectionFactory {
                 ownsSignaling: true,
                 clientName: "apple-ios",
                 caps: ["files"],
-                signer: signer
+                signer: signer,
+                handshakeTimeout: directHandshakeTimeout
             )
         }
         var edgeConnection: LinkConnection?
@@ -810,7 +958,8 @@ public enum RemoteConnectionFactory {
                 ownsSignaling: true,
                 clientName: "apple-ios",
                 caps: ["files"],
-                signer: signer
+                signer: signer,
+                handshakeTimeout: edgeHandshakeTimeout
             )
         }
         switch (directConnection, edgeConnection) {

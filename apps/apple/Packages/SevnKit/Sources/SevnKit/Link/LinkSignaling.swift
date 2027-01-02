@@ -15,6 +15,22 @@ protocol LinkSignalingClient: AnyObject, Sendable {
 
 extension LinkClient: LinkSignalingClient {}
 
+final class LinkClientSignalingAdapter: LinkSignalingClient, @unchecked Sendable {
+    private let client: any LinkClientProtocol
+
+    init(client: any LinkClientProtocol) {
+        self.client = client
+    }
+
+    func onAnswer(sdp: String, candidates: [String]) {
+        client.onAnswer(sdp: sdp, candidates: candidates)
+    }
+
+    func onCandidate(candidate: String) {
+        client.onCandidate(candidate: candidate)
+    }
+}
+
 /// `SevnLink.Signaling` over an existing authenticated `Connection` (plan 0068 D7).
 ///
 /// FFI callback methods are invoked on Rust-owned threads. They only enqueue onto a
