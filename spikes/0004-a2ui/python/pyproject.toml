@@ -7,7 +7,7 @@ version = "0.1.0"
 description = "Spike S3: A2UI payloads for the React and SwiftUI renderers"
 requires-python = ">=3.13"
 dependencies = [
-    "a2ui-core==0.3.0",
+    "a2ui-core==0.10.0",
 ]
 
 [build-system]

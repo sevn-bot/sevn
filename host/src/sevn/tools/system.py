@@ -91,8 +91,8 @@ def _manager(name: str, path: str) -> str:
         raise DomainError("not_found", "the requested manager is unavailable")
     try:
         binary = Path(found).resolve(strict=True)
-        for directory in (binary, *binary.parents):
-            info = directory.stat()
+        for component in (binary, *binary.parents):
+            info = component.stat()
             if info.st_uid not in (0, os.getuid()) or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
                 raise OSError
         if not binary.is_file():

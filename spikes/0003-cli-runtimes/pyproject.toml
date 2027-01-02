@@ -12,7 +12,7 @@ description = "Spike S2: subscription CLI runtimes calling a sevn MCP tool"
 requires-python = ">=3.13"
 dependencies = [
     "agent-client-protocol==0.12.1",
-    "claude-agent-sdk==0.2.168",
+    "claude-agent-sdk==0.2.205",
 ]
 
 [build-system]
