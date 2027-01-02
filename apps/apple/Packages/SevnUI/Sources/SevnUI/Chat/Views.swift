@@ -139,8 +139,52 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         self.isAtBottom = isAtBottom
     }
 
+    /// Sending a message always returns the viewport to the newest content.
+    public mutating func sentMessage() {
+        isAtBottom = true
+    }
+
     public func shouldFollowNewContent() -> Bool {
         isAtBottom
+    }
+}
+
+/// Everything that can add content below the chat viewport. Pending approvals and fleet
+/// questions are included so they scroll into view while the user is at the bottom.
+public struct ChatScrollKey: Equatable, Sendable {
+    public let selectedBotID: String?
+    public let messageCount: Int
+    public let lastMessageID: String?
+    public let streamingText: String
+    public let pendingCardIDs: [String]
+    public let questionCardIDs: [String]
+
+    public init(
+        selectedBotID: String?,
+        messageCount: Int,
+        lastMessageID: String?,
+        streamingText: String,
+        pendingCardIDs: [String],
+        questionCardIDs: [String]
+    ) {
+        self.selectedBotID = selectedBotID
+        self.messageCount = messageCount
+        self.lastMessageID = lastMessageID
+        self.streamingText = streamingText
+        self.pendingCardIDs = pendingCardIDs
+        self.questionCardIDs = questionCardIDs
+    }
+
+    @MainActor
+    public init(model: ChatModel) {
+        self.init(
+            selectedBotID: model.selectedBotID,
+            messageCount: model.messages.count,
+            lastMessageID: model.messages.last?.id,
+            streamingText: model.streamingText,
+            pendingCardIDs: model.pendingCards.map(\.id),
+            questionCardIDs: model.questionCards.map(\.id)
+        )
     }
 }
 
@@ -151,6 +195,7 @@ public struct ChatThreadView: View {
     @ObservedObject public var model: ChatModel
     @FocusState private var composerFocused: Bool
     @State private var scrollFollow = ChatScrollFollowState()
+    @State private var scrollToBottomRequest = 0
 
     public init(session: Session, model: ChatModel) {
         self.session = session
@@ -186,6 +231,8 @@ public struct ChatThreadView: View {
                         .onSubmit { composerFocused = false }
                         .accessibilityIdentifier("composer")
                     Button("Send") {
+                        scrollFollow.sentMessage()
+                        scrollToBottomRequest += 1
                         Task {
                             await model.send()
                             if model.errorMessage == nil {
@@ -224,9 +271,8 @@ public struct ChatThreadView: View {
         }
     }
 
-    private var scrollKey: String {
-        let lastID = model.messages.last?.id ?? ""
-        return "\(model.selectedBotID ?? ""):\(model.messages.count):\(lastID):\(model.streamingText)"
+    private var scrollKey: ChatScrollKey {
+        ChatScrollKey(model: model)
     }
 
     @ViewBuilder
@@ -265,6 +311,10 @@ public struct ChatThreadView: View {
             }
             .onChange(of: scrollKey) { _, _ in
                 guard scrollFollow.shouldFollowNewContent() else { return }
+                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
+            .onChange(of: scrollToBottomRequest) { _, _ in
+                scrollFollow = ChatScrollFollowState()
                 proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
             }
         }
@@ -395,7 +445,7 @@ private func surfaceIDs(in message: MessageRecord) -> [String] {
 #if os(iOS)
 /// Phone chat layout: a compact bot picker and a full-height bot list/creation sheet,
 /// instead of the Mac split view's short fixed-height BotListView.
-private struct IOSBotSwitcherView: View {
+struct IOSBotSwitcherView: View {
     @ObservedObject var session: Session
     @ObservedObject var model: ChatModel
     @State private var showBots = false

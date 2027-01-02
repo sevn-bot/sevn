@@ -538,6 +538,75 @@ final class LinkConnectionTests: XCTestCase {
         await host.stop()
     }
 
+    func testOwnedSignalingClosesAndReconnectsAfterClose() async throws {
+        let host = try await LinkTestHost.start()
+        let signaling = try await host.connectSignaling()
+        let link = LinkConnection(
+            signaling: signaling,
+            ownsSignaling: true,
+            handshakeTimeout: LinkTestHost.setupTimeout
+        )
+        defer { Task { await link.close(); await host.stop() } }
+        try await link.connect()
+        let connected = await link.status()
+        XCTAssertEqual(connected, .connected)
+        await link.close()
+        let signalingClosed = await signaling.status()
+        XCTAssertEqual(signalingClosed, .closed, "close must close the owned signaling socket")
+        let linkClosed = await link.status()
+        XCTAssertEqual(linkClosed, .closed)
+
+        try await link.connect()
+        let reconnected = await link.status()
+        XCTAssertEqual(reconnected, .connected, "the link must connect again after close")
+        let ping = try await link.request(
+            method: "system.ping",
+            params: ["note": .string("after-close")],
+            opId: nil
+        )
+        XCTAssertNotNil(ping["seq"]?.intValue)
+        await link.close()
+        await host.stop()
+    }
+
+    func testOwnedSignalingFallbackClosesAndReconnectsAfterClose() async throws {
+        let host = try await LinkTestHost.start()
+        let primarySignaling = try await host.connectSignaling()
+        let primary = LinkConnection(
+            signaling: primarySignaling,
+            ownsSignaling: true,
+            handshakeTimeout: LinkTestHost.setupTimeout
+        )
+        let fallbackSignaling = RecordingSignalingConnection()
+        let fallback = LinkConnection(signaling: fallbackSignaling, ownsSignaling: true)
+        let connection = FallbackConnection(
+            primary: primary,
+            fallback: fallback,
+            retryBaseMillis: 1_000,
+            retryMaxMillis: 1_000
+        )
+        defer { Task { await connection.close(); await host.stop() } }
+        try await connection.connect()
+        let connected = await connection.status()
+        XCTAssertEqual(connected, .connected)
+        await connection.close()
+        let primarySignalingClosed = await primarySignaling.status()
+        XCTAssertEqual(primarySignalingClosed, .closed)
+        XCTAssertEqual(fallbackSignaling.closeCount, 1)
+
+        try await connection.connect()
+        let reconnected = await connection.status()
+        XCTAssertEqual(reconnected, .connected, "the fallback connection must connect again after close")
+        let ping = try await connection.request(
+            method: "system.ping",
+            params: ["note": .string("after-close-fallback")],
+            opId: nil
+        )
+        XCTAssertNotNil(ping["seq"]?.intValue)
+        await connection.close()
+        await host.stop()
+    }
+
     func testTerminalAndHandshakeTimeoutErrors() async throws {
         let unauthorizedSignaling = FakeConnection()
         await unauthorizedSignaling.failNextConnect(ConnectionError.unauthorized)

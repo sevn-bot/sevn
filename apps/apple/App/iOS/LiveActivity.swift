@@ -15,10 +15,13 @@ public protocol IOSLiveActivityControlling: AnyObject {
     func hostOffline(hostID: String, deviceID: String) async throws -> LiveActivityTransition?
     /// Adopt activities left on screen by a previous app process (one per host).
     func adoptActiveActivities() async
+    /// End and forget any activity bound to this host before re-pairing replaces its device id.
+    func forgetHost(hostID: String) async
 }
 
 public extension IOSLiveActivityControlling {
     func adoptActiveActivities() async {}
+    func forgetHost(hostID: String) async {}
 }
 
 /// The lifecycle state of one ActivityKit activity as reported by `Activity.activities`.
@@ -141,6 +144,7 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
     private var activities: [String: any LiveActivityHandle] = [:]
     private var tokenTasks: [String: Task<Void, Never>] = [:]
     private var coordinators: [String: LiveActivityCoordinator] = [:]
+    private var adoptionRefreshNeeded: Set<String> = []
     private let provider: any LiveActivityProviding
     private let tokenRegistration: LiveActivityTokenRegistration
 
@@ -199,6 +203,7 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
                     active: kept.currentState
                 )
             }
+            adoptionRefreshNeeded.insert(hostID)
             observeTokens(for: kept)
         }
     }
@@ -212,16 +217,27 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
         status: String
     ) async throws -> LiveActivityTransition? {
         var candidate = coordinators[hostID] ?? LiveActivityCoordinator(hostID: hostID)
-        let transition = try candidate.agentsChanged(
+        let changed = try candidate.agentsChanged(
             runningCount: runningCount,
             botName: botName,
             status: status
         )
+        let transition: LiveActivityTransition?
+        if let changed {
+            transition = changed
+        } else if adoptionRefreshNeeded.contains(hostID), let active = candidate.active {
+            // Adopted activities can be stale and already show the same state; still refresh
+            // their content and stale date on the first connected update.
+            transition = LiveActivityTransition(hostID: hostID, event: .update, state: active)
+        } else {
+            transition = nil
+        }
         guard let transition else { return nil }
         // Commit the coordinator only after ActivityKit accepts the change; a failed
         // Activity.request must be retried by the next update instead of being dropped.
         try await apply(transition, deviceID: deviceID)
         coordinators[hostID] = candidate
+        adoptionRefreshNeeded.remove(hostID)
         return transition
     }
 
@@ -232,7 +248,33 @@ public final class IOSLiveActivityController: IOSLiveActivityControlling {
         guard let transition else { return nil }
         try await apply(transition, deviceID: deviceID)
         coordinators[hostID] = candidate
+        adoptionRefreshNeeded.remove(hostID)
         return transition
+    }
+
+    public func forgetHost(hostID: String) async {
+        adoptionRefreshNeeded.remove(hostID)
+        coordinators.removeValue(forKey: hostID)
+        tokenTasks.removeValue(forKey: hostID)?.cancel()
+        let tracked = activities.removeValue(forKey: hostID)
+        if let tracked {
+            tokenRegistration.forget(deviceID: tracked.deviceID)
+            await tracked.end(
+                state: tracked.currentState,
+                staleDate: Date(),
+                dismissalDate: Date().addingTimeInterval(300)
+            )
+        }
+        for handle in provider.activeActivities() {
+            guard handle.hostID == hostID, handle.activityState != .ended else { continue }
+            if let tracked, (handle as AnyObject) === (tracked as AnyObject) { continue }
+            tokenRegistration.forget(deviceID: handle.deviceID)
+            await handle.end(
+                state: handle.currentState,
+                staleDate: Date(),
+                dismissalDate: Date().addingTimeInterval(300)
+            )
+        }
     }
 
     private func apply(

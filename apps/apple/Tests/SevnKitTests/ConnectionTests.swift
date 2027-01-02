@@ -2893,6 +2893,36 @@ final class ConnectionTests: XCTestCase {
         await host.stop()
     }
 
+    func testLinkConnectionOwnsSignalingOnClose() async throws {
+        let defaultSignal = RecordingSignalingConnection()
+        let defaultLink = LinkConnection(signaling: defaultSignal)
+        await defaultLink.close()
+        XCTAssertEqual(
+            defaultSignal.closeCount,
+            0,
+            "existing callers keep ownership of the signaling connection"
+        )
+
+        let directSignal = RecordingSignalingConnection()
+        let direct = LinkConnection(signaling: directSignal, ownsSignaling: true)
+        await direct.close()
+        XCTAssertEqual(directSignal.closeCount, 1)
+
+        let edgeSignal = RecordingSignalingConnection()
+        let edge = LinkConnection(signaling: edgeSignal, ownsSignaling: true)
+        await edge.close()
+        XCTAssertEqual(edgeSignal.closeCount, 1)
+
+        let primarySignal = RecordingSignalingConnection()
+        let fallbackSignal = RecordingSignalingConnection()
+        let primary = LinkConnection(signaling: primarySignal, ownsSignaling: true)
+        let fallback = LinkConnection(signaling: fallbackSignal, ownsSignaling: true)
+        let connection = FallbackConnection(primary: primary, fallback: fallback)
+        await connection.close()
+        XCTAssertEqual(primarySignal.closeCount, 1)
+        XCTAssertEqual(fallbackSignal.closeCount, 1)
+    }
+
 #if os(macOS)
     private func fallbackProfile(_ host: TestHost) -> HostProfile {
         HostProfile(
@@ -3308,8 +3338,13 @@ final class ConnectionTests: XCTestCase {
         let collector = SequenceCollector()
         let pump = Task {
             for await update in updates {
-                if case .frame(.evt(let event)) = update {
+                switch update {
+                case .frame(.evt(let event)):
                     await collector.append(event.s)
+                case .frame(.tick(let tick)):
+                    await collector.appendTick(tick.k)
+                default:
+                    break
                 }
             }
         }
@@ -3325,6 +3360,12 @@ final class ConnectionTests: XCTestCase {
             kind: "turn.delta",
             data: ["agent_id": .string("agent_1"), "text": .string("holding")]
         )
+        // Wait for the fallback pump to observe the holding tick before the primary
+        // retry can promote; otherwise the test races promotion and does not test overflow.
+        let holdingObserved = await waitUntilAsync {
+            await collector.ticks.contains("turn.delta")
+        }
+        XCTAssertTrue(holdingObserved, "the fallback must process the holding tick")
         let primaryStandby = await waitUntilAsync { await primary.connectCount >= 2 }
         XCTAssertTrue(primaryStandby)
         try await Task.sleep(nanoseconds: 30_000_000)
@@ -3633,11 +3674,17 @@ actor CallCounter {
 
 actor SequenceCollector {
     private var values: [Int] = []
+    private var tickKinds: [String] = []
 
     var seqs: [Int] { values }
+    var ticks: [String] { tickKinds }
 
     func append(_ value: Int) {
         values.append(value)
+    }
+
+    func appendTick(_ kind: String) {
+        tickKinds.append(kind)
     }
 }
 

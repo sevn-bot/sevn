@@ -361,6 +361,22 @@ final class ShareStreamingTests: XCTestCase {
                 size: 1
             )
         )
+        // The host also caps a file name at 255 UTF-8 bytes; a multibyte name must be
+        // shortened without splitting a character and must keep its extension.
+        let emojiName = String(repeating: "😀", count: 100) + ".pdf"
+        let (shortEmoji, emojiMime) = try ShareExtensionService.validateFile(
+            name: emojiName,
+            mime: "application/pdf",
+            data: Data("%PDF".utf8)
+        )
+        XCTAssertEqual(emojiMime, "application/pdf")
+        XCTAssertLessThanOrEqual(shortEmoji.utf8.count, 255)
+        XCTAssertLessThanOrEqual(shortEmoji.unicodeScalars.count, 160)
+        XCTAssertTrue(shortEmoji.hasSuffix(".pdf"))
+        XCTAssertFalse(shortEmoji.unicodeScalars.contains("\u{FFFD}"))
+        let emojiBase = String(shortEmoji.dropLast(4))
+        XCTAssertFalse(emojiBase.isEmpty)
+        XCTAssertTrue(emojiBase.unicodeScalars.allSatisfy { $0.value == 0x1F600 })
     }
 
     func testRetryRecoversAfterHostDroppedUploadWithFreshOperationIDs() async throws {

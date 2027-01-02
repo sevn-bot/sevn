@@ -470,6 +470,7 @@ public enum RemoteConnectionFactory {
             )
             directConnection = LinkConnection(
                 signaling: signaling,
+                ownsSignaling: true,
                 clientName: "apple-ios",
                 caps: ["files"],
                 signer: signer
@@ -484,6 +485,7 @@ public enum RemoteConnectionFactory {
             )
             edgeConnection = LinkConnection(
                 signaling: signaling,
+                ownsSignaling: true,
                 clientName: "apple-ios",
                 caps: ["files"],
                 signer: signer
@@ -582,6 +584,11 @@ public actor RemoteLifecycleManager {
     public func resume(_ profile: RemoteHostProfile) async {
         let controller = controller(for: profile)
         try? await controller.resume()
+    }
+
+    /// Drop a cached controller after re-pairing so the next resume uses the new profile.
+    public func forget(hostID: String) {
+        controllers.removeValue(forKey: hostID)
     }
 
     private func controller(for profile: RemoteHostProfile) -> any RemoteSessionController {

@@ -76,6 +76,89 @@ final class ChatTests: XCTestCase {
         await session.stop()
     }
 
+    func testChatScrollKeyTracksPendingAndQuestionCardsAndSendReturnsToBottom() async throws {
+        let bot = sampleBot()
+        let agent = sampleAgent()
+        let pending = samplePending(id: "pending_1")
+        let waiting = FleetWaiting(
+            agent_id: "agent_1",
+            agent_title: "First lane",
+            args: [:],
+            blocking: true,
+            bot_id: "bot_1",
+            bot_name: "Alpha",
+            created_at: "2026-12-23T00:00:03+00:00",
+            id: "question_1",
+            kind: "question",
+            name: "user.ask",
+            options: [FleetOption(id: "opt_1", label: "Yes")],
+            priority: .normal,
+            text: "Deploy the host?",
+            turn_id: "turn_1"
+        )
+        let fleet = FleetOverview(
+            activity: [],
+            as_of: "2026-12-23T00:00:03+00:00",
+            bots: [],
+            days: [],
+            finished: [],
+            host: FleetHost(
+                as_of: "2026-12-23T00:00:03+00:00",
+                max_running_turns: 3,
+                ollama: OllamaStatus(configured: false, loaded: [], models: []),
+                queued_jobs: 0,
+                running_turns: 0,
+                version: "0.0.0"
+            ),
+            kpis: [],
+            metrics: [],
+            projection_7d_usd: 0,
+            projection_unpriced: 0,
+            upcoming: [],
+            waiting: [waiting]
+        )
+        let (session, _, directory) = try await session(
+            bots: [bot],
+            agents: [agent],
+            pending: [pending],
+            override: { method, _ in
+                if method == "fleet.overview" {
+                    return encodedObject(fleet)
+                }
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(session: session, selectedBotID: "bot_1")
+        let key = ChatScrollKey(model: model)
+        XCTAssertEqual(key.pendingCardIDs, ["pending_1"])
+        XCTAssertEqual(key.questionCardIDs, ["question_1"])
+        let withoutPending = ChatScrollKey(
+            selectedBotID: key.selectedBotID,
+            messageCount: key.messageCount,
+            lastMessageID: key.lastMessageID,
+            streamingText: key.streamingText,
+            pendingCardIDs: [],
+            questionCardIDs: key.questionCardIDs
+        )
+        let withoutQuestions = ChatScrollKey(
+            selectedBotID: key.selectedBotID,
+            messageCount: key.messageCount,
+            lastMessageID: key.lastMessageID,
+            streamingText: key.streamingText,
+            pendingCardIDs: key.pendingCardIDs,
+            questionCardIDs: []
+        )
+        XCTAssertNotEqual(key, withoutPending, "a new approval card must change the scroll key")
+        XCTAssertNotEqual(key, withoutQuestions, "a new question card must change the scroll key")
+
+        var follow = ChatScrollFollowState()
+        follow.scrolled(isAtBottom: false)
+        XCTAssertFalse(follow.shouldFollowNewContent(), "scrolled up must not follow")
+        follow.sentMessage()
+        XCTAssertTrue(follow.shouldFollowNewContent(), "sending always returns to the bottom")
+    }
+
     func testUpsertBotUpdatesProjectionAndLog() async throws {
         let bot = sampleBot(id: "bot_1", name: "Alpha", title: "Old")
         let (session, _, directory) = try await session(bots: [bot])

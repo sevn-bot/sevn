@@ -332,3 +332,99 @@ final class MemoryKeychain: KeychainClient, @unchecked Sendable {
         lock.withLock { items[key(service, account, accessGroup)] != nil }
     }
 }
+
+
+/// Minimal signaling transport double: records connect/close/requests and can deliver
+/// host ICE candidates through `HostCandidateDelivering`.
+final class RecordingSignalingConnection: Connection, HostCandidateDelivering, @unchecked Sendable {
+    private let lock = NSLock()
+    private var statusValue: ConnectionStatus = .idle
+    private var closeCountValue = 0
+    private var connectCountValue = 0
+    private var recorded: [RecordedRequest] = []
+    private var handler: (@Sendable (String, JSONObject) async throws -> JSONObject)?
+    private var observers: [UUID: @Sendable (String) -> Void] = [:]
+    private var continuations: [UUID: AsyncStream<ConnectionUpdate>.Continuation] = [:]
+
+    var status: ConnectionStatus { lock.withLock { statusValue } }
+    var closeCount: Int { lock.withLock { closeCountValue } }
+    var connectCount: Int { lock.withLock { connectCountValue } }
+    var requests: [RecordedRequest] { lock.withLock { recorded } }
+    var observerCount: Int { lock.withLock { observers.count } }
+
+    func setHandler(_ handler: @escaping @Sendable (String, JSONObject) async throws -> JSONObject) {
+        lock.withLock { self.handler = handler }
+    }
+
+    func connect() async throws {
+        lock.withLock {
+            connectCountValue += 1
+            statusValue = .connected
+        }
+        emit(.status(.connected))
+    }
+
+    func close() async {
+        lock.withLock {
+            closeCountValue += 1
+            statusValue = .closed
+        }
+        emit(.status(.closed))
+    }
+
+    func request(method: String, params: JSONObject, opId: String?) async throws -> JSONObject {
+        lock.withLock { recorded.append(RecordedRequest(method: method, params: params, opId: opId)) }
+        let current = lock.withLock { handler }
+        guard let current else { return [:] }
+        return try await current(method, params)
+    }
+
+    func send(_ frame: ProtocolFrame) async throws {}
+
+    func status() async -> ConnectionStatus { status }
+
+    func lastTerminalError() async -> ConnectionError? { nil }
+
+    func updates() async -> AsyncStream<ConnectionUpdate> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            lock.withLock {
+                continuations[id] = continuation
+                continuation.yield(.status(statusValue))
+            }
+            continuation.onTermination = { [weak self] _ in
+                self?.lock.withLock { self?.continuations.removeValue(forKey: id) }
+            }
+        }
+    }
+
+    func setLastSeq(_ seq: Int) async {}
+    func resetLastSeq(to seq: Int) async {}
+    func liveVideoUnavailableReason() async -> String? { nil }
+
+    private func emit(_ update: ConnectionUpdate) {
+        let targets = lock.withLock { Array(continuations.values) }
+        for continuation in targets {
+            continuation.yield(update)
+        }
+    }
+
+    func addHostCandidateObserver(
+        _ handler: @escaping @Sendable (String) -> Void
+    ) async -> UUID {
+        let id = UUID()
+        lock.withLock { observers[id] = handler }
+        return id
+    }
+
+    func removeHostCandidateObserver(_ id: UUID) async {
+        lock.withLock { observers.removeValue(forKey: id) }
+    }
+
+    func deliverHostCandidate(_ candidate: String) {
+        let handlers = lock.withLock { Array(observers.values) }
+        for handler in handlers {
+            handler(candidate)
+        }
+    }
+}

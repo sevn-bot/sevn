@@ -133,7 +133,7 @@ private final class ConnectRace: @unchecked Sendable {
 /// runs on this actor.
 public actor LinkConnection: Connection {
     private let signaling: any Connection
-    private let ownsSignaling: Bool
+    let ownsSignaling: Bool
     private let clientName: String
     private let caps: [String]
     private let video: LinkVideo?
@@ -162,6 +162,7 @@ public actor LinkConnection: Connection {
 
     public init(
         signaling: any Connection,
+        ownsSignaling: Bool = false,
         clientName: String = "apple-sevnkit",
         caps: [String] = ["files"],
         video: LinkVideo? = nil,
@@ -172,7 +173,7 @@ public actor LinkConnection: Connection {
         reconnectMaxMillis: UInt64 = 10_000
     ) {
         self.signaling = signaling
-        self.ownsSignaling = false
+        self.ownsSignaling = ownsSignaling
         self.clientName = clientName
         self.caps = Self.sanitizedCaps(caps)
         self.video = video

@@ -71,6 +71,19 @@ private final class RecordingLiveActivity: IOSLiveActivityControlling {
     }
 }
 
+@MainActor
+private func waitForCondition(
+    timeout: TimeInterval = 3,
+    _ condition: @MainActor () async -> Bool
+) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
 private final class ProfileFixture {
     let directory: URL
     let store: AppGroupProfileStore
@@ -90,14 +103,14 @@ private final class ProfileFixture {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    func profile(hostID: String = "host_1") throws -> RemoteHostProfile {
+    func profile(hostID: String = "host_1", deviceID: String = "dev_1") throws -> RemoteHostProfile {
         let key = DeviceSigningKey()
         let profile = RemoteHostProfile(
             hostID: hostID,
             name: "Test Host",
             hostPubkey: key.publicKeyBase64URL,
             hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: key.rawPublicKey),
-            deviceID: "dev_1",
+            deviceID: deviceID,
             scope: .member,
             directURL: "wss://host.example/ws"
         )
@@ -908,9 +921,159 @@ final class IOSAppTests: XCTestCase {
         try await session.start()
         let chat = ChatModel(session: session, selectedBotID: botA.id)
         let view = ChatView(session: session, model: chat)
-        XCTAssertNoThrow(try view.inspect().find(viewWithAccessibilityIdentifier: "bot-picker"))
-        XCTAssertThrowsError(try view.inspect().find(viewWithAccessibilityIdentifier: "bot-list"))
+        let picker = try view.inspect().find(IOSBotSwitcherView.self)
+        XCTAssertEqual(try picker.actualView().model.selectedBotID, botA.id)
+        XCTAssertThrowsError(try view.inspect().find(BotListView.self))
         await session.stop()
+    }
+
+    func testOpeningHostAfterSuspendedStartDoesNotShowStaleHostSession() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let hostA = try fixture.profile(hostID: "host_a", deviceID: "dev_a")
+        let hostB = try fixture.profile(hostID: "host_b", deviceID: "dev_b")
+        let connectionA = FakeConnection(handler: snapshotHandler())
+        let connectionB = FakeConnection(handler: snapshotHandler())
+        await connectionA.blockConnect()
+        let byHost = LockedBox(["host_a": connectionA, "host_b": connectionB])
+        let app = IOSAppModel(
+            profileStore: fixture.store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { profile, _ in byHost.withLock { $0[profile.hostID]! } },
+            backgroundExecution: RecordingBackgroundExecution(),
+            liveActivityController: RecordingLiveActivity()
+        )
+        app.profiles = [hostA, hostB]
+        app.activeProfile = hostA
+        let openA = Task { await app.openProfile(hostA) }
+        let startedA = await waitForCondition {
+            await connectionA.operations.contains("connect:0")
+        }
+        XCTAssertTrue(startedA)
+        await app.openProfile(hostB)
+        let sessionB = try XCTUnwrap(app.session)
+        XCTAssertEqual(app.activeProfile?.hostID, "host_b")
+
+        await connectionA.releaseConnect()
+        await openA.value
+        XCTAssertEqual(app.activeProfile?.hostID, "host_b")
+        XCTAssertEqual(app.session?.instanceID, sessionB.instanceID)
+        XCTAssertEqual(app.sessionHostID, "host_b")
+        XCTAssertTrue(app.session(for: "host_b") === sessionB)
+        XCTAssertNil(app.session(for: "host_a"))
+    }
+
+    func testRepairingHostReplacesSessionWhileOldStartIsInFlight() async throws {
+        let fixture = try ProfileFixture()
+        defer { fixture.cleanup() }
+        let oldProfile = try fixture.profile(hostID: "host_1", deviceID: "dev_old")
+        let connectionOld = FakeConnection(handler: snapshotHandler())
+        await connectionOld.blockConnect()
+        let connectionNew = FakeConnection(handler: snapshotHandler())
+        let newKey = DeviceSigningKey()
+        let newProfile = RemoteHostProfile(
+            hostID: "host_1",
+            name: "Repaired Host",
+            hostPubkey: newKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: newKey.rawPublicKey),
+            deviceID: "dev_new",
+            scope: .member,
+            directURL: "wss://host.example/ws"
+        )
+        let state = LiveActivityState(runningCount: 1, botName: "Builder", status: "running")
+        let oldHandle = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_old",
+            state: state,
+            tokens: []
+        )
+        let provider = FakeLiveActivityProvider(active: [oldHandle])
+        let controller = IOSLiveActivityController(provider: provider) { _, _ in }
+        await controller.adoptActiveActivities()
+        let store = fixture.store
+        let app = IOSAppModel(
+            profileStore: store,
+            keyStore: fixture.keyStore,
+            connectionFactory: { profile, _ in
+                profile.deviceID == "dev_new" ? connectionNew : connectionOld
+            },
+            backgroundExecution: RecordingBackgroundExecution(),
+            liveActivityController: controller,
+            pairing: { _, _ in
+                try store.upsert(newProfile)
+                return newProfile
+            }
+        )
+        app.profiles = [oldProfile]
+        app.activeProfile = oldProfile
+        let openOld = Task { await app.openProfile(oldProfile) }
+        let oldStarted = await waitForCondition {
+            await connectionOld.operations.contains("connect:0")
+        }
+        XCTAssertTrue(oldStarted)
+        let oldSession = try XCTUnwrap(app.session)
+        XCTAssertEqual(app.sessionHostID, "host_1")
+        try? await app.registerActivityToken(deviceID: "dev_old", token: "old-token")
+        XCTAssertEqual(app.pendingActivityTokens["dev_old"], "old-token")
+
+        let link = try PairLink.parse(
+            "sevn://pair?h=host_1&k=fp&t=ticket&d=wss%3A%2F%2Fhost.example%2Fws"
+        )
+        let paired = await app.pair(link: link, deviceName: "Phone")
+        XCTAssertEqual(paired, newProfile)
+        let newSession = try XCTUnwrap(app.session)
+        XCTAssertNotEqual(newSession.instanceID, oldSession.instanceID)
+        XCTAssertEqual(app.activeProfile, newProfile)
+        XCTAssertEqual(app.sessionHostID, "host_1")
+        XCTAssertTrue(oldHandle.ended, "the old device's activity must be ended on re-pair")
+        XCTAssertNil(app.pendingActivityTokens["dev_old"])
+        let newConnected = await waitForCondition {
+            await connectionNew.operations.contains("connect:0")
+        }
+        XCTAssertTrue(newConnected, "the new pairing must use the new device id")
+
+        await connectionOld.releaseConnect()
+        await openOld.value
+        XCTAssertEqual(app.session?.instanceID, newSession.instanceID)
+        XCTAssertEqual(app.activeProfile, newProfile)
+        XCTAssertEqual(app.sessionHostID, "host_1")
+    }
+
+    func testAdoptedStaleLiveActivityRefreshesOnIdenticalFirstState() async throws {
+        let state = LiveActivityState(runningCount: 1, botName: "Builder", status: "running")
+        let handle = FakeLiveActivityHandle(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            state: state,
+            tokens: [],
+            activityState: .stale
+        )
+        let provider = FakeLiveActivityProvider(active: [handle])
+        let controller = IOSLiveActivityController(provider: provider) { _, _ in }
+        await controller.adoptActiveActivities()
+        XCTAssertFalse(handle.ended)
+        let before = Date()
+        let first = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: state.runningCount,
+            botName: state.botName,
+            status: state.status
+        )
+        XCTAssertEqual(first?.event, .update, "the first connected refresh must update an adopted activity")
+        XCTAssertEqual(handle.updates.count, 1)
+        XCTAssertEqual(handle.updates.first?.0, state)
+        XCTAssertGreaterThan(handle.updates.first?.1 ?? .distantPast, before)
+        let second = try await controller.update(
+            hostID: "host_1",
+            deviceID: "dev_1",
+            runningCount: state.runningCount,
+            botName: state.botName,
+            status: state.status
+        )
+        XCTAssertNil(second, "only the first refresh after adoption refreshes an unchanged state")
+        XCTAssertEqual(handle.updates.count, 1)
+        XCTAssertTrue(provider.requested.isEmpty)
     }
 
     func testMissingAgentSetsNoticeAndPendingLinkCanClear() async throws {

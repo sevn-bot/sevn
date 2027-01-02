@@ -47,12 +47,15 @@ public enum IOSSessionConnectionPhase: Equatable, Sendable {
     case offline(String)
 }
 
+public typealias IOSPairingHandler = @Sendable (PairLink, String) async throws -> RemoteHostProfile
+
 /// App-side iOS model (plan 0090 D2, D3, D4): profiles, foreground sessions, push tokens.
 @MainActor
 public final class IOSAppModel: ObservableObject {
     @Published public var profiles: [RemoteHostProfile] = []
     @Published public var activeProfile: RemoteHostProfile?
-    @Published public var session: Session?
+    @Published public private(set) var session: Session?
+    @Published public private(set) var sessionHostID: String?
     @Published public var errorMessage: String?
     @Published public var pairingLink: PairLink?
     @Published public var pendingAgentLink: AgentDeepLink?
@@ -68,12 +71,13 @@ public final class IOSAppModel: ObservableObject {
     private let backgroundExecution: any BackgroundExecutionProviding
     private let backgroundDelay: Duration
     private let injectedLiveActivityController: (any IOSLiveActivityControlling)?
+    private let pairing: IOSPairingHandler
 
     private var sessions: [String: Session] = [:]
     private var connections: [String: any Connection] = [:]
     private var sessionCancellables: [String: AnyCancellable] = [:]
     private var startTasks: [String: Task<Void, Never>] = [:]
-    private var pendingActivityTokens: [String: String] = [:]
+    private(set) var pendingActivityTokens: [String: String] = [:]
     private var suspendedHosts: Set<String> = []
     private var startingHosts: Set<String> = []
 
@@ -106,7 +110,8 @@ public final class IOSAppModel: ObservableObject {
             },
         backgroundExecution: any BackgroundExecutionProviding = IOSBackgroundExecution(),
         backgroundDelay: Duration = .seconds(30),
-        liveActivityController: (any IOSLiveActivityControlling)? = nil
+        liveActivityController: (any IOSLiveActivityControlling)? = nil,
+        pairing: IOSPairingHandler? = nil
     ) {
         self.profileStore = profileStore
         self.keyStore = keyStore
@@ -115,6 +120,23 @@ public final class IOSAppModel: ObservableObject {
         self.backgroundExecution = backgroundExecution
         self.backgroundDelay = backgroundDelay
         self.injectedLiveActivityController = liveActivityController
+        let store = profileStore
+        let keys = keyStore
+        self.pairing = pairing ?? { link, deviceName in
+            try await DevicePairer(keyStore: keys, profileStore: store)
+                .pair(link: link, deviceName: deviceName)
+        }
+    }
+
+    private func showSession(_ newSession: Session?, for hostID: String) {
+        session = newSession
+        sessionHostID = newSession == nil ? nil : hostID
+    }
+
+    /// The visible session for a host, never another host's session.
+    public func session(for hostID: String) -> Session? {
+        guard activeProfile?.hostID == hostID, sessionHostID == hostID else { return nil }
+        return session
     }
 
     public func bootstrap() async {
@@ -141,7 +163,7 @@ public final class IOSAppModel: ObservableObject {
         await enterForeground()
         if let pending = pendingAgentLink,
            let profile = profiles.first(where: { $0.hostID == pending.hostID }),
-           activeProfile?.hostID != profile.hostID || session == nil {
+           activeProfile?.hostID != profile.hostID || session(for: profile.hostID) == nil {
             await openProfile(profile)
         }
     }
@@ -158,7 +180,7 @@ public final class IOSAppModel: ObservableObject {
         }
     }
 
-    private func registerActivityToken(deviceID: String, token: String) async throws {
+    func registerActivityToken(deviceID: String, token: String) async throws {
         guard let profile = profiles.first(where: { $0.deviceID == deviceID }),
               let connection = connections[profile.hostID] else {
             pendingActivityTokens[deviceID] = token
@@ -252,9 +274,10 @@ public final class IOSAppModel: ObservableObject {
     public func openProfile(_ profile: RemoteHostProfile) async {
         activeProfile = profile
         // Never leave the previous host's chat on screen while the new host has no session.
-        session = sessions[profile.hostID]
+        showSession(sessions[profile.hostID], for: profile.hostID)
         await lifecycle.resume(profile)
-        session = sessions[profile.hostID]
+        guard activeProfile?.hostID == profile.hostID else { return }
+        showSession(sessions[profile.hostID], for: profile.hostID)
         await flushPendingActivityTokens()
     }
 
@@ -276,7 +299,7 @@ public final class IOSAppModel: ObservableObject {
             await current.stop()
         }
         if activeProfile?.hostID == id {
-            session = sessions[id]
+            showSession(sessions[id], for: id)
             connectionPhase = .idle
         }
         // Keep the Live Activity alive: the screen is going away but push updates take over.
@@ -285,7 +308,7 @@ public final class IOSAppModel: ObservableObject {
     func startSession(for profile: RemoteHostProfile) async {
         if let existing = sessions[profile.hostID] {
             if activeProfile?.hostID == profile.hostID {
-                session = existing
+                showSession(existing, for: profile.hostID)
             }
             switch existing.status {
             case .connected:
@@ -315,6 +338,7 @@ public final class IOSAppModel: ObservableObject {
             } catch {
                 errorMessage = error.localizedDescription
                 if activeProfile?.hostID == profile.hostID {
+                    showSession(nil, for: profile.hostID)
                     connectionPhase = .offline(error.localizedDescription)
                 }
                 return
@@ -323,7 +347,7 @@ public final class IOSAppModel: ObservableObject {
         suspendedHosts.remove(profile.hostID)
         startingHosts.insert(profile.hostID)
         if activeProfile?.hostID == profile.hostID {
-            session = target
+            showSession(target, for: profile.hostID)
             connectionPhase = .connecting
         }
         let task = Task { @MainActor [weak self] in
@@ -332,6 +356,7 @@ public final class IOSAppModel: ObservableObject {
         }
         startTasks[profile.hostID] = task
         _ = await task.value
+        guard sessions[profile.hostID] === target else { return }
         startTasks.removeValue(forKey: profile.hostID)
         startingHosts.remove(profile.hostID)
     }
@@ -362,23 +387,29 @@ public final class IOSAppModel: ObservableObject {
     private func startExistingSession(_ session: Session, profile: RemoteHostProfile) async {
         do {
             try await session.start()
+            guard sessions[profile.hostID] === session else {
+                await session.stop()
+                return
+            }
             // Status updates during connect happen before the first snapshot is applied;
             // only refresh the Live Activity once the session has synced.
             startingHosts.remove(profile.hostID)
             await registerPushTokens()
             await flushPendingActivityTokens()
+            guard sessions[profile.hostID] === session else { return }
             await refreshLiveActivity(for: profile, session: session)
-            if activeProfile?.hostID == profile.hostID {
-                self.session = session
+            if activeProfile?.hostID == profile.hostID, sessions[profile.hostID] === session {
+                showSession(session, for: profile.hostID)
                 connectionPhase = .online
             }
         } catch {
             // Keep the offline Session and its stored messages; a Retry reuses this same
             // object so the open ChatModel keeps its draft.
             await session.stop()
+            guard sessions[profile.hostID] === session else { return }
             startingHosts.remove(profile.hostID)
             if activeProfile?.hostID == profile.hostID {
-                self.session = session
+                showSession(session, for: profile.hostID)
                 connectionPhase = .offline(error.localizedDescription)
             }
             errorMessage = error.localizedDescription
@@ -393,7 +424,7 @@ public final class IOSAppModel: ObservableObject {
         }
         await lifecycle.enterForeground()
         if let activeProfile {
-            session = sessions[activeProfile.hostID]
+            showSession(sessions[activeProfile.hostID], for: activeProfile.hostID)
         }
     }
 
@@ -403,14 +434,36 @@ public final class IOSAppModel: ObservableObject {
         await lifecycle.enterBackground()
     }
 
+    private func tearDownHost(hostID: String, oldDeviceID: String?) async {
+        let oldSession = sessions.removeValue(forKey: hostID)
+        sessionCancellables.removeValue(forKey: hostID)?.cancel()
+        startTasks.removeValue(forKey: hostID)?.cancel()
+        startingHosts.remove(hostID)
+        suspendedHosts.remove(hostID)
+        if let oldDeviceID {
+            pendingActivityTokens.removeValue(forKey: oldDeviceID)
+        }
+        if sessionHostID == hostID {
+            showSession(nil, for: hostID)
+        }
+        if let oldSession {
+            await oldSession.stop()
+        }
+        if let connection = connections.removeValue(forKey: hostID), oldSession == nil {
+            await connection.close()
+        }
+        await lifecycle.forget(hostID: hostID)
+        await liveActivityController.forgetHost(hostID: hostID)
+    }
+
     public func pair(link: PairLink, deviceName: String) async -> RemoteHostProfile? {
         do {
-            let pairer = DevicePairer(
-                keyStore: keyStore,
-                profileStore: profileStore
-            )
-            let profile = try await pairer.pair(link: link, deviceName: deviceName)
+            let previous = profiles.first(where: { $0.hostID == link.hostID })
+            let profile = try await pairing(link, deviceName)
             profiles = try profileStore.load()
+            if previous != nil || sessions[profile.hostID] != nil || connections[profile.hostID] != nil {
+                await tearDownHost(hostID: profile.hostID, oldDeviceID: previous?.deviceID)
+            }
             activeProfile = profile
             await openProfile(profile)
             requestNotificationAuthorization()

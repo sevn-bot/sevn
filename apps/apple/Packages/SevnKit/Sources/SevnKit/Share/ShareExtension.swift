@@ -93,6 +93,7 @@ public final class ShareExtensionService: @unchecked Sendable {
     public static let chunkBytes = 512 * 1024
     /// Limits enforced by the host contract for `files.upload_begin`.
     public static let maxFileNameCharacters = 160
+    public static let maxFileNameBytes = 255
     public static let maxBotIDCharacters = 64
 
     public typealias Upload = @Sendable (String, String, String, Data) async throws -> (id: String, path: String?)
@@ -139,23 +140,51 @@ public final class ShareExtensionService: @unchecked Sendable {
         return (cleanedName, trimmedMime)
     }
 
-    /// Keep the host's 160-character file name limit by trimming the base name while
-    /// preserving the extension, rather than failing an otherwise valid share.
+    /// Keep the host's 160-character and 255-byte file name limits by trimming the base
+    /// name while preserving the extension and never splitting a Unicode scalar.
     static func shortenedFileName(_ name: String) -> String {
         let scalars = Array(name.unicodeScalars)
-        guard scalars.count > maxFileNameCharacters else { return name }
+        guard scalars.count > maxFileNameCharacters || name.utf8.count > maxFileNameBytes else {
+            return name
+        }
         let ext = (name as NSString).pathExtension
         let suffix = ext.isEmpty ? "" : ".\(ext)"
         let suffixScalars = Array(suffix.unicodeScalars)
-        if !suffixScalars.isEmpty, suffixScalars.count < maxFileNameCharacters {
+        let suffixBytes = suffix.utf8.count
+        if !suffixScalars.isEmpty,
+           suffixScalars.count < maxFileNameCharacters,
+           suffixBytes < maxFileNameBytes {
             let baseScalars = Array((name as NSString).deletingPathExtension.unicodeScalars)
-            let prefixCount = maxFileNameCharacters - suffixScalars.count
-            let prefix = String(
-                String.UnicodeScalarView(baseScalars.prefix(prefixCount))
+            let prefix = fittedPrefix(
+                baseScalars,
+                maxScalars: maxFileNameCharacters - suffixScalars.count,
+                maxBytes: maxFileNameBytes - suffixBytes
             )
             return prefix + suffix
         }
-        return String(String.UnicodeScalarView(scalars.prefix(maxFileNameCharacters)))
+        return fittedPrefix(
+            scalars,
+            maxScalars: maxFileNameCharacters,
+            maxBytes: maxFileNameBytes
+        )
+    }
+
+    private static func fittedPrefix(
+        _ scalars: [Unicode.Scalar],
+        maxScalars: Int,
+        maxBytes: Int
+    ) -> String {
+        var result = String.UnicodeScalarView()
+        var bytes = 0
+        var count = 0
+        for scalar in scalars {
+            let width = scalar.utf8.count
+            guard count + 1 <= maxScalars, bytes + width <= maxBytes else { break }
+            result.append(scalar)
+            bytes += width
+            count += 1
+        }
+        return String(result)
     }
 
     private static func cleanCaption(_ caption: String?) throws -> String? {

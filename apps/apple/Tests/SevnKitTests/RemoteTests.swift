@@ -589,6 +589,37 @@ final class RemoteTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(endedAfter.count, 2)
     }
 
+    func testLifecycleManagerForgetDropsCachedController() async throws {
+        let profile = RemoteHostProfile(
+            hostID: "host_forget",
+            name: "A",
+            hostPubkey: DeviceSigningKey().publicKeyBase64URL,
+            hostPubkeyFp: "fp",
+            deviceID: "dev_a",
+            scope: .member,
+            directURL: "wss://a.example/ws"
+        )
+        let box = SyncRecorderBox<LoggingController>()
+        let manager = RemoteLifecycleManager(
+            profilesProvider: { [profile] },
+            controllerFactory: { profile in
+                let controller = LoggingController(hostID: profile.hostID)
+                let key = String(box.all().count)
+                box.set(key, controller)
+                return controller
+            }
+        )
+        await manager.enterForeground()
+        let oldController = try XCTUnwrap(box.all()["0"])
+        XCTAssertEqual(oldController.recordedEvents, ["resume"])
+        await manager.forget(hostID: "host_forget")
+        await manager.enterForeground()
+        let controllers = box.all()
+        XCTAssertEqual(controllers.count, 2, "forget must drop the cached controller")
+        XCTAssertEqual(oldController.recordedEvents, ["resume"], "old controller is not resumed again")
+        XCTAssertEqual(controllers["1"]?.recordedEvents, ["resume"])
+    }
+
     func testPairingSocketTimeoutReturnsOnTimeAndKeepsLateMessage() async throws {
         #if os(macOS)
         let server = try PythonWebSocketServer(script: """
@@ -675,6 +706,178 @@ final class RemoteTests: XCTestCase {
         }
         XCTAssertEqual(arrivals.values, ["late-candidate", "late-answer-candidate"])
         await connection.removeHostCandidateObserver(observer)
+        #else
+        throw XCTSkip("needs a local Python websocket server process")
+        #endif
+    }
+
+    func testRemoteConnectionFactoryOwnsSignaling() async throws {
+        let keyStore = makeKeyStore()
+        defer { keyStore.deleteAllKeys() }
+        let hostKey = DeviceSigningKey()
+        let hostID = "host_factory"
+        _ = try keyStore.signingKey(for: hostID)
+        let fingerprint = HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey)
+        func profile(direct: Bool, edge: Bool) -> RemoteHostProfile {
+            RemoteHostProfile(
+                hostID: hostID,
+                name: "Factory Host",
+                hostPubkey: hostKey.publicKeyBase64URL,
+                hostPubkeyFp: fingerprint,
+                deviceID: "dev_factory",
+                scope: .member,
+                directURL: direct ? "wss://127.0.0.1:9/ws" : nil,
+                edgeURL: edge ? "https://edge.example" : nil
+            )
+        }
+        let direct = try RemoteConnectionFactory.makeConnection(
+            profile: profile(direct: true, edge: false),
+            keyStore: keyStore
+        )
+        let directLink = try XCTUnwrap(direct as? LinkConnection)
+        let directOwns = await directLink.ownsSignaling
+        XCTAssertTrue(directOwns)
+        await directLink.close()
+        let directStatus = await directLink.status()
+        XCTAssertEqual(directStatus, .closed)
+
+        let edge = try RemoteConnectionFactory.makeConnection(
+            profile: profile(direct: false, edge: true),
+            keyStore: keyStore
+        )
+        let edgeLink = try XCTUnwrap(edge as? LinkConnection)
+        let edgeOwns = await edgeLink.ownsSignaling
+        XCTAssertTrue(edgeOwns)
+        await edgeLink.close()
+        let edgeStatus = await edgeLink.status()
+        XCTAssertEqual(edgeStatus, .closed)
+
+        let both = try RemoteConnectionFactory.makeConnection(
+            profile: profile(direct: true, edge: true),
+            keyStore: keyStore
+        )
+        XCTAssertTrue(both is FallbackConnection)
+        await both.close()
+    }
+
+    func testHostCandidatesGoToClientAndNotBackToHost() async throws {
+        let source = RecordingSignalingConnection()
+        source.setHandler { method, params in
+            switch method {
+            case "link.offer":
+                return [
+                    "answer_sdp": .string("v=0 answer"),
+                    "candidates": .array([.string("answer-candidate")]),
+                ]
+            case "link.candidate":
+                return ["ok": .bool(true)]
+            default:
+                throw ProtocolRPCError(code: "method_not_found", message: method)
+            }
+        }
+        let client = RecordingLinkSignalingClient()
+        let failures = LockedStringBox()
+        let signaling = LinkSignaling(
+            connection: source,
+            client: client,
+            onFailure: { error in failures.append(String(describing: error)) }
+        )
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline, source.observerCount == 0 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(source.observerCount, 1)
+
+        source.deliverHostCandidate("remote-before-answer")
+        signaling.sendOffer(sdp: "v=0 offer")
+        while Date() < deadline, client.recorded.count < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(
+            client.recorded,
+            [
+                "answer:v=0 answer:answer-candidate",
+                "candidate:remote-before-answer",
+            ],
+            "a host candidate must reach the client after the answer, not be echoed to the host"
+        )
+        let requestMethods = source.requests.map(\.method)
+        XCTAssertEqual(requestMethods, ["link.offer"])
+        XCTAssertTrue(failures.values.isEmpty)
+
+        source.deliverHostCandidate("remote-after-answer")
+        signaling.sendCandidate(candidate: "local-candidate")
+        let afterDeadline = Date().addingTimeInterval(2)
+        while Date() < afterDeadline {
+            let methods = source.requests.map(\.method)
+            if client.recorded.contains("candidate:remote-after-answer"),
+               methods.contains("link.candidate") {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(client.recorded.contains("candidate:remote-after-answer"))
+        XCTAssertTrue(source.requests.contains { request in
+            request.method == "link.candidate"
+                && request.params["candidate"]?.stringValue == "local-candidate"
+        })
+        XCTAssertFalse(source.requests.contains { request in
+            request.method == "link.candidate"
+                && request.params["candidate"]?.stringValue == "remote-after-answer"
+        })
+        XCTAssertFalse(client.recorded.contains("candidate:local-candidate"))
+    }
+
+    func testEdgeSignallingOwnedByLinkConnectionClosesAndReconnects() async throws {
+        #if os(macOS)
+        let server = try PythonWebSocketServer(script: """
+        import asyncio, json, sys, websockets
+        port = int(sys.argv[1])
+        async def handler(ws):
+            await ws.recv()
+            await ws.send(json.dumps({"t": "hello.ok"}))
+            await ws.send(json.dumps({"t": "peer.accepted"}))
+            try:
+                while True:
+                    await ws.recv()
+            except Exception:
+                pass
+        async def main():
+            async with websockets.serve(handler, "127.0.0.1", port):
+                print("READY", flush=True)
+                await asyncio.Future()
+        asyncio.run(main())
+        """)
+        defer { server.stop() }
+        let hostKey = DeviceSigningKey()
+        let profile = RemoteHostProfile(
+            hostID: "host_edge_owned",
+            name: "Edge",
+            hostPubkey: hostKey.publicKeyBase64URL,
+            hostPubkeyFp: HandshakeVectorLayout.fingerprint(publicKey: hostKey.rawPublicKey),
+            deviceID: "dev_edge",
+            scope: .member,
+            edgeURL: "ws://127.0.0.1:\(server.port)"
+        )
+        let connection = EdgePeerSignallingConnection(
+            profile: profile,
+            signingKey: DeviceSigningKey(),
+            hostPublicKey: hostKey.rawPublicKey
+        )
+        defer { Task { await connection.close() } }
+        let link = LinkConnection(signaling: connection, ownsSignaling: true)
+        try await connection.connect()
+        let first = await connection.status()
+        XCTAssertEqual(first, .connected)
+
+        await link.close()
+        let closed = await connection.status()
+        XCTAssertEqual(closed, .closed, "closing the link must close its edge signaling socket")
+
+        try await connection.connect()
+        let reconnected = await connection.status()
+        XCTAssertEqual(reconnected, .connected, "the edge signaling must connect again after close")
+        await connection.close()
         #else
         throw XCTSkip("needs a local Python websocket server process")
         #endif
@@ -1354,5 +1557,23 @@ private final class SyncRecorderBox<Value>: @unchecked Sendable {
 
     func all() -> [String: Value] {
         lock.withLock { values }
+    }
+}
+
+
+private final class RecordingLinkSignalingClient: LinkSignalingClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+
+    var recorded: [String] { lock.withLock { events } }
+
+    func onAnswer(sdp: String, candidates: [String]) {
+        lock.withLock {
+            events.append("answer:\(sdp):\(candidates.joined(separator: ","))")
+        }
+    }
+
+    func onCandidate(candidate: String) {
+        lock.withLock { events.append("candidate:\(candidate)") }
     }
 }

@@ -29,7 +29,7 @@ struct IOSRootView: View {
                     }
                     .accessibilityIdentifier("pair-host")
                 }
-                if app.session != nil, let profile = app.activeProfile {
+                if let profile = app.activeProfile, app.session(for: profile.hostID) != nil {
                     Section("Active host") {
                         // Navigate by host id, never by display name (two hosts may share a name).
                         NavigationLink(value: profile.hostID) {
@@ -46,7 +46,7 @@ struct IOSRootView: View {
             }
             .navigationTitle("sevn")
             .navigationDestination(for: String.self) { hostID in
-                if let session = app.session, app.activeProfile?.hostID == hostID {
+                if let session = app.session(for: hostID) {
                     IOSSessionView(
                         session: session,
                         connectionPhase: app.connectionPhase,
@@ -71,7 +71,8 @@ struct IOSRootView: View {
                     } else {
                         ProgressView("Opening host…")
                             .task {
-                                if app.activeProfile?.hostID != hostID || app.session == nil {
+                                if app.activeProfile?.hostID != hostID
+                                    || app.session(for: hostID) == nil {
                                     await app.openProfile(profile)
                                 }
                             }
