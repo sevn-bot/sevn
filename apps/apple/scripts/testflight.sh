@@ -117,6 +117,8 @@ cat > "$plist" <<PLIST
 PLIST
 
 archive="$work/Sevn.xcarchive"
+# Automatic signing archives with the development identity; -exportArchive with
+# signingStyle=automatic re-signs for distribution (signingCertificate is manual-only).
 xcodebuild archive \
     -project "$project" \
     -scheme "$scheme" \
@@ -130,6 +132,7 @@ xcodebuild archive \
     -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
     -skipPackagePluginValidation -skipMacroValidation \
     CODE_SIGN_STYLE=Automatic \
+    CODE_SIGN_IDENTITY="Apple Development" \
     DEVELOPMENT_TEAM="$ASC_TEAM_ID" \
     MARKETING_VERSION="$version" \
     CURRENT_PROJECT_VERSION="$build" \

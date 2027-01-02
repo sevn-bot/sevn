@@ -110,6 +110,16 @@ grep -F -- "/Users/test/Library/Keychains/login.keychain-db" "$log" >/dev/null |
   exit 1
 }
 grep -F -- "delete-keychain" "$log" >/dev/null
+if grep -F -- "CODE_SIGN_IDENTITY=-" "$XCODEBUILD_LOG" >/dev/null; then
+  cat "$XCODEBUILD_LOG" >&2
+  echo "testflight.sh archive inherited the ad-hoc CODE_SIGN_IDENTITY=-" >&2
+  exit 1
+fi
+grep -F -- "CODE_SIGN_IDENTITY=Apple Development" "$XCODEBUILD_LOG" >/dev/null || {
+  cat "$XCODEBUILD_LOG" >&2
+  echo "testflight.sh archive must use the automatic Apple Development identity" >&2
+  exit 1
+}
 
 if FAKE_EXPORT_FAIL=1 bash "$root/apps/apple/scripts/testflight.sh" > "$tmp/fail.log" 2>&1; then
   echo "testflight.sh ignored a failed exportArchive/upload" >&2
