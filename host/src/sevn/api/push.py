@@ -599,7 +599,15 @@ async def dispatch_live_activity_all(
                     client=caller,
                     now=now,
                 )
-            except Exception as exc:  # noqa: BLE001 - one device must not block the rest
+            except (
+                SQLAlchemyError,
+                OSError,
+                httpx.HTTPError,
+                SecretsBackendError,
+                PushError,
+                ValueError,
+                CryptoError,
+            ) as exc:
                 logger.warning("live activity delivery failed: {error}", error=type(exc).__name__)
     finally:
         if own_client:

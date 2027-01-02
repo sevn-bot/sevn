@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -1187,7 +1189,7 @@ async def test_live_activity_dispatch_isolates_device_and_key_failures(
             device_id = str(payload["device_id"])
             seen.append(device_id)
             if device_id == device_a:
-                raise OSError("edge connection failed for first device")
+                raise httpx.ConnectError("edge connection failed for first device", request=request)
             return httpx.Response(202, json={"queued": True})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -1224,6 +1226,174 @@ async def test_live_activity_dispatch_isolates_device_and_key_failures(
                 )
             assert delivered == 0
             assert key_calls == 2, "key failure for one device must not stop later devices"
+
+
+def _live_activity_failure(kind: str) -> BaseException:
+    import httpx
+    from nacl.exceptions import CryptoError
+    from sevn.api.push import PushError
+    from sevn.secrets.errors import SecretsBackendError
+    from sqlalchemy.exc import SQLAlchemyError
+
+    return {
+        "sqlalchemy": SQLAlchemyError("database unavailable"),
+        "oserror": OSError("disk unavailable"),
+        "httpx": httpx.ConnectError("edge connection failed"),
+        "secrets": SecretsBackendError("locked"),
+        "push": PushError("invalid_params", "bad push"),
+        "value": ValueError("bad live activity state"),
+        "crypto": CryptoError("bad envelope"),
+    }[kind]
+
+
+@asynccontextmanager
+async def _two_activity_devices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[Any, str, str]]:
+    from sevn.api import push as push_api
+    from support.memory import memory_host
+    from support.pairing import (
+        complete,
+        complete_frame,
+        new_device,
+        owner_client,
+        start_pairing,
+    )
+
+    async with memory_host(
+        tmp_path,
+        monkeypatch,
+        config_extra='\n[edge]\nurl = "https://edge.example"\n',
+    ) as host:
+        owner = await owner_client(host)
+
+        async def pair_device() -> str:
+            started = await start_pairing(owner, scope="member")
+            device = new_device()
+            _sk, pk = _x25519_keypair()
+            frame = complete_frame(started["ticket"], device)
+            frame["device_pubkey_x25519"] = push_keys_b64(pk)
+            paired = await complete(host, frame)
+            return str(paired.device_id)
+
+        device_a = await pair_device()
+        device_b = await pair_device()
+        await push_api.register_activity(device_a, secrets.token_urlsafe(16))
+        await push_api.register_activity(device_b, secrets.token_urlsafe(16))
+        yield host, device_a, device_b
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["sqlalchemy", "oserror", "httpx", "secrets", "push", "value", "crypto"],
+)
+async def test_live_activity_dispatch_isolates_named_delivery_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import httpx
+    from sevn.api import push as push_api
+
+    async with _two_activity_devices(tmp_path, monkeypatch) as (host, device_a, device_b):
+        error = _live_activity_failure(kind)
+        real_dispatch = push_api.dispatch_live_activity
+        calls: list[str] = []
+        sent: list[str] = []
+
+        async def dispatch(hub: Any, *, device_id: str, **kwargs: Any) -> int:
+            calls.append(device_id)
+            if len(calls) == 1:
+                raise error
+            return await real_dispatch(hub, device_id=device_id, **kwargs)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(str(json.loads(request.content)["device_id"]))
+            return httpx.Response(202, json={"queued": True})
+
+        monkeypatch.setattr(push_api, "dispatch_live_activity", dispatch)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            delivered = await push_api.dispatch_live_activity_all(
+                host.hub,
+                event="end",
+                state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                client=client,
+                now=2_000.0,
+            )
+        assert delivered == 1
+        assert len(calls) == 2
+        assert sent == [calls[1]]
+        assert set(calls) == {device_a, device_b}
+
+
+@pytest.mark.parametrize("kind", ["type", "key", "runtime"])
+async def test_live_activity_dispatch_propagates_programming_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import httpx
+    from sevn.api import push as push_api
+
+    errors: dict[str, BaseException] = {
+        "type": TypeError("programming error"),
+        "key": KeyError("programming error"),
+        "runtime": RuntimeError("programming error"),
+    }
+    async with _two_activity_devices(tmp_path, monkeypatch) as (host, _device_a, _device_b):
+        calls: list[str] = []
+        sent: list[str] = []
+
+        async def dispatch(_hub: Any, *, device_id: str, **_kwargs: Any) -> int:
+            calls.append(device_id)
+            raise errors[kind]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(str(json.loads(request.content)["device_id"]))
+            return httpx.Response(202, json={"queued": True})
+
+        monkeypatch.setattr(push_api, "dispatch_live_activity", dispatch)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(type(errors[kind])):
+                await push_api.dispatch_live_activity_all(
+                    host.hub,
+                    event="end",
+                    state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                    client=client,
+                    now=2_000.0,
+                )
+        assert len(calls) == 1
+        assert sent == []
+
+
+async def test_live_activity_dispatch_propagates_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import httpx
+    from sevn.api import push as push_api
+
+    async with _two_activity_devices(tmp_path, monkeypatch) as (host, _device_a, _device_b):
+        calls: list[str] = []
+        sent: list[str] = []
+
+        async def dispatch(_hub: Any, *, device_id: str, **_kwargs: Any) -> int:
+            calls.append(device_id)
+            raise asyncio.CancelledError
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(str(json.loads(request.content)["device_id"]))
+            return httpx.Response(202, json={"queued": True})
+
+        monkeypatch.setattr(push_api, "dispatch_live_activity", dispatch)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(asyncio.CancelledError):
+                await push_api.dispatch_live_activity_all(
+                    host.hub,
+                    event="end",
+                    state={"running_count": 0, "bot_name": "Builder", "status": "idle"},
+                    client=client,
+                    now=2_000.0,
+                )
+        assert len(calls) == 1
+        assert sent == []
 
 
 async def test_notification_dispatch_does_not_clear_token_on_400_or_404(
