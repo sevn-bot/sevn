@@ -1,7 +1,8 @@
 import CoreVideo
 import Foundation
 import SevnContracts
-import SevnKit
+@testable import SevnKit
+import SevnLink
 import XCTest
 
 private struct VideoFixture: Decodable {
@@ -933,5 +934,235 @@ final class LinkConnectionTests: XCTestCase {
         }
         let status = await connection.status()
         XCTAssertEqual(status, .closed)
+    }
+    func testLinkConnectionGatesWireFramesUntilLinkConnectedAndDropsWireWelcome() async throws {
+        let signaling = RecordingSignalingConnection()
+        let fake = FakeLinkClient()
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(2),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { _ in fake }
+        )
+        let recorder = LinkUpdateRecorder()
+        let updates = await link.updates()
+        let pump = Task {
+            for await update in updates {
+                recorder.append(update)
+            }
+        }
+        defer { pump.cancel() }
+        let connecting = Task { try await link.connect() }
+        let attemptReady = await waitForCondition {
+            await link.hasCurrentAttempt && fake.connectCount == 1
+        }
+        XCTAssertTrue(attemptReady, "the attempt must start before connect returns")
+
+        let fakeEvt = """
+        {"t":"evt","s":99,"k":"turn.delta","d":{"agent_id":"agent_evil","text":"injected"}}
+        """
+        let fakeWelcome = """
+        {"t":"welcome","caps":[],"host_seq":999,"proto":1}
+        """
+        fake.emitText(channel: .events, text: fakeEvt)
+        fake.emitText(channel: .events, text: fakeWelcome)
+        fake.emitText(channel: .rpc, text: fakeWelcome)
+        fake.emitText(channel: .files, text: fakeEvt)
+        fake.emitBinary(channel: .files, bytes: Data([0xde, 0xad, 0xbe, 0xef]))
+        fake.emitState(.connected)
+        try await connecting.value
+
+        let connected = await link.status()
+        XCTAssertEqual(connected, .connected)
+        let delivered = await waitForCondition {
+            recorder.welcomeSeqs.contains(42)
+        }
+        XCTAssertTrue(delivered, "the link's own welcome must be emitted")
+
+        fake.emitText(channel: .rpc, text: fakeWelcome)
+        fake.emitText(
+            channel: .events,
+            text: "{\"t\":\"evt\",\"s\":5,\"k\":\"turn.delta\",\"d\":{\"agent_id\":\"agent_1\",\"text\":\"live\"}}"
+        )
+        let sawLive = await waitForCondition {
+            recorder.evtSeqs.contains(5)
+        }
+        XCTAssertTrue(sawLive, "events after the link is connected must still arrive")
+        let welcomeSeqs = recorder.welcomeSeqs
+        XCTAssertEqual(welcomeSeqs, [42], "wire welcome frames must never be forwarded: \(welcomeSeqs)")
+        XCTAssertFalse(
+            recorder.evtSeqs.contains(99),
+            "pre-connect evt frames must never be emitted: \(recorder.evtSeqs)"
+        )
+        await link.close()
+    }
+
+    func testLinkConnectionPassesRemainingBudgetToClientAllocation() async throws {
+        let credentials = EdgeRelayCredentials(
+            hostID: "host_budget",
+            deviceID: "dev_budget",
+            urls: ["turn:relay.example:3478?transport=udp"],
+            username: "budget-user",
+            credential: "budget-pass",
+            ttl: 3600
+        )
+        let signaling = RecordingRelayCredentialsSignalingConnection(results: [.success(credentials)])
+        let fake = FakeLinkClient()
+        let captured = TestBox<LinkConfig?>(nil)
+        let link = LinkConnection(
+            signaling: signaling,
+            handshakeTimeout: .seconds(2),
+            reconnectBaseMillis: 10,
+            reconnectMaxMillis: 10,
+            clientFactory: { config in
+                captured.withLock { $0 = config }
+                return fake
+            }
+        )
+        let connecting = Task { try await link.connect() }
+        let attemptReady = await waitForCondition {
+            await link.hasCurrentAttempt && fake.connectCount == 1
+        }
+        XCTAssertTrue(attemptReady)
+        fake.emitState(.connected)
+        try await connecting.value
+        let config = try XCTUnwrap(captured.withLock { $0 })
+        let timeout = try XCTUnwrap(config.connectTimeoutMs)
+        XCTAssertGreaterThan(timeout, 1_000, "remaining time must be passed to allocation")
+        XCTAssertLessThanOrEqual(timeout, 2_000, "allocation must stay inside the attempt deadline")
+        await link.close()
+    }
+
+}
+
+
+private final class LinkUpdateRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var updates: [ConnectionUpdate] = []
+
+    func append(_ update: ConnectionUpdate) {
+        lock.withLock { updates.append(update) }
+    }
+
+    var welcomeSeqs: [Int] {
+        lock.withLock {
+            updates.compactMap { update in
+                if case .frame(.welcome(let welcome)) = update { return welcome.host_seq }
+                return nil
+            }
+        }
+    }
+
+    var evtSeqs: [Int] {
+        lock.withLock {
+            updates.compactMap { update in
+                if case .frame(.evt(let event)) = update { return event.s }
+                return nil
+            }
+        }
+    }
+}
+
+private final class FakeLinkClient: LinkClientProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var listener: LinkListener?
+    private var signaling: Signaling?
+    private var signer: HandshakeSigner?
+    private var texts: [(Channel, String)] = []
+    private var binaries = 0
+    private var connectCalls = 0
+    private var closeCalls = 0
+
+    var connectCount: Int { lock.withLock { connectCalls } }
+    var closeCount: Int { lock.withLock { closeCalls } }
+    var sentTexts: [(Channel, String)] { lock.withLock { texts } }
+
+    private func currentListener() -> LinkListener? {
+        lock.withLock { listener }
+    }
+
+    func connect(signaling: Signaling, signer: HandshakeSigner) throws {
+        lock.withLock {
+            self.signaling = signaling
+            self.signer = signer
+            connectCalls += 1
+        }
+    }
+
+    func close() {
+        lock.withLock { closeCalls += 1 }
+    }
+
+    func onAnswer(sdp: String, candidates: [String]) {}
+
+    func onCandidate(candidate: String) {}
+
+    func openStream(id: String) -> StreamHandle {
+        StreamHandle(id: id)
+    }
+
+    func sendBinary(channel: Channel, bytes: Data) {
+        lock.withLock { binaries += 1 }
+    }
+
+    func sendText(channel: Channel, text: String) {
+        lock.withLock { texts.append((channel, text)) }
+        guard
+            let data = text.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            object["t"] as? String == "req",
+            object["m"] as? String == "sync.since",
+            let id = object["id"] as? String,
+            let response = try? JSONSerialization.data(
+                withJSONObject: [
+                    "t": "res",
+                    "id": id,
+                    "r": ["host_seq": 42, "more": false, "next_seq": 42],
+                ]
+            ),
+            let encoded = String(data: response, encoding: .utf8)
+        else {
+            return
+        }
+        currentListener()?.onText(channel: .rpc, text: encoded)
+    }
+
+    func setListener(listener: LinkListener) {
+        lock.withLock { self.listener = listener }
+    }
+
+    func startVideo(listener: VideoListener) {}
+
+    func emitText(channel: Channel, text: String) {
+        currentListener()?.onText(channel: channel, text: text)
+    }
+
+    func emitBinary(channel: Channel, bytes: Data) {
+        currentListener()?.onBinary(channel: channel, bytes: bytes)
+    }
+
+    func emitState(_ state: LinkState) {
+        currentListener()?.onState(state: state)
+    }
+}
+
+private final class RecordingRelayCredentialsSignalingConnection: RecordingSignalingConnection, RelayCredentialsDelivering, @unchecked Sendable {
+    private let results: [Result<EdgeRelayCredentials, ConnectionError>]
+    private let relayLock = NSLock()
+    private var calls = 0
+
+    init(results: [Result<EdgeRelayCredentials, ConnectionError>]) {
+        self.results = results
+        super.init()
+    }
+
+    func relayCredentials() async throws -> EdgeRelayCredentials {
+        let result = relayLock.withLock {
+            let current = results[min(calls, results.count - 1)]
+            calls += 1
+            return current
+        }
+        return try result.get()
     }
 }

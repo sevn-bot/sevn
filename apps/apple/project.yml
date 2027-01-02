@@ -13,6 +13,8 @@ packages:
     path: Packages/SevnKit
   SevnUI:
     path: Packages/SevnUI
+  SevnLink:
+    path: Packages/SevnLink
   ViewInspector:
     url: https://github.com/nalexn/ViewInspector
     exactVersion: 0.10.0
@@ -271,6 +273,7 @@ targets:
     dependencies:
       - package: SevnContracts
       - package: SevnKit
+      - package: SevnLink
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.link
@@ -296,6 +299,7 @@ targets:
     dependencies:
       - package: SevnContracts
       - package: SevnKit
+      - package: SevnLink
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.sevn.tests.link.ios
